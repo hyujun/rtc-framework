@@ -210,6 +210,13 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
                                      const Eigen::Vector3d& mean_accel, double window_duration,
                                      double yaw,
                                      std::span<const Eigen::Vector3d> stance_points) noexcept {
+  return Initialize(mean_gyro, mean_accel, window_duration, yaw, stance_points, 0.0);
+}
+
+InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
+                                     const Eigen::Vector3d& mean_accel, double window_duration,
+                                     double yaw, std::span<const Eigen::Vector3d> stance_points,
+                                     double stance_height) noexcept {
   if (!configured()) {
     return InekfStatus::kNotConfigured;
   }
@@ -217,7 +224,7 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
     return InekfStatus::kAlreadyInitialized;
   }
   if (!mean_gyro.allFinite() || !mean_accel.allFinite() || !std::isfinite(window_duration) ||
-      !std::isfinite(yaw)) {
+      !std::isfinite(yaw) || !std::isfinite(stance_height)) {
     return InekfStatus::kNonFiniteInput;
   }
   for (const Vec3& r : stance_points) {
@@ -296,6 +303,9 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
       sum += r;
     }
     origin = -(R0 * (sum / static_cast<double>(stance_points.size())));
+    if (stance_height != 0.0) {  // 0 adds nothing (keeps a −0 origin bit-identical)
+      origin.z() += stance_height;
+    }
   }
   if (!origin.allFinite()) {
     return InekfStatus::kNonFiniteResult;

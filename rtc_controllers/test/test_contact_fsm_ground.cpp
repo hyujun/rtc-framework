@@ -9,6 +9,8 @@
 //   gate         a plane far from every anchor: max_gated gated pins, then an
 //                inflated one, and the count restarts
 //   Init         every refused ground field; a disabled ground is not checked
+//   height       a start and pin at h against 0 and 0: the mean moves by h e_z
+//                (z to rounding, the unobserved x, y by µm), P at rounding
 //   bias         a gait whose stance point rises while it is held (the sink
 //                released): the height drifts without the pin and stays bounded
 //                with it
@@ -16,7 +18,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -356,6 +360,70 @@ std::vector<double> HeightError(const Scenario& sc, const Stream& s,
     e.push_back(seq.core().position().z() - (ImuPos(t, sc).z() - s.z0));
   }
   return e;
+}
+
+TEST(ContactFsmGround, AStanceAndPinHeightMoveTheEstimateByThatHeightOnly) {
+  // A z translation of the whole estimate is a symmetry of the mean: the start
+  // at height h with the pin at h is the start at 0 with the pin at 0, moved by
+  // h e_z. The covariance is not exactly invariant (the noise enters through
+  // the adjoint, which holds the absolute positions): its change is reported
+  // and bounded relative to P, and it is what moves the mean by rounding-level
+  // amounts.
+  constexpr double kH = -5.6e-4;
+  const Scenario sc{World::kGait, Shift::kNone, 12.0};
+  const Stream s = MakeStream(sc, kSeed + 25);
+  ContactInekfSequencer a;
+  ContactInekfSequencer b;
+  a.Init(CoreFixture(), FsmFixture(), 2, Ground(1e-3, 0.0));
+  b.Init(CoreFixture(), FsmFixture(), 2, Ground(1e-3, kH));
+  Start(a, s);
+  ASSERT_EQ(b.Initialize(s.acc.MeanGyro(), s.acc.MeanAccel(), kInitTicks * kPeriod, 0.0, s.pts, kH),
+            InekfStatus::kOk);
+  double worst_z = 0.0;     // |Δp_z − h|, |Δd_z − h| [m]
+  double worst_pos = 0.0;   // |Δp_xy|, |Δd_xy| [m]
+  double worst_rot = 0.0;   // ‖ΔR‖_max
+  double worst_vel = 0.0;   // [m/s]
+  double worst_bias = 0.0;  // [rad/s, m/s²]
+  double worst_cov = 0.0;   // max |ΔP| / max |P|
+  int pins = 0;
+  for (std::size_t k = kInitTicks; k < s.samples.size(); ++k) {
+    ASSERT_EQ(Step(a, s.samples[k]), ContactFsmStatus::kOk);
+    ASSERT_EQ(Step(b, s.samples[k]), ContactFsmStatus::kOk);
+    const ContactInekf& ca = a.core();
+    const ContactInekf& cb = b.core();
+    worst_z = std::max(worst_z, std::abs(cb.position().z() - ca.position().z() - kH));
+    worst_pos = std::max({worst_pos, std::abs(cb.position().x() - ca.position().x()),
+                          std::abs(cb.position().y() - ca.position().y())});
+    worst_rot = std::max(worst_rot, (cb.rotation() - ca.rotation()).cwiseAbs().maxCoeff());
+    worst_vel = std::max(worst_vel, (cb.velocity() - ca.velocity()).cwiseAbs().maxCoeff());
+    worst_bias = std::max({worst_bias, (cb.gyro_bias() - ca.gyro_bias()).cwiseAbs().maxCoeff(),
+                           (cb.accel_bias() - ca.accel_bias()).cwiseAbs().maxCoeff()});
+    worst_cov = std::max(worst_cov, (cb.covariance() - ca.covariance()).cwiseAbs().maxCoeff() /
+                                        ca.covariance().cwiseAbs().maxCoeff());
+    for (int i = 0; i < 2; ++i) {
+      ASSERT_EQ(ca.contact_active(i), cb.contact_active(i)) << k;
+      ASSERT_EQ(a.ground_report(i).result, b.ground_report(i).result) << k;
+      pins += a.ground_report(i).result == GroundUpdateResult::kUsed ? 1 : 0;
+      if (ca.contact_active(i)) {
+        const Vec3 d = cb.contact_position(i) - ca.contact_position(i);
+        worst_z = std::max(worst_z, std::abs(d.z() - kH));
+        worst_pos = std::max({worst_pos, std::abs(d.x()), std::abs(d.y())});
+      }
+    }
+  }
+  std::printf(
+      "[measure] height gauge (%d pins): |dz - h| %.2e m · |d xy| %.2e m · R %.2e · v %.2e m/s "
+      "· bias %.2e · P rel %.2e\n",
+      pins, worst_z, worst_pos, worst_rot, worst_vel, worst_bias, worst_cov);
+  EXPECT_GT(pins, 0);
+  EXPECT_LE(worst_z, 1e-6);
+  // x, y are unobserved: the covariance's rounding-level change walks them apart
+  // (4.8e-6 m over this 12 s run), z stays at rounding.
+  EXPECT_LE(worst_pos, 1e-5);
+  EXPECT_LE(worst_rot, 1e-6);
+  EXPECT_LE(worst_vel, 1e-6);
+  EXPECT_LE(worst_bias, 1e-6);
+  EXPECT_LE(worst_cov, 1e-4);
 }
 
 TEST(ContactFsmGround, ARisingStancePointDriftsTheHeightAndThePinHoldsIt) {

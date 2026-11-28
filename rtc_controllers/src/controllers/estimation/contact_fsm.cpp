@@ -360,6 +360,18 @@ InekfStatus ContactInekfSequencer::Initialize(
   return core_.Initialize(mean_gyro, mean_accel, window_duration, yaw, stance_points);
 }
 
+InekfStatus ContactInekfSequencer::Initialize(const Eigen::Vector3d& mean_gyro,
+                                              const Eigen::Vector3d& mean_accel,
+                                              double window_duration, double yaw,
+                                              std::span<const Eigen::Vector3d> stance_points,
+                                              double stance_height) noexcept {
+  if (!fsm_.configured()) {
+    return InekfStatus::kNotConfigured;
+  }
+  return core_.Initialize(mean_gyro, mean_accel, window_duration, yaw, stance_points,
+                          stance_height);
+}
+
 const ContactUpdateReport& ContactInekfSequencer::report(int slot) const noexcept {
   return report_[Index(slot)];
 }

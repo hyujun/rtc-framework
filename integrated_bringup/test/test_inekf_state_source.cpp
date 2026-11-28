@@ -209,7 +209,8 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   EXPECT_NE(0U, out.valid_mask & loco::kBaseBit);
   EXPECT_EQ(3U, out.model_epoch);
   // The still pelvis reads gravity on its z axis: the start is level, heading 0,
-  // and the base sits above the mean of the soles (the gauge's origin).
+  // and the base sits above the mean of the soles, which is put at (0, 0,
+  // ground.height) (the gauge's origin on the ground plane).
   const pinocchio::Model& full = ctrl_->FullModel();
   pinocchio::Data data(full);
   Eigen::VectorXd q = pinocchio::neutral(full);
@@ -221,8 +222,9 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   for (const auto& s : kSoles) {
     mean += 0.5 * data.oMf[full.getFrameId(s)].translation();
   }
+  const Eigen::Vector3d origin(0.0, 0.0, shipped_.ground.height);
   for (int i = 0; i < 3; ++i) {
-    ExpectClose(out.q[static_cast<std::size_t>(i)], -mean(i), 1e-12, "p_WB");
+    ExpectClose(out.q[static_cast<std::size_t>(i)], origin(i) - mean(i), 1e-12, "p_WB");
   }
   EXPECT_EQ(1.0, out.q[6]);
   EXPECT_EQ(0.0, out.q[3]);
@@ -366,8 +368,8 @@ TEST_F(InekfSourceTest, MissedSamplesStepOnTheNominalPeriodAndAGapResets) {
     const std::vector<double> qd(body_to_full_.size(), 0.0);
     o.Kinematics(BodyQ(out), qd);
     const std::array<Eigen::Vector3d, 2> stance = {o.k[0].position, o.k[1].position};
-    ASSERT_EQ(est::InekfStatus::kOk,
-              o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw, stance));
+    ASSERT_EQ(est::InekfStatus::kOk, o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw,
+                                                      stance, shipped_.ground.height));
     const Eigen::Vector3d still_accel = Accel();
     for (int t = 0; t < 4; ++t) {
       const uint64_t periods = t == 3 ? k : 1;
@@ -1093,7 +1095,13 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
       {"imu_frame empty", set("", "imu_frame", YAML::Node("")), none},
       {"ground missing", [](YAML::Node& n) { n.remove("ground"); }, none},
       {"ground.max_gated missing", drop("ground", "max_gated"), none},
-      {"ground unknown key", set("ground", "height", YAML::Node(0.0)), none},
+      {"ground unknown key", set("ground", "plane", YAML::Node(0.0)), none},
+      {"ground.height missing", drop("ground", "height"), none},
+      {"ground.height nan", set("ground", "height", YAML::Load(".nan")),
+       set("ground", "height", YAML::Node(0.0))},
+      // A contact penetration, not a terrain offset (and not mm read as m).
+      {"ground.height above 0.01", set("ground", "height", YAML::Node(0.0100001)),
+       set("ground", "height", YAML::Node(-0.01))},
       {"ground.enabled not a bool", set("ground", "enabled", YAML::Node("maybe")),
        set("ground", "enabled", YAML::Node(false))},
       {"ground.sigma 0", set("ground", "sigma", YAML::Node(0.0)),

@@ -111,8 +111,8 @@ locomotion_controller:
         evidence_time_constant: 0.020
         unknown_noise_scale: 100.0
       # Support-height pin (rtc_controllers contact_fsm.hpp): on flat ground of
-      # known height, a stance anchor's height is held to the plane of the start's
-      # stance once per anchor life, settle_s after it went in. Without it the
+      # known height, a stance anchor's height is held to `height` once per anchor
+      # life, settle_s after it went in. Without it the
       # height drifts while walking: the sole lands into the soft contact, the
       # filter anchors it there, and it rebounds (≈ 60 ms) and unloads under a
       # held anchor.
@@ -120,8 +120,18 @@ locomotion_controller:
       # its lift-off: height rms 0.22 against 0.40 mm) and sigma (the pins' NIS
       # nearest 1 on 0.125 – 1 mm; it stays below 1 — the anchor height's own
       # variance dominates the innovation's).
+      # height: where the stance sits in the estimate's world, whose z = 0 is the
+      # controller's ground plane (swing.yaml terrain). Activation puts the stance
+      # there and the pin holds the anchors to it; it applies with the pin off too.
+      # The plant's soft contact lets the rigid sole model sink: the value is the
+      # standing sole height this sim measures — the median estimate-minus-truth
+      # base height while standing in the 47 WE-F09 S1 truth replays was
+      # +0.560 mm (IQR 0.48 – 0.67) with height 0 (#1206 WD-451). With 0 the
+      # estimate stood 0.56 mm and walked 0.85 mm high, and the walk stepped
+      # 6 mm wider. A sim measurement: the robot's sole and floor need their own.
       ground:
         enabled: true
+        height: -5.6e-4               # [m], |h| <= 0.01
         sigma: 1.25e-4                # [m]
         gate_chi2: 10.83              # chi2(1), 99.9 %
         max_gated: 3

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -171,6 +172,60 @@ TEST(ContactInekfInitialize, OriginIsMeanOfStanceAnchors) {
   }
   std::printf("[measure] origin: max |mean anchor| = %.3e m (gate 1e-15)\n", worst);
   EXPECT_LE(worst, 1e-15);
+}
+
+TEST(ContactInekfInitialize, AStanceHeightPutsTheMeanAnchorThereAndNothingElse) {
+  std::mt19937_64 rng(kSeed + 3);
+  std::uniform_real_distribution<double> ud(-1.0, 1.0);
+  for (int trial = 0; trial < 32; ++trial) {
+    const int n = 1 + trial % 4;
+    std::vector<Vec3> stance;
+    for (int i = 0; i < n; ++i) {
+      stance.emplace_back(0.3 * ud(rng), 0.3 * ud(rng), -0.5 + 0.3 * ud(rng));
+    }
+    const Mat3 Rt = Rpy(0.3 * ud(rng), 0.3 * ud(rng), kYawCfg);
+    const double h = 5e-3 * ud(rng);
+    ContactInekf base = Configured(4);
+    ContactInekf zero = Configured(4);
+    ContactInekf lifted = Configured(4);
+    ASSERT_EQ(base.Initialize(Vec3::Zero(), RestAccel(Rt), 2.0, kYawCfg, stance), InekfStatus::kOk);
+    ASSERT_EQ(zero.Initialize(Vec3::Zero(), RestAccel(Rt), 2.0, kYawCfg, stance, 0.0),
+              InekfStatus::kOk);
+    ASSERT_EQ(lifted.Initialize(Vec3::Zero(), RestAccel(Rt), 2.0, kYawCfg, stance, h),
+              InekfStatus::kOk);
+    // Height 0 is the five-argument call, bit for bit.
+    const Snapshot b = Capture(base);
+    EXPECT_EQ(b.values.size(), Capture(zero).values.size());
+    EXPECT_EQ(0, std::memcmp(b.values.data(), Capture(zero).values.data(),
+                             b.values.size() * sizeof(double)));
+    // The mean anchor at (0, 0, h); only p_z moves, by exactly h.
+    Vec3 mean = Vec3::Zero();
+    for (const Vec3& r : stance) {
+      mean += lifted.position() + lifted.rotation() * r;
+    }
+    mean /= n;
+    EXPECT_LE(std::abs(mean.x()), 1e-15);
+    EXPECT_LE(std::abs(mean.y()), 1e-15);
+    EXPECT_LE(std::abs(mean.z() - h), 1e-15);
+    EXPECT_EQ(base.position().z() + h, lifted.position().z());
+    EXPECT_EQ(base.position().x(), lifted.position().x());
+    EXPECT_EQ(base.position().y(), lifted.position().y());
+    EXPECT_TRUE(base.rotation() == lifted.rotation());
+    EXPECT_TRUE(base.covariance() == lifted.covariance());
+  }
+  // No stance points: the IMU at the origin, the height unused.
+  ContactInekf none = Configured(2);
+  ASSERT_EQ(none.Initialize(Vec3::Zero(), RestAccel(Mat3::Identity()), 2.0, 0.0, {}, 3e-3),
+            InekfStatus::kOk);
+  EXPECT_TRUE(none.position() == Vec3::Zero());
+  // A non-finite height is a non-finite input: nothing starts.
+  const std::vector<Vec3> one{Vec3(0.0, 0.0, -0.5)};
+  for (const double h : {kNan, kInf, -kInf}) {
+    ContactInekf f = Configured(2);
+    EXPECT_EQ(f.Initialize(Vec3::Zero(), RestAccel(Mat3::Identity()), 2.0, 0.0, one, h),
+              InekfStatus::kNonFiniteInput);
+    EXPECT_FALSE(f.initialized());
+  }
 }
 
 // ── P₀ ───────────────────────────────────────────────────────────────────────
