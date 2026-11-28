@@ -1094,6 +1094,12 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
       {"ground missing", [](YAML::Node& n) { n.remove("ground"); }, none},
       {"ground.max_gated missing", drop("ground", "max_gated"), none},
       {"ground unknown key", set("ground", "height", YAML::Node(0.0)), none},
+      {"ground.height missing", drop("ground", "height"), none},
+      {"ground.height nan", set("ground", "height", YAML::Load(".nan")),
+       set("ground", "height", YAML::Node(0.0))},
+      // A contact penetration, not a terrain offset (and not mm read as m).
+      {"ground.height above 0.01", set("ground", "height", YAML::Node(0.0100001)),
+       set("ground", "height", YAML::Node(-0.01))},
       {"ground.enabled not a bool", set("ground", "enabled", YAML::Node("maybe")),
        set("ground", "enabled", YAML::Node(false))},
       {"ground.sigma 0", set("ground", "sigma", YAML::Node(0.0)),

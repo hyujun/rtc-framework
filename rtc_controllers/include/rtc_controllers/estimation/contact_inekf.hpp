@@ -95,8 +95,15 @@
 //             ‖ω̄‖ ≤ stationary_gyro_tolerance (two independent tests)
 //   roll  = atan2(ā_y, ā_z),  pitch = atan2(−ā_x, √(ā_y² + ā_z²)),
 //   R₀    = Rz(yaw) Ry(pitch) Rx(roll),  so R₀ᵀ e_z = ā/‖ā‖
-//   v = 0, θ̂ = 0, p = −R₀ · mean(r_i) over the given stance points (IMU frame),
-//   i.e. the mean of the anchors those points would make is the origin.
+//   v = 0, θ̂ = 0, p = −R₀ · mean(r_i) + h e_z over the given stance points (IMU
+//   frame), i.e. the mean of the anchors those points would make is (0, 0, h):
+//   h = 0 unless the caller names the stance's height in W (a sole that sinks
+//   into the ground by |h| puts W's z = 0 on the ground, not on the sole).
+//   A z translation of the whole estimate is a symmetry of the mean (uniform
+//   gravity; the ground update's H uses d̂'s x and y only), so h moves the mean
+//   by h e_z. P changes at rounding level only (the noise enters through the
+//   adjoint, which holds the absolute positions); over a gait that walks the
+//   unobserved x, y apart by micrometres.
 //
 // A horizontal accel bias is indistinguishable from tilt, so the attitude
 // error is correlated with ζ_a. Writing the truth as R₀ evaluated at
@@ -374,10 +381,19 @@ class ContactInekf {
   ///   yaw                  — configured ZYX heading of R_WI [rad]
   ///   stance_points        — contact points in I [m] that fix the origin;
   ///                          no anchors are created here
+  /// Their mean is put at the origin (the overload below with height 0).
   [[nodiscard]] InekfStatus Initialize(const Eigen::Vector3d& mean_gyro,
                                        const Eigen::Vector3d& mean_accel, double window_duration,
                                        double yaw,
                                        std::span<const Eigen::Vector3d> stance_points) noexcept;
+
+  /// As above, with the stance points' mean put at (0, 0, stance_height) [m in W]
+  /// (no stance points: the IMU at the origin, the height unused). A non-finite
+  /// height is kNonFiniteInput.
+  [[nodiscard]] InekfStatus Initialize(const Eigen::Vector3d& mean_gyro,
+                                       const Eigen::Vector3d& mean_accel, double window_duration,
+                                       double yaw, std::span<const Eigen::Vector3d> stance_points,
+                                       double stance_height) noexcept;
 
   /// One exact-ZOH step with raw IMU samples in I and the nominal step Δt [s].
   [[nodiscard]] InekfStatus Propagate(const Eigen::Vector3d& gyro, const Eigen::Vector3d& accel,

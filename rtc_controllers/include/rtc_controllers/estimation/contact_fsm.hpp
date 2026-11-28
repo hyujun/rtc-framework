@@ -358,7 +358,8 @@ class ContactInekfSequencer {
   /// `enabled`; only for flat ground of known height.
   struct GroundConfig {
     bool enabled{false};
-    double height{0.0};     ///< h [m] in W (0 = the plane Initialize() puts the stance at)
+    double height{0.0};     ///< h [m] in W the anchors are held to (Initialize() puts the
+                            ///< stance at 0, or at its stance_height)
     double sigma{0.0};      ///< σ [m], > 0
     double gate_chi2{0.0};  ///< χ²(1) gate on the pin's NIS, > 0
     int max_gated{0};       ///< consecutive gated pins before an inflated one, ≥ 1
@@ -386,6 +387,14 @@ class ContactInekfSequencer {
                                        const Eigen::Vector3d& mean_accel, double window_duration,
                                        double yaw,
                                        std::span<const Eigen::Vector3d> stance_points) noexcept;
+
+  /// As above, the stance's mean at (0, 0, stance_height) in W (ContactInekf's
+  /// overload). A pin at the same height then holds the anchors where the
+  /// stance started.
+  [[nodiscard]] InekfStatus Initialize(const Eigen::Vector3d& mean_gyro,
+                                       const Eigen::Vector3d& mean_accel, double window_duration,
+                                       double yaw, std::span<const Eigen::Vector3d> stance_points,
+                                       double stance_height) noexcept;
 
   /// One sample. On a refusal before PreUpdate nothing changes.
   [[nodiscard]] ContactFsmStatus Step(const ContactStepInput& in) noexcept;

@@ -196,13 +196,21 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
     Refuse(fsm_at + ".unknown_noise_scale", "must be >= 1");
   }
 
-  // The plane is where Initialize() puts the stance: height 0 in the estimate's
-  // world. The fields are checked whether or not the pin is on.
+  // height: the stance's height in the estimate's world, whose z = 0 is the
+  // ground plane — Initialize() puts the activation stance there and the pin
+  // (when on) holds each anchor to it. Used whether or not the pin is on (it
+  // defines the world), and every field is checked either way. A contact
+  // penetration, not a terrain offset: |h| <= kMaxGroundHeight.
+  constexpr double kMaxGroundHeight = 0.01;  // [m]
   const std::string ground_at = context + ".ground";
-  const YAML::Node ground = CheckSection(
-      inekf["ground"], {"enabled", "sigma", "gate_chi2", "max_gated", "settle_s"}, ground_at);
+  const YAML::Node ground =
+      CheckSection(inekf["ground"],
+                   {"enabled", "height", "sigma", "gate_chi2", "max_gated", "settle_s"}, ground_at);
   cfg.ground.enabled = ReadBool(ground, "enabled", ground_at);
-  cfg.ground.height = 0.0;
+  cfg.ground.height = ReadNumber(ground, "height", ground_at);
+  if (!(std::abs(cfg.ground.height) <= kMaxGroundHeight)) {
+    Refuse(ground_at + ".height", "must be within [-0.01, 0.01] m");
+  }
   cfg.ground.sigma = ReadPositive(ground, "sigma", ground_at);
   cfg.ground.gate_chi2 = ReadPositive(ground, "gate_chi2", ground_at);
   cfg.ground.max_gated = ReadInt(ground, "max_gated", 1, ground_at);
@@ -408,7 +416,8 @@ void InekfStateSource::TryStart(bool kinematics_ok, const Eigen::Vector3d& gyro,
   }
   const est::InekfStatus st = seq_.Initialize(
       window_.MeanGyro(), window_.MeanAccel(), static_cast<double>(window_.count()) * period_s_,
-      cfg.init.yaw, std::span<const Eigen::Vector3d>(stance_.data(), static_cast<std::size_t>(n)));
+      cfg.init.yaw, std::span<const Eigen::Vector3d>(stance_.data(), static_cast<std::size_t>(n)),
+      cfg.ground.height);
   window_.Reset();
   if (st == est::InekfStatus::kOk) {
     started_ = true;
