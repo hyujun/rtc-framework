@@ -121,10 +121,12 @@ SLIP_FP_MAX = 0.005
 ANEES_RATIO = 1.5
 # The numbers the rules give on the registered baseline: the replays of 42 walking
 # (walk 36 · turn_slow 3 · curve 3) and 5 standing truth runs on the shipped values of
-# 2026-11-28 with the support-height pin on and the noise refit to it (WE-F09 #1206,
-# WD-450; matched plant, MPC lock-step, commands on sim time, a cell per run: start
-# 3.0 – 3.7 s, yaw-step shift ±0.5 s, command scale 0.97 – 1.03). A regression bar for that
-# condition; another condition (noise values, gait, plant, pin) needs its own baseline.
+# 2026-11-29 with the support-height pin on, the noise refit to it and the stance's ground
+# height (WE-F09 #1206, WD-454; matched plant, MPC lock-step, commands on sim time, a cell
+# per run: start 3.0 – 3.7 s, yaw-step shift ±0.5 s, command scale 0.97 – 1.03, and an IMU
+# noise seed per run — the sim's accel bias draw sets the start's tilt, unobservable while
+# still, so fewer seeds miss the tail). A regression bar for that condition; another
+# condition (noise values, gait, plant, pin) needs its own baseline.
 THRESHOLD_KEYS = (
     "walk_vel_rms_median",
     "walk_vel_rms_max",
@@ -136,16 +138,16 @@ THRESHOLD_KEYS = (
 REGISTERED: dict | None = {
     "walk_vel_rms_median": 0.003,  # [m/s]
     "walk_vel_rms_max": 0.003,  # [m/s]
-    "walk_tilt_rms_max": 0.003,  # [rad]
-    "walk_yaw_rms_max": 0.032,  # [rad]
-    "walk_drift_per_step_max": 0.003,  # [m]
+    "walk_tilt_rms_max": 0.006,  # [rad]
+    "walk_yaw_rms_max": 0.040,  # [rad]
+    "walk_drift_per_step_max": 0.005,  # [m]
     "stand_vel_rms_max": 0.002,  # [m/s]
 }
 # Its walking-part ANEES, outside the χ² band (recorded; below it — the covariance is about
 # 1.5 times the error): G1 — a later batch's walking replay ANEES ≤ ANEES_RATIO × this —
 # is judged with the registered thresholds. None (REGISTERED too) is the state before a
 # (re-)registration: --derive only.
-ANEES_WALK_BASELINE: float | None = 0.662
+ANEES_WALK_BASELINE: float | None = 0.683
 ANEES_WALK_BASELINE_TOL = 5e-4  # its rounding
 
 # ── closed loop (WD-358) ──────────────────────────────────────────────────
