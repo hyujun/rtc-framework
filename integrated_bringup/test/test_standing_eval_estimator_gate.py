@@ -364,11 +364,14 @@ def test_g1_fails_an_in_band_batch_against_a_baseline_below_the_band():
     # Under the same noise values a walking ANEES above ANEES_RATIO × a below-band
     # baseline means larger errors, even if 1.0 lies inside the band: G1 is an upper
     # bound only (a covariance that grows more conservative is not caught).
-    lo, _ = em.mean_band(42 * em.NEES_DOF)
+    lo, hi = em.mean_band(42 * em.NEES_DOF)
     assert lo > gate.ANEES_WALK_BASELINE  # the registered baseline is below its band
+    bound = gate.ANEES_RATIO * gate.ANEES_WALK_BASELINE
+    anees = 0.5 * (max(bound, lo) + hi)  # in the band, above the bound
+    assert lo <= anees <= hi and anees > bound
     scripts, stand = batch()
     for r in scripts["walk"]["arms"]["truth"]:
-        r["replay"]["nees_walk_mean_per_dof_truth"] = 1.0
+        r["replay"]["nees_walk_mean_per_dof_truth"] = anees
     thresholds = gate.derive_thresholds(
         [r["replay"] for r in scripts["walk"]["arms"]["truth"]],
         [r["replay"] for r in stand["truth"]],
