@@ -8,7 +8,8 @@
 #
 # Task gains follow one rule per task (2026-11-25 initial-gain bring-up):
 # kd = 2 ζ √kp with ζ ≈ 0.7 for the CoM, torso and posture tasks and ζ ≈ 1
-# for the feet and the contact Baumgarte (kd = 2 √kp). The CoM task is the
+# for the feet and the contact Baumgarte (kd = 2 √kp), except the Baumgarte
+# yaw row, which has no spring (see constraints.contact). The CoM task is the
 # slowest loop (√14 ≈ 3.7 rad/s, below the MPC's replanning rate) and, with
 # weight 100, as hard as the feet; the torso and posture tasks only shape
 # what is left (weights 5 and 0.2). The posture weight is also the only
@@ -92,7 +93,18 @@ locomotion_controller:
     constraints:
       eom: {}
       contact:                         # Baumgarte on the stance feet, [lin; ang]
-        baumgarte: {kp: [0, 0, 100, 100, 100, 100], kd: [20, 20, 20, 20, 20, 20]}
+        # Yaw has no spring (kd only). The anchor is the foot pose latched when
+        # the contact activates, in the ESTIMATED world, whose heading is not
+        # observable: while standing, an uncorrected gyro-z bias drifts the
+        # heading, a yaw spring follows it and twists the two feet against the
+        # ground, and the soles creep. Sim only (lock-step, matched plant,
+        # inekf state, kp 100 against 0, interleaved): stand, 8 IMU seeds with
+        # 0.5 – 3.5 mrad/s of bias, sole slip in 20 s 0.2 – 1.7 against
+        # 0.02 – 0.06 mm; walk, 36 cells, touchdown width +0.7 mm (95 % CI 0.1 –
+        # 1.4) and speed ratio +0.001, no fault in 42 runs of either; the
+        # straight-line yaw drift is 4.7 mrad/s smaller (35 of 39 cells);
+        # stepping in place and ±15 N·m yaw moments end no farther off.
+        baumgarte: {kp: [0, 0, 100, 100, 100, 0], kd: [20, 20, 20, 20, 20, 20]}
         inactive_lambda: zero
       friction_cone: {zero_torsion_equality: true}
       joint_limit: {position_margin: 0.05, velocity_margin: 0.1}
