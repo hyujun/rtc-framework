@@ -450,6 +450,11 @@ MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateS
     }
   }
 
+  // Aligator resets the line search's running average only when a solve's
+  // inner loop returns early; the switch starts every solve from a clear one.
+  if (solver_cfg_.reset_line_search) {
+    solver_->linesearch_.reset();  // no allocation: two scalars
+  }
   const auto t0 = std::chrono::steady_clock::now();
   bool converged = false;
   try {

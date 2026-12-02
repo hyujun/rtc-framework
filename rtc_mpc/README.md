@@ -82,7 +82,7 @@ CSV 는 MPC tick 마다 한 행이고 CM RT loop 와 같은 8열 스키마다: `
 
 [config/mpc_default.yaml](config/mpc_default.yaml) 은 robot-agnostic 참조 템플릿이다. `<...>` placeholder 는 로봇별 설정에서 덮어쓰며, 값은 `PhaseCostConfig::LoadFromYaml` 과 `RobotModelHandler::Init` 이 읽는다. 기본값은 파일이 갖는다. 로봇별 실제 설정은 `integrated_bringup/config/<robot>/controllers/mpc/` 에 있다. `reference/` 로더의 템플릿은 [config/reference_default.yaml](config/reference_default.yaml) 이다 (모든 키 필수).
 
-`mpc.solver:` 키 (iteration 예산 — 모든 solve 에 하나, rollout, LQ backend, thread 수, publish 규칙 `publish_deadline_ms` · `publish_prim_tol` — 0 이면 끔, 관측마다 한 번 푸는 `require_fresh_state`; 모르는 키는 거부) 의 스키마는 `mpc_factory.hpp` 가, 소비자 키 (`max_policy_age_s` · `riccati.*`) 는 `mpc_solution_manager.hpp` 가 갖는다. non-monotone line search · Gauss-Newton Hessian 은 Aligator 기본값이다 (키 없음).
+`mpc.solver:` 키 (iteration 예산 — 모든 solve 에 하나, rollout, LQ backend, thread 수, publish 규칙 `publish_deadline_ms` · `publish_prim_tol` — 0 이면 끔, 관측마다 한 번 푸는 `require_fresh_state`; 모르는 키는 거부) 의 스키마는 `mpc_factory.hpp` 가, 소비자 키 (`max_policy_age_s` · `riccati.*`) 는 `mpc_solution_manager.hpp` 가 갖는다. line search · Gauss-Newton Hessian 은 Aligator 기본값이다 (키는 평가 스위치만).
 
 **병렬 solve** (`num_threads` > 1): stage 병렬만 (serial 과 bit 동일), `linear_solver: parallel` 은 거부. 수락 조건 · pool 고정 · 거부는 `mpc_handler_base.hpp` · `mpc_thread.hpp` 가 갖는다.
 

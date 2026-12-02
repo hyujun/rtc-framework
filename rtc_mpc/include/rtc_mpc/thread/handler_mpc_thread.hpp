@@ -24,7 +24,10 @@
 /// (`MPCSolverConfig`, both off at 0): a solve that returned after
 /// `publish_deadline_ms` since this class's `Solve` entry (after the state
 /// read, before FK and the phase manager) is not published
-/// (@ref DeadlineMissCount); a budget-exhausted solve whose consumed
+/// (@ref DeadlineMissCount) — on an external trigger, where the consumer
+/// waits for the solve, it is published and counted instead
+/// (@ref UnenforcedDeadlineCount) unless `enforce_deadline_on_trigger` is
+/// set; a budget-exhausted solve whose consumed
 /// segment's residual exceeds `publish_prim_tol` is not either
 /// (@ref WithheldCount), nor a solve that started cold and did not converge
 /// (@ref ColdWithheldCount). None is a failed solve, and none touches the
@@ -184,7 +187,8 @@ class HandlerMPCThread final : public MPCThread {
 
   /// @return solves past `publish_deadline_ms` that were published anyway
   ///         because the loop runs on an external trigger (the consumer
-  ///         waits for the solve; the deadline is counted, not enforced).
+  ///         waits for the solve; the deadline is counted, not enforced —
+  ///         0 with `enforce_deadline_on_trigger`, which withholds them).
   [[nodiscard]] std::uint64_t UnenforcedDeadlineCount() const noexcept {
     return unenforced_deadlines_.load(std::memory_order_relaxed);
   }

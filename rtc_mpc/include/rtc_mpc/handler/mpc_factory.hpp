@@ -24,6 +24,8 @@
 ///     publish_deadline_ms: 0.0  # >= 0; 0 = off — the MPC thread's publish rules
 ///     publish_prim_tol: 0.0     # >= 0; 0 = off   (MPCSolverConfig)
 ///     require_fresh_state: false  # solve each state snapshot once
+///     enforce_deadline_on_trigger: false  # withhold a late solve in the lock-step too
+///     reset_line_search: false    # clear the line search before each solve
 ///   limits:
 ///     friction_mu: 0.7          # only read by contact_rich; refused for
 ///                               # "kinodynamic" (its own constraints.friction.mu)

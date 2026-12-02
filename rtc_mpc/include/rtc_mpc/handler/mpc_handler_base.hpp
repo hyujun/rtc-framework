@@ -109,6 +109,10 @@ enum class MPCLinearSolver {
 ///
 /// The step acceptance (non-monotone line search) and the Hessian
 /// approximation (Gauss-Newton) are Aligator's defaults and are not keys.
+/// `reset_line_search` (default false, an evaluation switch) clears the line
+/// search's running average before each solve: Aligator resets it only when
+/// a solve's inner loop returns early, so a budget-exhausted solve hands it
+/// to the next one.
 ///
 /// Two publish rules, applied by the MPC thread (`HandlerMPCThread`), both off
 /// at 0: a solve whose tick took longer than `publish_deadline_ms` since the
@@ -116,7 +120,10 @@ enum class MPCLinearSolver {
 /// published only when the primal residual of the segment the consumer reads
 /// (`MPCSolution::node_prim_inf`, nodes 0 … ⌈period/dt⌉ + 1) is at most
 /// `publish_prim_tol` — a converged one always is. Either way the iterates
-/// stay the next tick's warm start.
+/// stay the next tick's warm start. Under an external trigger (the sim
+/// lock-step) the consumer waits for the solve, so a late one is published
+/// and only counted; `enforce_deadline_on_trigger` (default false, an
+/// evaluation switch) withholds it there too, as a free-running thread would.
 ///
 /// `require_fresh_state` (default false) makes the MPC thread solve each
 /// state snapshot once: a tick whose snapshot carries the `sequence` of the
@@ -143,11 +150,13 @@ struct MPCSolverConfig {
   /// that knows the profile sets it (`MPCFactory::Create`'s argument). 0 —
   /// the default, and every profile without workers — admits only 1 thread.
   int worker_capacity{0};
-  bool force_initial_condition{true};  ///< false is refused: node 0 is the measured state
-  bool verbose{false};                 ///< route Aligator's own stdout log
-  double publish_deadline_ms{0.0};     ///< [ms] ≥ 0; 0 = no deadline
-  double publish_prim_tol{0.0};        ///< ≥ 0; 0 = publish every finite solve
-  bool require_fresh_state{false};     ///< skip a snapshot already attempted
+  bool force_initial_condition{true};       ///< false is refused: node 0 is the measured state
+  bool verbose{false};                      ///< route Aligator's own stdout log
+  double publish_deadline_ms{0.0};          ///< [ms] ≥ 0; 0 = no deadline
+  double publish_prim_tol{0.0};             ///< ≥ 0; 0 = publish every finite solve
+  bool require_fresh_state{false};          ///< skip a snapshot already attempted
+  bool enforce_deadline_on_trigger{false};  ///< withhold a late solve under a trigger
+  bool reset_line_search{false};            ///< clear the line search before each solve
 };
 
 /// @brief Failure modes for @ref MPCHandlerBase::Init. Allocation is
