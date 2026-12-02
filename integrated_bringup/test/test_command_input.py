@@ -1,4 +1,4 @@
-"""sim_g1_loco's controller parameter layers and ``command_input:=``.
+"""The locomotion sims' controller parameter layers and ``command_input:=``.
 
 The default (twist) must build the list the launch built before the argument
 existed; joy inserts the shipped overlay after the enable_mpc mapping and
@@ -46,12 +46,13 @@ def test_default_layers_are_the_previous_list():
     ]
 
 
-def test_joy_goes_after_the_mpc_mapping_and_before_the_user_overlay():
-    joy = command_input_overlay("joy", "g1_loco")
+@pytest.mark.parametrize("profile", ["g1_loco", "b7_loco"])
+def test_joy_goes_after_the_mpc_mapping_and_before_the_user_overlay(profile):
+    joy = command_input_overlay("joy", profile)
     expected = os.path.join(
         get_package_share_directory("integrated_bringup"),
         "config",
-        "g1_loco",
+        profile,
         "sim_overlays",
         "joy_command.yaml",
     )
@@ -79,15 +80,13 @@ def _launch_source(name: str) -> str:
         return stream.read()
 
 
-def test_sim_g1_loco_builds_its_layers_with_these_functions():
-    tree = ast.parse(_launch_source("sim_g1_loco.launch.py"))
+@pytest.mark.parametrize("launch_file", ["sim_g1_loco.launch.py", "sim_b7_loco.launch.py"])
+def test_a_locomotion_sim_builds_its_layers_with_these_functions(launch_file):
+    # every sim whose profile ships the planner: one composition, not a copy
+    tree = ast.parse(_launch_source(launch_file))
     called = {
         node.func.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
-    assert {"controller_param_layers", "command_input_overlay"} <= called
-
-
-def test_b7_loco_has_no_command_input():
-    assert "command_input" not in _launch_source("sim_b7_loco.launch.py")
+    assert {"controller_param_layers", "command_input_overlay", "apply_mpc_sync"} <= called

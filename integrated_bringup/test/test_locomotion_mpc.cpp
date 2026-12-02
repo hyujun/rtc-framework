@@ -612,10 +612,14 @@ TEST(LocomotionMpcConfig, TheConsumerKeysAreRequiredAndChecked) {
   EXPECT_TRUE(parsed.mpc.riccati_enabled);
   EXPECT_EQ(parsed.mpc.period_nodes, 2);
   EXPECT_EQ(parsed.mpc.max_policy_age_s, 0.35);
-  // The other loco profile ships no `mpc:`: no MPC.
-  const auto b7 = ParseLocomotionControllerConfig(fx::ShippedControllerNode("b7_loco", kKey));
-  EXPECT_FALSE(b7.mpc.present);
-  EXPECT_FALSE(b7.mpc.enabled);
+  // Every shipped loco profile carries an `mpc:` section the consumer's parse
+  // accepts (the launches set `enabled` from enable_mpc, default false).
+  for (const char* profile : {"g1_loco", "b7_loco"}) {
+    const auto shipped = ParseLocomotionControllerConfig(fx::ShippedControllerNode(profile, kKey));
+    EXPECT_TRUE(shipped.mpc.present) << profile;
+    EXPECT_GE(shipped.mpc.period_nodes, 1) << profile;
+    EXPECT_GT(shipped.mpc.max_policy_age_s, 0.0) << profile;
+  }
 }
 
 TEST_F(LocomotionMpcTest, TheStageReferenceMustNameTheHandsAndNoStrangers) {

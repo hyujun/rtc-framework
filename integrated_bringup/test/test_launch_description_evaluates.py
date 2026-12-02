@@ -85,7 +85,7 @@ B7_LOCO_SIM = "sim_b7_loco.launch.py"
 P2_SIM = "sim_p2.launch.py"
 # The two G1 sims, the b7 sim and the hand-only p2 sim ship no
 # demo_wbc_controller config: `enable_mpc` is their CPU layout (and, on the
-# g1_loco sim, locomotion_controller.mpc.enabled — tested below).
+# two locomotion sims, locomotion_controller.mpc.enabled — tested below).
 LAYOUT_ONLY_SIMS = (G1_SIM, G1_LOCO_SIM, B7_LOCO_SIM, P2_SIM)
 
 # Argument combinations, not just defaults. Every override argument declares an
@@ -131,11 +131,21 @@ ROBOT_COMBOS: list[tuple[str, dict[str, str]]] = [
 # Arguments not every launch can be driven with. `sim_overlay` and `sim_lanes`
 # are declared by the p1b, iiwa7_leap, both G1 and the b7 sims (not p1a);
 # `sim_overlay` drives an overlay that profile ships (iiwa7_leap ships none
-# since #821, like the G1 and b7 sims, so only its lanes and catching arguments
-# are driven). The two
+# since #821, so only its lanes and catching arguments are driven; the two
+# locomotion sims' overlays are driven by their own tests below). The two
 # catching planner arguments (#821) are declared by the two sims that run the
 # throw population: p1b and iiwa7_leap.
 CATCH_MODES = {"catch_search_mode": "nlp", "catch_segment_mode": "mpc_docking"}
+# The locomotion sims. The MPC lock-step (the default): the controller's sync
+# mode and the simulator's armed command wait from one argument; free_run is
+# the robot's clocking, and the empty value falls back to the YAML's.
+LOCO_SIM_COMBOS: list[tuple[str, dict[str, str]]] = [
+    ("sim_lanes", {"sim_lanes": "true"}),
+    ("mpc_lockstep", {"enable_mpc": "true", "mpc_sync": "lockstep"}),
+    ("mpc_free_run", {"enable_mpc": "true", "mpc_sync": "free_run"}),
+    ("mpc_sync_yaml", {"enable_mpc": "true", "mpc_sync": ""}),
+    ("mpc_off_overlay", {"enable_mpc": "true", "sim_overlay": "mpc_off"}),
+]
 EXTRA_COMBOS: dict[str, list[tuple[str, dict[str, str]]]] = {
     "sim_ur5e_p1b.launch.py": [
         ("sim_overlay", {"sim_overlay": "inference_pole"}),
@@ -148,23 +158,13 @@ EXTRA_COMBOS: dict[str, list[tuple[str, dict[str, str]]]] = {
         ("catch_modes", CATCH_MODES),
         ("catch_segment_mode", {"catch_segment_mode": "mpc"}),
     ],
-    # The G1 and b7 sims declare both arguments but ship no overlay to name,
-    # so only the lanes are driven here.
+    # The G1 sim declares both arguments but ships no overlay to name, so only
+    # the lanes are driven here.
     "sim_g1_p1b.launch.py": [
         ("sim_lanes", {"sim_lanes": "true"}),
     ],
-    "sim_g1_loco.launch.py": [
-        ("sim_lanes", {"sim_lanes": "true"}),
-        # The MPC lock-step (the default): the controller's sync mode and the
-        # simulator's armed command wait from one argument; free_run is the
-        # robot's clocking, and the empty value falls back to the YAML's.
-        ("mpc_lockstep", {"enable_mpc": "true", "mpc_sync": "lockstep"}),
-        ("mpc_free_run", {"enable_mpc": "true", "mpc_sync": "free_run"}),
-        ("mpc_sync_yaml", {"enable_mpc": "true", "mpc_sync": ""}),
-    ],
-    "sim_b7_loco.launch.py": [
-        ("sim_lanes", {"sim_lanes": "true"}),
-    ],
+    "sim_g1_loco.launch.py": LOCO_SIM_COMBOS,
+    "sim_b7_loco.launch.py": LOCO_SIM_COMBOS,
     "sim_p2.launch.py": [
         ("sim_lanes", {"sim_lanes": "true"}),
         ("side_left", {"side": "left"}),
@@ -490,21 +490,56 @@ def test_layout_only_sim_sends_the_wbc_controller_nothing(filename, enable_mpc):
     assert values.get("rt_layout_profile") == expected, values.get("rt_layout_profile")
 
 
+LOCO_SIMS = (G1_LOCO_SIM, B7_LOCO_SIM)
+
+
+@pytest.mark.parametrize("filename", LOCO_SIMS)
 @pytest.mark.parametrize("enable_mpc, expected", [(None, False), ("true", True), ("false", False)])
-def test_g1_loco_enable_mpc_sets_the_locomotion_mpc(enable_mpc, expected):
-    """The g1_loco sim maps `enable_mpc` (default false) onto
+def test_a_loco_sim_enable_mpc_sets_the_locomotion_mpc(filename, enable_mpc, expected):
+    """A locomotion sim maps `enable_mpc` (default false) onto
     locomotion_controller.mpc.enabled, so the default launch keeps the latched
-    pose under the MPC-off layout and only enable_mpc:=true runs the MPC; the
-    other loco sim ships no `mpc:` section and gets no such key."""
+    pose under the MPC-off layout and only enable_mpc:=true runs the MPC."""
     overrides = {"use_cpu_affinity": "false"}
     if enable_mpc is not None:
         overrides["enable_mpc"] = enable_mpc
-    nodes, context = _nodes_by_name(overrides, G1_LOCO_SIM)
+    nodes, context = _nodes_by_name(overrides, filename)
     values = _override_values(nodes["integrated_rt_controller"], context)
     assert values.get("locomotion_controller.mpc.enabled") is expected, sorted(values)
-    nodes, context = _nodes_by_name(overrides, B7_LOCO_SIM)
+
+
+@pytest.mark.parametrize("filename", LOCO_SIMS)
+@pytest.mark.parametrize(
+    ("overrides", "mode", "armed"),
+    [
+        # the default launch: lock-step is named, but with the MPC off nothing
+        # waits for a solve, so the simulator keeps its own wait
+        ({}, "lockstep", False),
+        ({"enable_mpc": "true"}, "lockstep", True),
+        ({"enable_mpc": "true", "mpc_sync": "free_run"}, "free_run", False),
+    ],
+)
+def test_a_loco_sim_mpc_sync_wires_both_nodes(filename, overrides, mode, armed):
+    """`mpc_sync` reaches the controller's sync mode, and under lock-step with
+    the MPC on the simulator's armed command wait — above the controller's own
+    solve wait, which the launch reads from the profile's shipped mpc.yaml."""
+    from integrated_bringup.mpc_sync import LOCKSTEP_ARMED_MS, mpc_wait_timeout_s
+
+    profile = {G1_LOCO_SIM: "g1_loco", B7_LOCO_SIM: "b7_loco"}[filename]
+    nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **overrides}, filename)
     values = _override_values(nodes["integrated_rt_controller"], context)
-    assert "locomotion_controller.mpc.enabled" not in values, sorted(values)
+    assert values.get("locomotion_controller.mpc.sync.mode") == mode, sorted(values)
+    sim = _override_values(nodes["mujoco_simulator"], context)
+    if armed:
+        assert sim.get("sync_timeout_armed_ms") == LOCKSTEP_ARMED_MS, sorted(sim)
+        assert mpc_wait_timeout_s(profile) * 1000.0 < LOCKSTEP_ARMED_MS
+    else:
+        assert "sync_timeout_armed_ms" not in sim, sorted(sim)
+
+
+@pytest.mark.parametrize("filename", LOCO_SIMS)
+def test_a_loco_sim_refuses_an_unknown_mpc_sync(filename):
+    with pytest.raises(RuntimeError, match="mpc_sync must be"):
+        _evaluate(filename, {"use_cpu_affinity": "false", "mpc_sync": "locked"})
 
 
 def test_the_wbc_sims_still_send_the_mpc_overrides():
@@ -552,7 +587,8 @@ def test_an_undeclared_layout_profile_refuses_the_launch(filename):
         _evaluate(filename, {"use_cpu_affinity": "false", "layout_profile": "mpc_parr"})
 
 
-def test_g1_loco_mpc_threads_sets_the_solver_thread_count():
+@pytest.mark.parametrize("sim", LOCO_SIMS)
+def test_a_loco_sim_mpc_threads_sets_the_solver_thread_count(sim):
     """`mpc_threads:=N` reaches locomotion_controller's solver when the profile
     seats N - 1 workers on this host, and refuses the launch when it does not;
     unset, the controller gets no thread count and keeps the YAML's."""
@@ -560,21 +596,21 @@ def test_g1_loco_mpc_threads_sets_the_solver_thread_count():
 
     key = "locomotion_controller.mpc.solver.num_threads"
     base = {"use_cpu_affinity": "false", "enable_mpc": "true"}
-    nodes, context = _nodes_by_name(base, G1_LOCO_SIM)
+    nodes, context = _nodes_by_name(base, sim)
     assert key not in _override_values(nodes["integrated_rt_controller"], context)
 
     seats = len(get_mpc_worker_slots("mpc_par_sim", get_physical_cpu_count()))
     pooled = {**base, "layout_profile": "mpc_par_sim", "mpc_threads": str(seats + 1)}
-    nodes, context = _nodes_by_name(pooled, G1_LOCO_SIM)
+    nodes, context = _nodes_by_name(pooled, sim)
     values = _override_values(nodes["integrated_rt_controller"], context)
     assert values.get(key) == seats + 1, sorted(values)
     assert values.get("rt_layout_profile") == "mpc_par_sim"
 
     with pytest.raises(RuntimeError, match="needs .* MPC worker slot"):
-        _evaluate(G1_LOCO_SIM, {**pooled, "mpc_threads": str(seats + 2)})
+        _evaluate(sim, {**pooled, "mpc_threads": str(seats + 2)})
     # The default profile seats no worker: a pooled count needs the worker profile.
     with pytest.raises(RuntimeError, match="layout profile 'mpc_on' reserves 0"):
-        _evaluate(G1_LOCO_SIM, {**base, "mpc_threads": "2"})
+        _evaluate(sim, {**base, "mpc_threads": "2"})
 
 
 # ── sim_overlay (ur5e_p1b sim) ───────────────────────────────────────────────
@@ -1128,8 +1164,9 @@ def test_no_teleop_by_default(filename):
         ({"command_input": "twist"}, False),
     ],
 )
-def test_g1_loco_command_input_follows_the_teleop(overrides, joy):
-    nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **overrides}, G1_LOCO_SIM)
+@pytest.mark.parametrize("filename", LOCO_SIMS)
+def test_a_loco_sim_command_input_follows_the_teleop(filename, overrides, joy):
+    nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **overrides}, filename)
     sources = _node_parameter_sources(nodes["integrated_rt_controller"], context)
     has_joy = any(
         isinstance(s, str) and s.endswith("/sim_overlays/joy_command.yaml") for s in sources
@@ -1137,9 +1174,10 @@ def test_g1_loco_command_input_follows_the_teleop(overrides, joy):
     assert has_joy is joy, sources
 
 
-def test_g1_loco_refuses_twist_with_a_teleop():
+@pytest.mark.parametrize("filename", LOCO_SIMS)
+def test_a_loco_sim_refuses_twist_with_a_teleop(filename):
     with pytest.raises(ValueError, match="command_input:=twist"):
         _nodes_by_name(
             {"use_cpu_affinity": "false", "teleop": "virtual", "command_input": "twist"},
-            G1_LOCO_SIM,
+            filename,
         )
