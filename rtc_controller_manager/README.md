@@ -364,6 +364,7 @@ latch 가 서면 (또는 해제 검증 창 동안) 컨트롤러 output 은 `Devi
 | `config_variant` | string | `""` | 컨트롤러 YAML 탐색 디렉토리 (위) |
 | `rt_layout_profile` | string | (미선언) | launch 의 thread-layout profile id (`mpc_on` / `mpc_off`). CM 은 쓰지 않고 각 컨트롤러 노드로 전달만 한다 |
 | `cm_sim_time_sync` | bool | (컨트롤러 노드에만, read-only) | CM 이 자기 `use_sim_time_sync` 값을 각 컨트롤러 노드에 선언한다. 컨트롤러는 `integrated_bringup/support/sim_time_sync.hpp` 로 읽기만 하고 (없음 · false · 다른 타입 = false), launch 도 `ros2 param set` 도 바꿀 수 없다 |
+| `cm_imu_site_names.<group>` | string[] | (컨트롤러 노드에만, read-only) | `devices.<group>.backend.imu_state.site_names` 가 비지 않은 목록인 군마다 그 순서 그대로 선언한다 (이름: `controller_node_facts.hpp`). 컨트롤러가 자기 IMU site 순서와 configure 때 대조한다 |
 | `kp` · `kd` | double | `5.0` · `0.5` | (레거시) 기본 P/D 게인 |
 
 **`urdf.*`** (시스템 URDF, 모두 선택):

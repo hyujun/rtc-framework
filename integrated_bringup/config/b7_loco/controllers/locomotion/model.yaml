@@ -35,7 +35,8 @@ locomotion_controller:
     # Hand device groups held at their hold pose while walking (WD-12); [] = no hand.
     hand_groups: ["p2_right", "p2_left"]
     # IMU sites of the body group, as labels in the order of its backend's
-    # imu_state.site_names (sim.yaml — a test compares the two). At most 2;
+    # imu_state.site_names (sim.yaml — a test compares the two, and configure
+    # refuses a list the controller manager reports otherwise). At most 2;
     # primary_site is the one the controller propagates on.
     imu:
       sites: ["torso"]

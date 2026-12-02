@@ -4,6 +4,7 @@
 // staying), the E-STOP edges, and the configuration refusals. Every profile that
 // ships the controller's YAML must load it (the model-free half).
 #include "locomotion_controller_rig.hpp"
+#include "rtc_controller_manager/controller_node_facts.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -396,6 +397,50 @@ TEST_F(LocomotionControllerTest, RefusesTopicsOutOfDeviceOrderAndGainsOfTheWrong
     EXPECT_NE(ctrl.ConfigError().find("one gain per body joint"), std::string::npos)
         << ctrl.ConfigError();
   }
+}
+
+// The IMU sites are read by position, so the list the manager hands over from
+// the body backend (cm_imu_site_names.<group>) has to be model.imu.sites in
+// order. A node that carries no such list (no manager built it) gives nothing
+// to compare — every other test in this file configures that way.
+TEST_F(LocomotionControllerTest, RefusesAnImuSiteOrderThatIsNotTheBackends) {
+  const YAML::Node shipped = ShippedConfig();
+  const auto group = shipped["model"]["body_group"].as<std::string>();
+  const auto sites = shipped["model"]["imu"]["sites"].as<std::vector<std::string>>();
+  ASSERT_GE(sites.size(), 2U) << "the swap below needs two sites";
+  const std::string name = rtc::CmImuSiteNamesParam(group);
+  int n = 0;
+  const auto configure = [&](const rclcpp::ParameterValue& backend_sites, std::string* why) {
+    YAML::Node cfg = YAML::Clone(shipped);
+    rclcpp::NodeOptions opts;
+    opts.use_global_arguments(false);
+    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
+        "test_loco_imu_sites_" + std::to_string(n++), "", opts);
+    node->declare_parameter(name, backend_sites);
+    auto ctrl = MakeController();
+    EXPECT_EQ(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl->SetDeviceNameConfigs(ShippedDevices(cfg));
+    const auto ret = ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg);
+    *why = ctrl->ConfigError();
+    return ret;
+  };
+  std::string why;
+  EXPECT_EQ(configure(rclcpp::ParameterValue(sites), &why), CallbackReturn::SUCCESS) << why;
+
+  std::vector<std::string> swapped = sites;
+  std::swap(swapped[0], swapped[1]);
+  EXPECT_EQ(configure(rclcpp::ParameterValue(swapped), &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("model.imu.sites"), std::string::npos) << why;
+  EXPECT_NE(why.find("[" + swapped[0] + ", " + swapped[1]), std::string::npos) << why;
+
+  // A site more or fewer than the backend's is a mismatch too.
+  EXPECT_EQ(configure(rclcpp::ParameterValue(std::vector<std::string>{sites[0]}), &why),
+            CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("model.imu.sites"), std::string::npos) << why;
+
+  // Not a string array: not the manager's fact, nothing to compare.
+  EXPECT_EQ(configure(rclcpp::ParameterValue(std::string("pelvis")), &why), CallbackReturn::SUCCESS)
+      << why;
 }
 
 // Every profile that ships the YAML loads it; the gain lists match the body roster.
