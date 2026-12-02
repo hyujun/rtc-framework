@@ -209,14 +209,22 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       }
       out.v_traj[static_cast<std::size_t>(k)].fill(0.0);
       out.v_traj[static_cast<std::size_t>(k)][0] = base_vx.load();
-      // The sampler differentiates q and v: a rate flipping each node is a
-      // large joint acceleration.
+      // A rate flipping each node is a large joint acceleration (the
+      // interval means below).
       out.v_traj[static_cast<std::size_t>(k)][6] = (k % 2 == 0 ? 1.0 : -1.0) * joint_rate.load();
       out.node_mode[static_cast<std::size_t>(k)] = m;
       out.node_prim_inf[static_cast<std::size_t>(k)] = 0.0;
     }
     for (int k = 0; k < kNodes; ++k) {
-      out.a_ff_traj[static_cast<std::size_t>(k)].fill(0.0);
+      // The interval mean of every tangent row, as the kinodynamic handler
+      // ships it — the sampler's floating-plan acceleration.
+      for (int i = 0; i < kNv; ++i) {
+        const auto ii = static_cast<std::size_t>(i);
+        out.a_ff_traj[static_cast<std::size_t>(k)][ii] =
+            (out.v_traj[static_cast<std::size_t>(k + 1)][ii] -
+             out.v_traj[static_cast<std::size_t>(k)][ii]) /
+            kNodeDt;
+      }
       out.u_traj[static_cast<std::size_t>(k)].fill(0.0);
       auto& l = out.lambda_traj[static_cast<std::size_t>(k)];
       l.fill(0.0);
