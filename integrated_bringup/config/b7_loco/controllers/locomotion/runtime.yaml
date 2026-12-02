@@ -2,7 +2,8 @@
 #
 # A fragment of ../locomotion_controller.yaml (its `include:` list). Schema and
 # checks: integrated_bringup controllers/locomotion_controller.hpp (every key of
-# pd_feedforward, fault and fault.pose_guard is required, an unknown key is refused) and
+# pd_feedforward, fault and fault.pose_guard is required, an unknown key is refused;
+# velocity_command and external_wrench are optional) and
 # controllers/locomotion/measured_state_source.hpp (estimator.*).
 locomotion_controller:
   command_type: "pd_feedforward"   # the only accepted value
@@ -52,6 +53,14 @@ locomotion_controller:
     source: truth
     body_max_age_ms: 10.0
     hand_max_age_ms: 50.0
+
+  # The operator velocity command (geometry_msgs/Twist, relative to this
+  # controller's node namespace → /locomotion_controller/b7/cmd_vel): v_x, v_y,
+  # yaw rate and the pelvis height rate, filtered by command.* (command.yaml).
+  # Subscribed only when mpc.enabled — without a plan nothing consumes it.
+  # sim_overlays/joy_command.yaml replaces it with a gamepad (launch command_input).
+  velocity_command:
+    topic: "b7/cmd_vel"
 
   # The wrench a simulator reports it is applying to the robot (geometry_msgs/
   # WrenchStamped — rtc_mujoco_sim external_wrench_report), for the truth log's

@@ -1,0 +1,26 @@
+# locomotion_controller — command.* (b7_loco)
+#
+# A fragment of ../locomotion_controller.yaml (its `include:` list). The operator
+# velocity command filter: schema, units and checks in rtc_mpc
+# reference/command_filter.hpp (LoadCommandFilterConfig — every key required, an
+# unknown key refused); the template is rtc_mpc/config/reference_default.yaml.
+#
+# Twist in: linear.x / linear.y / angular.z = v_x / v_y / yaw rate, linear.z =
+# pelvis height RATE (integrated into base_height).
+#
+# PROVISIONAL: the filter and the velocity limits are g1_loco's, not evaluated
+# on this profile's simulator. The heights are this robot's: base_height is
+# where the filter starts (with mpc.activation_height: measured the
+# activation's first latch replaces it with the measured height), h_max the
+# pelvis height on straight legs, h_min 0.4 m under base_height as g1_loco's.
+locomotion_controller:
+  command:
+    sample_rate_hz: 100.0            # [Hz] the consumer timer's rate
+    cutoff_hz: 2.4                   # [Hz] Bessel −3 dB
+    v_max: [2.0, 1.2, 1.0]           # [m/s, m/s, rad/s]
+    hdot_max: 0.1                    # [m/s]
+    accel_max: [0.0, 0.0, 0.0, 0.0]  # slew off
+    t_stale: 0.5                     # [s]
+    base_height: 0.8435              # [m] pelvis height of q_default's stand pose, soles down
+    h_min: 0.4435                    # [m]
+    h_max: 0.88                      # [m]

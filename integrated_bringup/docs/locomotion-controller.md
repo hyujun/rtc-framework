@@ -9,6 +9,7 @@
 ```bash
 ros2 launch integrated_bringup sim_g1_loco.launch.py enable_viewer:=false              # latch 자세
 ros2 launch integrated_bringup sim_g1_loco.launch.py enable_viewer:=false enable_mpc:=true  # MPC
+# b7_loco: sim_b7_loco.launch.py, 같은 인자 (토픽의 g1 → b7)
 ros2 service call /rtc_cm/switch_controller rtc_msgs/srv/SwitchController \
   "{activate_controllers: ['locomotion_controller'], deactivate_controllers: [], strictness: 1}"
 ros2 topic echo --once /rtc_cm/active_controller_name      # locomotion_controller
@@ -69,7 +70,7 @@ latch 는 `/rtc_cm/reset_fault` 나 **재활성화**로 풀린다 (다음 tick �
 
 | 기능 | 패드 | 키보드 |
 |---|---|---|
-| v_x · v_y / yaw rate / 높이 rate (g1 만) | 왼스틱 / 오른 X / 오른 Y + LB | WASD / ←→ / ↑↓ + Space |
+| v_x · v_y / yaw rate / 높이 rate | 왼스틱 / 오른 X / 오른 Y + LB | WASD / ←→ / ↑↓ + Space |
 | → `locomotion_controller` / → `demo_joint_controller` | Y / A 1 s | 1 / 2 1 s |
 | E-STOP | B | Esc |
 | E-STOP 해제 (운영자 E-STOP 만) | START 1 s | Return 1 s |
@@ -81,7 +82,6 @@ latch 는 `/rtc_cm/reset_fault` 나 **재활성화**로 풀린다 (다음 tick �
 - 해제는 `operator_request` (운영자 `trigger_estop`) 만 내린다. 검출기 E-STOP 은 사유를 직접 echo 한다. 해제 뒤에는 CM 의 `estop_on_clear` 대로 `demo_joint_controller` 가 활성이다 — 복구 버튼은 이 상태에서만 받는다.
 - 걷는 중 A (→ demo_joint) 를 막지 않는다: 그 자리에서 관절 hold 로 바뀌므로 걸음 중이면 넘어질 수 있다. 서서 바꾼다.
 - `command_input` 의 기본 `auto` 는 teleop 이 있으면 `joy`, 없으면 `twist` 다. teleop 과 `command_input:=twist` 는 함께 줄 수 없다.
-- b7_loco 는 아직 속도 명령이 없어 스틱이 아무것도 움직이지 않는다.
 
 ## sim 복구 (`sim_recover`)
 
@@ -124,9 +124,9 @@ IMU site 는 위치로 읽으므로 `model.imu.sites` 는 본체 군 backend 의
 | `mpc.yaml` | `mpc.*` — 소비자 키 `enabled` · `period_nodes` · `max_policy_age_s` · `riccati {enabled, …}` · `sanity {joint_delta_rad, base_speed, wrench_scale}` (`mpc:` 가 있으면 전부 필수, 의미는 헤더) · `sync {mode: free_run \| lockstep, delivery_ticks, wait_timeout_s}` (선택; 아래) · `activation_height: config \| measured` (선택, 없으면 `config`; 아래 명령 절) + OCP (`kinodynamic`) · `solver` |
 | `command.yaml` · `gait.yaml` · `swing.yaml` · `reference.yaml` | `mpc.enabled` 일 때 MPC 의 stage reference 로 조립 — `reference.q_default` 의 손 관절은 MPC 동안 손의 hold 자세. `reference.foothold.enabled` 는 swing 발 x · y · yaw 를 명령 속도로 정한 착지 목표로 계획한다 (식: `rtc_mpc` `stage_reference_builder.hpp`); 출하는 `false` (측정 발 자리 그대로) |
 
-`b7_loco` 의 값은 `g1_loco` 의 것을 옮긴 잠정값이다 (`mpc:` 없음 = MPC 없음). `estimator.inekf` 절은 `g1_loco` 에만 있다.
+`b7_loco` 는 같은 조각 구성이고 값은 **잠정**이다: planner 조각 (`command` · `gait` · `swing` · `reference` · `mpc`) 은 `g1_loco` 의 값에 로봇 치수에서 오는 것 (높이, sole 사각형, 충돌 구, 관절 구성, gait 지속 시간의 진자 시간 비) 만 바꿨고 그 profile 의 sim 에서 평가하지 않았다 — 근거는 각 파일 머리말. `estimator.inekf` 절은 `g1_loco` 에만 있다 (b7_loco 는 truth source). 두 profile 의 키가 어긋나면 `test_loco_profile_fragment_keys` 가 잡는다 (허용한 차이는 그 test 의 목록).
 
-**MPC lock-step** (`mpc.sync.mode: lockstep`, sim 전용 — `sim_g1_loco` launch 의 **기본** (`mpc_sync`, `free_run` 으로 끈다; 출하 YAML 은 실기용 free_run)): MPC thread 가 벽시계로 혼자 돌지 않고 RT tick 이 N = `period_nodes`·dt / tick 마다 solve 를 요청하고 (N 은 정수여야 한다) L = `delivery_ticks` tick 뒤 (0 = N) 그 solve 를 기다린 뒤 plan 을 채택한다 — plan 의 나이가 호스트 속도와 무관하게 정확히 L tick 이고, sim 은 tick 을 기다리므로 rtf 가 solve 를 따라 내려간다. controller manager 가 sim lock-step 이 아니면 (`cm_sim_time_sync` 없음 · false) configure 거부 (실기는 항상 free_run). 대기가 `wait_timeout_s` 를 넘으면 fault `mpc_wait`. free_run 에서는 publish deadline 이 막던 solve 를 lock-step 에서는 세기만 한다. 명령 필터도 벽시계 timer 가 아니라 RT tick 이 K = tick rate / `command.sample_rate_hz` tick 마다 step 한다 (K 정수 아니면 거부; stale 판정도 tick 시계) — planner 는 trigger tick 에 그 출력을 읽는다. diag 꼬리 열 `mpc_sync_lockstep` · `mpc_trigger_tick` · `mpc_wait_us` (`wbc_tick_us` 는 이 대기를 뺀 값) · `mpc_wait_count` (활성화마다 0 부터) · `mpc_pending_superseded`. sim 쪽은 `sync_timeout_armed_ms` (launch 가 4 s 로 두고 `wait_timeout_s` 가 그 아래인지 검사).
+**MPC lock-step** (`mpc.sync.mode: lockstep`, sim 전용 — `sim_g1_loco` · `sim_b7_loco` launch 의 **기본** (`mpc_sync`, `free_run` 으로 끈다; 출하 YAML 은 실기용 free_run)): MPC thread 가 벽시계로 혼자 돌지 않고 RT tick 이 N = `period_nodes`·dt / tick 마다 solve 를 요청하고 (N 은 정수여야 한다) L = `delivery_ticks` tick 뒤 (0 = N) 그 solve 를 기다린 뒤 plan 을 채택한다 — plan 의 나이가 호스트 속도와 무관하게 정확히 L tick 이고, sim 은 tick 을 기다리므로 rtf 가 solve 를 따라 내려간다. controller manager 가 sim lock-step 이 아니면 (`cm_sim_time_sync` 없음 · false) configure 거부 (실기는 항상 free_run). 대기가 `wait_timeout_s` 를 넘으면 fault `mpc_wait`. free_run 에서는 publish deadline 이 막던 solve 를 lock-step 에서는 세기만 한다. 명령 필터도 벽시계 timer 가 아니라 RT tick 이 K = tick rate / `command.sample_rate_hz` tick 마다 step 한다 (K 정수 아니면 거부; stale 판정도 tick 시계) — planner 는 trigger tick 에 그 출력을 읽는다. diag 꼬리 열 `mpc_sync_lockstep` · `mpc_trigger_tick` · `mpc_wait_us` (`wbc_tick_us` 는 이 대기를 뺀 값) · `mpc_wait_count` (활성화마다 0 부터) · `mpc_pending_superseded`. sim 쪽은 `sync_timeout_armed_ms` (launch 가 4 s 로 두고 `wait_timeout_s` 가 그 아래인지 검사).
 
 ## 로그와 판정
 

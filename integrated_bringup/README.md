@@ -113,12 +113,12 @@ GUI 의 컨트롤러 라디오에서 컨트롤러를 고르고 `Switch Controlle
 | `use_cpu_affinity` | `true` | Tier 1 CPU 격리 + MuJoCo 핀닝 |
 | `max_log_sessions` | `10` (그 profile 의 YAML) | 세션 폴더 최대 보관 수 |
 | `initial_controller` | `""` (YAML) | 시작 컨트롤러. 기본은 profile 의 `sim.yaml` (`ur5e_p1a` · `iiwa7_leap` 은 wbc, `p2` · `p2_left` 는 `hand_joint_controller`, 나머지는 `demo_joint_controller`). 기동 완료 신호는 `RtControllerNode reached Active state` 로그 |
-| `enable_mpc` | `""` (YAML) | `mpc.enabled` 를 launch 시점에 덮는다 — `sim_iiwa7_leap` 은 `demo_wbc_controller` 의 것 (YAML 기본 `false`), `sim_g1_loco` 는 `locomotion_controller` 의 것, 나머지 sim 은 CPU layout 만 (기본 `false`) |
+| `enable_mpc` | `""` (YAML) | `mpc.enabled` 를 launch 시점에 덮는다 — `sim_iiwa7_leap` 은 `demo_wbc_controller` 의 것 (YAML 기본 `false`), 두 loco sim 은 `locomotion_controller` 의 것, 나머지 sim 은 CPU layout 만 (기본 `false`) |
 | `layout_profile` | `""` (`enable_mpc`) | CPU layout profile 이름. `mpc_par_sim` 은 sim 에 없는 driver 의 slot 을 MPC worker 로 쓴다. 모르는 이름은 거부 |
-| `command_input` | `auto` | 속도 명령: `twist` (`g1/cmd_vel`) · `joy` (`g1/joy`). `auto` = `teleop` 이 있으면 `joy`. `sim_g1_loco` 만 |
+| `command_input` | `auto` | 속도 명령: `twist` (`<group>/cmd_vel`) · `joy` (`<group>/joy`). `auto` = `teleop` 이 있으면 `joy`. 두 loco sim |
 | `teleop` | `none` | `virtual` · `pad`: 패드 · 키보드 운영 ([쓰는 법](docs/locomotion-controller.md#패드--키보드로-운영-teleop)). 두 loco sim |
-| `mpc_threads` | `""` (YAML 1) | `locomotion_controller` 의 `mpc.solver.num_threads`. profile 의 worker 가 N − 1 개 미만이면 거부 (`sim_g1_loco` 만) |
-| `mpc_sync` | `lockstep` | `locomotion_controller` 의 `mpc.sync.mode`: `lockstep` (RT tick 이 solve 를 trigger · 대기, sim 의 `sync_timeout_armed_ms` 4000 을 함께 둔다) 또는 `free_run` (실기의 벽시계). overlay 로는 못 바꾼다 (`sim_g1_loco` 만) |
+| `mpc_threads` | `""` (YAML 1) | `locomotion_controller` 의 `mpc.solver.num_threads`. profile 의 worker 가 N − 1 개 미만이면 거부 (두 loco sim) |
+| `mpc_sync` | `lockstep` | `locomotion_controller` 의 `mpc.sync.mode`: `lockstep` (RT tick 이 solve 를 trigger · 대기, sim 의 `sync_timeout_armed_ms` 4000 을 함께 둔다) 또는 `free_run` (실기의 벽시계). overlay 로는 못 바꾼다 (두 loco sim) |
 | `mpc_engine` | `""` (YAML) | `mock` / `handler` (`demo_wbc_controller` 의 MPC 엔진). `sim_g1_p1b` · `sim_g1_loco` · `sim_b7_loco` · `sim_p2` 에는 없다 |
 | `sim_overlay` | `""` | 출하 씬을 건드리지 않고 바꾸는 overlay (`sim_ur5e_p1b` · `sim_iiwa7_leap` · `sim_g1_p1b` · `sim_g1_loco` · `sim_b7_loco` · `sim_p2`). [Scene overlay](#scene-overlay-sim_overlay--출하-씬을-건드리지-않고-바꾸기) |
 | `sim_lanes` | `false` | clock 위상 · 공 접촉 측정 lane 을 켜고 `<session>/sim/` 에 쓴다 (`sim_ur5e_p1b` · `sim_iiwa7_leap` · `sim_g1_p1b` · `sim_g1_loco` · `sim_b7_loco` · `sim_p2`) |
@@ -196,11 +196,11 @@ ros2 service call /sim/reset std_srvs/srv/Trigger                               
 
 - 보행 MPC 의 둘째 plant 다 (결정 · 측정 이슈는 [더 읽기](#더-읽기)). device group 이 **셋**이다: `b7` (왼다리 6 + 오른다리 6 + 왼팔 7 + 오른팔 7 = 26 관절, 이 순서 — 허리는 강체) 과 `p2_right` · `p2_left` (proto2 손, 각 10 관절 — `config/b7_p2/udp_hand_node_p2.yaml` 과 같은 이름 · 순서, 토픽은 그 드라이버의 `/p2/<side>/…`). 두 손 다 sim 의 물리 (MJCF `<position>` servo) 라 `fake_response` 군이 없고 `sim_sync_tick_devices` 도 비워 세 군 전부를 기다린다.
 - 모델 (URDF · MJCF · closure sidecar) 은 **비공개 `hand_description` 패키지**의 것이다 (`g1_p1b` 와 같은 방식 — 출하 YAML 의 `package://` URI 가 가리키고 이 패키지는 의존하지 않는다). 그 패키지가 없으면 두 노드가 뜨지 않는 것이 의도다 — 공개 대리 모델은 아직 없다. 그래서 `test_shipped_initial_qpos` 의 keyframe lane 은 이 profile 을 skip 하고, 출하 profile 의 configure gtest (`test_g1_loco_configure` 류) 도 없다.
-- `controllers/locomotion_controller.yaml` (+ `locomotion/model.yaml`) 은 g1_loco 와 같은 `model.*` · `runtime.yaml` · `whole_body_qp.*` 계약이다 (값은 잠정): 발 접촉 `*_sole` (발바닥 중심), 양팔 끝 `*_hand_palm`, 몸통 `torso_link`, IMU site `torso` 하나. 모델이 비공개라 in-repo test 는 이 파일을 모델에 대 보지 않는다 — configure 때의 검사가 본다.
+- `controllers/locomotion_controller.yaml` (+ `locomotion/` 조각) 은 g1_loco 와 같은 조각 · 계약이다 (**값은 잠정**, `estimator.inekf` 없음 — [상세](docs/locomotion-controller.md)): 발 접촉 `*_sole` (발바닥 중심), 양팔 끝 `*_hand_palm`, 몸통 `torso_link`, IMU site `torso` 하나. 모델이 비공개라 모델 대조는 configure 때만 한다.
 - 서 있는 것은 sim 의 `stand` keyframe (`reset_keyframe`) + MJCF `<position>` servo 다. `demo_joint_controller` (시작 컨트롤러) 는 세 군의 측정 자세를 `pd_feedforward` 로 hold 하고 feedforward 는 0 이다. 손은 군마다 자기 `<hand>/joint_goal` 을 따르고 자기 측정값으로 hold · E-STOP 한다; 손끝 FK · TF · grasp state 는 **첫 손 (`p2_right`) 만** 이다 ([controllers.md](../docs/controllers.md)).
 - 컨트롤러 모델의 root 는 **부동** (`urdf.root_joint_type: "floating"`) 이고 부동 베이스의 ground truth 는 `devices.b7.backend.base_state` lane, torso IMU 는 `imu_state` lane 으로, 발 접촉은 `fingertip_wrench_topics` 의 두 sole 토픽 (`/b7/{left,right}_sole_contact/contact_wrench`) 으로 들어온다 — `g1_loco` 와 같다.
 - MJCF 의 `<option timestep>` 0.002 는 **제어 주기**다 (sim 이 `n_substeps` 3 으로 나눈다). `use_yaml_servo_gains` 는 `false` 가 기본이고 YAML 은 `servo_kp` / `servo_kd` 를 싣지 않는다.
-- `enable_mpc` 는 CPU layout 만 고른다 (기본 `false`). `mpc_engine` 인자는 없다.
+- `enable_mpc` 와 MPC · 명령 인자는 `sim_g1_loco` 와 같다 (토픽 `b7/…`). `mpc_engine` 인자는 없다.
 
 GUI 는 `ros2 run integrated_bringup demo_controller_gui --robot b7_loco` (오른손만 — 왼손은 `p2_left/joint_goal` 을 직접 publish).
 
@@ -426,7 +426,7 @@ ros2 launch integrated_bringup sim_ur5e_p1b.launch.py initial_controller:=demo_w
 `sim_ur5e_p1b`, `sim_iiwa7_leap`, `sim_g1_p1b` 는 `mujoco_simulator.yaml` 뒤, 명령줄 인자 앞에 params 파일 하나를 더 끼우는 `sim_overlay:=` 를 받습니다 (`sim_ur5e_p1a` 는 받지 않음). overlay 는 두 노드에 모두 전달되고 각 노드는 자기 섹션만 읽습니다. `sim_overlay:=` 없이 띄우면 출하 씬 그대로입니다.
 
 - **값 해석**: 이름만 주면 `config/<robot>/sim_overlays/<name>.yaml`, `/` 가 있거나 `.yaml` 로 끝나면 경로입니다. 해석되지 않는 값은 launch 를 실패시키고 에러에 출하 overlay 이름 목록이 실립니다.
-- **출하 overlay**: `config/<robot>/sim_overlays/*.yaml` (ur5e_p1b · g1_loco) — 목록은 그 디렉토리, 용도는 각 파일 헤더 주석이 갖습니다. 새 실험용 overlay 는 repo 밖에 두고 경로로 넘깁니다. overlay 는 다른 overlay 를 include 하지 못하므로 자기완결 파일이어야 합니다.
+- **출하 overlay**: `config/<robot>/sim_overlays/*.yaml` (ur5e_p1b · g1_loco · b7_loco) — 목록은 그 디렉토리, 용도는 각 파일 헤더 주석이 갖습니다. 새 실험용 overlay 는 repo 밖에 두고 경로로 넘깁니다. overlay 는 다른 overlay 를 include 하지 못하므로 자기완결 파일이어야 합니다.
 - **장면을 바꾸는 overlay 는 `urdf.extra_frames.scene_world` 도 둡니다.** 파라미터는 키 단위로 덮이므로 적지 않으면 `sim.yaml` 의 (다른 장면의) world 가 남습니다. 자세한 규칙은 [Task 목표의 기준 frame](#task-목표의-기준-frame-779) 을 봅니다.
 - **키 경로가 어긋나면 경고 없이 무시되어 출하값으로 돕니다.** 컨트롤러 미러 (`ros2 param get`) 나 기동 로그로 적용을 확인합니다. `sim.yaml` 의 override 는 overlay 아래에 깔리므로, overlay 가 `robot.arm.qdd_max` 를 적지 않으면 `sim.yaml` 값으로 돕니다.
 - **포구 컨트롤러**: 출하 overlay 는 없습니다. 탐색과 구간 계획기는 launch 인자 `catch_search_mode:=` · `catch_segment_mode:=` 로 바꿉니다. 지운 키 (`robot.arm.accel_limits_*`) 나 `joint_cmd.accel_constraint: box` 는 컨트롤러가 park 하고 ERROR 로그가 해당 키를 지목합니다.
