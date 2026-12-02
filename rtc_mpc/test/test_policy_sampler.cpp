@@ -453,6 +453,73 @@ TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
   }
 }
 
+// ── Joint accelerations ────────────────────────────────────────────────────
+
+/// How a plan's joint rows step over one node interval of input u.
+enum class JointStep {
+  kSemiImplicitEuler,  ///< v⁺ = v + dt·u, q⁺ = q + dt·v⁺
+  kRk2,                ///< v⁺ = v + dt·u, q⁺ = q + dt·(v + dt·u / 2) (explicit midpoint)
+};
+
+/// The joint input of interval k, distinct per interval and joint.
+double JointInput(int k, int i) {
+  return 1.5 * std::sin(0.7 * k + i) - 0.4 * i;
+}
+
+/// FloatingPlan() with its joint rows rolled out by @p step from
+/// `JointInput`, and their `a_ff_traj` rows the interval means
+/// `(v_{k+1} − v_k) / dt` the kinodynamic handler ships.
+MPCSolution IntegratedFloatingPlan(JointStep step) {
+  MPCSolution s = FloatingPlan();
+  for (int i = 0; i < kNj; ++i) {
+    const auto iq = static_cast<std::size_t>(7 + i);
+    const auto iv = static_cast<std::size_t>(6 + i);
+    double q = 0.1 * i - 0.2;
+    double v = 0.3 - 0.25 * i;
+    s.q_traj[0][iq] = q;
+    s.v_traj[0][iv] = v;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      const double u = JointInput(k, i);
+      const double v_next = v + kDt * u;
+      q = step == JointStep::kSemiImplicitEuler ? q + kDt * v_next : q + kDt * (v + 0.5 * kDt * u);
+      v = v_next;
+      s.q_traj[kk + 1][iq] = q;
+      s.v_traj[kk + 1][iv] = v;
+      s.a_ff_traj[kk][iv] = (s.v_traj[kk + 1][iv] - s.v_traj[kk][iv]) / kDt;
+    }
+  }
+  return s;
+}
+
+// The joint rows of a floating (kinodynamic) plan accelerate at the
+// interval's mean, held over the interval — the step's input whichever
+// integrator rolled the plan out. The second derivative of the Hermite
+// position would read (4 − 6α)·u_k off a semi-implicit Euler step.
+TEST_F(SamplerTest, JointAccelerationsAreTheIntervalsMeanForEitherIntegrator) {
+  for (const JointStep step : {JointStep::kSemiImplicitEuler, JointStep::kRk2}) {
+    const char* name = step == JointStep::kSemiImplicitEuler ? "semi-implicit Euler" : "RK2";
+    const MPCSolution plan = IntegratedFloatingPlan(step);
+    MPCSolutionManager mgr;
+    mgr.Init(Config(), layout_);
+    mgr.PublishSolution(plan);
+    WbcReference ref{};
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      for (const int64_t d : {int64_t{0}, kDtNs / 5, kDtNs / 2, 4 * kDtNs / 5, kDtNs - 1}) {
+        ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + k * kDtNs + d), ref)) << name;
+        for (int i = 0; i < kNj; ++i) {
+          const auto iv = static_cast<std::size_t>(6 + i);
+          EXPECT_EQ(ref.a_ref[iv], plan.a_ff_traj[kk][iv])
+              << name << " node " << k << " +" << d << " ns joint " << i;
+          EXPECT_NEAR(ref.a_ref[iv], JointInput(k, i), 1e-9)
+              << name << " node " << k << " +" << d << " ns joint " << i;
+        }
+      }
+    }
+  }
+}
+
 // Base rate consistency (report): the central difference of the sampled
 // base position against R · v_lin of the sample — they differ by O(dt · a)
 // (the twist is interpolated linearly, the position by Hermite).

@@ -65,7 +65,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 
 - Robot-agnostic: 고정 DoF · 로봇 이름 · frame 문자열 하드코딩이 없다. 토폴로지는 `pinocchio::Model` + YAML 에서만 온다 (ARCH-1).
 - RT 데이터는 trivially copyable 이다: `MPCSolution` · `MPCStateSnapshot` · `WbcReference` 는 SeqLock / TripleBuffer 로 건너가므로 동적 멤버가 없다. `TripleBuffer` 슬롯과 보간기의 사본은 생성 · Init 때 heap 에 한 번 잡고, 매 solve 는 Riccati gain 을 앞 노드 몇 개만 싣는다.
-- 보간 커널은 고정 · 부동 베이스에 하나다 (`TrajectoryInterpolator::Sample`): 관절 Hermite, base 쿼터니언 slerp, wrench · mode 는 노드 구간마다 유지 (시간축은 헤더).
+- 보간 커널은 고정 · 부동 베이스에 하나다 (`TrajectoryInterpolator::Sample`): 관절 Hermite, base slerp, wrench · mode (부동 베이스는 가속도도) 는 구간마다 유지 (규칙은 헤더).
 - `RobotModelHandler::Init` 은 throw 하지 않고 `RobotModelInitError` 를 돌려준다.
 - `end_effector_frame` (또는 목록 `end_effector_frames`) 과 `base_frame` 이 필수다. `base_frame` 누락은 `kInvalidYamlSchema`, 해석 불가 이름은 `kMissingBaseFrame` 이며 world 기준은 `base_frame: "universe"` 로 명시한다. 부동 베이스 모델은 `universe` 만 받는다 (`kBaseFrameNotUniverseOnFloating`). `PhaseContext::ee_target` 은 `base_frame` 기준이다.
 

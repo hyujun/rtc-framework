@@ -170,9 +170,11 @@ struct MPCSolution {
   /// Feed-forward acceleration, first `nv` entries: a copy of `u` for a
   /// joint-torque OCP; for a kinodynamic one the mean acceleration over the
   /// interval `(v_{k+1} − v_k) / dt_node` of every tangent row (the base
-  /// rows are the LOCAL twist's difference) — the semi-implicit Euler step's
-  /// own, which equals the input's joint accelerations up to the dynamics
-  /// defect `node_prim_inf[k + 1]`.
+  /// rows are the LOCAL twist's difference) — the step's own for the
+  /// semi-implicit Euler and the RK2 integrator alike, which equals the
+  /// input's joint accelerations up to the dynamics defect
+  /// `node_prim_inf[k + 1]`. The sampler holds it over the interval as every
+  /// tangent row's acceleration of a floating plan (`TrajectoryInterpolator`).
   std::array<std::array<double, kMaxNv>, kMaxHorizon> a_ff_traj{};
 
   /// Riccati gains K[k] (nu × ndx, row-major, stride = actual ndx — see the

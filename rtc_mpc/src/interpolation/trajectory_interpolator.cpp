@@ -206,6 +206,11 @@ SampleSpot TrajectoryInterpolator::Sample(int64_t now_ns, const WbLayout& layout
   const auto& v1 = s.v_traj[kk1];
 
   // Joint rows: configuration entry nbq + i pairs with tangent entry nbv + i.
+  // A floating plan is a kinodynamic one (its handler refuses any other
+  // pairing), whose joint acceleration is the step's input: the interval
+  // mean it ships, held — the Hermite second derivative of a semi-implicit
+  // Euler step would read (4 − 6α)·u_k. A fixed-base plan's `a_ff_traj` is
+  // a joint-torque OCP's τ, not an acceleration: the Hermite one there.
   const int nj_q = nq - nbq;
   const int nj_v = nv - nbv;
   const int n_coupled = std::min(nj_q, nj_v);
@@ -215,7 +220,7 @@ SampleSpot TrajectoryInterpolator::Sample(int64_t now_ns, const WbLayout& layout
     const HermiteRow r = EvalHermite(b, q0[iq], q1[iq], v0[iv], v1[iv], dt, inv_dt, inv_dt2);
     q[nbq + i] = r.x;
     v[nbv + i] = r.xd;
-    a[nbv + i] = r.xdd;
+    a[nbv + i] = floating ? s.a_ff_traj[kk][iv] : r.xdd;
   }
   // Fixed base only (a floating one was refused above): a configuration
   // entry without a velocity gets a linear position, a velocity entry

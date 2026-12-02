@@ -18,10 +18,17 @@
 ///
 /// One kernel, a fixed or a floating base (@ref Sample takes the layout):
 /// - Joint rows: cubic Hermite in `q` with the node velocities as slopes, so
-///   the signal is `C^1` at node boundaries and tracks a cubic exactly; the
-///   acceleration is the same polynomial's second derivative. Joint `i` reads
-///   configuration entry `n_base_q + i` and tangent entry `n_base_v + i`, so
-///   a fixed base (both offsets 0) runs the identical arithmetic.
+///   the signal is `C^1` at node boundaries and tracks a cubic exactly. Joint
+///   `i` reads configuration entry `n_base_q + i` and tangent entry
+///   `n_base_v + i`, so a fixed base (both offsets 0) runs the identical
+///   position and velocity arithmetic. The acceleration: on a fixed base the
+///   same polynomial's second derivative; on a floating base — a kinodynamic
+///   plan, whose input is the joint acceleration — the plan's interval mean
+///   (`a_ff_traj[k]`, held over the interval), the step's input for either
+///   integrator. (The Hermite second derivative of a semi-implicit Euler
+///   step, `q_{k+1} = q_k + Δt·v_{k+1}`, is `(4 − 6s)·u_k`: right on average,
+///   a sawtooth at `1/Δt` sample by sample.) A fixed-base plan's
+///   `a_ff_traj` is a joint-torque OCP's τ, so it is not read there.
 /// - Free-flyer rows: the quaternion is the slerp of the two node
 ///   quaternions (the plan keeps them on one hemisphere), normalised; the
 ///   position is a cubic Hermite whose slopes are the node LOCAL linear
