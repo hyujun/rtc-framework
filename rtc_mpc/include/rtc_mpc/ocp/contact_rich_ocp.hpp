@@ -153,6 +153,11 @@ class ContactRichOCP : public OCPHandlerBase {
     return std::string_view{"contact_rich"};
   }
 
+  /// Semi-implicit Euler stages: an acceleration input centres on its node.
+  [[nodiscard]] StepInputTiming step_input_timing() const noexcept override {
+    return StepInputTiming::kNodeCentred;
+  }
+
   /// @return gravity compensation: the zero-control guess drives this OCP's
   ///         constraint forces off equilibrium on a cold solve.
   [[nodiscard]] ColdSeed cold_seed() const noexcept override {

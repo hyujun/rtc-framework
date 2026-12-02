@@ -152,6 +152,10 @@ class InertOCP final : public rtc::mpc::OCPHandlerBase {
 
   std::string_view ocp_type() const noexcept override { return kStubType; }
 
+  rtc::mpc::StepInputTiming step_input_timing() const noexcept override {
+    return rtc::mpc::StepInputTiming::kNodeCentred;
+  }
+
  private:
   std::shared_ptr<Poison> poison_ = std::make_shared<Poison>(Poison::kNone);
   std::optional<aligator::TrajOptProblemTpl<double>> problem_;
@@ -239,6 +243,10 @@ class ChaseOCP final : public rtc::mpc::OCPHandlerBase {
   int horizon_length() const noexcept override { return kHorizon; }
 
   std::string_view ocp_type() const noexcept override { return kStubType; }
+
+  rtc::mpc::StepInputTiming step_input_timing() const noexcept override {
+    return rtc::mpc::StepInputTiming::kNodeCentred;
+  }
 
   bool RebuildsOnContextChange() const noexcept override { return rebuildable_; }
 

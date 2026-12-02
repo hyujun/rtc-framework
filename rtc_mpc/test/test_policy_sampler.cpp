@@ -8,8 +8,9 @@
 ///   stamp below the offset does not wrap; policy age = receive − observation;
 ///   `max_policy_age_s`.
 /// - Floating kernel: quaternion slerp against an independent formula, unit
-///   norm; base position on a constant world velocity; joint rows bit equal to
-///   the fixed-base path; wrench and mask held per interval and masked by the
+///   norm; base position on a constant world velocity; joint q and v bit
+///   equal to the fixed-base path, joint accelerations the input centred on
+///   its node; wrench and mask held per interval and masked by the
 ///   node mode, the last interval at the full horizon read from row H − 1.
 /// - Riccati on a floating base (public G1): the feedback against `K·Δx` with
 ///   an independently built log map, the nearest gain node and its clamp, the
@@ -428,9 +429,11 @@ TEST_F(SamplerTest, ANodeSpacingTooLargeForTheClockIsRefused) {
   EXPECT_FALSE(Sample(kOrigin));
 }
 
-// The joint rows of a floating plan come out of the same arithmetic as a
-// fixed-base plan with the same joint values.
-TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
+// The joint positions and velocities of a floating plan come out of the same
+// arithmetic as a fixed-base plan with the same joint values; its joint
+// accelerations are the input centred on its node (a fixed-base plan's are
+// the Hermite second derivative: test_trajectory_interpolator).
+TEST_F(SamplerTest, JointPositionsAndVelocitiesAreBitEqualToTheFixedBasePath) {
   const MPCSolution floating = FloatingPlan();
   MPCSolutionManager fixed;
   fixed.Init(Config(), WbLayout::FixedBase(kNj, kNj, 0));
@@ -448,8 +451,148 @@ TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
       const auto f = static_cast<std::size_t>(i);
       EXPECT_EQ(ref_.q_ref[iq], rf.q_ref[f]) << "tau " << tau;
       EXPECT_EQ(ref_.v_ref[iv], rf.v_ref[f]) << "tau " << tau;
-      EXPECT_EQ(ref_.a_ref[iv], rf.a_ref[f]) << "tau " << tau;
+      const int64_t t = std::max<int64_t>(0, tau);
+      const int k = static_cast<int>(t / kDtNs);
+      const int row = 2 * (t - k * kDtNs) >= kDtNs && k + 1 < kH ? k + 1 : k;
+      const double a =
+          t >= kH * kDtNs ? 0.0 : floating.a_ff_traj[static_cast<std::size_t>(row)][iv];
+      EXPECT_EQ(ref_.a_ref[iv], a) << "tau " << tau;
     }
+  }
+}
+
+// ── Joint accelerations ────────────────────────────────────────────────────
+
+/// The joint input of interval k, distinct per interval and joint.
+double JointInput(int k, int i) {
+  return 1.5 * std::sin(0.7 * k + i) - 0.4 * i;
+}
+
+/// FloatingPlan() with its joint rows rolled out by semi-implicit Euler
+/// (v⁺ = v + dt·u, q⁺ = q + dt·v⁺) from `JointInput`, and their `a_ff_traj`
+/// rows the interval means `(v_{k+1} − v_k) / dt` the kinodynamic handler
+/// ships.
+MPCSolution SemiImplicitEulerFloatingPlan() {
+  MPCSolution s = FloatingPlan();
+  for (int i = 0; i < kNj; ++i) {
+    const auto iq = static_cast<std::size_t>(7 + i);
+    const auto iv = static_cast<std::size_t>(6 + i);
+    double q = 0.1 * i - 0.2;
+    double v = 0.3 - 0.25 * i;
+    s.q_traj[0][iq] = q;
+    s.v_traj[0][iv] = v;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      v += kDt * JointInput(k, i);
+      q += kDt * v;
+      s.q_traj[kk + 1][iq] = q;
+      s.v_traj[kk + 1][iv] = v;
+      s.a_ff_traj[kk][iv] = (s.v_traj[kk + 1][iv] - s.v_traj[kk][iv]) / kDt;
+    }
+  }
+  return s;
+}
+
+// The joint rows of a floating (kinodynamic, semi-implicit Euler) plan
+// accelerate at the step's input centred on its node: row k over the first
+// half of interval k, row k + 1 from its middle on, row H − 1 through the
+// last interval, zero past the horizon. The Hermite second derivative of the
+// step, (4 − 6α)·u_k, has its first moment on node k; holding u_k over the
+// interval would lag it half a node.
+TEST_F(SamplerTest, JointAccelerationsAreTheInputCentredOnItsNode) {
+  const MPCSolution plan = SemiImplicitEulerFloatingPlan();
+  MPCSolutionManager mgr;
+  mgr.Init(Config(), layout_);
+  mgr.PublishSolution(plan);
+  WbcReference ref{};
+  constexpr int64_t kHalf = kDtNs / 2;
+  for (int k = 0; k < kH; ++k) {
+    for (const int64_t d : {int64_t{0}, kDtNs / 5, kHalf - 1, kHalf, 4 * kDtNs / 5, kDtNs - 1}) {
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + k * kDtNs + d), ref));
+      const int row = d >= kHalf && k + 1 < kH ? k + 1 : k;
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        EXPECT_EQ(ref.a_ref[iv], plan.a_ff_traj[static_cast<std::size_t>(row)][iv])
+            << "node " << k << " +" << d << " ns joint " << i;
+        EXPECT_NEAR(ref.a_ref[iv], JointInput(row, i), 1e-9)
+            << "node " << k << " +" << d << " ns joint " << i;
+      }
+    }
+  }
+  ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + kH * kDtNs), ref));
+  for (int i = 0; i < kNj; ++i) {
+    EXPECT_EQ(ref.a_ref[static_cast<std::size_t>(6 + i)], 0.0) << "joint " << i;
+  }
+}
+
+/// SemiImplicitEulerFloatingPlan() with its joint rows rolled out by RK2
+/// instead (q⁺ = q + dt·v + dt²/2·u, v⁺ = v + dt·u), marked as a step whose
+/// input is held over its interval.
+MPCSolution Rk2FloatingPlan() {
+  MPCSolution s = FloatingPlan();
+  s.step_input_timing = StepInputTiming::kInterval;
+  for (int i = 0; i < kNj; ++i) {
+    const auto iq = static_cast<std::size_t>(7 + i);
+    const auto iv = static_cast<std::size_t>(6 + i);
+    double q = 0.1 * i - 0.2;
+    double v = 0.3 - 0.25 * i;
+    s.q_traj[0][iq] = q;
+    s.v_traj[0][iv] = v;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      const double u = JointInput(k, i);
+      q += kDt * v + 0.5 * kDt * kDt * u;
+      v += kDt * u;
+      s.q_traj[kk + 1][iq] = q;
+      s.v_traj[kk + 1][iv] = v;
+      s.a_ff_traj[kk][iv] = (s.v_traj[kk + 1][iv] - s.v_traj[kk][iv]) / kDt;
+    }
+  }
+  return s;
+}
+
+// The joint rows of a plan whose step holds its input over the interval
+// (RK2, `StepInputTiming::kInterval`) accelerate at row k throughout interval
+// k: there the Hermite curve through the nodes is the step's own quadratic,
+// so the held input is the rate of the sampled velocity, where centring it
+// would lead half a node.
+TEST_F(SamplerTest, JointAccelerationsOfAnIntervalStepAreHeld) {
+  const MPCSolution plan = Rk2FloatingPlan();
+  MPCSolutionManager mgr;
+  mgr.Init(Config(), layout_);
+  mgr.PublishSolution(plan);
+  WbcReference ref{};
+  WbcReference lo{};
+  WbcReference hi{};
+  constexpr int64_t kHalf = kDtNs / 2;
+  constexpr int64_t kStep = 100'000;  // central-difference half step [ns]
+  for (int k = 0; k < kH; ++k) {
+    for (const int64_t d : {int64_t{0}, kDtNs / 5, kHalf - 1, kHalf, 4 * kDtNs / 5, kDtNs - 1}) {
+      const int64_t t = kOrigin + k * kDtNs + d;
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t), ref));
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        EXPECT_EQ(ref.a_ref[iv], plan.a_ff_traj[static_cast<std::size_t>(k)][iv])
+            << "node " << k << " +" << d << " ns joint " << i;
+        EXPECT_NEAR(ref.a_ref[iv], JointInput(k, i), 1e-9)
+            << "node " << k << " +" << d << " ns joint " << i;
+      }
+      if (d < kStep || d + kStep >= kDtNs) {
+        continue;  // the difference would straddle a node
+      }
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t - kStep), lo));
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t + kStep), hi));
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        const double rate =
+            (hi.v_ref[iv] - lo.v_ref[iv]) / (2.0 * static_cast<double>(kStep) * 1e-9);
+        EXPECT_NEAR(ref.a_ref[iv], rate, 1e-6) << "node " << k << " +" << d << " ns joint " << i;
+      }
+    }
+  }
+  ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + kH * kDtNs), ref));
+  for (int i = 0; i < kNj; ++i) {
+    EXPECT_EQ(ref.a_ref[static_cast<std::size_t>(6 + i)], 0.0) << "joint " << i;
   }
 }
 

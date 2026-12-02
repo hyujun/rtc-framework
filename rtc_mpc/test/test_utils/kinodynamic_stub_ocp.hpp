@@ -100,6 +100,11 @@ class KinodynamicStubOCP final : public OCPHandlerBase {
 
   ControlModel control_model() const noexcept override { return ControlModel::kKinodynamicWrench; }
 
+  StepInputTiming step_input_timing() const noexcept override {
+    return integrator_ == KinodynamicIntegrator::kRk2 ? StepInputTiming::kInterval
+                                                      : StepInputTiming::kNodeCentred;
+  }
+
  private:
   int horizon_;
   std::uint32_t mode_;
