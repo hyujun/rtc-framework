@@ -8,8 +8,10 @@
 # Frames are of the CM model (_base.yaml urdf: — the hand_description package,
 # not in this repository, so no in-repo test opens this file against its model;
 # the configure-time checks do). Three roles, kept apart (WD-35):
-#   contacts       carry the load — the soles: the toe links are the foot soles
-#                  of this model (WD-9)
+#   contacts       carry the load — the soles: each frame is the centre of a
+#                  sole's bottom face, x forward, z up (the frame the CoP
+#                  patch and the MPC's contact rectangle are centred on, and
+#                  the point the simulator reports the sole wrench about)
 #   end_effectors  the arm ends manipulation will move — the two palm links the
 #                  hands are mounted on (as in _base.yaml's tree model b7)
 #   torso_frame    what the torso tracking task follows
@@ -28,8 +30,8 @@ locomotion_controller:
       - {name: "right_hand", frame: "right_hand_palm"}
     # Order = rtc_mpc contact index. dim: 6 = surface (wrench), 3 = point (force).
     contacts:
-      - {name: "left_foot", frame: "left_toe_link", dim: 6}
-      - {name: "right_foot", frame: "right_toe_link", dim: 6}
+      - {name: "left_foot", frame: "left_sole", dim: 6}
+      - {name: "right_foot", frame: "right_sole", dim: 6}
     # Hand device groups held at their hold pose while walking (WD-12); [] = no hand.
     hand_groups: ["p2_right", "p2_left"]
     # IMU sites of the body group, as labels in the order of its backend's

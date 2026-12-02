@@ -6,12 +6,13 @@
 # an unknown key is refused). The contact set and the torso frame are model.*'s;
 # this file only parameterises them (contact_overrides.<contact name> per foot).
 #
-# Values are g1_loco's (but for solver.max_iter / max_iter_in, which are
-# ProxQP-sized here, and friction_cone.zero_torsion_equality, off here),
-# provisional for this profile: every foot task works
-# while its contact is released (swing), the torso task holds the orientation
-# only, the force task pulls λ toward the reference's. The sole patch is the
-# g1 sole's until this profile's foot is measured.
+# Task gains and weights are an earlier g1_loco set (but for solver.max_iter /
+# max_iter_in, which are ProxQP-sized here, and
+# friction_cone.zero_torsion_equality, off here), provisional for this
+# profile: every foot task works while its contact is released (swing), the
+# torso task holds the orientation only, the force task pulls λ toward the
+# reference's. The CoP bound is this robot's sole, centred on the contact
+# frame (model.yaml), 10 mm inside its length and 5 mm inside its width.
 #
 # solver.warm_start / constraints.contact.inactive_lambda: each solve starts
 # from the previous result with ProxQP's proximal step reset (from the
@@ -33,8 +34,8 @@ locomotion_controller:
     contact:
       friction_coeff: 0.4
       friction_faces: 4
-      patch_half_length_x: 0.09        # [m] sole half length
-      patch_half_length_y: 0.03        # [m] sole half width
+      patch_half_length_x: 0.076       # [m] CoP bound, inside the sole half length (0.086)
+      patch_half_length_y: 0.040       # [m] CoP bound, inside the sole half width (0.045)
       torsional_friction_coeff: 0.0
       t_ramp: 0.0                      # [s] force ramp on a support change
     tasks:
@@ -57,7 +58,9 @@ locomotion_controller:
     constraints:
       eom: {}
       contact:                         # Baumgarte on the stance feet, [lin; ang]
-        baumgarte: {kp: [0, 0, 100, 80, 80, 80], kd: [20, 20, 10, 20, 20, 20]}
+        # Yaw has no spring (kd only), as in g1_loco: the anchor is latched in
+        # the estimated world, whose heading is not observable.
+        baumgarte: {kp: [0, 0, 100, 80, 80, 0], kd: [20, 20, 10, 20, 20, 20]}
         inactive_lambda: zero
       friction_cone: {}
       joint_limit: {position_margin: 0.05, velocity_margin: 0.1}
