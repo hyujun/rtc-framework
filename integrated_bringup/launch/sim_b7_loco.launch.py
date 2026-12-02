@@ -19,17 +19,26 @@ Usage:
   # max_rtf override
   ros2 launch integrated_bringup sim_b7_loco.launch.py max_rtf:=10.0
 
-  # Scene overlay: a params file layered on top of mujoco_simulator.yaml.
-  # This profile ships none, so pass a path.
+  # Overlay: a params file layered on top of the shipped YAMLs — a name from
+  # config/b7_loco/sim_overlays/ or a path
   ros2 launch integrated_bringup sim_b7_loco.launch.py sim_overlay:=/path/to/overlay.yaml
 
   # Measurement lanes: per-step clock phase + ball contact truth, written to
   # <session>/sim/{clock_lane,ball_contact_lane}.csv
   ros2 launch integrated_bringup sim_b7_loco.launch.py sim_lanes:=true
 
-  # Operate from a pad or the keyboard alone (switch, E-STOP and its clear,
-  # reset_fault, sim_recover): rtc_teleop_input with config/b7_loco/teleop_input.yaml
-  ros2 launch integrated_bringup sim_b7_loco.launch.py teleop:=virtual   # or pad
+  # locomotion_controller on its MPC's plan (the default, false, holds the latched pose)
+  ros2 launch integrated_bringup sim_b7_loco.launch.py enable_mpc:=true
+
+  # Velocity command from a gamepad (sensor_msgs/Joy on /locomotion_controller/b7/joy)
+  ros2 launch integrated_bringup sim_b7_loco.launch.py enable_mpc:=true command_input:=joy
+
+  # Operate from a pad or the keyboard alone: rtc_teleop_input (virtual pad GUI,
+  # or pad for a real pad) + sim_recover; command_input follows (joy)
+  ros2 launch integrated_bringup sim_b7_loco.launch.py enable_mpc:=true teleop:=virtual
+
+  # MPC on a 2-thread solve: the worker profile seats the second thread
+  ros2 launch integrated_bringup sim_b7_loco.launch.py enable_mpc:=true layout_profile:=mpc_par_sim mpc_threads:=2
 
 Nodes launched:
   1. mujoco_simulator_node     — MuJoCo physics simulator
@@ -37,12 +46,22 @@ Nodes launched:
 
 Three device groups: `b7` (legs 6 + 6 + arms 7 + 7 = 26, the whole body on a
 free-floating pelvis), `p2_right` and `p2_left` (proto2 hands, 10 actuated
-joints each, physics in this sim). This profile ships one controller,
+joints each, physics in this sim). The initial controller is
 demo_joint_controller, sending `pd_feedforward`: the simulator's position
 servos hold the `stand` keyframe, the controller's feedforward torque is zero.
-`enable_mpc` selects the CPU layout and nothing else here, and defaults to
-false: the MPC-on layout would shield cores for a thread nothing on this
-profile starts (yet — the walking MPC is the plan).
+The operator switches to locomotion_controller. `enable_mpc` (default false)
+selects the CPU layout and sets `locomotion_controller.mpc.enabled`: true
+shields the MPC cores and the controller follows its MPC's plan; false leaves
+the cores to the system and the controller holds the latched pose. The
+arguments around it are sim_g1_loco's, wired by the same functions: a
+`sim_overlay:=` file applies after the enable_mpc mapping, `layout_profile`
+names the profile instead and `mpc_threads` sets the solver's thread count
+(checked against that profile), `mpc_sync` (lockstep, the default | free_run)
+clocks the MPC thread, `command_input` (auto, the default | twist | joy) picks
+the velocity command's message (joy adds `sim_overlays/joy_command.yaml`; auto
+is joy with a `teleop`), and `teleop` (none, the default | virtual | pad) adds
+rtc_teleop_input with `config/b7_loco/teleop_input.yaml` and the sim_recover
+node.
 
 The robot model (URDF + MJCF) is the private `hand_description` package's,
 named by the YAML alone (package:// URIs in config/b7_loco): this package
@@ -70,12 +89,23 @@ from launch_ros.events.lifecycle import ChangeState
 from launch_ros.substitutions import FindPackageShare
 from lifecycle_msgs.msg import Transition
 
+from integrated_bringup.command_input import (
+    COMMAND_INPUTS,
+    command_input_overlay,
+    controller_param_layers,
+)
+from integrated_bringup.mpc_sync import apply_mpc_sync, mpc_sync_argument_description
 from integrated_bringup.sim_lanes import sim_lane_overrides, sim_lanes_argument_description
 from integrated_bringup.sim_overlay import (
     resolve_sim_overlay,
     sim_overlay_argument_description,
 )
-from integrated_bringup.teleop_launch import TELEOP_MODES, teleop_actions
+from integrated_bringup.teleop_launch import (
+    COMMAND_AUTO,
+    TELEOP_MODES,
+    resolve_command_input,
+    teleop_actions,
+)
 from rtc_tools.launch import cpu_shield as shield
 from rtc_tools.launch.pinning import pin_dds_threads_to_slot, pin_process_to_slot
 from rtc_tools.launch.session import max_log_sessions_from_yaml, open_session
@@ -182,18 +212,30 @@ def launch_setup(context, *args, **kwargs):
         sim_params.append(sim_overrides)
 
     # ── Build controller parameters (YAML + overrides + launch args) ──────────
-    ctrl_params = [base_config, ctrl_config, sim_config]
-    if sim_overlay is not None:
-        ctrl_params.append(sim_overlay)
+    # `enable_mpc` picks the CPU layout profile and whether locomotion_controller
+    # runs its MPC (an empty value defers to its YAML). The latter goes before
+    # the overlay, which may override it.
+    enable_mpc = LaunchConfiguration("enable_mpc").perform(context)
+    ctrl_params = controller_param_layers(
+        base_config,
+        ctrl_config,
+        sim_config,
+        shield.mpc_enabled_choice(enable_mpc),
+        command_input_overlay(
+            resolve_command_input(
+                LaunchConfiguration("command_input").perform(context),
+                LaunchConfiguration("teleop").perform(context),
+            ),
+            PROFILE,
+        ),
+        sim_overlay,
+    )
     ctrl_overrides = {}
 
     # Same number the launch pruned with: the RT node prunes this tree again in
     # on_configure, and two independent numbers made the effective retention
     # min(launch, node) (#402).
     ctrl_overrides["max_log_sessions"] = session.max_sessions
-    # `enable_mpc` picks the CPU layout profile. It reaches no controller
-    # parameter on this profile: neither controller it ships has an MPC thread.
-    enable_mpc = LaunchConfiguration("enable_mpc").perform(context)
     # One mapping for both consumers: the cset shield and the controller's
     # activation gate must agree on which profile is in force (#350).
     layout_profile = shield.resolve_layout_profile(
@@ -204,6 +246,28 @@ def launch_setup(context, *args, **kwargs):
     # a profile that dropped the MPC cores — otherwise the shield hands those
     # cores back while a SCHED_FIFO thread still runs on one (#350).
     ctrl_overrides["rt_layout_profile"] = layout_profile
+
+    # `mpc_threads` sets the MPC solver's thread count. After the overlay, so
+    # the count the launch checked against the profile's worker slots is the
+    # one the controller reads; an empty value keeps the YAML's.
+    mpc_threads = shield.mpc_solver_threads(
+        LaunchConfiguration("mpc_threads").perform(context), layout_profile
+    )
+    if mpc_threads is not None:
+        ctrl_overrides["locomotion_controller.mpc.solver.num_threads"] = mpc_threads
+
+    # `mpc_sync` picks how the MPC thread is clocked (integrated_bringup.mpc_sync):
+    # the controller's sync mode and, under lock-step with the MPC on, the
+    # simulator's armed command wait. sim_overrides is already in sim_params
+    # (the same dict object).
+    apply_mpc_sync(
+        LaunchConfiguration("mpc_sync").perform(context),
+        enable_mpc,
+        sim_overlay,
+        PROFILE,
+        ctrl_overrides,
+        sim_overrides,
+    )
 
     # Optional: override initial_controller
     initial_controller = LaunchConfiguration("initial_controller").perform(context)
@@ -534,10 +598,21 @@ def generate_launch_description():
         "enable_mpc",
         default_value="false",
         description=(
-            "CPU layout profile: false (the default) leaves the MPC cores to "
-            "the system, true shields them for an MPC or planner thread. The "
-            "controller this profile ships starts none, so set it only "
-            "together with a controller that does."
+            "true shields the MPC cores and runs locomotion_controller's MPC "
+            "(locomotion_controller.mpc.enabled); false (the default) leaves the "
+            "cores to the system and the controller holds the latched pose."
+        ),
+    )
+
+    command_input_arg = DeclareLaunchArgument(
+        "command_input",
+        default_value=COMMAND_AUTO,
+        choices=[COMMAND_AUTO, *COMMAND_INPUTS],
+        description=(
+            "locomotion_controller's velocity command: twist (geometry_msgs/Twist on "
+            "<controller>/b7/cmd_vel) or joy (sensor_msgs/Joy on <controller>/b7/joy, "
+            "the standard gamepad layout — rtc_teleop_input publishes it); auto (the "
+            "default) is joy with a teleop and twist without."
         ),
     )
 
@@ -547,8 +622,24 @@ def generate_launch_description():
         choices=list(TELEOP_MODES),
         description=(
             "none (the default), or operate from rtc_teleop_input: virtual (pad GUI, "
-            "keyboard and mouse) or pad (a real pad); also starts sim_recover. The "
-            "sticks drive nothing yet (this profile's controller reads no command)."
+            "keyboard and mouse) or pad (a real pad); also starts sim_recover."
+        ),
+    )
+
+    mpc_sync_arg = DeclareLaunchArgument(
+        "mpc_sync",
+        default_value="lockstep",
+        description=mpc_sync_argument_description(),
+    )
+
+    mpc_threads_arg = DeclareLaunchArgument(
+        "mpc_threads",
+        default_value="",
+        description=(
+            "locomotion_controller's MPC solver threads (mpc.solver.num_threads); "
+            "empty (the default) keeps the YAML's 1. N > 1 needs N - 1 worker "
+            "cores in the layout profile (layout_profile:=mpc_par_sim); the launch "
+            "refuses a count the profile cannot seat."
         ),
     )
 
@@ -612,8 +703,11 @@ def generate_launch_description():
             use_cpu_affinity_arg,
             initial_controller_arg,
             enable_mpc_arg,
+            command_input_arg,
             teleop_arg,
             layout_profile_arg,
+            mpc_sync_arg,
+            mpc_threads_arg,
             enable_tracing_arg,
             trace_session_name_arg,
             trace_events_ust_arg,

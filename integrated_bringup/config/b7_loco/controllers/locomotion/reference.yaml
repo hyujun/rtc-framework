@@ -1,0 +1,81 @@
+# locomotion_controller — reference.* (b7_loco)
+#
+# A fragment of ../locomotion_controller.yaml (its `include:` list). The stage
+# reference the locomotion OCP tracks: schema, units and checks in rtc_mpc
+# reference/stage_reference_builder.hpp (LoadReferenceConfig — every key required,
+# an unknown key refused; q_default must name exactly the actuated 1-DoF joints);
+# the template is rtc_mpc/config/reference_default.yaml.
+#
+# PROVISIONAL, not evaluated on this profile's simulator.
+# q_default: the legs are the stand pose demo_joint_controller holds before the
+# switch to this controller (its estop.arm_safe_position: hip pitch −0.2528,
+# knee 0.6, ankle pitch −0.3472), so the plan does not move the legs after the
+# switch. The shoulder rolls are opened 0.15 rad (left +, right −) as g1_loco's.
+# The elbows are bent 0.3 rad: a straight arm is 0.087 rad from the elbow's
+# upper limit, and the arm swing is clamped to the limits — at zero the back
+# half of the swing would be cut off. Everything else 0. Both hands' joints are
+# named, at 0 (the open hand): they are the hands' hold under the MPC, and the
+# controller refuses a value other than the joint's neutral one.
+# arm_swing: g1_loco's joints, gain and signs — on both robots a negative
+# shoulder pitch or elbow angle moves the hand forward. The foothold ships off.
+locomotion_controller:
+  reference:
+    intermediate_fraction: 0.7
+    q_default:                   # [rad] body (26, model order) then the hands (10 + 10)
+      left_hip_pitch_joint: -0.2528
+      left_hip_roll_joint: 0.0
+      left_hip_yaw_joint: 0.0
+      left_knee_joint: 0.6
+      left_ankle_pitch_joint: -0.3472
+      left_ankle_roll_joint: 0.0
+      right_hip_pitch_joint: -0.2528
+      right_hip_roll_joint: 0.0
+      right_hip_yaw_joint: 0.0
+      right_knee_joint: 0.6
+      right_ankle_pitch_joint: -0.3472
+      right_ankle_roll_joint: 0.0
+      left_shoulder_pitch_joint: 0.0
+      left_shoulder_roll_joint: 0.15
+      left_shoulder_yaw_joint: 0.0
+      left_elbow_joint: -0.3
+      left_wrist_yaw_joint: 0.0
+      left_wrist_pitch_joint: 0.0
+      left_wrist_roll_joint: 0.0
+      right_shoulder_pitch_joint: 0.0
+      right_shoulder_roll_joint: -0.15
+      right_shoulder_yaw_joint: 0.0
+      right_elbow_joint: -0.3
+      right_wrist_yaw_joint: 0.0
+      right_wrist_pitch_joint: 0.0
+      right_wrist_roll_joint: 0.0
+      right_cmc_01_joint: 0.0
+      right_cmc_02_joint: 0.0
+      right_thumb_mcp_joint: 0.0
+      right_active_thumb_pip_link02_joint: 0.0
+      right_index_mcp_rotate_joint: 0.0
+      right_index_mcp_joint: 0.0
+      right_active_index_pip_joint: 0.0
+      right_middle_mcp_joint: 0.0
+      right_active_middle_pip_joint: 0.0
+      right_active_ring_mcp_joint: 0.0
+      left_cmc_01_joint: 0.0
+      left_cmc_02_joint: 0.0
+      left_thumb_mcp_joint: 0.0
+      left_active_thumb_pip_link02_joint: 0.0
+      left_index_mcp_rotate_joint: 0.0
+      left_index_mcp_joint: 0.0
+      left_active_index_pip_link02_joint: 0.0
+      left_middle_mcp_joint: 0.0
+      left_active_middle_pip_link02_joint: 0.0
+      left_active_ring_mcp_joint: 0.0
+    arm_swing:
+      enabled: true
+      gain: 0.15                 # [rad·s/m]
+      phase_offset: 0.15
+      joints:
+        - {name: left_shoulder_pitch_joint, sign: -1}
+        - {name: left_elbow_joint, sign: -1}
+        - {name: right_shoulder_pitch_joint, sign: 1}
+        - {name: right_elbow_joint, sign: 1}
+    foothold:
+      enabled: false             # landing-target reference off, as g1_loco ships it

@@ -123,11 +123,37 @@ def _joy_map(profile: str) -> dict:
     ]["joy"]
 
 
-def test_g1_loco_help_matches_the_joy_overlay():
-    joy = _joy_map("g1_loco")
+def _velocity_command(profile: str, overlay: str | None = None) -> dict:
+    """The shipped velocity_command section, or the one a shipped overlay sets."""
+    if overlay is None:
+        path = os.path.join(SHARE, "config", profile, "controllers", "locomotion", "runtime.yaml")
+        with open(path) as stream:
+            return yaml.safe_load(stream)["locomotion_controller"]["velocity_command"]
+    path = os.path.join(SHARE, "config", profile, "sim_overlays", overlay + ".yaml")
+    with open(path) as stream:
+        data = yaml.safe_load(stream)
+    return data["integrated_rt_controller"]["ros__parameters"]["locomotion_controller"][
+        "velocity_command"
+    ]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_command_topics_are_the_body_groups(profile):
+    # both command paths live under the profile's body group, and the Joy one is
+    # the topic the teleop launch publishes on
+    group = PROFILES[profile]
+    assert _velocity_command(profile)["topic"] == f"{group}/cmd_vel"
+    joy = _velocity_command(profile, "joy_command")
+    assert joy["type"] == "joy"
+    assert joy_topic(group) == f"/locomotion_controller/{joy['topic']}"
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_help_matches_the_joy_overlay(profile):
+    joy = _joy_map(profile)
     assert joy["height_rate"] == "righty"
     mapped = {v for k, v in joy.items() if k != "deadman"}
-    config = _config("g1_loco")
+    config = _config(profile)
     assert joy["deadman"] == config.deadman_button
     # the combination's axes are not commands
     assert config.help_combo and not set(config.help_combo) & mapped
@@ -137,11 +163,3 @@ def test_g1_loco_help_matches_the_joy_overlay():
     # and each one has keys in the virtual pad
     rows = {e.controls[0]: e for e in help_entries(config) if len(e.controls) == 1}
     assert all(rows[axis].keys for axis in mapped)
-
-
-def test_b7_loco_has_no_stick_meaning_yet():
-    # its locomotion_controller reads no command: no axis is labelled
-    assert "help_labels" not in _params("b7_loco")
-    assert not os.path.exists(
-        os.path.join(SHARE, "config", "b7_loco", "sim_overlays", "joy_command.yaml")
-    )

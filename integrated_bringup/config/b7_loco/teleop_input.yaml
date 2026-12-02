@@ -1,10 +1,10 @@
 # rtc_teleop_input parameters for sim_b7_loco.launch.py teleop:=virtual|pad
 #
 # The launch passes this file as the teleop node's params_file; input,
-# output_topic and pad_topic are launch arguments. This profile's
-# locomotion_controller has no velocity command yet, so the sticks drive
-# nothing (no help label for them) and the Joy has no consumer; the buttons
-# run the operation loop without a terminal:
+# output_topic and pad_topic are launch arguments (the teleop launch refuses
+# them here). The sticks drive locomotion_controller through
+# sim_overlays/joy_command.yaml (the axis meanings below must match it); the
+# buttons run the operation loop without a terminal:
 #
 #   Y / 1   hold 1 s  switch to locomotion_controller
 #   A / 2   hold 1 s  switch to demo_joint_controller
@@ -22,6 +22,15 @@ teleop_input:
   ros__parameters:
     reset_controller_name: "locomotion_controller"
     status_topics: ["/locomotion_controller/b7/locomotion_status"]
+    key_axes:
+      - "lefty+:W"
+      - "lefty-:S"
+      - "leftx+:A"
+      - "leftx-:D"
+      - "rightx+:Left"
+      - "rightx-:Right"
+      - "righty+:Up"
+      - "righty-:Down"
     key_buttons:
       - "leftshoulder:Space"
       - "b:Escape"
@@ -35,3 +44,8 @@ teleop_input:
     clear_estop_reason: "operator_request"
     trigger_buttons: ["x:/sim_recover/recover"]
     help_combo: ["triggerleft", "triggerright"]
+    help_labels:
+      - "lefty:v_x (forward +)"
+      - "leftx:v_y (left +)"
+      - "rightx:yaw rate (left +)"
+      - "righty:pelvis height rate (up +)"

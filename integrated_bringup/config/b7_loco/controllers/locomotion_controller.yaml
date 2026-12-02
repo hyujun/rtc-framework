@@ -9,13 +9,24 @@
 #
 # What each part of the controller is configured with lives in a fragment under
 # locomotion/ (rtc_controller_manager README, `include:`):
-#   locomotion/model.yaml         which frames and device groups it works on (model.*)
-#   locomotion/runtime.yaml       gains, fault, state source, topics, logs
+#   locomotion/model.yaml     which frames and device groups it works on (model.*)
+#   locomotion/runtime.yaml   gains, fault, state source, topics, logs
+#   locomotion/command.yaml   the operator velocity command filter (command.*)
+#   locomotion/gait.yaml      the gait table and its transition thresholds (gait.*)
+#   locomotion/swing.yaml     the swing foot reference and the support surface (swing.* · terrain.*)
+#   locomotion/reference.yaml the stage reference the OCP tracks (reference.*)
 #   locomotion/whole_body_qp.yaml the whole-body QP it solves each tick (whole_body_qp.*)
-# The planner's sections (command, gait, swing, reference, mpc) join with the
-# planner.
+#   locomotion/mpc.yaml       the whole-body MPC's OCP, its weights and solver budgets (mpc.*)
+# command / gait / swing / terrain / reference are the planner's: read when mpc.enabled is
+# true (the controller then follows the MPC's plan — controllers/locomotion_controller.hpp).
+# Their values and mpc.yaml's are provisional on this profile (each file's header).
 include:
   - locomotion/model.yaml
   - locomotion/runtime.yaml
+  - locomotion/command.yaml
+  - locomotion/gait.yaml
+  - locomotion/swing.yaml
+  - locomotion/reference.yaml
   - locomotion/whole_body_qp.yaml
+  - locomotion/mpc.yaml
 locomotion_controller: {}

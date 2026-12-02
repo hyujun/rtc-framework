@@ -1,8 +1,9 @@
-// locomotion_controller.command.* · gait.* · swing.* · terrain.* · reference.* (g1_loco): the
-// installed files, composed by the CM's own loader (rtc::LoadControllerConfig — the `include:`
-// merge included), load through rtc_mpc's reference/ loaders and initialise the stage they
-// configure. The schema and every refusal are rtc_mpc's own tests; this one is the wiring between
-// the shipped fragment and that loader. No ROS node.
+// locomotion_controller.command.* · gait.* · swing.* · terrain.* · reference.* of every profile
+// that ships the planner (g1_loco, b7_loco): the installed files, composed by the CM's own loader
+// (rtc::LoadControllerConfig — the `include:` merge included), load through rtc_mpc's reference/
+// loaders and initialise the stage they configure. The schema and every refusal are rtc_mpc's own
+// tests; this one is the wiring between the shipped fragment and that loader. No ROS node and no
+// robot model: a profile whose model is outside this repository is held here.
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
 #include "rtc_mpc/reference/gait_scheduler.hpp"
@@ -23,13 +24,20 @@
 
 namespace {
 
-YAML::Node InstalledLocomotionConfig() {
-  const std::string main = ament_index_cpp::get_package_share_directory("integrated_bringup") +
-                           "/config/g1_loco/controllers/locomotion_controller.yaml";
-  return rtc::LoadControllerConfig(main, "locomotion_controller");
-}
+class LocomotionReferenceConfig : public ::testing::TestWithParam<const char*> {
+ protected:
+  [[nodiscard]] static std::string ProfileDir() {
+    return ament_index_cpp::get_package_share_directory("integrated_bringup") + "/config/" +
+           GetParam();
+  }
 
-TEST(LocomotionReferenceConfig, TheInstalledCommandSectionLoadsAndInitsTheFilter) {
+  [[nodiscard]] static YAML::Node InstalledLocomotionConfig() {
+    return rtc::LoadControllerConfig(ProfileDir() + "/controllers/locomotion_controller.yaml",
+                                     "locomotion_controller");
+  }
+};
+
+TEST_P(LocomotionReferenceConfig, TheInstalledCommandSectionLoadsAndInitsTheFilter) {
   const YAML::Node command = InstalledLocomotionConfig()["command"];
   ASSERT_TRUE(command.IsMap()) << "the include: merge did not bring command.* in";
   rtc::mpc::CommandFilterConfig cfg;
@@ -38,11 +46,14 @@ TEST(LocomotionReferenceConfig, TheInstalledCommandSectionLoadsAndInitsTheFilter
   rtc::mpc::CommandFilter filter;
   EXPECT_EQ(filter.Init(cfg), rtc::mpc::CommandFilterError::kNoError);
   EXPECT_EQ(filter.output().base_height, cfg.base_height);
+  // The filter starts inside the range it clamps the commanded height to.
+  EXPECT_GT(cfg.base_height, cfg.h_min);
+  EXPECT_LE(cfg.base_height, cfg.h_max);
 }
 
 // The one test that wires contact names to bits: the gait's names are the
 // model's contacts, in model order — so walk's single supports are bit 0 then 1.
-TEST(LocomotionReferenceConfig, TheInstalledGaitSectionBitsFollowTheModelContactOrder) {
+TEST_P(LocomotionReferenceConfig, TheInstalledGaitSectionBitsFollowTheModelContactOrder) {
   const YAML::Node root = InstalledLocomotionConfig();
   const YAML::Node contacts = root["model"]["contacts"];
   ASSERT_TRUE(contacts.IsSequence());
@@ -66,7 +77,7 @@ TEST(LocomotionReferenceConfig, TheInstalledGaitSectionBitsFollowTheModelContact
   EXPECT_EQ(scheduler.Init(table, 1.0), rtc::mpc::GaitSchedulerError::kNoError);
 }
 
-TEST(LocomotionReferenceConfig, TheInstalledSwingAndTerrainSectionsLoadAndBuildASwing) {
+TEST_P(LocomotionReferenceConfig, TheInstalledSwingAndTerrainSectionsLoadAndBuildASwing) {
   const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["swing"].IsMap()) << "the include: merge did not bring swing.* in";
   ASSERT_TRUE(root["terrain"].IsMap()) << "the include: merge did not bring terrain.* in";
@@ -88,23 +99,34 @@ TEST(LocomotionReferenceConfig, TheInstalledSwingAndTerrainSectionsLoadAndBuildA
 }
 
 // reference.* names exactly the actuated joints of the shipped rosters (the body
-// group's 23 in model order, then the hand group's 10) — the joints the CM's
-// actuated model moves; arm swing ships on, the shoulder rolls opened (left +,
-// right −, equal magnitude) so the swinging hand clears the hip.
-TEST(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRosters) {
+// group in model order, then every hand group) — the joints the CM's actuated
+// model moves; arm swing ships on, the shoulder rolls opened (left +, right −,
+// equal magnitude) so the swinging hand clears the hip. The groups are the
+// profile's own (model.body_group, model.hand_groups).
+TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRosters) {
   const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["reference"].IsMap()) << "the include: merge did not bring reference.* in";
-  const std::string base = ament_index_cpp::get_package_share_directory("integrated_bringup") +
-                           "/config/g1_loco/_base.yaml";
-  const YAML::Node devices = YAML::LoadFile(base)["/**"]["ros__parameters"]["devices"];
+  const YAML::Node devices =
+      YAML::LoadFile(ProfileDir() + "/_base.yaml")["/**"]["ros__parameters"]["devices"];
+  std::vector<std::string> groups = {root["model"]["body_group"].as<std::string>()};
+  ASSERT_TRUE(root["model"]["hand_groups"].IsSequence());
+  for (const auto& g : root["model"]["hand_groups"]) {
+    groups.push_back(g.as<std::string>());
+  }
+  ASSERT_GE(groups.size(), 2U) << "both shipped profiles carry a hand";
   std::vector<std::string> joints;
-  for (const char* group : {"g1", "p1b"}) {
+  std::vector<std::string> hand_joints;
+  for (const std::string& group : groups) {
     ASSERT_TRUE(devices[group]["joint_state_names"].IsSequence()) << group;
     for (const auto& j : devices[group]["joint_state_names"]) {
       joints.push_back(j.as<std::string>());
+      if (group != groups.front()) {
+        hand_joints.push_back(j.as<std::string>());
+      }
     }
   }
   ASSERT_FALSE(joints.empty());
+  ASSERT_FALSE(hand_joints.empty());
   rtc::mpc::ReferenceConfig cfg;
   ASSERT_EQ(rtc::mpc::LoadReferenceConfig(root["reference"], joints, cfg),
             rtc::mpc::ReferenceError::kNoError);
@@ -128,10 +150,35 @@ TEST(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRost
   EXPECT_LT(right_roll, 0.0);
   EXPECT_DOUBLE_EQ(left_roll, -right_roll);
   EXPECT_LT(std::abs(left_roll), M_PI / 2.0);
+  // The hands are held at 0 under the MPC: the controller refuses any value
+  // but the joint's neutral one (the hands are locked there in its dynamics
+  // model), and a revolute joint's neutral value is 0.
+  for (const std::string& j : hand_joints) {
+    EXPECT_EQ(q(j), 0.0) << j;
+  }
+  // Every arm-swing joint has room to swing both ways from q_default: the
+  // builder clamps the swung value to the joint's limits, so a default on a
+  // limit would cut half of the swing off. The limits are the roster's.
+  const YAML::Node body = devices[groups.front()];
+  const auto names = body["joint_state_names"].as<std::vector<std::string>>();
+  const auto lower = body["joint_limits"]["position_lower"].as<std::vector<double>>();
+  const auto upper = body["joint_limits"]["position_upper"].as<std::vector<double>>();
+  ASSERT_EQ(lower.size(), names.size());
+  ASSERT_EQ(upper.size(), names.size());
+  for (const auto& a : cfg.arm_swing_joints) {
+    const auto it = std::find(names.begin(), names.end(), a.name);
+    ASSERT_NE(it, names.end()) << a.name << " swings but is not a body joint";
+    const auto i = static_cast<std::size_t>(it - names.begin());
+    const double room = std::min(q(a.name) - lower[i], upper[i] - q(a.name));
+    EXPECT_GT(room, cfg.arm_swing_gain * 1.0) << a.name << ": no room for a 1 m/s swing";
+  }
   // One roster joint missing is refused — the loader does check coverage.
-  joints.push_back("left_wrist_roll_joint");
+  joints.push_back("a_joint_no_roster_has");
   EXPECT_EQ(rtc::mpc::LoadReferenceConfig(root["reference"], joints, cfg),
             rtc::mpc::ReferenceError::kMissingJoint);
 }
+
+INSTANTIATE_TEST_SUITE_P(ShippedProfiles, LocomotionReferenceConfig,
+                         ::testing::Values("g1_loco", "b7_loco"));
 
 }  // namespace

@@ -2635,7 +2635,7 @@ if(BUILD_TESTING)
   )
   target_compile_options(test_locomotion_controller_alloc PRIVATE -Wno-mismatched-new-delete)
 
-  # locomotion_controller.command.* (W2-F01): the shipped g1_loco fragment through
+  # locomotion_controller.command.* (W2-F01): the shipped g1_loco / b7_loco fragments through
   # rtc::LoadControllerConfig into rtc_mpc's reference/ loaders. No node.
   ament_add_gtest(test_locomotion_reference_config test/test_locomotion_reference_config.cpp
     TIMEOUT 60
@@ -2756,8 +2756,12 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_shipped_sim_param_declared
     test/test_shipped_sim_param_declared.py)
   ament_add_pytest_test(test_launch_shield_wiring test/test_launch_shield_wiring.py)
-  # command_input:= (sim_g1_loco): the controller parameter layers, the joy overlay's place.
+  # command_input:= (the locomotion sims): the controller parameter layers, the joy overlay's place.
   ament_add_pytest_test(test_command_input test/test_command_input.py)
+  # g1_loco / b7_loco locomotion_controller fragments: the same keys (a listed
+  # difference apart), name-keyed maps on each profile's own roster. No model.
+  ament_add_pytest_test(test_loco_profile_fragment_keys
+    test/test_loco_profile_fragment_keys.py)
   # teleop:= of the humanoid sims (integrated_bringup.teleop_launch) and the
   # shipped config/<profile>/teleop_input.yaml: they start the teleop node, clear
   # only the CM's operator E-STOP reason, and agree with the Joy overlay.

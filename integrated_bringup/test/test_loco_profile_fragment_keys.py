@@ -1,0 +1,180 @@
+"""The locomotion profiles' controller fragments carry the same keys.
+
+b7_loco's robot model lives outside this repository, so no in-repo test
+configures that profile: a key g1_loco's fragments gained and b7_loco's did not
+would surface only on a machine with the model, at configure. This test holds
+the two key trees together without a model. A key one profile has and the other
+lacks must be listed in ``ONLY_IN`` with its reason; where the keys are names
+(joints, device groups) the names must be the profile's own roster.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+import yaml
+from ament_index_python.packages import get_package_share_directory
+
+SHARE = get_package_share_directory("integrated_bringup")
+PROFILES = ("g1_loco", "b7_loco")
+CONTROLLER = "locomotion_controller"
+
+# Maps keyed by a joint name: every one must name exactly the body roster.
+BODY_JOINT_MAPS = (
+    "mpc.kinodynamic.state_weights.joints",
+    "mpc.kinodynamic.state_weights.joint_velocities",
+    "mpc.kinodynamic.terminal_weights.joints",
+    "mpc.kinodynamic.terminal_weights.joint_velocities",
+    "mpc.kinodynamic.input_weights.joint_accelerations",
+)
+# Keyed by every actuated joint (body, then the hands) and by device group.
+ALL_JOINT_MAP = "reference.q_default"
+GROUP_MAP = "topics"
+NAME_KEYED = (*BODY_JOINT_MAPS, ALL_JOINT_MAP, GROUP_MAP)
+
+# Key subtrees one profile ships and the other does not, with the reason. A
+# prefix covers everything under it.
+ONLY_IN: dict[str, dict[str, str]] = {
+    "g1_loco": {
+        "estimator.inekf": "the base estimator is configured per robot (IMU frame, noise, "
+        "ground height); b7_loco runs on the simulator's base lane until its own is fitted",
+        "whole_body_qp.constraints.friction_cone.zero_torsion_equality": "optional (absent = "
+        "the inequality pair); b7_loco's whole-body QP is an earlier set, not retuned yet",
+    },
+    "b7_loco": {},
+}
+
+
+def _load(profile: str) -> tuple[list[str], dict]:
+    """The include list and the merged controller map of a profile."""
+    root = os.path.join(SHARE, "config", profile, "controllers")
+    with open(os.path.join(root, CONTROLLER + ".yaml")) as stream:
+        main = yaml.safe_load(stream)
+    merged: dict = {}
+
+    def merge(into: dict, other: dict, where: str) -> None:
+        for key, value in other.items():
+            if isinstance(value, dict) and isinstance(into.get(key), dict):
+                merge(into[key], value, f"{where}.{key}")
+            else:
+                assert key not in into, f"{profile}: {where}.{key} is set by two fragments"
+                into[key] = value
+
+    for fragment in main["include"]:
+        with open(os.path.join(root, fragment)) as stream:
+            merge(merged, yaml.safe_load(stream)[CONTROLLER], CONTROLLER)
+    return main["include"], merged
+
+
+def _paths(node, prefix: str = "") -> set[str]:
+    """Dotted key paths of a tree. A name-keyed map's children collapse into
+    `<name>`; a list of maps into `[]` (the union of its entries' keys)."""
+    out: set[str] = set()
+    if isinstance(node, dict):
+        named = prefix in NAME_KEYED
+        for key, value in node.items():
+            path = f"{prefix}.{'<name>' if named else key}" if prefix else str(key)
+            out.add(path)
+            out |= _paths(value, path)
+    elif isinstance(node, list) and node and all(isinstance(e, dict) for e in node):
+        for entry in node:
+            out |= _paths(entry, prefix + "[]")
+    return out
+
+
+def _at(tree: dict, dotted: str):
+    for part in dotted.split("."):
+        tree = tree[part]
+    return tree
+
+
+def _devices(profile: str) -> dict:
+    with open(os.path.join(SHARE, "config", profile, "_base.yaml")) as stream:
+        return yaml.safe_load(stream)["/**"]["ros__parameters"]["devices"]
+
+
+def _covered(path: str, allowed: dict[str, str]) -> bool:
+    return any(path == prefix or path.startswith(prefix + ".") for prefix in allowed)
+
+
+def test_both_profiles_include_the_same_fragments():
+    includes = {profile: _load(profile)[0] for profile in PROFILES}
+    assert includes["g1_loco"] == includes["b7_loco"]
+
+
+@pytest.mark.parametrize(("profile", "other"), [PROFILES, PROFILES[::-1]])
+def test_a_key_of_one_profile_is_in_the_other_or_listed(profile, other):
+    mine = _paths(_load(profile)[1])
+    theirs = _paths(_load(other)[1])
+    unlisted = sorted(p for p in mine - theirs if not _covered(p, ONLY_IN[profile]))
+    assert not unlisted, (
+        f"{profile} sets keys {other} does not: {unlisted} — add them to {other}'s "
+        "fragments, or list the difference in ONLY_IN with its reason"
+    )
+    # the list does not outlive its differences
+    stale = [p for p in ONLY_IN[profile] if p not in mine or p in theirs]
+    assert not stale, f"ONLY_IN[{profile}] lists {stale}, which is no longer a difference"
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
+    _, tree = _load(profile)
+    devices = _devices(profile)
+    body_group = tree["model"]["body_group"]
+    groups = [body_group, *tree["model"]["hand_groups"]]
+    body = devices[body_group]["joint_state_names"]
+    for path in BODY_JOINT_MAPS:
+        assert sorted(_at(tree, path)) == sorted(body), path
+    everything = [j for g in groups for j in devices[g]["joint_state_names"]]
+    assert sorted(_at(tree, ALL_JOINT_MAP)) == sorted(everything), ALL_JOINT_MAP
+    assert list(_at(tree, GROUP_MAP)) == groups, GROUP_MAP
+    # the per-joint rows of the body servo
+    for path in ("pd_feedforward.kp", "pd_feedforward.kd", "fault.damping_kd"):
+        assert len(_at(tree, path)) == len(body), path
+    # the joints the plan may move by name exist in the body
+    for entry in tree["reference"]["arm_swing"]["joints"]:
+        assert entry["name"] in body, entry
+    for pair in tree["mpc"]["kinodynamic"]["constraints"]["collision"]["pairs"]:
+        for frame in (pair["frame_a"], pair["frame_b"]):
+            assert frame in body, pair
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_contact_rectangle_is_inside_the_qp_patch_and_holds_the_origin(profile):
+    # The MPC plans the CoP inside the rectangle; the whole-body QP bounds it to
+    # its patch. A rectangle outside the patch plans what the QP cannot do, and
+    # the OCP refuses a rectangle that does not hold the contact frame's origin.
+    _, tree = _load(profile)
+    rect = tree["mpc"]["kinodynamic"]["constraints"]["contact_rectangle"]
+    patch = tree["whole_body_qp"]["contact"]
+    assert rect["x_min"] < 0.0 < rect["x_max"]
+    assert rect["y_min"] < 0.0 < rect["y_max"]
+    assert max(-rect["x_min"], rect["x_max"]) <= patch["patch_half_length_x"]
+    assert max(-rect["y_min"], rect["y_max"]) <= patch["patch_half_length_y"]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_command_starts_at_the_stand_height_inside_its_range(profile):
+    _, tree = _load(profile)
+    command = tree["command"]
+    assert command["h_min"] < command["base_height"] <= command["h_max"]
+    # the plan's base speed bound is above what the command may ask for
+    assert tree["mpc"]["sanity"]["base_speed"] > max(command["v_max"][:2])
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_lockstep_tick_ratios_are_whole(profile):
+    # The lock-step needs the MPC period to be a whole number of control ticks
+    # (the controller refuses it at configure — with a model). Held here from
+    # the files: period_nodes · dt · control_rate.
+    _, tree = _load(profile)
+    with open(os.path.join(SHARE, "config", profile, "_base.yaml")) as stream:
+        rate = yaml.safe_load(stream)["/**"]["ros__parameters"]["control_rate"]
+    ticks = tree["mpc"]["period_nodes"] * tree["mpc"]["kinodynamic"]["dt"] * rate
+    assert abs(ticks - round(ticks)) < 1e-6 and round(ticks) >= 1, ticks
+    step = rate / tree["command"]["sample_rate_hz"]
+    assert abs(step - round(step)) < 1e-6 and round(step) >= 1, step
+    # and one period is the publish deadline
+    period_ms = tree["mpc"]["period_nodes"] * tree["mpc"]["kinodynamic"]["dt"] * 1e3
+    assert tree["mpc"]["solver"]["publish_deadline_ms"] == pytest.approx(period_ms)
