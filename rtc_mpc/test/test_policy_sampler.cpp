@@ -453,6 +453,70 @@ TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
   }
 }
 
+// ── Joint accelerations ────────────────────────────────────────────────────
+
+/// The joint input of interval k, distinct per interval and joint.
+double JointInput(int k, int i) {
+  return 1.5 * std::sin(0.7 * k + i) - 0.4 * i;
+}
+
+/// FloatingPlan() with its joint rows rolled out by semi-implicit Euler
+/// (v⁺ = v + dt·u, q⁺ = q + dt·v⁺) from `JointInput`, and their `a_ff_traj`
+/// rows the interval means `(v_{k+1} − v_k) / dt` the kinodynamic handler
+/// ships.
+MPCSolution SemiImplicitEulerFloatingPlan() {
+  MPCSolution s = FloatingPlan();
+  for (int i = 0; i < kNj; ++i) {
+    const auto iq = static_cast<std::size_t>(7 + i);
+    const auto iv = static_cast<std::size_t>(6 + i);
+    double q = 0.1 * i - 0.2;
+    double v = 0.3 - 0.25 * i;
+    s.q_traj[0][iq] = q;
+    s.v_traj[0][iv] = v;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      v += kDt * JointInput(k, i);
+      q += kDt * v;
+      s.q_traj[kk + 1][iq] = q;
+      s.v_traj[kk + 1][iv] = v;
+      s.a_ff_traj[kk][iv] = (s.v_traj[kk + 1][iv] - s.v_traj[kk][iv]) / kDt;
+    }
+  }
+  return s;
+}
+
+// The joint rows of a floating (kinodynamic, semi-implicit Euler) plan
+// accelerate at the step's input centred on its node: row k over the first
+// half of interval k, row k + 1 from its middle on, row H − 1 through the
+// last interval, zero past the horizon. The Hermite second derivative of the
+// step, (4 − 6α)·u_k, has its first moment on node k; holding u_k over the
+// interval would lag it half a node.
+TEST_F(SamplerTest, JointAccelerationsAreTheInputCentredOnItsNode) {
+  const MPCSolution plan = SemiImplicitEulerFloatingPlan();
+  MPCSolutionManager mgr;
+  mgr.Init(Config(), layout_);
+  mgr.PublishSolution(plan);
+  WbcReference ref{};
+  constexpr int64_t kHalf = kDtNs / 2;
+  for (int k = 0; k < kH; ++k) {
+    for (const int64_t d : {int64_t{0}, kDtNs / 5, kHalf - 1, kHalf, 4 * kDtNs / 5, kDtNs - 1}) {
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + k * kDtNs + d), ref));
+      const int row = d >= kHalf && k + 1 < kH ? k + 1 : k;
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        EXPECT_EQ(ref.a_ref[iv], plan.a_ff_traj[static_cast<std::size_t>(row)][iv])
+            << "node " << k << " +" << d << " ns joint " << i;
+        EXPECT_NEAR(ref.a_ref[iv], JointInput(row, i), 1e-9)
+            << "node " << k << " +" << d << " ns joint " << i;
+      }
+    }
+  }
+  ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + kH * kDtNs), ref));
+  for (int i = 0; i < kNj; ++i) {
+    EXPECT_EQ(ref.a_ref[static_cast<std::size_t>(6 + i)], 0.0) << "joint " << i;
+  }
+}
+
 // Base rate consistency (report): the central difference of the sampled
 // base position against R · v_lin of the sample — they differ by O(dt · a)
 // (the twist is interpolated linearly, the position by Hermite).

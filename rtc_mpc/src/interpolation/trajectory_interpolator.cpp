@@ -206,6 +206,17 @@ SampleSpot TrajectoryInterpolator::Sample(int64_t now_ns, const WbLayout& layout
   const auto& v1 = s.v_traj[kk1];
 
   // Joint rows: configuration entry nbq + i pairs with tangent entry nbv + i.
+  // A floating plan is a kinodynamic one (its handler refuses any other
+  // pairing) stepped by semi-implicit Euler, q_{k+1} = q_k + Δt·v_{k+1}: the
+  // Hermite second derivative of that step reads (4 − 6α)·u_k, whose first
+  // moment sits on node k. Its joint acceleration is the step's input centred
+  // on its node — row k for α < ½, row k + 1 from α = ½ (the last interval
+  // keeps row H − 1) — the sawtooth's timing without its ripple; row k held
+  // over the interval would lag the plan by half a node. (An RK2 step's
+  // Hermite second derivative is its input already: this reading assumes the
+  // semi-implicit Euler one.) A fixed-base plan's `a_ff_traj` is a
+  // joint-torque OCP's τ, not an acceleration: the Hermite one there.
+  const auto ka = (2 * rem >= dt_ns && k + 1 < horizon) ? kk1 : kk;
   const int nj_q = nq - nbq;
   const int nj_v = nv - nbv;
   const int n_coupled = std::min(nj_q, nj_v);
@@ -215,7 +226,7 @@ SampleSpot TrajectoryInterpolator::Sample(int64_t now_ns, const WbLayout& layout
     const HermiteRow r = EvalHermite(b, q0[iq], q1[iq], v0[iv], v1[iv], dt, inv_dt, inv_dt2);
     q[nbq + i] = r.x;
     v[nbv + i] = r.xd;
-    a[nbv + i] = r.xdd;
+    a[nbv + i] = floating ? s.a_ff_traj[ka][iv] : r.xdd;
   }
   // Fixed base only (a floating one was refused above): a configuration
   // entry without a velocity gets a linear position, a velocity entry

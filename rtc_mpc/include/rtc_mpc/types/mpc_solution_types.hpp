@@ -172,7 +172,9 @@ struct MPCSolution {
   /// interval `(v_{k+1} − v_k) / dt_node` of every tangent row (the base
   /// rows are the LOCAL twist's difference) — the semi-implicit Euler step's
   /// own, which equals the input's joint accelerations up to the dynamics
-  /// defect `node_prim_inf[k + 1]`.
+  /// defect `node_prim_inf[k + 1]`. The sampler reads it as the acceleration
+  /// of a floating plan: the base rows held over the interval, the joint rows
+  /// centred on their node (`TrajectoryInterpolator`).
   std::array<std::array<double, kMaxNv>, kMaxHorizon> a_ff_traj{};
 
   /// Riccati gains K[k] (nu × ndx, row-major, stride = actual ndx — see the
