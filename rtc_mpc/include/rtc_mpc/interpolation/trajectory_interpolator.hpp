@@ -22,16 +22,17 @@
 ///   `i` reads configuration entry `n_base_q + i` and tangent entry
 ///   `n_base_v + i`, so a fixed base (both offsets 0) runs the identical
 ///   position and velocity arithmetic. The acceleration: on a fixed base the
-///   same polynomial's second derivative; on a floating base — a kinodynamic
-///   plan stepped by semi-implicit Euler, `q_{k+1} = q_k + Δt·v_{k+1}` — the
-///   plan's input centred on its node: `a_ff_traj[k]` for `s < ½`,
-///   `a_ff_traj[k + 1]` from `s = ½` (the last interval keeps row `H − 1`).
-///   That step's Hermite second derivative is `(4 − 6s)·u_k`, a sawtooth at
-///   `1/Δt` whose first moment sits on node `k`; the centred input keeps its
-///   timing without the ripple, where `a_ff_traj[k]` held over the interval
-///   would lag half a node. (An RK2 step's Hermite second derivative is its
-///   input already: the centring assumes semi-implicit Euler.) A fixed-base
-///   plan's `a_ff_traj` is a joint-torque OCP's τ, so it is not read there.
+///   same polynomial's second derivative; on a floating base (a kinodynamic
+///   plan) the plan's input, timed by its step (`step_input_timing`). A
+///   semi-implicit Euler step, `q_{k+1} = q_k + Δt·v_{k+1}`, centres it on
+///   its node: `a_ff_traj[k]` for `s < ½`, `a_ff_traj[k + 1]` from `s = ½`
+///   (the last interval keeps row `H − 1`). That step's Hermite second
+///   derivative is `(4 − 6s)·u_k`, a sawtooth at `1/Δt` whose first moment
+///   sits on node `k`; the centred input keeps its timing without the
+///   ripple, where `a_ff_traj[k]` held over the interval would lag half a
+///   node. An RK2 step's Hermite second derivative is its input:
+///   `a_ff_traj[k]` held over the interval. A fixed-base plan's `a_ff_traj`
+///   is a joint-torque OCP's τ, so it is not read there.
 /// - Free-flyer rows: the quaternion is the slerp of the two node
 ///   quaternions (the plan keeps them on one hemisphere), normalised; the
 ///   position is a cubic Hermite whose slopes are the node LOCAL linear

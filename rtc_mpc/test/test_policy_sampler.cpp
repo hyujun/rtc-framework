@@ -525,6 +525,77 @@ TEST_F(SamplerTest, JointAccelerationsAreTheInputCentredOnItsNode) {
   }
 }
 
+/// SemiImplicitEulerFloatingPlan() with its joint rows rolled out by RK2
+/// instead (q⁺ = q + dt·v + dt²/2·u, v⁺ = v + dt·u), marked as a step whose
+/// input is held over its interval.
+MPCSolution Rk2FloatingPlan() {
+  MPCSolution s = FloatingPlan();
+  s.step_input_timing = StepInputTiming::kInterval;
+  for (int i = 0; i < kNj; ++i) {
+    const auto iq = static_cast<std::size_t>(7 + i);
+    const auto iv = static_cast<std::size_t>(6 + i);
+    double q = 0.1 * i - 0.2;
+    double v = 0.3 - 0.25 * i;
+    s.q_traj[0][iq] = q;
+    s.v_traj[0][iv] = v;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      const double u = JointInput(k, i);
+      q += kDt * v + 0.5 * kDt * kDt * u;
+      v += kDt * u;
+      s.q_traj[kk + 1][iq] = q;
+      s.v_traj[kk + 1][iv] = v;
+      s.a_ff_traj[kk][iv] = (s.v_traj[kk + 1][iv] - s.v_traj[kk][iv]) / kDt;
+    }
+  }
+  return s;
+}
+
+// The joint rows of a plan whose step holds its input over the interval
+// (RK2, `StepInputTiming::kInterval`) accelerate at row k throughout interval
+// k: there the Hermite curve through the nodes is the step's own quadratic,
+// so the held input is the rate of the sampled velocity, where centring it
+// would lead half a node.
+TEST_F(SamplerTest, JointAccelerationsOfAnIntervalStepAreHeld) {
+  const MPCSolution plan = Rk2FloatingPlan();
+  MPCSolutionManager mgr;
+  mgr.Init(Config(), layout_);
+  mgr.PublishSolution(plan);
+  WbcReference ref{};
+  WbcReference lo{};
+  WbcReference hi{};
+  constexpr int64_t kHalf = kDtNs / 2;
+  constexpr int64_t kStep = 100'000;  // central-difference half step [ns]
+  for (int k = 0; k < kH; ++k) {
+    for (const int64_t d : {int64_t{0}, kDtNs / 5, kHalf - 1, kHalf, 4 * kDtNs / 5, kDtNs - 1}) {
+      const int64_t t = kOrigin + k * kDtNs + d;
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t), ref));
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        EXPECT_EQ(ref.a_ref[iv], plan.a_ff_traj[static_cast<std::size_t>(k)][iv])
+            << "node " << k << " +" << d << " ns joint " << i;
+        EXPECT_NEAR(ref.a_ref[iv], JointInput(k, i), 1e-9)
+            << "node " << k << " +" << d << " ns joint " << i;
+      }
+      if (d < kStep || d + kStep >= kDtNs) {
+        continue;  // the difference would straddle a node
+      }
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t - kStep), lo));
+      ASSERT_TRUE(mgr.SampleReference(q_, v_, At(t + kStep), hi));
+      for (int i = 0; i < kNj; ++i) {
+        const auto iv = static_cast<std::size_t>(6 + i);
+        const double rate =
+            (hi.v_ref[iv] - lo.v_ref[iv]) / (2.0 * static_cast<double>(kStep) * 1e-9);
+        EXPECT_NEAR(ref.a_ref[iv], rate, 1e-6) << "node " << k << " +" << d << " ns joint " << i;
+      }
+    }
+  }
+  ASSERT_TRUE(mgr.SampleReference(q_, v_, At(kOrigin + kH * kDtNs), ref));
+  for (int i = 0; i < kNj; ++i) {
+    EXPECT_EQ(ref.a_ref[static_cast<std::size_t>(6 + i)], 0.0) << "joint " << i;
+  }
+}
+
 // Base rate consistency (report): the central difference of the sampled
 // base position against R · v_lin of the sample — they differ by O(dt · a)
 // (the twist is interpolated linearly, the position by Hermite).

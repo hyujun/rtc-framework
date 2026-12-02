@@ -2,7 +2,8 @@
 /// @brief The handler core on a floating base, driven by a kinodynamic stub
 ///        OCP (`ControlModel::kKinodynamicWrench`) on the public G1: sizes by
 ///        `nu`, packs the wrench block as `lambda_traj` and the interval-mean
-///        acceleration as `a_ff_traj`, packs the node modes and ids, keeps the
+///        acceleration as `a_ff_traj`, packs the node modes and ids and the
+///        step's input timing of each integrator, keeps the
 ///        base quaternions on one hemisphere, starts cold on a new state epoch,
 ///        carries a warm start of size `nu`, refuses a non-unit base
 ///        quaternion; and the shipped joint-torque OCPs still refuse a
@@ -37,6 +38,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <utility>
 
 namespace {
 
@@ -117,6 +119,26 @@ TEST_F(MPCHandlerCoreFloatingTest, PacksTheKinodynamicControl) {
       EXPECT_EQ(out.a_ff_traj[ks][is], (out.v_traj[ks + 1][is] - out.v_traj[ks][is]) / kNodeDt)
           << "node " << k;
     }
+  }
+}
+
+// The plan carries its step's input timing, from the OCP: a semi-implicit
+// Euler step's input centred on its node, an RK2 step's held over its
+// interval — the sampler times a floating plan's joint accelerations by it.
+TEST_F(MPCHandlerCoreFloatingTest, PacksTheStepInputTimingOfTheIntegrator) {
+  for (const auto [integrator, timing] :
+       {std::pair{rtc::mpc::KinodynamicIntegrator::kSemiImplicitEuler,
+                  rtc::mpc::StepInputTiming::kNodeCentred},
+        std::pair{rtc::mpc::KinodynamicIntegrator::kRk2, rtc::mpc::StepInputTiming::kInterval}}) {
+    KinodynamicStubOCP ocp{kHorizon, kMode, integrator};
+    rtc::mpc::internal::MPCHandlerCore core;
+    ASSERT_EQ(core.Init(solver_cfg_, handler_, limits_, ctx_, ocp), MPCInitError::kNoError);
+    MPCSolution out{};
+    out.step_input_timing = timing == rtc::mpc::StepInputTiming::kInterval
+                                ? rtc::mpc::StepInputTiming::kNodeCentred
+                                : rtc::mpc::StepInputTiming::kInterval;
+    ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+    EXPECT_EQ(out.step_input_timing, timing);
   }
 }
 
