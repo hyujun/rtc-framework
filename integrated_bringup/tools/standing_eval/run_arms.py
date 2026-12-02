@@ -95,8 +95,10 @@ its activation (its tick count on ``--status-topic`` over ``--control-rate``)
 and publishes one message per sim time instead of on the wall clock
 (twist_script.py ``--start-at`` / ``--publish sim``). A lock-step run is close
 to deterministic, so K repeats of one start are one trajectory, not K samples:
-the step moves the start against the MPC's tick grid and each k is another
-trajectory. T0 must leave room for the switch's own calls and ``--lead`` — a
+the trajectory changes only when the start crosses into another MPC period, so
+a step below the period (``mpc.period_nodes`` control ticks) repeats
+trajectories — step by a period or more, and count the samples by
+walk_gate.json's ``walk_trajectories``, not by K. T0 must leave room for the switch's own calls and ``--lead`` — a
 controller already past the start when the script is ready ends the run with an
 error instead of starting late. ``--k0 N`` numbers the runs N … N + K − 1 (a
 batch continued or run in parts keeps one start per k); run.json records

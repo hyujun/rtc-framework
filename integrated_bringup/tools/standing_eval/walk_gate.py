@@ -207,6 +207,45 @@ def tick_count_at(diag: dict, t0: float) -> int | None:
     return int(diag["tick_count"][i])
 
 
+def touchdown_ticks(diag: dict, t0: float, t1: float) -> list[int] | None:
+    """The controller ticks of the planned touch-downs in [t0, t1), sorted.
+
+    A lock-step run is fixed by where its command starts in the MPC's period,
+    so two runs with the same list are one trajectory and count as one sample.
+    """
+    if "tick_count" not in diag or "contact_mask" not in diag:
+        return None
+    mask = np.nan_to_num(diag["contact_mask"]).astype(np.int64)
+    t, ticks = diag["t_relative_s"], diag["tick_count"]
+    out = []
+    for c in range(int(mask.max(initial=0)).bit_length()):
+        b = (mask >> c) & 1
+        for i in np.flatnonzero((b[:-1] == 0) & (b[1:] == 1)) + 1:
+            if t0 <= t[i] < t1 and np.isfinite(ticks[i]):
+                out.append(int(ticks[i]))
+    return sorted(out)
+
+
+def group_trajectories(walk: list[dict]) -> int:
+    """Number each run's trajectory (`report.trajectory`) and return how many there are.
+
+    Runs with the same touch-down ticks share a number; a run without the ticks
+    (an error, an old CSV) is its own trajectory and numbered None.
+    """
+    seen: dict[tuple, int] = {}
+    alone = 0
+    for r in walk:
+        ticks = r.get("report", {}).pop("touchdown_ticks", None)
+        if "report" not in r:
+            alone += 1
+        elif not ticks:
+            r["report"]["trajectory"] = None
+            alone += 1
+        else:
+            r["report"]["trajectory"] = seen.setdefault(tuple(ticks), len(seen))
+    return len(seen) + alone
+
+
 def check(name: str, value, limit, op: str) -> dict:
     """One check; a missing value fails."""
     ok = value is not None and not (isinstance(value, float) and math.isnan(value))
@@ -393,6 +432,7 @@ def judge_walk(
             "recorder_gap_max_s": stop.get("sample_gap_max_s"),
             "joint_speed": joint_speeds(header, diag, s["segments"]["A"][0], e1),
             "script_start_tick_count": tick_count_at(diag, s["segments"]["A"][0]),
+            "touchdown_ticks": touchdown_ticks(diag, s["segments"]["A"][0], e1),
         },
     }
 
@@ -569,12 +609,14 @@ def main(argv: list[str] | None = None) -> int:
             judge_walk(r, gaits, period, control, st["stop_window"], steps_limit)
             for r in runs(args.out, "walk")
         ]
+        trajectories = group_trajectories(walk)
         estop = [judge_estop(r) for r in runs(args.out, "walk_estop")]
         result = {
             "settings": st,
             "gaits": gaits,
             "walk_period_s": period,
             "steps_min": steps_limit,
+            "walk_trajectories": trajectories,
             "control_stop_window": control,
             "control_runs": [r.name for r in mpc_runs],
             "walk_pass": bool(walk) and all(r["pass"] for r in walk),

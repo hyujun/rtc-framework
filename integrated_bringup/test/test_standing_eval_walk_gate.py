@@ -241,3 +241,28 @@ def test_the_joint_speeds_are_the_peaks_of_the_scripts_rows():
     assert walk_gate.joint_speeds(["t_relative_s"], diag, 0.0, 1.0) is None
     assert walk_gate.tick_count_at(diag, 0.25) == 103  # the first row at or after
     assert walk_gate.tick_count_at(diag, 5.0) is None
+
+
+def test_runs_with_the_same_planned_touchdowns_are_one_trajectory():
+    import numpy as np
+
+    t = np.arange(10) * 0.1
+    diag = {
+        "t_relative_s": t,
+        "tick_count": np.arange(10) + 100.0,
+        # bit 0 lands on rows 2 and 8, bit 1 on row 5; row 8 is outside the window
+        "contact_mask": np.array([0, 0, 1, 1, 0, 2, 2, 0, 1, 1], dtype=float),
+    }
+    assert walk_gate.touchdown_ticks(diag, 0.1, 0.75) == [102, 105]
+    assert walk_gate.touchdown_ticks({"t_relative_s": t}, 0.0, 1.0) is None
+
+    walk = [
+        {"report": {"touchdown_ticks": [102, 105]}},
+        {"report": {"touchdown_ticks": [103, 105]}},
+        {"report": {"touchdown_ticks": [102, 105]}},
+        {"report": {"touchdown_ticks": None}},  # no ticks: its own trajectory
+        {"error": "no rows"},
+    ]
+    assert walk_gate.group_trajectories(walk) == 4
+    assert [r.get("report", {}).get("trajectory") for r in walk] == [0, 1, 0, None, None]
+    assert all("touchdown_ticks" not in r.get("report", {}) for r in walk)
