@@ -13,6 +13,7 @@
 
 #include "rtc_controller_interface/controller_registry.hpp"
 #include "rtc_controller_interface/rt_controller_interface.hpp"
+#include "rtc_controller_manager/controller_node_facts.hpp"
 #include "rtc_controller_manager/device_backend.hpp"
 #include "rtc_controller_manager/device_backend_registry.hpp"
 
@@ -24,10 +25,12 @@
 #include <atomic>
 #include <chrono>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace rtc {
 
@@ -84,6 +87,11 @@ class PipelineTestController : public RTControllerInterface {
   static inline std::string captured_cm_sim_time_sync{};
   // Whether that parameter refused a set_parameter at on_configure (read-only).
   static inline bool captured_cm_sim_time_sync_immutable{false};
+
+  // Every `cm_imu_site_names.<group>` on this controller's OWN node at
+  // on_configure, by group, and whether each one refused a set (read-only).
+  static inline std::map<std::string, std::vector<std::string>> captured_imu_site_names{};
+  static inline bool captured_imu_site_names_immutable{false};
 
   static inline std::atomic<int> compute_sleep_us{0};
 
@@ -224,6 +232,8 @@ class PipelineTestController : public RTControllerInterface {
     captured_layout_profile.clear();
     captured_cm_sim_time_sync.clear();
     captured_cm_sim_time_sync_immutable = false;
+    captured_imu_site_names.clear();
+    captured_imu_site_names_immutable = false;
     captured_vals.clear();
     captured_tags.clear();
     captured_ids.clear();
@@ -294,6 +304,24 @@ class PipelineTestController : public RTControllerInterface {
         captured_cm_sim_time_sync_immutable = true;
       } catch (...) {
       }
+    }
+    if (lc) {
+      const std::string prefix = std::string(rtc::kCmImuSiteNamesParamPrefix) + ".";
+      bool immutable = true;
+      for (const std::string& name :
+           lc->list_parameters({rtc::kCmImuSiteNamesParamPrefix}, 2).names) {
+        captured_imu_site_names[name.substr(prefix.size())] =
+            lc->get_parameter(name).as_string_array();
+        try {
+          immutable =
+              immutable &&
+              !lc->set_parameter(rclcpp::Parameter(name, std::vector<std::string>{"x"})).successful;
+        } catch (const rclcpp::exceptions::ParameterImmutableException&) {
+        } catch (...) {
+          immutable = false;
+        }
+      }
+      captured_imu_site_names_immutable = immutable && !captured_imu_site_names.empty();
     }
     if (fail_on_configure.load(std::memory_order_relaxed)) {
       return CallbackReturn::FAILURE;

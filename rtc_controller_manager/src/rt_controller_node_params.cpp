@@ -2,6 +2,7 @@
 // ──────────────────────────────────────────
 #include "rtc_controller_interface/controller_registry.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
+#include "rtc_controller_manager/controller_node_facts.hpp"
 #include "rtc_controller_manager/controller_param_overrides.hpp"
 #include "rtc_controller_manager/rt_controller_node.hpp"
 #include <rtc_base/logging/session_dir.hpp>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cmath>  // std::lround
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -37,6 +39,30 @@ constexpr const char* kRtLayoutProfileParam = "rt_layout_profile";
 constexpr const char* kCmSimTimeSyncParam = "cm_sim_time_sync";
 
 namespace {
+
+// `devices.<group>.backend.imu_state.site_names` of every group that gives a
+// non-empty string array there, by group.
+std::map<std::string, std::vector<std::string>> ImuSiteNamesByGroup(
+    const rclcpp_lifecycle::LifecycleNode& node) {
+  static const std::string kRoot = "devices.";
+  static const std::string kKey = ".backend.imu_state.site_names";
+  std::map<std::string, std::vector<std::string>> out;
+  for (const std::string& name : node.list_parameters({"devices"}, 10).names) {
+    if (name.size() <= kRoot.size() + kKey.size() || name.rfind(kRoot, 0) != 0 ||
+        name.compare(name.size() - kKey.size(), kKey.size(), kKey) != 0) {
+      continue;
+    }
+    const std::string group = name.substr(kRoot.size(), name.size() - kRoot.size() - kKey.size());
+    const rclcpp::Parameter p = node.get_parameter(name);
+    if (group.find('.') != std::string::npos ||
+        p.get_type() != rclcpp::ParameterType::PARAMETER_STRING_ARRAY ||
+        p.as_string_array().empty()) {
+      continue;
+    }
+    out.emplace(group, p.as_string_array());
+  }
+  return out;
+}
 
 // Resolve `<pkg_share>/<rel>` for a package-share-relative resource path.
 std::string PackageSharePath(const std::string& pkg, const std::string& rel) {
@@ -1058,6 +1084,20 @@ bool RtControllerNode::DeclareAndLoadParameters() {
       fact.read_only = true;
       fact.description = "the controller manager's use_sim_time_sync (set by the CM only)";
       ctrl_lc_node->declare_parameter<bool>(kCmSimTimeSyncParam, use_sim_time_sync_, fact);
+    }
+
+    // The IMU site order of each device group, as its backend block gives it
+    // (`devices.<group>.backend.imu_state.site_names`). A controller indexes
+    // the IMU sites by position and names them in its own config; its node
+    // cannot read `devices.*` (no global arguments, above), so the list is
+    // handed over for the controller to compare at configure. Declared only
+    // where a backend block gives a non-empty list; read-only.
+    for (const auto& [group, sites] : ImuSiteNamesByGroup(*this)) {
+      rcl_interfaces::msg::ParameterDescriptor fact;
+      fact.read_only = true;
+      fact.description = "devices." + group + ".backend.imu_state.site_names (set by the CM only)";
+      ctrl_lc_node->declare_parameter<std::vector<std::string>>(urtc::CmImuSiteNamesParam(group),
+                                                                sites, fact);
     }
 
     // PreConfigure: stores node_ + parses yaml so GetTopicConfig() is valid

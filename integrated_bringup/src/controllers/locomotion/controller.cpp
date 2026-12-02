@@ -1,6 +1,7 @@
 // locomotion_controller: construction, the two models and the QP (Pass 1), the
 // device layout (Pass 3), and the cross-thread hooks. See locomotion_controller.hpp.
 #include "integrated_bringup/controllers/locomotion_controller.hpp"
+#include "integrated_bringup/support/cm_imu_site_names.hpp"
 #include "integrated_bringup/support/controller_log_registration.hpp"
 #include "rtc_urdf_bridge/free_flyer_root.hpp"
 
@@ -233,6 +234,13 @@ std::string LocomotionController::WireDevices() {
     loco::ValidateDevices(
         cfg_.model, body_joint_names_,
         [this](const std::string& g) { return GetDeviceNameConfig(g); }, ctx);
+    // The IMU sites are read by position: the backend's list has to be this
+    // controller's, in order (the manager hands it over — cm_imu_site_names.hpp).
+    if (std::string why =
+            ImuSiteOrderError(node_.get(), cfg_.model.body_group, cfg_.model.imu.sites);
+        !why.empty()) {
+      return "model.imu.sites: " + why;
+    }
     const auto* body = GetDeviceNameConfig(cfg_.model.body_group);
     const auto& roster = body->joint_state_names;
     contact_force_stride_ =

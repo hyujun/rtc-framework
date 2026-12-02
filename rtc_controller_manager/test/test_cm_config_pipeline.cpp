@@ -306,6 +306,35 @@ TEST_F(CmConfigPipelineTest, ARealTimeCmDeclaresTheSimSyncFactFalse) {
   EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
 }
 
+// A controller reads the IMU sites of a device state by position, and its own
+// node cannot read `devices.*`: the CM hands each group's backend site list
+// over as a read-only fact, for the groups that give one and no others.
+TEST_F(CmConfigPipelineTest, TheBackendsImuSiteOrderReachesTheControllersOwnNode) {
+  auto node = MakeNode();
+  DeclareArmDevice(*node);
+  node->declare_parameter("devices.arm.backend.imu_state.site_names",
+                          std::vector<std::string>{"torso", "pelvis"});
+  // Not a site list of a group: another key, a nested group name, a scalar.
+  node->declare_parameter("devices.arm.backend.imu_state.gyro",
+                          std::vector<std::string>{"g0", "g1"});
+  node->declare_parameter("devices.leg.sub.backend.imu_state.site_names",
+                          std::vector<std::string>{"a"});
+  node->declare_parameter("devices.hand.backend.imu_state.site_names", std::string("pelvis"));
+  ASSERT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
+  const std::map<std::string, std::vector<std::string>> want{{"arm", {"torso", "pelvis"}}};
+  EXPECT_EQ(want, PipelineTestController::captured_imu_site_names);
+  EXPECT_TRUE(PipelineTestController::captured_imu_site_names_immutable) << "read-only";
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
+}
+
+TEST_F(CmConfigPipelineTest, AGroupWithoutImuSitesGetsNoSiteListOnTheControllerNode) {
+  auto node = MakeNode();
+  DeclareArmDevice(*node);
+  ASSERT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
+  EXPECT_TRUE(PipelineTestController::captured_imu_site_names.empty());
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
+}
+
 TEST_F(CmConfigPipelineTest, YamlDefaultsSurviveWithoutOverrides) {
   auto node = MakeNode();
   DeclareArmDevice(*node);

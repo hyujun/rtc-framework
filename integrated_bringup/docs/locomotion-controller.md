@@ -104,6 +104,8 @@ latch 는 `/rtc_cm/reset_fault` 나 **재활성화**로 풀린다 (다음 tick �
 
 configure 때 정하고 실행 중에는 바꾸지 않는다.
 
+IMU site 는 위치로 읽으므로 `model.imu.sites` 는 본체 군 backend 의 `imu_state.site_names` 와 이름 · 순서가 같아야 한다. controller manager 가 그 목록을 컨트롤러 노드에 넘기고 (`cm_imu_site_names.<group>`), 어긋나면 configure 를 거부한다 (목록을 받지 못한 노드 — backend 에 IMU site 가 없거나 CM 없이 만든 test — 는 대조하지 않는다).
+
 - `truth` (출하 기본) — sim 의 base · 관절 lane 을 그대로 읽는다.
 - `inekf` — base 를 본체 군의 `model.imu.primary_site` IMU 와 다리 기구학으로 추정한다 (접촉 보조 InEKF + 접촉 FSM). sim 의 base lane 은 읽지 않는다. 관절은 truth 와 같이 encoder 값이다. 규칙 전부 (시작 · cadence · skew · reset · 출력 사상) 는 `controllers/locomotion/inekf_state_source.hpp` 머리 주석에 있다.
   - **시작** — 정지 샘플 (`‖ω‖` · `|‖a‖ − g|` · 관절 속도가 tolerance 안, 계획 접촉 ≥ 1) 이 `init.window_ticks` 개 연속이면 시작한다. 출하값 1 이면 활성화 tick 에 시작하고 그 tick 에 latch 한다. 시작 전에는 `waiting` (`source_status = not_initialized`) 이고, `init.timeout_s` 안에 시작하지 못하면 `source` fault 다. 이 시계는 E-STOP 중에는 돌지 않고 reset · E-STOP edge 마다 0 에서 다시 시작한다.
