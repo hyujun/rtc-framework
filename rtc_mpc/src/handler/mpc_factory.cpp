@@ -101,7 +101,9 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
                                           "verbose",
                                           "publish_deadline_ms",
                                           "publish_prim_tol",
-                                          "require_fresh_state"};
+                                          "require_fresh_state",
+                                          "enforce_deadline_on_trigger",
+                                          "reset_line_search"};
   MPCSolverConfig cfg = out;
   try {
     for (const auto& kv : solver_node) {
@@ -141,6 +143,10 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
       cfg.publish_prim_tol = solver_node["publish_prim_tol"].as<double>();
     if (solver_node["require_fresh_state"])
       cfg.require_fresh_state = solver_node["require_fresh_state"].as<bool>();
+    if (solver_node["enforce_deadline_on_trigger"])
+      cfg.enforce_deadline_on_trigger = solver_node["enforce_deadline_on_trigger"].as<bool>();
+    if (solver_node["reset_line_search"])
+      cfg.reset_line_search = solver_node["reset_line_search"].as<bool>();
   } catch (...) {
     return false;
   }

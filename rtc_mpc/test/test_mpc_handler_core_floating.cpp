@@ -362,6 +362,69 @@ TEST_F(MPCHandlerCoreFloatingTest, AStateEpochChangeStartsTheSolveCold) {
   EXPECT_FALSE(out.cold_start);
 }
 
+/// The running average a copy of the solver's line search would test its next
+/// step against (merit 0, slope 0 at the start): a step of constant merit `c`
+/// is taken at α = 1 exactly when `c` is at most it, so bisection on `c` over
+/// fresh copies reads it to the last bit.
+double NextLineSearchThreshold(const aligator::SolverProxDDPTpl<double>& solver) {
+  const auto accepts = [&solver](double c) {
+    auto ls = solver.linesearch_;  // a copy: the solver's own is untouched
+    double alpha = 1.0;
+    ls.run([c](double) { return c; }, 0.0, 0.0, alpha);
+    return alpha == 1.0;
+  };
+  double lo = -1.0;
+  double hi = 1.0;
+  while (!accepts(lo)) {
+    lo *= 2.0;
+  }
+  while (accepts(hi)) {
+    hi *= 2.0;
+  }
+  for (;;) {
+    const double mid = 0.5 * (lo + hi);
+    if (mid <= lo || mid >= hi) {
+      return lo;
+    }
+    (accepts(mid) ? lo : hi) = mid;
+  }
+}
+
+// A solve that uses its whole budget leaves Aligator's line search running
+// average to the next solve; `reset_line_search` clears it before each one.
+// Two cold solves of one state (a new state epoch for the second) then leave
+// the same average behind with the switch; without it the second starts from
+// the first's (pass control: they differ).
+TEST_F(MPCHandlerCoreFloatingTest, TheLineSearchSwitchStartsEverySolveClear) {
+  for (const bool reset : {false, true}) {
+    rtc::mpc::MPCSolverConfig cfg = solver_cfg_;
+    cfg.reset_line_search = reset;
+    cfg.prim_tol = 1e-14;  // never met: every solve uses its whole budget
+    cfg.dual_tol = 1e-14;
+    cfg.max_iters = 1;  // the inner loop ends on its budget, not on a criterion that resets
+    cfg.max_al_iters = 1;
+    rtc::mpc::internal::MPCHandlerCore core;
+    ASSERT_EQ(core.Init(cfg, handler_, limits_, ctx_, ocp_), MPCInitError::kNoError);
+    ASSERT_NE(core.solver(), nullptr);
+    MPCStateSnapshot s = state_;
+    MPCSolution out{};
+    ASSERT_EQ(core.Solve(ctx_, s, ocp_, out), MPCSolveError::kNoError);
+    ASSERT_TRUE(out.cold_start);
+    ASSERT_FALSE(out.converged);
+    const double first = NextLineSearchThreshold(*core.solver());
+    ASSERT_NE(first, 0.0) << "precondition: the solve leaves an average behind";
+    s.state_epoch = 1;
+    ASSERT_EQ(core.Solve(ctx_, s, ocp_, out), MPCSolveError::kNoError);
+    ASSERT_TRUE(out.cold_start);
+    const double second = NextLineSearchThreshold(*core.solver());
+    if (reset) {
+      EXPECT_EQ(second, first) << "the switch: both solves start from a clear average";
+    } else {
+      EXPECT_NE(second, first) << "pass control: the second starts from the first's average";
+    }
+  }
+}
+
 // A warm start seeded from another handler's plan (a cross-mode swap) is of
 // that plan's state stream: a snapshot of another epoch still starts cold,
 // one of the same epoch warm-starts from the seed.

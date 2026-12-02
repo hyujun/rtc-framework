@@ -844,6 +844,34 @@ TEST_F(MpcThreadPublishTest, AnExternalTriggerAnswersFailuresAndCountsTheDeadlin
   thread.StopAndJoin();
 }
 
+// `enforce_deadline_on_trigger`: the lock-step withholds a late solve as a
+// free run would (still answering the request); an on-time one is published.
+TEST_F(MpcThreadPublishTest, AnExternalTriggerWithholdsALateSolveWhenAskedTo) {
+  rtc::mpc::SolveTriggerChannel channel;
+  ASSERT_TRUE(channel.Open());
+  channel.Arm();
+  MPCSolverConfig cfg;
+  cfg.publish_deadline_ms = 2.0;
+  cfg.enforce_deadline_on_trigger = true;
+  HandlerMPCThread thread;
+  StubHandler* stub = StartExternal(thread, cfg, channel);
+  stub->sleep_us = 6000;
+  thread.Start();
+  channel.RequestSolve();
+  ASSERT_EQ(channel.WaitIdle(2'000'000'000), rtc::mpc::SolveTriggerChannel::WaitStatus::kIdle)
+      << "a withheld solve still answers";
+  EXPECT_EQ(Published(), 0U) << "late, withheld";
+  EXPECT_EQ(thread.DeadlineMissCount(), 1U);
+  EXPECT_EQ(thread.UnenforcedDeadlineCount(), 0U);
+
+  stub->sleep_us = 0;
+  channel.RequestSolve();
+  ASSERT_EQ(channel.WaitIdle(2'000'000'000), rtc::mpc::SolveTriggerChannel::WaitStatus::kIdle);
+  EXPECT_EQ(Published(), 1U) << "on time, published";
+  EXPECT_EQ(thread.DeadlineMissCount(), 1U);
+  thread.StopAndJoin();
+}
+
 // Control: the periodic loop solves without any request.
 TEST_F(MpcThreadPublishTest, ThePeriodicLoopSolvesWithoutARequest) {
   HandlerMPCThread thread;

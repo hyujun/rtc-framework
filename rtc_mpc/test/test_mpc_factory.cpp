@@ -226,6 +226,8 @@ verbose: false
 publish_deadline_ms: 12.5
 publish_prim_tol: 0.05
 require_fresh_state: true
+enforce_deadline_on_trigger: true
+reset_line_search: true
 )"),
                                                      cfg));
   EXPECT_EQ(cfg.prim_tol, 1e-4);
@@ -236,6 +238,8 @@ require_fresh_state: true
   EXPECT_EQ(cfg.publish_deadline_ms, 12.5);
   EXPECT_EQ(cfg.publish_prim_tol, 0.05);
   EXPECT_TRUE(cfg.require_fresh_state);
+  EXPECT_TRUE(cfg.enforce_deadline_on_trigger);
+  EXPECT_TRUE(cfg.reset_line_search);
   EXPECT_EQ(cfg.rollout_type, rtc::mpc::MPCRolloutType::kNonlinear);
   EXPECT_EQ(cfg.linear_solver, rtc::mpc::MPCLinearSolver::kSerial);
 
@@ -447,6 +451,24 @@ TEST(MPCSolverConfigKeys, TheFreshStateRuleIsOffByDefaultAndRead) {
   EXPECT_FALSE(
       rtc::mpc::MPCFactory::LoadSolverConfig(YAML::Load("require_fresh_state: sometimes"), bad));
   EXPECT_FALSE(bad.require_fresh_state);
+}
+
+// The two evaluation switches: off by default, read when present, a value
+// that is not a bool fails the parse.
+TEST(MPCSolverConfigKeys, TheEvaluationSwitchesAreOffByDefaultAndRead) {
+  rtc::mpc::MPCSolverConfig cfg;
+  EXPECT_FALSE(cfg.enforce_deadline_on_trigger);
+  EXPECT_FALSE(cfg.reset_line_search);
+  ASSERT_TRUE(rtc::mpc::MPCFactory::LoadSolverConfig(
+      YAML::Load("{enforce_deadline_on_trigger: true, reset_line_search: true}"), cfg));
+  EXPECT_TRUE(cfg.enforce_deadline_on_trigger);
+  EXPECT_TRUE(cfg.reset_line_search);
+  rtc::mpc::MPCSolverConfig bad;
+  EXPECT_FALSE(rtc::mpc::MPCFactory::LoadSolverConfig(YAML::Load("reset_line_search: often"), bad));
+  EXPECT_FALSE(
+      rtc::mpc::MPCFactory::LoadSolverConfig(YAML::Load("enforce_deadline_on_trigger: 2"), bad));
+  EXPECT_FALSE(bad.reset_line_search);
+  EXPECT_FALSE(bad.enforce_deadline_on_trigger);
 }
 
 TEST_F(MPCFactoryTest, TheHandlerReportsTheSolverConfigItTook) {
