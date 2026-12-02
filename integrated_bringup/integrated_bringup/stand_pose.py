@@ -45,6 +45,15 @@ def _find_devices(node, group: str):
     return None
 
 
+def joint_roster(profile_dir: Path, group: str) -> list[str]:
+    """``devices.<group>.joint_state_names`` of the profile's ``_base.yaml``."""
+    profile = Path(profile_dir)
+    device = _find_devices(yaml.safe_load((profile / "_base.yaml").read_text()), group)
+    if device is None:
+        raise ValueError(f"{profile}/_base.yaml has no devices.{group}")
+    return [str(n) for n in device["joint_state_names"]]
+
+
 def stand_pose(
     profile_dir: Path, joint_controller: str, group: str
 ) -> tuple[list[str], list[float]]:
@@ -52,10 +61,7 @@ def stand_pose(
     profile = Path(profile_dir)
     ctrl = _controller_section(profile, joint_controller)
     pose = [float(x) for x in ctrl["estop"]["arm_safe_position"]]
-    device = _find_devices(yaml.safe_load((profile / "_base.yaml").read_text()), group)
-    if device is None:
-        raise ValueError(f"{profile}/_base.yaml has no devices.{group}")
-    names = [str(n) for n in device["joint_state_names"]]
+    names = joint_roster(profile, group)
     if len(names) != len(pose):
         raise ValueError(f"{len(pose)} stand-pose values for {len(names)} joints of {group}")
     return names, pose

@@ -905,3 +905,72 @@ def test_the_twist_script_gets_the_sim_clock_under_lockstep(monkeypatch, tmp_pat
         cmd = seen[-1]
         assert flags[0] in cmd and cmd[cmd.index(flags[0]) + 1] == flags[1]
         assert ("--rtf" in cmd) == (sync == "free_run")
+
+
+def test_a_cell_starts_the_script_on_the_controllers_clock_per_sim_time(monkeypatch, tmp_path):
+    seen = []
+
+    class Proc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(run_arms.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
+    monkeypatch.setattr(run_arms, "read_events", lambda path: [{"event": "start", "wall": 1.0}])
+    cell = {
+        "mpc_sync": "lockstep",
+        "run_out": tmp_path,
+        "cmd_start": 9.0,
+        "cmd_start_step": 0.25,
+        "status_topic": "/status",
+        "control_rate": 500.0,
+    }
+    for k, start in ((0, "9.0"), (3, "9.75")):
+        assert run_arms._twist_start(_args(run_k=k, **cell))[0]
+        cmd = seen[-1]
+        assert cmd[cmd.index("--start-at") + 1] == start
+        assert cmd[cmd.index("--publish") + 1] == "sim"
+        assert cmd[cmd.index("--tick-topic") + 1] == "/status"
+        assert cmd[-2:] == ["--script", "walk"]
+    # without --cmd-start the command line is the one it was
+    assert run_arms._twist_start(_args(mpc_sync="lockstep", run_out=tmp_path))[0]
+    assert "--start-at" not in seen[-1] and "--publish" not in seen[-1]
+    assert run_arms.cmd_start_s(_args()) is None
+
+
+def _run_numbers(argv, monkeypatch) -> list[int]:
+    ks = []
+    monkeypatch.setattr(run_arms, "run_once", lambda arm, k, args: ks.append(k) or {})
+    run_arms.main(argv)
+    return ks
+
+
+def test_k0_numbers_the_runs_and_keeps_the_other_parts_list(monkeypatch, tmp_path):
+    argv = [
+        "--out",
+        str(tmp_path),
+        "--runtime-yaml",
+        "x",
+        "--logging-root",
+        "y",
+        "--arms",
+        "servo",
+    ]
+    assert _run_numbers([*argv, "-k", "2"], monkeypatch) == [0, 1]
+    assert _run_numbers([*argv, "-k", "2", "--k0", "6"], monkeypatch) == [6, 7]
+    assert (tmp_path / "runs.json").is_file() and (tmp_path / "runs_k6.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--cmd-start", "9", "--mpc-sync", "free_run"],  # no sim time to follow
+        ["--cmd-start", "0"],
+        ["--cmd-start", "9", "--cmd-start-step", "-0.1"],
+        ["--k0", "-1"],
+    ],
+)
+def test_a_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path, extra):
+    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    with pytest.raises(SystemExit) as e:
+        run_arms.main([*argv, *extra])
+    assert e.value.code == 2

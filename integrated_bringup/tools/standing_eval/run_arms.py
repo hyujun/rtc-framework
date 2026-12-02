@@ -89,6 +89,19 @@ batch — raise ``--min-rtf``'s denominator on a host whose solve drags the fact
 below it. ``free_run`` is the robot's clocking (the MPC thread on the wall clock)
 and the old wall × R tools.
 
+``--cmd-start T0`` (lock-step only) makes a walk run a CELL: the command script
+starts when the controller has run ``T0 + k × --cmd-start-step`` seconds since
+its activation (its tick count on ``--status-topic`` over ``--control-rate``)
+and publishes one message per sim time instead of on the wall clock
+(twist_script.py ``--start-at`` / ``--publish sim``). A lock-step run is close
+to deterministic, so K repeats of one start are one trajectory, not K samples:
+the step moves the start against the MPC's tick grid and each k is another
+trajectory. T0 must leave room for the switch's own calls and ``--lead`` — a
+controller already past the start when the script is ready ends the run with an
+error instead of starting late. ``--k0 N`` numbers the runs N … N + K − 1 (a
+batch continued or run in parts keeps one start per k); run.json records
+``cmd_start_s``, and the script's start line the activation's sim time.
+
 ``--source inekf`` runs every arm on the estimated base (sim_overlay:=
 estimator_inekf); an arm that already runs with an overlay gets the two merged
 into one file under ``<out>/overlays/`` (one overlay per launch; two that set
@@ -591,8 +604,34 @@ def arm_overlays(
     return out
 
 
+def cmd_start_s(args: argparse.Namespace) -> float | None:
+    """The run's command start [s since the controller's activation]; None = at once."""
+    t0 = getattr(args, "cmd_start", None)  # absent on a caller that never parsed it
+    if t0 is None:
+        return None
+    return t0 + getattr(args, "run_k", 0) * getattr(args, "cmd_start_step", 0.0)
+
+
+def cell_arguments(args: argparse.Namespace) -> list[str]:
+    """The command script's cell arguments (``--cmd-start``); none without one."""
+    start = cmd_start_s(args)
+    if start is None:
+        return []
+    return [
+        "--publish",
+        "sim",
+        "--start-at",
+        repr(start),
+        "--tick-topic",
+        args.status_topic,
+        "--control-rate",
+        repr(args.control_rate),
+    ]
+
+
 def _twist_start(args: argparse.Namespace) -> tuple[bool, dict, str]:
-    """Start the command script; ok once it reports its start (the subscriber matched)."""
+    """Start the command script; ok once it reports its start (the subscriber
+    matched and, in a cell, the controller reached the start)."""
     log_path = args.run_out / "twist.log"
     with open(log_path, "w") as log:
         args.twist_proc = subprocess.Popen(
@@ -606,6 +645,7 @@ def _twist_start(args: argparse.Namespace) -> tuple[bool, dict, str]:
                     if getattr(args, "mpc_sync", None) == "lockstep"
                     else ["--rtf", str(args.rtf or 1.0)]
                 ),
+                *cell_arguments(args),
                 "--script",
                 args.script,
                 *push_arguments(args),
@@ -614,7 +654,9 @@ def _twist_start(args: argparse.Namespace) -> tuple[bool, dict, str]:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    end = time.monotonic() + TWIST_START_TIMEOUT_S
+    # A cell's start is sim seconds away: its wall bound is the sim's floor.
+    wait_s = (cmd_start_s(args) or 0.0) / getattr(args, "min_rtf", 1.0)
+    end = time.monotonic() + TWIST_START_TIMEOUT_S + wait_s
     while time.monotonic() < end:
         exited = args.twist_proc.poll() is not None  # before the read: its last line counts
         started = [e for e in read_events(log_path) if e.get("event") == "start"]
@@ -922,6 +964,7 @@ def provenance(profile: str, launch_args: list[str], launch_log: str) -> dict:
 def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
     out = args.out / f"{arm}_{k}"
     out.mkdir(parents=True, exist_ok=True)
+    args.run_k = k
     extra = (
         launch_args(arm, args.mpc_layout, args.overlay, args.mpc_threads, args.mpc_sync)
         + args.launch_arg
@@ -941,6 +984,7 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
         "stop_window": args.stop_window,
         "source": args.source,
         "script": args.script,
+        "cmd_start_s": cmd_start_s(args) if arm in WALK_ARMS else None,
         # The disturbances the run was given (None = none), for the judge.
         "scenario": {
             "push": None
@@ -1125,6 +1169,26 @@ def main(argv: list[str] | None = None) -> int:
         "bounded by seconds / this + a margin (module docstring)",
     )
     p.add_argument("-k", type=int, default=5, help="runs per arm")
+    p.add_argument("--k0", type=int, default=0, help="the first run's number (module docstring)")
+    p.add_argument(
+        "--cmd-start",
+        type=float,
+        default=None,
+        metavar="T0",
+        help="walk arms, lockstep: start the command script T0 + k x --cmd-start-step s after "
+        "the controller's activation, publishing per sim time (module docstring)",
+    )
+    p.add_argument(
+        "--cmd-start-step", type=float, default=0.0, help="the start's step per run number [s]"
+    )
+    p.add_argument(
+        "--status-topic",
+        default="/locomotion_controller/g1/locomotion_status",
+        help="--cmd-start: the controller's status topic (its tick count)",
+    )
+    p.add_argument(
+        "--control-rate", type=float, default=500.0, help="--cmd-start: controller ticks per s"
+    )
     p.add_argument("--launch", default="sim_g1_loco.launch.py")
     p.add_argument(
         "--profile",
@@ -1244,6 +1308,13 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"--stop-window must be in (0, {script[-1].length_s}] s")
     if not 0.0 < args.estop_at < walking_s:
         p.error(f"--estop-at must be in (0, {walking_s}) s — inside the walking part")
+    if args.k0 < 0:
+        p.error("--k0 must be >= 0")
+    if args.cmd_start is not None:
+        if args.mpc_sync != "lockstep":
+            p.error("--cmd-start needs --mpc-sync lockstep (the script follows the sim's time)")
+        if not (args.cmd_start > 0.0 and args.cmd_start_step >= 0.0 and args.control_rate > 0.0):
+            p.error("--cmd-start and --control-rate must be > 0, --cmd-start-step >= 0")
     if args.mpc_threads is not None:
         check_mpc_threads(p, args.mpc_threads, args.launch)
     if args.push is not None:
@@ -1267,12 +1338,14 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         p.error(str(e))
     notes = []
-    for k in range(args.k):
+    for k in range(args.k0, args.k0 + args.k):
         for arm in args.arms:
             note = run_once(arm, k, args)
             notes.append(note)
             print(json.dumps(note), flush=True)
-    (args.out / "runs.json").write_text(json.dumps(notes, indent=2) + "\n")
+    # A part of a batch (--k0) keeps the other parts' lists.
+    name = "runs.json" if args.k0 == 0 else f"runs_k{args.k0}.json"
+    (args.out / name).write_text(json.dumps(notes, indent=2) + "\n")
     return 0 if all(n.get("recorder_rc") == 0 and n.get("events_ok", True) for n in notes) else 1
 
 

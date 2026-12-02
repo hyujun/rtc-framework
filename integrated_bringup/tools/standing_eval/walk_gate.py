@@ -19,6 +19,15 @@ anywhere) and its stop / hold window in ``run.json`` (slip, tilt, drift,
 time to fall), ``launch.log`` (the CM's refused outputs, the controller's
 cumulative MPC counter line). Performance is reported, not judged (the
 control PCs judge it).
+
+The step count's limit follows the gait: ``STEPS_FRACTION`` of the touch-downs
+the walk gait schedules over the script's walking segments (its touch-downs
+per cycle × the segments' length / its cycle), rounded up — the count a robot
+with another walk cycle is held to is the same share of its own schedule.
+Reported beside the checks: each joint's peak and p99 speed over the script
+(the log's ``v_<joint>`` columns — the demand a velocity limit is read
+against) and the controller's tick count where the command script began (the
+coordinate of a ``run_arms --cmd-start`` cell).
 """
 
 from __future__ import annotations
@@ -44,7 +53,9 @@ TIMING = Path("session") / "timing" / "mpc_timing_log.csv"
 WALK_ENTRY_S = 5.0  # after the ramp's end
 WALK_FRACTION = 0.90  # of the rows from the first walk row to D's end
 GAIT_CHANGES_B_TO_D = 2
-STEPS_MIN = 14
+# Of the touch-downs the walk gait schedules in B – D. The limit was 14 steps
+# when the walk cycle was 1.4 s: 0.7 of the 20 that 14 s of it schedule.
+STEPS_FRACTION = 0.7
 VX_ERR_RMS = 0.10  # [m/s]
 VX_MEAN_ERR = 0.05
 YAW_ERR_RMS = 0.10  # [rad/s]
@@ -143,6 +154,59 @@ def walk_period(gait_yaml: Path, walk_gait: str = WALK_GAIT) -> float:
     return period
 
 
+def touchdowns_per_cycle(gait_yaml: Path, walk_gait: str = WALK_GAIT) -> int:
+    """Touch-downs one cycle of the walk gait schedules: over its cyclic mode
+    list, the times a contact absent from one mode is in the next."""
+    gaits = gait_table(gait_yaml).get("gaits")
+    gait = gaits.get(walk_gait) if isinstance(gaits, dict) else None
+    modes = gait.get("modes") if isinstance(gait, dict) else None
+    if not isinstance(modes, list) or not modes or not all(isinstance(m, list) for m in modes):
+        raise ValueError(f"{gait_yaml}: no `{walk_gait}` gait with modes")
+    count = sum(len(set(modes[(i + 1) % len(modes)]) - set(modes[i])) for i in range(len(modes)))
+    if count == 0:
+        raise ValueError(f"{gait_yaml}: `{walk_gait}` schedules no touch-down")
+    return count
+
+
+def steps_min(walk_period_s: float, touchdowns: int, script=wm.WALK_SCRIPT) -> int:
+    """The step count's limit: STEPS_FRACTION of the touch-downs scheduled over
+    the script's walking segments (B – D, where walk_summary counts them)."""
+    walking_s = sum(seg.length_s for seg in script if seg.name in ("B", "C", "D"))
+    scheduled = touchdowns * walking_s / walk_period_s
+    return math.ceil(round(STEPS_FRACTION * scheduled, 9))
+
+
+def joint_speeds(header: list[str], diag: dict, t0: float, t1: float) -> dict | None:
+    """Each joint's peak and p99 |velocity| [rad/s] over [t0, t1), and the largest peak."""
+    names = [c[2:] for c in header if c.startswith("v_") and c in diag]
+    win = wm.in_window(diag["t_relative_s"], t0, t1)
+    per_joint = {}
+    for name in names:
+        v = np.abs(diag[f"v_{name}"][win])
+        v = v[np.isfinite(v)]
+        if v.size:
+            per_joint[name] = {"max": float(v.max()), "p99": float(np.percentile(v, 99))}
+    if not per_joint:
+        return None
+    peak_joint = max(per_joint, key=lambda j: per_joint[j]["max"])
+    return {
+        "window_s": [t0, t1],
+        "peak": per_joint[peak_joint]["max"],
+        "peak_joint": peak_joint,
+        "joints": per_joint,
+    }
+
+
+def tick_count_at(diag: dict, t0: float) -> int | None:
+    """The controller's ticks since activation on the first row at or after `t0`."""
+    if "tick_count" not in diag:
+        return None
+    i = int(np.searchsorted(diag["t_relative_s"], t0))
+    if i >= len(diag["tick_count"]) or not np.isfinite(diag["tick_count"][i]):
+        return None
+    return int(diag["tick_count"][i])
+
+
 def check(name: str, value, limit, op: str) -> dict:
     """One check; a missing value fails."""
     ok = value is not None and not (isinstance(value, float) and math.isnan(value))
@@ -221,7 +285,12 @@ def timing_report(run: Path) -> dict | None:
 
 
 def judge_walk(
-    run: Path, gaits: list[str], walk_period_s: float, control: dict, stop_window_s: float
+    run: Path,
+    gaits: list[str],
+    walk_period_s: float,
+    control: dict,
+    stop_window_s: float,
+    steps_limit: int,
 ) -> dict:
     note = json.loads((run / "run.json").read_text())
     header, diag = load_diag(run)
@@ -268,7 +337,7 @@ def judge_walk(
         check("walk_entry_s_after_ramp_end", g["walk_entry_s_after_ramp_end"], WALK_ENTRY_S, "<="),
         check("walk_fraction_from_entry", g["walk_fraction_from_entry"], WALK_FRACTION, ">="),
         check("gait_changes_b_to_d", g["changes_b_to_d"], GAIT_CHANGES_B_TO_D, "<="),
-        check("steps_completed", s.get("steps_completed"), STEPS_MIN, ">="),
+        check("steps_completed", s.get("steps_completed"), steps_limit, ">="),
         check("vx_err_rms", tr["vx_err_rms"], VX_ERR_RMS, "<="),
         check("vx_mean_err", tr["vx_mean_err"], VX_MEAN_ERR, "<="),
         check("yaw_rate_err_rms", tr["yaw_rate_err_rms"], YAW_ERR_RMS, "<="),
@@ -322,6 +391,8 @@ def judge_walk(
             "mpc": mpc_counters(run / "launch.log"),
             "timing": timing_report(run),
             "recorder_gap_max_s": stop.get("sample_gap_max_s"),
+            "joint_speed": joint_speeds(header, diag, s["segments"]["A"][0], e1),
+            "script_start_tick_count": tick_count_at(diag, s["segments"]["A"][0]),
         },
     }
 
@@ -474,6 +545,10 @@ def main(argv: list[str] | None = None) -> int:
         misfit = wm.windows_fit(period)
         if misfit is not None:
             p.error(f"{args.gait_yaml}: {misfit}")
+        try:
+            steps_limit = steps_min(period, touchdowns_per_cycle(args.gait_yaml))
+        except ValueError as e:
+            p.error(str(e))
         mpc_runs = runs(args.out, "mpc")
         fallback = {"z_ref": args.z_ref, "stop_window": args.stop_window}
         settings = {
@@ -491,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
             else {}
         )
         walk = [
-            judge_walk(r, gaits, period, control, st["stop_window"])
+            judge_walk(r, gaits, period, control, st["stop_window"], steps_limit)
             for r in runs(args.out, "walk")
         ]
         estop = [judge_estop(r) for r in runs(args.out, "walk_estop")]
@@ -499,6 +574,7 @@ def main(argv: list[str] | None = None) -> int:
             "settings": st,
             "gaits": gaits,
             "walk_period_s": period,
+            "steps_min": steps_limit,
             "control_stop_window": control,
             "control_runs": [r.name for r in mpc_runs],
             "walk_pass": bool(walk) and all(r["pass"] for r in walk),

@@ -199,3 +199,45 @@ def test_the_probe_does_not_apply_to_lockstep_runs(tmp_path, capsys):
     assert not (tmp_path / "walk_probe.json").exists()
     (tmp_path / "walk_0" / "run.json").write_text(json.dumps({"mpc_sync": "free_run"}))
     assert not walk_gate.all_lockstep(tmp_path)
+
+
+def test_the_step_limit_is_a_share_of_the_touch_downs_the_gait_schedules(tmp_path):
+    assert walk_gate.touchdowns_per_cycle(GAIT_YAML) == 2  # a biped walk: one per foot
+    # the limit the judge had as a constant: 14 steps at the 1.4 s cycle
+    assert walk_gate.steps_min(1.4, 2) == 14
+    # the same share of a shorter cycle's schedule is more steps
+    assert walk_gate.steps_min(walk_gate.walk_period(GAIT_YAML), 2) == math.ceil(
+        0.7 * 2 * 14.0 / walk_gate.walk_period(GAIT_YAML)
+    )
+    assert walk_gate.steps_min(1.0, 2) == 20  # 19.6 rounds up
+    assert walk_gate.steps_min(2.8, 4) == 14  # twice the touch-downs at twice the cycle
+    y = tmp_path / "gait.yaml"
+    y.write_text(
+        "gait:\n  sequence: [walk]\n  gaits:\n"
+        "    walk: {modes: [[a, b]], switching_times: [0.0, 1.0]}\n"
+    )
+    with pytest.raises(ValueError, match="no touch-down"):
+        walk_gate.touchdowns_per_cycle(y)
+    y.write_text("gait:\n  sequence: [walk]\n  gaits:\n    walk: {switching_times: [0.0, 1.0]}\n")
+    with pytest.raises(ValueError, match="modes"):
+        walk_gate.touchdowns_per_cycle(y)
+
+
+def test_the_joint_speeds_are_the_peaks_of_the_scripts_rows():
+    import numpy as np
+
+    t = np.arange(10) * 0.1
+    diag = {
+        "t_relative_s": t,
+        "v_knee": np.array([9.0, 1.0, -3.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 8.0]),
+        "v_hip": np.array([0.0, 0.5, 0.5, np.nan, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]),
+        "tick_count": np.arange(10) + 100.0,
+    }
+    header = ["t_relative_s", "v_knee", "v_hip", "v_absent", "tau_servo_knee"]
+    r = walk_gate.joint_speeds(header, diag, 0.1, 0.9)  # rows 1 … 8: the 9.0 and 8.0 are outside
+    assert r["peak"] == 3.0 and r["peak_joint"] == "knee"
+    assert r["joints"]["hip"]["max"] == 0.5  # the NaN row is left out
+    assert set(r["joints"]) == {"knee", "hip"}
+    assert walk_gate.joint_speeds(["t_relative_s"], diag, 0.0, 1.0) is None
+    assert walk_gate.tick_count_at(diag, 0.25) == 103  # the first row at or after
+    assert walk_gate.tick_count_at(diag, 5.0) is None
