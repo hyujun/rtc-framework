@@ -8,8 +8,9 @@
 ///   stamp below the offset does not wrap; policy age = receive − observation;
 ///   `max_policy_age_s`.
 /// - Floating kernel: quaternion slerp against an independent formula, unit
-///   norm; base position on a constant world velocity; joint rows bit equal to
-///   the fixed-base path; wrench and mask held per interval and masked by the
+///   norm; base position on a constant world velocity; joint q and v bit
+///   equal to the fixed-base path, joint accelerations the interval mean for
+///   either integrator; wrench and mask held per interval and masked by the
 ///   node mode, the last interval at the full horizon read from row H − 1.
 /// - Riccati on a floating base (public G1): the feedback against `K·Δx` with
 ///   an independently built log map, the nearest gain node and its clamp, the
@@ -428,8 +429,10 @@ TEST_F(SamplerTest, ANodeSpacingTooLargeForTheClockIsRefused) {
   EXPECT_FALSE(Sample(kOrigin));
 }
 
-// The joint rows of a floating plan come out of the same arithmetic as a
-// fixed-base plan with the same joint values.
+// The joint positions and velocities of a floating plan come out of the same
+// arithmetic as a fixed-base plan with the same joint values; its joint
+// accelerations are the interval mean, held (a fixed-base plan's are the
+// Hermite second derivative: test_trajectory_interpolator).
 TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
   const MPCSolution floating = FloatingPlan();
   MPCSolutionManager fixed;
@@ -448,7 +451,10 @@ TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
       const auto f = static_cast<std::size_t>(i);
       EXPECT_EQ(ref_.q_ref[iq], rf.q_ref[f]) << "tau " << tau;
       EXPECT_EQ(ref_.v_ref[iv], rf.v_ref[f]) << "tau " << tau;
-      EXPECT_EQ(ref_.a_ref[iv], rf.a_ref[f]) << "tau " << tau;
+      const int k = std::clamp(static_cast<int>(std::max<int64_t>(0, tau) / kDtNs), 0, kH - 1);
+      const double a =
+          tau >= kH * kDtNs ? 0.0 : floating.a_ff_traj[static_cast<std::size_t>(k)][iv];
+      EXPECT_EQ(ref_.a_ref[iv], a) << "tau " << tau;
     }
   }
 }
