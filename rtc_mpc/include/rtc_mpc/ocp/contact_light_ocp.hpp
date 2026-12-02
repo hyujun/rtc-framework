@@ -89,6 +89,11 @@ class ContactLightOCP : public OCPHandlerBase {
     return std::string_view{"contact_light"};
   }
 
+  /// Semi-implicit Euler stages: an acceleration input centres on its node.
+  [[nodiscard]] StepInputTiming step_input_timing() const noexcept override {
+    return StepInputTiming::kNodeCentred;
+  }
+
  private:
   // Problem tree (ownership)
   std::unique_ptr<aligator::TrajOptProblemTpl<double>> problem_{};

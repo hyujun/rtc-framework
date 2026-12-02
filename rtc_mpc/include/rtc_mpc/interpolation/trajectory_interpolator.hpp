@@ -31,14 +31,20 @@
 ///   sits on node `k`; the centred input keeps its timing without the
 ///   ripple, where `a_ff_traj[k]` held over the interval would lag half a
 ///   node. An RK2 step's Hermite second derivative is its input:
-///   `a_ff_traj[k]` held over the interval. A fixed-base plan's `a_ff_traj`
-///   is a joint-torque OCP's τ, so it is not read there.
+///   `a_ff_traj[k]` held over the interval. Either way a floating plan's
+///   joint acceleration is the step's input, not the rate of the sampled
+///   (Hermite) joint velocity: under semi-implicit Euler the two differ by
+///   the ripple. A fixed-base plan's `a_ff_traj` is a joint-torque OCP's τ,
+///   so it is not read there.
 /// - Free-flyer rows: the quaternion is the slerp of the two node
 ///   quaternions (the plan keeps them on one hemisphere), normalised; the
 ///   position is a cubic Hermite whose slopes are the node LOCAL linear
 ///   velocities rotated to world by each node's orientation; the LOCAL twist
 ///   is interpolated linearly; the acceleration is the plan's interval mean
-///   (`a_ff_traj[k]`, held over the interval).
+///   (`a_ff_traj[k]`, held over the interval) — the rate of that twist, for
+///   every step. It is not centred on a node: within one sample of a
+///   semi-implicit Euler plan the base rows hold interval `k` while the
+///   joint rows move to row `k + 1` from `s = ½`.
 /// - Contact wrench and contact mask: held over the interval (the OCP's
 ///   input is constant there): `lambda_traj[k]` with the slots of contacts
 ///   inactive in `node_mode[k]` zeroed, mask `node_mode[k]`; past the

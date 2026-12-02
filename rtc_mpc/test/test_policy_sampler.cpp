@@ -433,7 +433,7 @@ TEST_F(SamplerTest, ANodeSpacingTooLargeForTheClockIsRefused) {
 // arithmetic as a fixed-base plan with the same joint values; its joint
 // accelerations are the input centred on its node (a fixed-base plan's are
 // the Hermite second derivative: test_trajectory_interpolator).
-TEST_F(SamplerTest, JointRowsAreBitEqualToTheFixedBasePath) {
+TEST_F(SamplerTest, JointPositionsAndVelocitiesAreBitEqualToTheFixedBasePath) {
   const MPCSolution floating = FloatingPlan();
   MPCSolutionManager fixed;
   fixed.Init(Config(), WbLayout::FixedBase(kNj, kNj, 0));

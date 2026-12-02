@@ -133,7 +133,9 @@ struct MPCSolution {
   int iterations{0};  ///< solver iteration count
   /// The OCP's node step (`OCPHandlerBase::step_input_timing`): where the
   /// sampler centres a floating plan's joint accelerations. Not read for a
-  /// fixed-base plan.
+  /// fixed-base plan. The handler core writes it on every solve; a producer
+  /// outside the core sets it for its own step (`kNodeCentred` is 0, so a
+  /// zeroed or default slot reads as semi-implicit Euler).
   StepInputTiming step_input_timing{StepInputTiming::kNodeCentred};
 
   // ── Provenance ──────────────────────────────────────────────────────
