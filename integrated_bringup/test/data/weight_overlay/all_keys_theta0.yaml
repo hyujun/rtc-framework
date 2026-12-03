@@ -5,13 +5,13 @@ integrated_rt_controller:
         kinodynamic:
           state_weights:
             base_position:
-            - 0.0
-            - 0.0
+            - 30.0
+            - 30.0
             - 32.0
             base_orientation:
             - 100.0
             - 40.0
-            - 0.0
+            - 10.0
             joints:
               left_hip_pitch_joint: 0.056
               left_hip_roll_joint: 0.056
@@ -70,13 +70,13 @@ integrated_rt_controller:
               right_elbow_joint: 0.0026
           terminal_weights:
             base_position:
-            - 0.0
-            - 0.0
+            - 9.4
+            - 9.4
             - 10.0
             base_orientation:
             - 16.0
             - 8.0
-            - 0.0
+            - 1.6
             joints:
               left_hip_pitch_joint: 0.0168
               left_hip_roll_joint: 0.0168
