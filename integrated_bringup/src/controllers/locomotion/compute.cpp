@@ -40,7 +40,7 @@ constexpr double kCopOffsetMaxM = 0.1;
 ControllerOutput LocomotionController::Compute(const ControllerState& state) noexcept {
   RTC_TRACE_SCOPE("LocomotionController::Compute");
 
-  // Deactivation under the lock-step waits (briefly) for this flag to clear.
+  // Deactivation waits (briefly) for this flag to clear after the disarm.
   struct InCompute {
     std::atomic<bool>& flag;
 
@@ -85,9 +85,8 @@ ControllerOutput LocomotionController::Compute(const ControllerState& state) noe
           static_cast<std::uint64_t>(state.iteration) * static_cast<std::uint64_t>(tick_dt_ns_);
       if (mpc_lockstep_) {
         LockstepTick(state);  // wait for a due solve, follow, trigger on the grid
-      } else if (source_ok_ && reference_latched_) {
-        WriteMpcState();
-        FollowPlan(state);  // may latch the fault (a plan lost off a still double support)
+      } else {
+        FreeRunTick(state);  // follow, trigger on the grid without waiting
       }
     }
     if (fault_latched_tick_) {

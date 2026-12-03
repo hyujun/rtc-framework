@@ -120,10 +120,10 @@ enum class MPCLinearSolver {
 /// published only when the primal residual of the segment the consumer reads
 /// (`MPCSolution::node_prim_inf`, nodes 0 … ⌈period/dt⌉ + 1) is at most
 /// `publish_prim_tol` — a converged one always is. Either way the iterates
-/// stay the next tick's warm start. Under an external trigger (the sim
-/// lock-step) the consumer waits for the solve, so a late one is published
-/// and only counted; `enforce_deadline_on_trigger` (default false, an
-/// evaluation switch) withholds it there too, as a free-running thread would.
+/// stay the next tick's warm start. Under an external trigger whose consumer
+/// waits for the solve (the sim lock-step) a late one is published and only
+/// counted; `enforce_deadline_on_trigger` (default false, an evaluation
+/// switch) withholds it there too, as a free-running thread would.
 ///
 /// `require_fresh_state` (default false) makes the MPC thread solve each
 /// state snapshot once: a tick whose snapshot carries the `sequence` of the
@@ -155,7 +155,7 @@ struct MPCSolverConfig {
   double publish_deadline_ms{0.0};          ///< [ms] ≥ 0; 0 = no deadline
   double publish_prim_tol{0.0};             ///< ≥ 0; 0 = publish every finite solve
   bool require_fresh_state{false};          ///< skip a snapshot already attempted
-  bool enforce_deadline_on_trigger{false};  ///< withhold a late solve under a trigger
+  bool enforce_deadline_on_trigger{false};  ///< withhold a late solve under a waiting trigger
   bool reset_line_search{false};            ///< clear the line search before each solve
 };
 

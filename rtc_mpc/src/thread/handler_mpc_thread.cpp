@@ -243,7 +243,7 @@ bool HandlerMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out) {
   if (cfg.publish_deadline_ms > 0.0) {
     const auto elapsed = std::chrono::steady_clock::now() - entry;
     if (std::chrono::duration<double, std::milli>(elapsed).count() > cfg.publish_deadline_ms) {
-      if (ExternalTrigger() && !cfg.enforce_deadline_on_trigger) {
+      if (ConsumerWaits() && !cfg.enforce_deadline_on_trigger) {
         // The consumer waits for this solve: the deadline is a count here,
         // not a gate (the lock-step's "would have missed"), unless the
         // config asks the lock-step to withhold it as a free run would.

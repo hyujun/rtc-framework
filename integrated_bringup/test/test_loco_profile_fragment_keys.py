@@ -165,9 +165,10 @@ def test_the_command_starts_at_the_stand_height_inside_its_range(profile):
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_lockstep_tick_ratios_are_whole(profile):
-    # The lock-step needs the MPC period to be a whole number of control ticks
-    # (the controller refuses it at configure — with a model). Held here from
-    # the files: period_nodes · dt · control_rate.
+    # Either sync mode needs the MPC period to be a whole number of control
+    # ticks (the RT tick requests each solve on that grid; the controller
+    # refuses it at configure — with a model), the lock-step the command step
+    # too. Held here from the files: period_nodes · dt · control_rate.
     _, tree = _load(profile)
     with open(os.path.join(SHARE, "config", profile, "_base.yaml")) as stream:
         rate = yaml.safe_load(stream)["/**"]["ros__parameters"]["control_rate"]

@@ -243,7 +243,7 @@ class MpcThreadPublishTest : public ::testing::Test {
   /// Start a thread on an external trigger (@p channel, nominal 20 Hz) over a
   /// stub handler with @p cfg; returns the stub.
   StubHandler* StartExternal(HandlerMPCThread& thread, const MPCSolverConfig& cfg,
-                             rtc::mpc::SolveTriggerChannel& channel) {
+                             rtc::mpc::SolveTriggerChannel& channel, bool consumer_waits = true) {
     auto stub = std::make_unique<StubHandler>(model_handler_.nq(), model_handler_.nv(), cfg);
     StubHandler* raw = stub.get();
     thread.Configure(model_handler_, std::move(stub), std::make_unique<StubPhaseManager>());
@@ -253,6 +253,7 @@ class MpcThreadPublishTest : public ::testing::Test {
     launch.target_frequency_hz = 20.0;
     launch.trigger = rtc::mpc::SolveTrigger::kExternal;
     launch.channel = &channel;
+    launch.consumer_waits = consumer_waits;
     thread.Init(mgr_, launch);
     return raw;
   }
@@ -867,6 +868,35 @@ TEST_F(MpcThreadPublishTest, AnExternalTriggerWithholdsALateSolveWhenAskedTo) {
   stub->sleep_us = 0;
   channel.RequestSolve();
   ASSERT_EQ(channel.WaitIdle(2'000'000'000), rtc::mpc::SolveTriggerChannel::WaitStatus::kIdle);
+  EXPECT_EQ(Published(), 1U) << "on time, published";
+  EXPECT_EQ(thread.DeadlineMissCount(), 1U);
+  thread.StopAndJoin();
+}
+
+// A consumer that only triggers (a free run on its own clock) does not wait
+// for the solve, so its deadline is a gate as on the periodic loop: a late
+// solve is withheld without enforce_deadline_on_trigger (and still answered),
+// an on-time one is published.
+TEST_F(MpcThreadPublishTest, ANonWaitingConsumerHasTheDeadlineEnforced) {
+  rtc::mpc::SolveTriggerChannel channel;
+  ASSERT_TRUE(channel.Open());
+  channel.Arm();
+  MPCSolverConfig cfg;
+  cfg.publish_deadline_ms = 2.0;
+  HandlerMPCThread thread;
+  StubHandler* stub = StartExternal(thread, cfg, channel, /*consumer_waits=*/false);
+  stub->sleep_us = 6000;
+  thread.Start();
+  channel.RequestSolve();
+  ASSERT_TRUE(rtc::testing::WaitUntil([&] { return channel.Idle(); }));
+  EXPECT_EQ(stub->calls.load(), 1U);
+  EXPECT_EQ(Published(), 0U) << "late, withheld";
+  EXPECT_EQ(thread.DeadlineMissCount(), 1U);
+  EXPECT_EQ(thread.UnenforcedDeadlineCount(), 0U);
+
+  stub->sleep_us = 0;
+  channel.RequestSolve();
+  ASSERT_TRUE(rtc::testing::WaitUntil([&] { return channel.Idle(); }));
   EXPECT_EQ(Published(), 1U) << "on time, published";
   EXPECT_EQ(thread.DeadlineMissCount(), 1U);
   thread.StopAndJoin();

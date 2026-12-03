@@ -220,9 +220,19 @@ class LocomotionMpcHoldTest : public LocomotionMpcTest {
 
   // Let one solve through and wait until its plan is published (the
   // manager counts a publish after the buffer write); the next tick takes it.
+  // The solve is the one parked at the gate; with none parked (the RT tick
+  // requests solves on its grid only), tick until a grid tick requests one.
   void ReleaseOnePlan() {
     const auto published = ctrl_->MpcManager().GetSolveStats().count;
     stub_->gate = 1;
+    const auto parked = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (stub_->gate.load() != 0 && std::chrono::steady_clock::now() < parked) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (std::int64_t i = 0; stub_->gate.load() != 0 && i <= ctrl_->MpcGridTicks(); ++i) {
+      last_out_ = Tick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while ((stub_->gate.load() != 0 || ctrl_->MpcManager().GetSolveStats().count == published) &&
            std::chrono::steady_clock::now() < end) {
