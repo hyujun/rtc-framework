@@ -32,7 +32,12 @@
 /// `mallinfo2` arena + hblkhd, sampled on the MPC thread at a tick start once
 /// a second), the primal residual (whole horizon and consumed segment) and
 /// the friction / CoP margins (every 10th online tick) of the window's first
-/// and second half.
+/// and second half, and the policy age the RT side samples every 2 ms (now −
+/// the held plan's observation stamp: p50 / p99 / max, and the episodes and
+/// time above `RTC_MPC_SOAK_AGE_LIMIT_MS`, default the g1_loco profile's
+/// `max_policy_age_s` — the manager here does not evict on age, so a run of
+/// withheld solves shows as an age above the limit where the controller
+/// would drop the plan).
 ///
 /// PASS conditions: no failed solve (exception, divergence, refusal); over the
 /// whole window, the online ticks move at least 0.9 × the period's node count
@@ -63,14 +68,15 @@
 /// core of its affinity other than the MPC core: the phase manager's seqlock
 /// reader on a FIFO core would spin against a writer preempted on the same
 /// core, so the two are refused on one core), `RTC_MPC_SOAK_MAX_ITERS` / `RTC_MPC_SOAK_AL_ITERS`
-/// (the one budget, default 10 / 1), `RTC_MPC_SOAK_DEADLINE_MS` / `RTC_MPC_SOAK_PRIM_TOL` (the
-/// publish rules, default (armed) a deadline of one period — 35 ms per node interval, so it scales
-/// with `RTC_MPC_SOAK_PERIOD_NODES` — and the g1_loco profile's residual tolerance). The defaults
-/// are the soak's own, not the profile's online budget: give the shipped one through the variables.
-/// The summary records the scheduling the MPC thread actually runs with (read back on it), not the
-/// requested one. An armed run exceeds the verification hook's test bound: run it by hand through
-/// `repo_scripts/scripts/with_verify_hold.sh` — the command and the control-PC recipe are in
-/// docs/testing.md.
+/// (the one budget, default 10 / 1), `RTC_MPC_SOAK_RESET_LINE_SEARCH=1` (the solver's
+/// `reset_line_search` evaluation switch), `RTC_MPC_SOAK_DEADLINE_MS` / `RTC_MPC_SOAK_PRIM_TOL`
+/// (the publish rules, default (armed) a deadline of one period — 35 ms per node interval, so it
+/// scales with `RTC_MPC_SOAK_PERIOD_NODES` — and the g1_loco profile's residual tolerance). The
+/// defaults are the soak's own, not the profile's online budget: give the shipped one through the
+/// variables. The summary records the scheduling the MPC thread actually runs with (read back on
+/// it), not the requested one. An armed run exceeds the verification hook's test bound: run it by
+/// hand through `repo_scripts/scripts/with_verify_hold.sh` — the command and the control-PC recipe
+/// are in docs/testing.md.
 ///
 /// Not in the mimalloc LD_PRELOAD list: this binary defines the C allocator
 /// (rtc_base/testing/malloc_gate.hpp) to count allocations — on the thread
@@ -170,7 +176,9 @@ struct Settings {
   int writer_cpu{-1};  ///< −1: chosen under FIFO, else not pinned
   int max_iters{10};
   int al_iters{1};
+  bool reset_line_search{false};
   double deadline_ms{kDeadlinePerNodeMs};
+  double age_limit_ms{tu::kShippedMaxPolicyAgeS * 1e3};
   double prim_tol{tu::kShippedPublishPrimTol};
   int period_nodes{1};  ///< the 1/dt combinations' period, in node intervals
   bool period_nodes_malformed{false};
@@ -204,6 +212,8 @@ Settings ReadSettings() {
   s.writer_cpu = static_cast<int>(EnvDouble("RTC_MPC_SOAK_WRITER_CPU", -1.0));
   s.max_iters = static_cast<int>(EnvDouble("RTC_MPC_SOAK_MAX_ITERS", 10.0));
   s.al_iters = static_cast<int>(EnvDouble("RTC_MPC_SOAK_AL_ITERS", 1.0));
+  const char* reset = std::getenv("RTC_MPC_SOAK_RESET_LINE_SEARCH");
+  s.reset_line_search = reset != nullptr && std::string(reset) == "1";
   if (const char* v = std::getenv("RTC_MPC_SOAK_PERIOD_NODES"); v != nullptr && *v != '\0') {
     char* end = nullptr;
     const long n = std::strtol(v, &end, 10);
@@ -217,6 +227,7 @@ Settings ReadSettings() {
   s.deadline_ms =
       EnvDouble("RTC_MPC_SOAK_DEADLINE_MS", s.armed ? kDeadlinePerNodeMs * s.period_nodes : 0.0);
   s.prim_tol = EnvDouble("RTC_MPC_SOAK_PRIM_TOL", tu::kShippedPublishPrimTol);
+  s.age_limit_ms = EnvDouble("RTC_MPC_SOAK_AGE_LIMIT_MS", s.age_limit_ms);
   return s;
 }
 
@@ -504,6 +515,12 @@ struct Summary {
   double friction_second{0.0};
   double cop_first{0.0};
   double cop_second{0.0};
+  double age_p50_ms{0.0};
+  double age_p99_ms{0.0};
+  double age_max_ms{0.0};
+  std::size_t age_over_episodes{0};  ///< entries above the age limit
+  double age_over_s{0.0};            ///< [s] sampled time above it
+  std::size_t age_unsampled{0};      ///< writer ticks in the window with no plan to sample
 };
 
 double Percentile(std::vector<double> v, double q) {
@@ -664,6 +681,7 @@ std::string CsvHeader() {
          "end_B,heap_growth_B,"
          "heap_excursion_B,heap_judged,prim_med_first,prim_med_second,consumed_med,consumed_max,"
          "friction_margin_first,friction_margin_second,cop_margin_first,cop_margin_second,"
+         "age_p50_ms,age_p99_ms,age_max_ms,age_over_episodes,age_over_s,age_unsampled,"
          "applied_policy,applied_priority,applied_cpus,writer_cpu,omp_num_threads,"
          "solver_threads,worker_slots,worker_cpus,worker_policies,pool_state," +
          std::string(kHostFactKeys);
@@ -682,9 +700,11 @@ std::string CsvRow(const Summary& s) {
     << ',' << s.heap_excursion << ',' << (s.heap_judged ? 1 : 0) << ',' << s.prim_med_first << ','
     << s.prim_med_second << ',' << s.consumed_med << ',' << s.consumed_max << ','
     << s.friction_first << ',' << s.friction_second << ',' << s.cop_first << ',' << s.cop_second
-    << ',' << s.applied_policy << ',' << s.applied_priority << ',' << s.applied_cpus << ','
-    << s.writer_cpu << ',' << s.omp_threads << ',' << s.solver_threads << ',' << s.worker_slots
-    << ',' << s.worker_cpus << ',' << s.worker_policies << ',' << s.pool_state << ',' << s.host;
+    << ',' << s.age_p50_ms << ',' << s.age_p99_ms << ',' << s.age_max_ms << ','
+    << s.age_over_episodes << ',' << s.age_over_s << ',' << s.age_unsampled << ','
+    << s.applied_policy << ',' << s.applied_priority << ',' << s.applied_cpus << ',' << s.writer_cpu
+    << ',' << s.omp_threads << ',' << s.solver_threads << ',' << s.worker_slots << ','
+    << s.worker_cpus << ',' << s.worker_policies << ',' << s.pool_state << ',' << s.host;
   return o.str();
 }
 
@@ -708,7 +728,9 @@ class SummaryWriter : public ::testing::Environment {
     json << "{\"armed\": " << (set.armed ? "true" : "false") << ", \"seconds\": " << set.seconds
          << ", \"warmup\": " << set.warmup << ", \"cpu\": " << set.cpu
          << ", \"fifo_priority\": " << set.fifo_priority << ", \"max_iters\": " << set.max_iters
-         << ", \"al_iters\": " << set.al_iters << ", \"deadline_ms\": " << set.deadline_ms
+         << ", \"al_iters\": " << set.al_iters
+         << ", \"reset_line_search\": " << (set.reset_line_search ? "true" : "false")
+         << ", \"age_limit_ms\": " << set.age_limit_ms << ", \"deadline_ms\": " << set.deadline_ms
          << ", \"prim_tol\": " << set.prim_tol << ", \"period_nodes\": " << set.period_nodes
          << ", \"threads\": " << set.threads << ", \"slots\": \"" <<
         [&set] {
@@ -867,6 +889,7 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
   solver.mu_init = 1e-2;
   solver.max_iters = set.max_iters;
   solver.max_al_iters = set.al_iters;
+  solver.reset_line_search = set.reset_line_search;
   solver.publish_deadline_ms = set.deadline_ms;
   solver.publish_prim_tol = set.prim_tol;
   solver.num_threads = set.threads;
@@ -940,6 +963,14 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
   std::uint64_t plans = 0;
   bool window_open = false;
   Clock::time_point window_start{};
+  // The policy age the RT side sees, sampled in the window (sized up front:
+  // this thread plays the RT side).
+  std::vector<double> ages;
+  ages.reserve(static_cast<std::size_t>(set.seconds / kWriterPeriodS) + 1000);
+  std::size_t age_over_episodes = 0;
+  std::size_t age_over_ticks = 0;
+  std::size_t age_unsampled = 0;
+  bool age_over = false;
   Clock::time_point next = Clock::now();
   thread.Start();
   for (;;) {
@@ -951,6 +982,21 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
     if (sampled && ref.plan_id != last_plan_id) {
       last_plan_id = ref.plan_id;
       ++plans;
+    }
+    if (window_open) {
+      if (sampled) {
+        const double age_ms =
+            static_cast<double>(static_cast<std::int64_t>(now_ns) -
+                                static_cast<std::int64_t>(ref.observation_stamp_ns)) *
+            1e-6;
+        ages.push_back(age_ms);
+        const bool over = age_ms > set.age_limit_ms;
+        age_over_episodes += over && !age_over ? 1 : 0;
+        age_over_ticks += over ? 1 : 0;
+        age_over = over;
+      } else {
+        ++age_unsampled;
+      }
     }
     if (walk && sampled && ref.nq == nq && ref.nv == nv) {
       q = Eigen::Map<const Eigen::VectorXd>(ref.q_ref.data(), nq);
@@ -1166,6 +1212,12 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
   s.friction_second = Min(fr_second);
   s.cop_first = Min(cop_first);
   s.cop_second = Min(cop_second);
+  s.age_p50_ms = Percentile(ages, 0.5);
+  s.age_p99_ms = Percentile(ages, 0.99);
+  s.age_max_ms = Percentile(ages, 1.0);
+  s.age_over_episodes = age_over_episodes;
+  s.age_over_s = static_cast<double>(age_over_ticks) * kWriterPeriodS;
+  s.age_unsampled = age_unsampled;
   s.mean_shift = s.online_ticks > 1 ? static_cast<double>(last_index - first_index) /
                                           static_cast<double>(s.online_ticks - 1)
                                     : 0.0;
@@ -1191,7 +1243,9 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
       "%.0f per iteration\n"
       "[report]   heap warm %.0f B, end %.0f B, growth %.0f B, excursion %.0f B (%s)\n"
       "[report]   prim median %.3g -> %.3g; consumed median %.3g max %.3g; friction margin min "
-      "%.3g -> %.3g N; CoP margin min %.3g -> %.3g m\n",
+      "%.3g -> %.3g N; CoP margin min %.3g -> %.3g m\n"
+      "[report]   policy age p50 %.1f ms p99 %.1f ms max %.1f ms; above %.0f ms: %zu episodes, "
+      "%.3f s; unsampled ticks %zu; line search reset %s\n",
       name.c_str(), set.armed ? "armed" : "smoke", set.seconds, set.warmup, set.cpu,
       set.fifo_priority, set.max_iters, set.al_iters, set.deadline_ms, set.prim_tol, s.online_ticks,
       s.p50_ms, s.p99_ms, s.max_ms, period_ms, s.over_period, s.applied_policy.c_str(),
@@ -1208,7 +1262,8 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
       s.mallocs_per_iteration, s.heap_warm, s.heap_end, s.heap_growth, s.heap_excursion,
       s.heap_judged ? "judged" : "reported only: window after warm-up < 30 s", s.prim_med_first,
       s.prim_med_second, s.consumed_med, s.consumed_max, s.friction_first, s.friction_second,
-      s.cop_first, s.cop_second);
+      s.cop_first, s.cop_second, s.age_p50_ms, s.age_p99_ms, s.age_max_ms, set.age_limit_ms,
+      s.age_over_episodes, s.age_over_s, s.age_unsampled, set.reset_line_search ? "on" : "off");
 
   EXPECT_GT(s.online_ticks, 0U) << name;
   // The node index follows the phase manager's clock, not the thread's period:
