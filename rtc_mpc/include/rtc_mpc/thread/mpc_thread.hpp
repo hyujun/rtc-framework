@@ -39,10 +39,14 @@
 /// - `kExternal`: the loop sleeps on a @ref SolveTriggerChannel and runs one
 ///   tick per request (several requests behind one wake collapse into one
 ///   solve of the latest id), answering each with the channel's completion
-///   after the publish. The consumer's tick triggers and waits on that channel
-///   (the simulator's lock-step). A request that arrives while the loop is
-///   paused is answered without a solve; a stop nudges the channel. No
-///   overrun bookkeeping (the period is the consumer's), jitter not
+///   after the publish. The consumer's tick triggers on that channel and,
+///   with `consumer_waits` (the simulator's lock-step), waits on it; without,
+///   it only triggers — the solve starts on the consumer's tick, the plan is
+///   read when it arrives (a free run on the consumer's clock). A request
+///   that arrives while the loop is paused is answered without a solve; a
+///   stop nudges the channel. No overrun bookkeeping (the period is the
+///   consumer's: a request that arrives while one is outstanding is the
+///   channel's @ref SolveTriggerChannel::CoalescedRequests), jitter not
 ///   meaningful. `target_frequency_hz` still names the nominal period the
 ///   publish rules read (`PeriodNs`). The consumer disarms the channel
 ///   before it pauses or stops this thread and arms it after a resume (the
@@ -85,6 +89,11 @@ struct MpcThreadLaunchConfig {
   /// nominal period under `kExternal`.
   double target_frequency_hz{20.0};
   SolveTrigger trigger{SolveTrigger::kPeriodic};
+  /// Under `kExternal`: whether the consumer waits for each solve it
+  /// requests (the lock-step). The publish rules read it
+  /// (`HandlerMPCThread`: a waiting consumer's late solve is counted, not
+  /// withheld). Ignored under `kPeriodic`.
+  bool consumer_waits{true};
   /// The channel a `kExternal` loop sleeps on; owned by the consumer and
   /// outliving the thread. Required under `kExternal` (Init refuses without
   /// it), ignored under `kPeriodic`.
@@ -191,6 +200,12 @@ class MPCThread : public rtc::PeriodicRtThread {
   /// @brief Whether the loop runs one tick per channel request.
   [[nodiscard]] bool ExternalTrigger() const noexcept {
     return launch_config_.trigger == SolveTrigger::kExternal;
+  }
+
+  /// @brief Whether the consumer waits for each solve (an external trigger
+  ///        with `consumer_waits`).
+  [[nodiscard]] bool ConsumerWaits() const noexcept {
+    return ExternalTrigger() && launch_config_.consumer_waits;
   }
 
   // PeriodicRtThread hooks of the external trigger: sleep on the channel
