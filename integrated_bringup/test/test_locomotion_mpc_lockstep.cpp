@@ -153,7 +153,7 @@ TEST_F(LocomotionMpcLockstepTest, FreeRunNeedsNoSimSyncedCm) {
   cfg["mpc"]["sync"]["mode"] = "free_run";
   Configure(cfg);  // the rig's plain node
   EXPECT_FALSE(ctrl_->MpcLockstep());
-  EXPECT_FALSE(ctrl_->MpcChannel().Opened());
+  EXPECT_TRUE(ctrl_->MpcChannel().Opened()) << "free_run triggers on the channel too";
 }
 
 TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
