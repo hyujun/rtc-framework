@@ -85,6 +85,20 @@
 #     followed unwound them, turning the body on the fixed feet. At ten times
 #     the drift at the stop stays small, for a yaw-rate tracking about 0.02
 #     lower (sim walk evaluation, 2026-11-28).
+#   - base position x · y and base yaw (state 30 · 30 · 10, terminal the same
+#     ratio to z, roll and pitch): every solve rebuilds the base reference from
+#     the measured pose and moves it with the command, so these weights do not
+#     hold a place or a heading. They pull the planned base velocity toward the
+#     command. At zero the plan kept a steady sidestep and turn on the plant
+#     with the control model's hand masses (CoM 4 mm right of the pelvis):
+#     0.32 m lateral drift over the evaluation walk, under 0.30 in 1 of 36
+#     cells. With them 0.07 in every cell, forward tracking +0.05 and yaw-rate
+#     tracking 0.47 (0.20); the drift left is mostly heading, now to the left
+#     (left turns track more than right ones), and the median foot spacing
+#     in the walk (0.141 m) is 0.001 above its gate, 0.006 below the earlier
+#     weights' (sim walk evaluation, lock-step, 2026-12-04). x alone moved
+#     forward tracking only, y alone the drift only; yaw 20 turned the
+#     heading bias over.
 #   - state / terminal: the base orientation is in this OCP's tangent order
 #     (roll, pitch, yaw); the base angular entries weigh the LOCAL angular
 #     velocity. terminal_scaling 1: the terminal weights are written out.
@@ -161,8 +175,8 @@ locomotion_controller:
       integrator: "semi_implicit_euler"
       terminal_scaling: 1.0
       state_weights:
-        base_position: [0.0, 0.0, 32.0]
-        base_orientation: [100.0, 40.0, 0.0]
+        base_position: [30.0, 30.0, 32.0]
+        base_orientation: [100.0, 40.0, 10.0]
         joints:
           left_hip_pitch_joint: 0.056
           left_hip_roll_joint: 0.056
@@ -214,8 +228,8 @@ locomotion_controller:
           right_shoulder_yaw_joint: 0.0026
           right_elbow_joint: 0.0026
       terminal_weights:
-        base_position: [0.0, 0.0, 10.0]
-        base_orientation: [16.0, 8.0, 0.0]
+        base_position: [9.4, 9.4, 10.0]
+        base_orientation: [16.0, 8.0, 1.6]
         joints:
           left_hip_pitch_joint: 0.0168
           left_hip_roll_joint: 0.0168
