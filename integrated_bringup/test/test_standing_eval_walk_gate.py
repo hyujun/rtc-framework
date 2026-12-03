@@ -253,10 +253,15 @@ def test_a_path_is_the_planar_base_position_from_its_start_on_a_fixed_grid():
     np.testing.assert_allclose(path[:, 0], 0.05 * np.arange(11), atol=1e-12)
     np.testing.assert_allclose(path[:, 1], 0.0, atol=1e-12)
 
-    # A NaN row is skipped, not interpolated through.
+    # A NaN row is dropped and the hole bridged; a hole longer than cover_tol
+    # leaves no path.
     holed = {k: v.copy() for k, v in diag.items()}
     holed["base_px"][700] = np.nan
     np.testing.assert_allclose(walk_gate.trajectory_path(holed, 1.0, 2.0, step=0.1), path)
+    gap = {k: v.copy() for k, v in diag.items()}
+    gap["base_py"][(t > 1.2) & (t < 1.6)] = np.nan
+    assert walk_gate.trajectory_path(gap, 1.0, 2.0, step=0.1, cover_tol=0.5) is not None
+    assert walk_gate.trajectory_path(gap, 1.0, 2.0, step=0.1, cover_tol=0.3) is None
 
     # A log that ends within cover_tol of t1 holds its last position; one that
     # ends earlier, starts after t0, runs back in time or lacks a column has none.
@@ -337,6 +342,8 @@ def test_paths_of_different_lengths_are_never_linked():
     ]
     out = walk_gate.group_trajectories(walk, link_m=1.0)
     assert out["trajectories"] == 2 and out["pair_distance_min_m"] is None
+    assert out["join_all_m"] is None
+    json.dumps(out, allow_nan=False)  # never Infinity
 
 
 def test_runs_from_different_start_points_on_one_path_are_one_trajectory():

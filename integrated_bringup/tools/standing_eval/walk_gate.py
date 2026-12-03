@@ -234,8 +234,14 @@ def trajectory_path(
     for every k with ``t0 + k·step <= t1``, minus its value at t0 — shape (n, 2).
 
     None when the log lacks the columns, its finite rows are not in increasing
-    time, or they do not cover [t0, t1] (the start before t0's row, the end
-    within `cover_tol` of t1; a short end holds the last position).
+    time, or they do not cover [t0, t1]: the start before t0's row, the end
+    within `cover_tol` of t1 (a short end holds the last position), and no gap
+    between finite rows inside the window longer than `cover_tol` (a shorter
+    one is bridged by a straight line).
+
+    The position is the controller log's (the state it ran on, as
+    ``lateral_drift_m`` reads it): under ``run_arms --source inekf`` that is the
+    estimate, whose drift can part runs the truth would link.
     """
     if any(k not in diag for k in ("t_relative_s", "base_px", "base_py")) or not (step > 0.0):
         return None
@@ -243,6 +249,9 @@ def trajectory_path(
     ok = np.isfinite(t) & np.isfinite(x) & np.isfinite(y)
     t, x, y = t[ok], x[ok], y[ok]
     if t.size < 2 or np.any(np.diff(t) <= 0.0) or t[0] > t0 or t[-1] < t1 - cover_tol:
+        return None
+    inside = t[(t >= t0) & (t <= t1)]
+    if np.any(np.diff(np.concatenate(([t0], inside, [min(t1, t[-1])]))) > cover_tol):
         return None
     grid = t0 + step * np.arange(int(math.floor(round((t1 - t0) / step, 9))) + 1)
     path = np.stack([np.interp(grid, t, x), np.interp(grid, t, y)], axis=1)
@@ -264,7 +273,9 @@ def group_trajectories(walk: list[dict], link_m: float = TRAJECTORY_LINK_M) -> d
 
     A run without a path (an error, a log that ends early) is in no cluster
     (``trajectory`` None) and counted apart, not as a trajectory of its own: a
-    run that fails to give a path must not add a sample. Beside the count go the
+    run that fails to give a path must not add a sample. A run that gives one
+    is clustered whatever its checks say (a fall is an outcome of its cell —
+    leaving it out would make the count depend on the result). Beside the count go the
     pairwise distances' min / 5 % / median and the link that joins every
     clustered run into one (the minimum spanning tree's longest edge) — a count
     near its threshold shows there. Values without a pair are None.
@@ -313,13 +324,14 @@ def group_trajectories(walk: list[dict], link_m: float = TRAJECTORY_LINK_M) -> d
         "pair_distance_min_m": float(finite.min()) if finite.size else None,
         "pair_distance_p5_m": q(5),
         "pair_distance_median_m": q(50),
-        "join_all_m": spanning_link(dist) if n >= 2 else None,
+        "join_all_m": join if n >= 2 and math.isfinite(join := spanning_link(dist)) else None,
     }
 
 
 def spanning_link(dist: np.ndarray) -> float:
     """The longest edge of the minimum spanning tree of `dist` (Prim): the
-    smallest single-linkage threshold that puts every run in one cluster."""
+    smallest single-linkage threshold that puts every run in one cluster (inf
+    when no finite threshold does — paths that cannot be compared)."""
     n = dist.shape[0]
     inside = np.zeros(n, dtype=bool)
     inside[0] = True
