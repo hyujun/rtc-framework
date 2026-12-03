@@ -40,7 +40,7 @@ constexpr double kCopOffsetMaxM = 0.1;
 ControllerOutput LocomotionController::Compute(const ControllerState& state) noexcept {
   RTC_TRACE_SCOPE("LocomotionController::Compute");
 
-  // Deactivation under the lock-step waits (briefly) for this flag to clear.
+  // Deactivation waits (briefly) for this flag to clear after the disarm.
   struct InCompute {
     std::atomic<bool>& flag;
 

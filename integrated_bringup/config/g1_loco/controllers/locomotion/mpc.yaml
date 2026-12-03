@@ -12,7 +12,7 @@
 # every one required when `mpc:` is present):
 #   enabled           the controller follows the MPC's plan; false = the latched
 #                     pose only. The launches set it from enable_mpc (default false).
-#   period_nodes      the MPC thread's period in node intervals (2 → 1 / 0.070 s).
+#   period_nodes      the MPC period in node intervals (2 → 1 / 0.070 s).
 #   max_policy_age_s  a plan whose observation is older than this is dropped:
 #                     five periods. At 3 node intervals + one period (0.175 s)
 #                     the plan was lost on the sim when the online solves just

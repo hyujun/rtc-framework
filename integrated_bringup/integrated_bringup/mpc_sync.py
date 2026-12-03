@@ -1,9 +1,9 @@
 """``mpc_sync:=`` of a locomotion sim launch: the MPC thread's clocking.
 
-``lockstep`` (the sims' default) has the RT tick trigger each solve and wait
-for it; the simulator waits for the tick, so the real-time factor follows the
-solve. ``free_run`` is the wall clock, as on the robot — the shipped YAML's
-value. Lock-step needs the simulator's armed command wait to outlast the
+Either mode has the RT tick trigger each solve on its grid. ``lockstep`` (the
+sims' default) also has it wait for the solve; the simulator waits for the
+tick, so the real-time factor follows the solve. ``free_run`` does not wait,
+as on the robot — the shipped YAML's value. Lock-step needs the simulator's armed command wait to outlast the
 controller's solve wait, else the sim steps on without the command the tick is
 still computing. The mode in force is the argument, or the shipped YAML's when
 the argument is empty; an overlay may not move the mode or either timeout (the

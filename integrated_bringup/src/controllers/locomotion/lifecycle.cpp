@@ -252,18 +252,18 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_activate(
                     static_cast<std::uint8_t>(fault_cause_.load(std::memory_order_relaxed))));
   }
   ActivateOwnedTopics(prev, owned_topics_);
+  // The tick's trigger state starts afresh with this activation — before the
+  // base activates (no tick runs yet).
+  mpc_trigger_outstanding_ = false;
+  mpc_trigger_iter_ = 0;
+  mpc_grid_known_ = false;
+  mpc_wait_us_ = 0.0;
+  mpc_wait_count_ = 0;
   const auto rc = rtc::RTControllerInterface::on_activate(prev);
   if (mpc_thread_) {
     if (rc == CallbackReturn::SUCCESS) {
       mpc_thread_->Resume();
-      // Resume, then arm (the channel's contract), in either mode; the tick's
-      // trigger state starts afresh with this activation.
-      mpc_trigger_outstanding_ = false;
-      mpc_trigger_iter_ = 0;
-      mpc_grid_known_ = false;
-      mpc_wait_us_ = 0.0;
-      mpc_wait_count_ = 0;
-      mpc_channel_.Arm();
+      mpc_channel_.Arm();  // resume, then arm (the channel's contract), in either mode
     } else {
       PauseMpc();  // nothing will deactivate a refused activation
     }

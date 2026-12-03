@@ -176,6 +176,12 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
                 "delivery past the period (35 ticks)");
   pass1_refused([](YAML::Node& c) { c["mpc"]["period_nodes"] = 1; },
                 "a period of 17.5 ticks is not whole");
+  // free_run triggers on the same grid: the whole-tick period holds there too.
+  YAML::Node free_run = MpcConfig();
+  free_run["mpc"]["sync"]["mode"] = "free_run";
+  free_run["mpc"]["period_nodes"] = 1;
+  EXPECT_THROW(MakeController()->LoadConfig(free_run), std::invalid_argument)
+      << "a free-run period of 17.5 ticks is not whole";
   // Pass control: the shipped values parse, and L = 0 means the period.
   const auto parsed = ParseLocomotionControllerConfig(LockstepConfig());
   EXPECT_TRUE(parsed.mpc.lockstep);
@@ -494,13 +500,13 @@ TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNev
   EXPECT_TRUE(ctrl_->MpcChannel().Armed()) << "the activation arms it in free_run too";
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
   const std::uint64_t coalesced = ctrl_->MpcChannel().CoalescedRequests();
+  std::uint64_t last_plan = ctrl_->LastDiag().plan_id;  // in force before the rows: not judged
   std::vector<Row> rows = PacedTicks(static_cast<int>(4 * n_));
   stub_->sleep_us = 60000;  // longer than a period of paced rows
   const std::vector<Row> slow = PacedTicks(static_cast<int>(10 * n_));
   stub_->sleep_us = 0;
   rows.insert(rows.end(), slow.begin(), slow.end());
   std::vector<std::uint64_t> triggers;
-  std::uint64_t last_plan = ctrl_->LastDiag().plan_id;
   int plans = 0;
   for (const Row& r : rows) {
     if (r.trigger_tick != 0 && (triggers.empty() || r.trigger_tick != triggers.back())) {
@@ -521,8 +527,8 @@ TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNev
     // The plan's observation: its first row's tick less its age, in ticks.
     const double age_ticks = r.policy_age_us / static_cast<double>(kTickUs);
     ASSERT_EQ(age_ticks, std::round(age_ticks)) << "tick " << r.tick;
-    const std::uint64_t observed = r.tick - static_cast<std::uint64_t>(age_ticks);
-    EXPECT_EQ((observed - triggers.front()) % static_cast<std::uint64_t>(n_), 0U)
+    const auto observed = static_cast<std::int64_t>(r.tick) - static_cast<std::int64_t>(age_ticks);
+    EXPECT_EQ((observed - static_cast<std::int64_t>(triggers.front())) % n_, 0)
         << "plan " << r.plan_id << " observed at tick " << observed << ", off the grid";
   }
   EXPECT_GE(plans, 6) << "too few plans to judge";

@@ -502,12 +502,12 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// True when the MPC runs in lock-step with the RT tick (`mpc.sync.mode: lockstep`).
   [[nodiscard]] bool MpcLockstep() const noexcept { return mpc_lockstep_; }
 
-  /// Lock-step: the trigger period and the delivery delay, in ticks.
+  /// The trigger period (either mode) and the lock-step's delivery delay, in ticks.
   [[nodiscard]] std::int64_t MpcGridTicks() const noexcept { return mpc_grid_ticks_; }
 
   [[nodiscard]] std::int64_t MpcDeliveryTicks() const noexcept { return mpc_delivery_ticks_; }
 
-  /// Lock-step: the trigger channel (tests arm / read it; the tick requests on it).
+  /// The trigger channel, either mode (tests read it; the tick requests on it).
   [[nodiscard]] const rtc::mpc::SolveTriggerChannel& MpcChannel() const noexcept {
     return mpc_channel_;
   }
@@ -603,6 +603,9 @@ class LocomotionController final : public rtc::RTControllerInterface {
   void StartCommandTimer() noexcept;  ///< activation: the filter reset, the timer up
   void StopCommandTimer() noexcept;   ///< from PauseMpc and StopMpcThread
   void StoreMpcCounters() noexcept;   ///< the 1 Hz timer (and the thread's stop: zeros)
+  /// This thread's overruns: the periodic loop's own count plus the requests
+  /// that coalesced on the channel since the thread was spawned.
+  [[nodiscard]] std::uint64_t MpcOverruns() const noexcept;
   // On the RT thread, in tick order.
   void WriteMpcState() noexcept;
   void FollowPlan(const rtc::ControllerState& state) noexcept;
@@ -782,6 +785,7 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::int64_t mpc_delivery_ticks_{0};         ///< L: the delivery delay in ticks
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve
   rtc::mpc::SolveTriggerChannel mpc_channel_;  ///< owned here; the thread holds a pointer
+  std::uint64_t mpc_coalesced_base_{0};  ///< the channel's coalesced count at the thread's spawn
   // RT tick state of the trigger (the outstanding flag and the wait: the
   // lock-step's only).
   bool mpc_trigger_outstanding_{false};

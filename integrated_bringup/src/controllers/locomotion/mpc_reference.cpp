@@ -306,6 +306,7 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     mpc_solve_record_.StartWrite() = mpc::SolveRecord{};
     mpc_solve_record_.FinishWrite();
     thread->SetSolveRecordSink(&mpc_solve_record_);
+    mpc_coalesced_base_ = mpc_channel_.CoalescedRequests();
     thread->Start();
     // One thread too: its loop entry can refuse (thread count, layout).
     if (!AwaitMpcPool(*thread)) {
@@ -405,8 +406,8 @@ void LocomotionController::LogMpcTick() noexcept {
                 static_cast<unsigned long>(failed),
                 static_cast<unsigned long>(mpc_thread_->DeadlineMissCount()),
                 static_cast<unsigned long>(mpc_thread_->WithheldCount()),
-                static_cast<unsigned long>(mpc_thread_->OverrunCount()),
-                static_cast<double>(stats.p50_ns) * 1e-6, static_cast<double>(stats.p99_ns) * 1e-6,
+                static_cast<unsigned long>(MpcOverruns()), static_cast<double>(stats.p50_ns) * 1e-6,
+                static_cast<double>(stats.p99_ns) * 1e-6,
                 static_cast<unsigned long>(mpc_manager_.EpochRejections()),
                 static_cast<unsigned long>(mpc_manager_.StateEpochRejections()),
                 static_cast<unsigned long>(mpc_manager_.PolicyAgeRejections()),
@@ -492,7 +493,10 @@ void LocomotionController::LockstepTick(const ControllerState& state) noexcept {
 
 void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
   if (!(source_ok_ && reference_latched_)) {
-    return;  // no plan to follow, nothing to send; the grid keeps its origin
+    // No plan to follow, nothing to send; the grid keeps its origin. A grid
+    // tick without a usable state is skipped, as the lock-step's: the next
+    // solve is a period later (the source's bad-tick budget bounds a run).
+    return;
   }
   FollowPlan(state);  // may latch the fault (a plan lost off a still double support)
   if (fault_latched_tick_) {
