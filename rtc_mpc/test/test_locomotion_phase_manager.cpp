@@ -270,8 +270,11 @@ TEST_F(LocomotionPhaseManagerTest, TheTickTimeIsQuantisedToTheNodeGrid) {
 }
 
 // At 60 Hz (t = n/60 from 0) the horizon moves 0 or 1 node a tick and, over
-// ten seconds, by as many nodes as the grid index of the last tick.
+// ten seconds, by as many nodes as the grid index of the last tick. The cell
+// is the integer one: t = n/60 is node 10n/21's time when 21 divides n and
+// 1.6 ms or more from any node otherwise, so the cell is ⌊10n / 21⌋.
 TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
+  ASSERT_EQ(std::llround(tu::kKinoDt * 1e9), 35'000'000);
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
   m.SetCommand(WalkCommand());
@@ -281,8 +284,9 @@ TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
   int zeros = 0;
   int ones = 0;
   int other = 0;
-  int floor_mismatch = 0;
-  int floor_ties = 0;
+  int cell_mismatch = 0;
+  int on_node = 0;
+  int floor_below = 0;
   for (int n = 0; n <= 600; ++n) {
     const double t = n / 60.0;
     const PhaseContext ctx = Tick(m, snap, t);
@@ -296,20 +300,22 @@ TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
       sum += k;
     }
     prev = ctx.node_index;
-    // ⌊t / dt⌋ rounds in the division: at a tick exactly on a node's grid time
-    // (Time(i) == t) it may say i − 1; the cell is i there.
-    if (ctx.node_index != static_cast<std::int64_t>(std::floor(t / tu::kKinoDt))) {
-      ++(m.grid().Time(ctx.node_index) == t ? floor_ties : floor_mismatch);
+    cell_mismatch += ctx.node_index != (10 * static_cast<std::int64_t>(n)) / 21;
+    if (n % 21 == 0) {
+      // On a node, t and the node's grid time are rounded apart, and so is
+      // ⌊t / dt⌋ in floating point: either may come out one below.
+      ++on_node;
+      floor_below += static_cast<std::int64_t>(std::floor(t / tu::kKinoDt)) < ctx.node_index;
     }
   }
   std::printf(
-      "[report] 60 Hz over 10 s: %d ticks moved 0 nodes, %d moved 1, sum %lld; ticks on a node "
-      "time where floor(t / dt) rounds one below: %d\n",
-      zeros, ones, static_cast<long long>(sum), floor_ties);
+      "[report] 60 Hz over 10 s: %d ticks moved 0 nodes, %d moved 1, sum %lld; %d ticks on a "
+      "node, %d of them where floor(t / dt) rounds one below\n",
+      zeros, ones, static_cast<long long>(sum), on_node, floor_below);
   EXPECT_EQ(other, 0);
   EXPECT_EQ(sum, prev);
-  EXPECT_EQ(prev, static_cast<std::int64_t>(std::floor(10.0 / tu::kKinoDt)));
-  EXPECT_EQ(floor_mismatch, 0) << "the cell is floor(t / dt) except on a node's own time";
+  EXPECT_EQ(prev, 285);
+  EXPECT_EQ(cell_mismatch, 0) << "the cell is floor(10 n / 21)";
 }
 
 // The phase time the MPC thread hands the manager (handler_mpc_thread.cpp: a
