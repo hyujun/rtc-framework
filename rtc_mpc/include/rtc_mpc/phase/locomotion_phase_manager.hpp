@@ -13,8 +13,10 @@
 ///     `FilteredCommand{}` — not valid, base height 0);
 ///  2. the node grid: anchored at the first tick's `t` (until the next
 ///     `Load`), node spacing `dt`; the tick runs at `t_q = Time(m)`, `m` the
-///     grid cell holding `t` (@ref NodeIndexAt) — the horizon moves in whole
-///     nodes whatever the MPC period;
+///     grid cell holding `t` (@ref NodeIndexAt), or the next node when `t`
+///     is within 0.5 ns before it — `t` and the node times are rounded
+///     apart, and a tick time of whole nanoseconds that close to a node is
+///     on it — so the horizon moves in whole nodes whatever the MPC period;
 ///  3. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -25,7 +27,7 @@
 ///     `phase_changed` false (a contact mode change is not a topology change
 ///     for this OCP), `phase_id` the running gait's index, `phase_name` empty
 ///     (no per-tick string), `on_node_grid` true with `node_index` `m` and
-///     `horizon_offset` `t − t_q`.
+///     `horizon_offset` `t − t_q`, raised to +0 when the snap put it below.
 ///
 /// A failure of step 2 or 3 gives a context with a null `horizon` (the OCP
 /// refuses it, so nothing is solved from a stale reference) and is kept in

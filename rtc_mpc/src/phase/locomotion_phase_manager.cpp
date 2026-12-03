@@ -17,6 +17,7 @@
 #include <Eigen/Geometry>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -30,6 +31,20 @@ namespace {
 // The dispatch key is returned by value every tick: it must stay inside the
 // library's short-string buffer, or every Update allocates.
 static_assert(KinodynamicOCP::kType.size() <= 15, "the ocp_type must fit the short-string buffer");
+
+// [s] how far before a node a tick time still counts as on it. The tick time
+// (a phase base plus nanosecond stamps) and a node's time (anchor + i·dt) are
+// rounded apart, so a tick on a node can come out an ulp short of it, which
+// NodeIndexAt puts in the cell before (node 0 a whole dt behind the state).
+// Stamps are whole nanoseconds, so a tick is on a node or 1 ns or more from
+// it: within half a nanosecond it is on the node (the nearest whole ns). The
+// half also bounds the handler's llround of the offset: a snapped tick's is
+// +0, any other's below dt − 0.5 ns, so under the node interval in ns. The
+// snap holds while the rounding of the phase time stays under 0.5 ns: up to
+// about 2·10^6 s of phase time (where its ulp nears 0.5 ns), less as the MPC
+// thread's re-anchors add up — each adds its rounding the same way (about
+// 0.03 ns a hundred at 10^4 s).
+constexpr double kNodeSnap = 0.5e-9;
 
 /// `horizon_nodes`: an integer in [1, kMaxHorizon].
 [[nodiscard]] bool ReadNodeCount(const YAML::Node& v, int& out) {
@@ -194,6 +209,9 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     SetLastError(LocomotionPhaseError::kAdvanceFailed);  // a non-finite tick time
     return Context(nullptr);
   }
+  if (grid_.Time(m + 1) - t <= kNodeSnap) {
+    ++m;  // on the next node, rounded short of it
+  }
   const double t_q = grid_.Time(m);
   if (scheduler_.Advance(t_q, command_, measured_) != GaitSchedulerError::kNoError) {
     SetLastError(LocomotionPhaseError::kAdvanceFailed);
@@ -206,7 +224,7 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
   }
   node_index_ = m;
   SetLastError(LocomotionPhaseError::kNoError);
-  return GridContext(&builder_.active(), m, t - t_q);
+  return GridContext(&builder_.active(), m, std::max(0.0, t - t_q));  // +0 after a snap
 }
 
 PhaseContext LocomotionPhaseManager::GridContext(const HorizonReference* horizon,

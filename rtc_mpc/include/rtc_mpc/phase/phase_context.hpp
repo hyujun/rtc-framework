@@ -72,8 +72,8 @@ struct PhaseContext {
   /// tick.
   bool on_node_grid{false};
   std::int64_t node_index{0};  ///< grid index of node 0, read when `on_node_grid`
-  /// [s] the tick time minus node 0's time (in `[0, dt)` on a grid; 0 off
-  /// it) — carried into `MPCSolution::horizon_offset_ns`.
+  /// [s] the tick time minus node 0's time (in `[0, dt)` on a grid, never
+  /// negative; 0 off it) — carried into `MPCSolution::horizon_offset_ns`.
   double horizon_offset{0.0};
 };
 

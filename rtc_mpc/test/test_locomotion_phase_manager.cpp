@@ -6,7 +6,8 @@
 ///        that give no horizon, the command slot written from another thread,
 ///        the forwarded requests, the measured planar velocity, and the node
 ///        grid the tick time is quantised to (node times from the grid index,
-///        a node's time and mode the same on every tick that holds it).
+///        a node's time and mode the same on every tick that holds it, and a
+///        tick time of whole nanoseconds given the integer cell and offset).
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
@@ -269,8 +270,11 @@ TEST_F(LocomotionPhaseManagerTest, TheTickTimeIsQuantisedToTheNodeGrid) {
 }
 
 // At 60 Hz (t = n/60 from 0) the horizon moves 0 or 1 node a tick and, over
-// ten seconds, by as many nodes as the grid index of the last tick.
+// ten seconds, by as many nodes as the grid index of the last tick. The cell
+// is the integer one: t = n/60 is node 10n/21's time when 21 divides n and
+// 1.6 ms or more from any node otherwise, so the cell is ⌊10n / 21⌋.
 TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
+  ASSERT_EQ(std::llround(tu::kKinoDt * 1e9), 35'000'000);
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
   m.SetCommand(WalkCommand());
@@ -280,8 +284,9 @@ TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
   int zeros = 0;
   int ones = 0;
   int other = 0;
-  int floor_mismatch = 0;
-  int floor_ties = 0;
+  int cell_mismatch = 0;
+  int on_node = 0;
+  int floor_below = 0;
   for (int n = 0; n <= 600; ++n) {
     const double t = n / 60.0;
     const PhaseContext ctx = Tick(m, snap, t);
@@ -295,20 +300,154 @@ TEST_F(LocomotionPhaseManagerTest, AtSixtyHertzTheHorizonMovesZeroOrOneNode) {
       sum += k;
     }
     prev = ctx.node_index;
-    // ⌊t / dt⌋ rounds in the division: at a tick exactly on a node's grid time
-    // (Time(i) == t) it may say i − 1; the cell is i there.
-    if (ctx.node_index != static_cast<std::int64_t>(std::floor(t / tu::kKinoDt))) {
-      ++(m.grid().Time(ctx.node_index) == t ? floor_ties : floor_mismatch);
+    cell_mismatch += ctx.node_index != (10 * static_cast<std::int64_t>(n)) / 21;
+    if (n % 21 == 0) {
+      // On a node, t and the node's grid time are rounded apart, and so is
+      // ⌊t / dt⌋ in floating point: either may come out one below.
+      ++on_node;
+      floor_below += static_cast<std::int64_t>(std::floor(t / tu::kKinoDt)) < ctx.node_index;
     }
   }
   std::printf(
-      "[report] 60 Hz over 10 s: %d ticks moved 0 nodes, %d moved 1, sum %lld; ticks on a node "
-      "time where floor(t / dt) rounds one below: %d\n",
-      zeros, ones, static_cast<long long>(sum), floor_ties);
+      "[report] 60 Hz over 10 s: %d ticks moved 0 nodes, %d moved 1, sum %lld; %d ticks on a "
+      "node, %d of them where floor(t / dt) rounds one below\n",
+      zeros, ones, static_cast<long long>(sum), on_node, floor_below);
   EXPECT_EQ(other, 0);
   EXPECT_EQ(sum, prev);
-  EXPECT_EQ(prev, static_cast<std::int64_t>(std::floor(10.0 / tu::kKinoDt)));
-  EXPECT_EQ(floor_mismatch, 0) << "the cell is floor(t / dt) except on a node's own time";
+  EXPECT_EQ(prev, 285);
+  EXPECT_EQ(cell_mismatch, 0) << "the cell is floor(10 n / 21)";
+}
+
+// The phase time the MPC thread hands the manager (handler_mpc_thread.cpp: a
+// carried base plus the snapshot stamps since the stream's anchor, in
+// seconds) for a stamp `elapsed_ns` after that anchor.
+double PhaseTimeAt(double base_s, std::int64_t elapsed_ns) {
+  return base_s + static_cast<double>(elapsed_ns) * 1e-9;
+}
+
+// A phase time made of whole nanoseconds gets the grid cell and the offset
+// the integers give — elapsed / dt and elapsed % dt in ns — though the time
+// and the grid's node times are rounded apart: on a node (every MPC period of
+// a lock-step, 70 ms), the 1 ns either side of one, and every 2 ms control
+// tick for 40 s, from phase bases 0, about an hour and about ten hours. The
+// offset is never negative.
+TEST_F(LocomotionPhaseManagerTest, AWholeNanosecondTickTimeGetsTheIntegerGridCell) {
+  const std::int64_t dt_ns = std::llround(tu::kKinoDt * 1e9);
+  ASSERT_EQ(static_cast<double>(dt_ns) * 1e-9, tu::kKinoDt);
+  std::vector<std::int64_t> stamps;
+  constexpr std::int64_t kSpan = 40'000'000'000;
+  for (std::int64_t s = 0; s <= kSpan; s += 2'000'000) {
+    stamps.push_back(s);
+  }
+  for (std::int64_t s = dt_ns; s <= kSpan; s += dt_ns) {
+    stamps.push_back(s - 1);
+    stamps.push_back(s + 1);
+  }
+  std::sort(stamps.begin(), stamps.end());
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  for (const double base : {0.0, 3600.123456789, 36000.5}) {
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+    m.SetCommand(WalkCommand());
+    int wrong_cell = 0;
+    int wrong_offset = 0;
+    int negative = 0;
+    for (const std::int64_t s : stamps) {
+      const PhaseContext ctx = Tick(m, snap, PhaseTimeAt(base, s));
+      ASSERT_NE(ctx.horizon, nullptr) << "base " << base << " stamp " << s;
+      wrong_cell += ctx.node_index != s / dt_ns;
+      wrong_offset += std::llround(ctx.horizon_offset * 1e9) != s % dt_ns;
+      negative += !(ctx.horizon_offset >= 0.0) || std::signbit(ctx.horizon_offset);
+    }
+    EXPECT_EQ(wrong_cell, 0) << "base " << base;
+    EXPECT_EQ(wrong_offset, 0) << "base " << base;
+    EXPECT_EQ(negative, 0) << "base " << base;
+  }
+}
+
+// A lock-step stream solves every two nodes (70 ms of whole-nanosecond
+// stamps): for 1400 s each solve is on node 2k with a zero offset.
+TEST_F(LocomotionPhaseManagerTest, LockstepSolvesLandOnTheirNodeForTwentyThousandPeriods) {
+  const std::int64_t dt_ns = std::llround(tu::kKinoDt * 1e9);
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  m.SetCommand(WalkCommand());
+  int off_node = 0;
+  int nonzero_offset = 0;
+  for (std::int64_t k = 0; k <= 20000; ++k) {
+    const PhaseContext ctx = Tick(m, snap, PhaseTimeAt(0.0, k * 2 * dt_ns));
+    ASSERT_NE(ctx.horizon, nullptr) << "period " << k;
+    off_node += ctx.node_index != 2 * k;
+    nonzero_offset +=
+        std::llround(ctx.horizon_offset * 1e9) != 0 || std::signbit(ctx.horizon_offset);
+  }
+  EXPECT_EQ(off_node, 0);
+  EXPECT_EQ(nonzero_offset, 0);
+}
+
+// The snap's edge is half a nanosecond: a tick 0.4 ns before a node is on it
+// (offset +0), one 0.6 ns before stays in the cell before, its offset in
+// whole ns one under the node interval (llround never reaches the interval).
+TEST_F(LocomotionPhaseManagerTest, TheSnapTakesATickWithinHalfANanosecondOfANode) {
+  const std::int64_t dt_ns = std::llround(tu::kKinoDt * 1e9);
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  m.SetCommand(WalkCommand());
+  ASSERT_NE(Tick(m, snap, 0.0).horizon, nullptr);
+  const rtc::mpc::NodeGrid grid = m.grid();
+  int wrong = 0;
+  for (std::int64_t i = 1; i <= 200; ++i) {
+    const PhaseContext before = Tick(m, snap, grid.Time(i) - 0.6e-9);
+    ASSERT_NE(before.horizon, nullptr) << "node " << i;
+    wrong += before.node_index != i - 1;
+    wrong += std::llround(before.horizon_offset * 1e9) != dt_ns - 1;
+    const PhaseContext on = Tick(m, snap, grid.Time(i) - 0.4e-9);
+    ASSERT_NE(on.horizon, nullptr) << "node " << i;
+    wrong += on.node_index != i;
+    wrong += !(on.horizon_offset == 0.0) || std::signbit(on.horizon_offset);
+  }
+  EXPECT_EQ(wrong, 0);
+}
+
+// A new state stream re-anchors the phase time where the last tick left it
+// (handler_mpc_thread.cpp): the base is then a rounded sum, carried through
+// a hundred re-anchors here (each stream five 14 ms steps, so every fifth
+// tick of the elapsed phase time is a lock-step node), and the cell and
+// offset still follow the integer phase time. Each re-anchor's rounding adds
+// the same way, so the drift grows with their count (about 0.03 ns here; the
+// grid snap absorbs 0.5 ns).
+TEST_F(LocomotionPhaseManagerTest, ReanchoredStreamsKeepTheIntegerGridCell) {
+  const std::int64_t dt_ns = std::llround(tu::kKinoDt * 1e9);
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  m.SetCommand(WalkCommand());
+  double base = 12345.678901;
+  std::int64_t phase_ns = 0;  // the integer phase time since the first tick
+  int wrong_cell = 0;
+  int wrong_offset = 0;
+  int negative = 0;
+  for (int stream = 0; stream < 100; ++stream) {
+    double last_t = base;
+    for (std::int64_t step = 0; step <= 5; ++step) {
+      const std::int64_t elapsed = step * 14'000'000;
+      const double t = PhaseTimeAt(base, elapsed);
+      const PhaseContext ctx = Tick(m, snap, t);
+      ASSERT_NE(ctx.horizon, nullptr) << "stream " << stream << " step " << step;
+      const std::int64_t now_ns = phase_ns + elapsed;
+      wrong_cell += ctx.node_index != now_ns / dt_ns;
+      wrong_offset += std::llround(ctx.horizon_offset * 1e9) != now_ns % dt_ns;
+      negative += !(ctx.horizon_offset >= 0.0) || std::signbit(ctx.horizon_offset);
+      last_t = t;
+    }
+    base = last_t;  // the re-anchor: the next stream starts where this one left
+    phase_ns += 5 * 14'000'000;
+  }
+  EXPECT_EQ(wrong_cell, 0);
+  EXPECT_EQ(wrong_offset, 0);
+  EXPECT_EQ(negative, 0);
 }
 
 // The shipped walk ticked on the grid with shifts of 0, 1 and 2 nodes: a node
