@@ -18,9 +18,9 @@ made repeats of one lock-step run differ).
 ``--start-at T`` (with ``--clock sim``) starts the script when the CONTROLLER's
 clock reaches T seconds: its ticks since activation (the ``--tick-key`` value of
 the diagnostic_msgs/DiagnosticStatus on ``--tick-topic``) over
-``--control-rate``. That is the coordinate a lock-step run depends on — the MPC
-solves on a tick grid, so two runs whose command starts at the same controller
-time are one trajectory and a start moved by a few ticks is another one. The
+``--control-rate``: the coordinate of a lock-step run's command, so a start is
+reproduced to the tick (whether two starts give two samples is the walk
+judge's path clustering, walk_gate.py ``walk_trajectories``). The
 activation's sim time is estimated as the smallest ``sim time − ticks / rate``
 over the status messages heard before the start (a late message only raises the
 estimate). Until the start the zero command is published. A controller already

@@ -93,12 +93,12 @@ and the old wall × R tools.
 starts when the controller has run ``T0 + k × --cmd-start-step`` seconds since
 its activation (its tick count on ``--status-topic`` over ``--control-rate``)
 and publishes one message per sim time instead of on the wall clock
-(twist_script.py ``--start-at`` / ``--publish sim``). A lock-step run is close
-to deterministic, so K repeats of one start are one trajectory, not K samples:
-the trajectory changes only when the start crosses into another MPC period, so
-a step below the period (``mpc.period_nodes`` control ticks) repeats
-trajectories — step by a period or more, and count the samples by
-walk_gate.json's ``walk_trajectories``, not by K. T0 must leave room for the switch's own calls and ``--lead`` — a
+(twist_script.py ``--start-at`` / ``--publish sim``). A lock-step run is
+deterministic, and the MPC solves on a node grid from the stream's start, so
+neither K repeats of one start nor starts a whole number of MPC periods apart
+are K samples: their paths stay within a few cm of each other. Samples come
+from cells whose command differs; count them by walk_gate.json's
+``walk_trajectories`` (the path clusters), not by K. T0 must leave room for the switch's own calls and ``--lead`` — a
 controller already past the start when the script is ready ends the run with an
 error instead of starting late. ``--k0 N`` numbers the runs N … N + K − 1 (a
 batch continued or run in parts keeps one start per k); run.json records
