@@ -398,6 +398,9 @@ TEST_F(LocomotionMpcConfig, TheInstalledPublishRulesFollowThePeriod) {
   const int period_nodes = root_["mpc"]["period_nodes"].as<int>();
   EXPECT_GE(period_nodes, 1);
   EXPECT_EQ(period_nodes, rtc::mpc::test_utils::kShippedPeriodNodes) << "the copy rtc_mpc tests on";
+  EXPECT_EQ(root_["mpc"]["max_policy_age_s"].as<double>(),
+            rtc::mpc::test_utils::kShippedMaxPolicyAgeS)
+      << "the copy rtc_mpc tests on";
   EXPECT_NEAR(s.publish_deadline_ms,
               period_nodes * root_["mpc"]["kinodynamic"]["dt"].as<double>() * 1e3, 1e-9)
       << "the deadline is one period";
