@@ -27,7 +27,10 @@ with another walk cycle is held to is the same share of its own schedule.
 Reported beside the checks: each joint's peak and p99 speed over the script
 (the log's ``v_<joint>`` columns — the demand a velocity limit is read
 against) and the controller's tick count where the command script began (the
-coordinate of a ``run_arms --cmd-start`` cell).
+coordinate of a ``run_arms --cmd-start`` cell), and the batch's sample count:
+``walk_trajectories``, the clusters of runs whose planar base paths over the
+script stay within ``TRAJECTORY_LINK_M`` of each other (group_trajectories),
+with the pairwise distances it rests on in ``walk_trajectory_clusters``.
 """
 
 from __future__ import annotations
@@ -81,6 +84,19 @@ SCRIPT_LENGTH_TOL = 0.05  # validity: the logged script within 5 % of its sim-se
 # period (0.175 s) less 40 ms, the margin it first had at 0.14 s — not the
 # shipped max_policy_age_s, the hold tolerance for withheld solves.
 PROBE_AGE_P99_MS = 135.0
+# The trajectory clusters (reported, not judged — group_trajectories): two runs
+# whose planar base paths over the script, each relative to its own start,
+# stay within TRAJECTORY_LINK_M of each other at every TRAJECTORY_STEP_S sample
+# are linked, and the batch's samples are the linked groups (single linkage).
+# A lock-step run is deterministic, so cells that do not change the command
+# land within a few cm of each other; the paths still part slowly over the
+# walk, so the threshold holds for the whole script's length, not a segment's.
+TRAJECTORY_LINK_M = 0.10
+TRAJECTORY_STEP_S = 0.1
+# A log may end short of the script's end by up to this much and still give a
+# path (its last position held): the same allowance as ROWS_FRACTION's 5 % of
+# rows, about 1 s of the walk script; the value is a choice, not a measurement.
+TRAJECTORY_COVER_TOL_S = 1.0
 
 MPC_LINE = re.compile(
     r"mpc: solves (?P<solves>\d+) \(failed (?P<failed>\d+), deadline miss (?P<deadline_miss>\d+), "
@@ -207,43 +223,115 @@ def tick_count_at(diag: dict, t0: float) -> int | None:
     return int(diag["tick_count"][i])
 
 
-def touchdown_ticks(diag: dict, t0: float, t1: float) -> list[int] | None:
-    """The controller ticks of the planned touch-downs in [t0, t1), sorted.
+def trajectory_path(
+    diag: dict,
+    t0: float,
+    t1: float,
+    step: float = TRAJECTORY_STEP_S,
+    cover_tol: float = TRAJECTORY_COVER_TOL_S,
+) -> np.ndarray | None:
+    """The planar base position (``base_px`` / ``base_py``) at ``t0 + k·step``
+    for every k with ``t0 + k·step <= t1``, minus its value at t0 — shape (n, 2).
 
-    A lock-step run is fixed by where its command starts in the MPC's period,
-    so two runs with the same list are one trajectory and count as one sample.
+    None when the log lacks the columns, its finite rows are not in increasing
+    time, or they do not cover [t0, t1] (the start before t0's row, the end
+    within `cover_tol` of t1; a short end holds the last position).
     """
-    if "tick_count" not in diag or "contact_mask" not in diag:
+    if any(k not in diag for k in ("t_relative_s", "base_px", "base_py")) or not (step > 0.0):
         return None
-    mask = np.nan_to_num(diag["contact_mask"]).astype(np.int64)
-    t, ticks = diag["t_relative_s"], diag["tick_count"]
-    out = []
-    for c in range(int(mask.max(initial=0)).bit_length()):
-        b = (mask >> c) & 1
-        for i in np.flatnonzero((b[:-1] == 0) & (b[1:] == 1)) + 1:
-            if t0 <= t[i] < t1 and np.isfinite(ticks[i]):
-                out.append(int(ticks[i]))
-    return sorted(out)
+    t, x, y = (np.asarray(diag[k], dtype=float) for k in ("t_relative_s", "base_px", "base_py"))
+    ok = np.isfinite(t) & np.isfinite(x) & np.isfinite(y)
+    t, x, y = t[ok], x[ok], y[ok]
+    if t.size < 2 or np.any(np.diff(t) <= 0.0) or t[0] > t0 or t[-1] < t1 - cover_tol:
+        return None
+    grid = t0 + step * np.arange(int(math.floor(round((t1 - t0) / step, 9))) + 1)
+    path = np.stack([np.interp(grid, t, x), np.interp(grid, t, y)], axis=1)
+    return path - path[0]
 
 
-def group_trajectories(walk: list[dict]) -> int:
-    """Number each run's trajectory (`report.trajectory`) and return how many there are.
+def trajectory_distance(a: np.ndarray, b: np.ndarray) -> float:
+    """The largest planar distance between two paths at the same sample; inf
+    when they have a different number of samples (they cannot be compared)."""
+    if a.shape != b.shape:
+        return math.inf
+    return float(np.max(np.hypot(*(a - b).T))) if a.size else 0.0
 
-    Runs with the same touch-down ticks share a number; a run without the ticks
-    (an error, an old CSV) is its own trajectory and numbered None.
+
+def group_trajectories(walk: list[dict], link_m: float = TRAJECTORY_LINK_M) -> dict:
+    """Cluster the runs' paths (each run's ``report.trajectory_path``, removed
+    here) by single linkage at `link_m`; number each run's cluster in
+    ``report.trajectory`` and return the batch's numbers.
+
+    A run without a path (an error, a log that ends early) is in no cluster
+    (``trajectory`` None) and counted apart, not as a trajectory of its own: a
+    run that fails to give a path must not add a sample. Beside the count go the
+    pairwise distances' min / 5 % / median and the link that joins every
+    clustered run into one (the minimum spanning tree's longest edge) — a count
+    near its threshold shows there. Values without a pair are None.
     """
-    seen: dict[tuple, int] = {}
-    alone = 0
+    placed: list[tuple[dict, np.ndarray]] = []
+    unplaced = 0
     for r in walk:
-        ticks = r.get("report", {}).pop("touchdown_ticks", None)
-        if "report" not in r:
-            alone += 1
-        elif not ticks:
-            r["report"]["trajectory"] = None
-            alone += 1
+        path = r.get("report", {}).pop("trajectory_path", None)
+        if path is None:
+            unplaced += 1
+            if "report" in r:
+                r["report"]["trajectory"] = None
         else:
-            r["report"]["trajectory"] = seen.setdefault(tuple(ticks), len(seen))
-    return len(seen) + alone
+            placed.append((r, path))
+    n = len(placed)
+    dist = np.zeros((n, n))
+    for i in range(n):
+        for j in range(i + 1, n):
+            dist[i, j] = dist[j, i] = trajectory_distance(placed[i][1], placed[j][1])
+    # Single linkage = the connected components of "within link_m".
+    label = [-1] * n
+    clusters = 0
+    for i in range(n):
+        if label[i] >= 0:
+            continue
+        label[i], stack = clusters, [i]
+        while stack:
+            u = stack.pop()
+            for v in range(n):
+                if label[v] < 0 and dist[u, v] <= link_m:
+                    label[v] = clusters
+                    stack.append(v)
+        clusters += 1
+    for (r, _), c in zip(placed, label, strict=True):
+        r["report"]["trajectory"] = c
+    pairs = dist[np.triu_indices(n, 1)]
+    finite = pairs[np.isfinite(pairs)]
+
+    def q(p: float) -> float | None:
+        return float(np.percentile(finite, p)) if finite.size else None
+
+    return {
+        "trajectories": clusters,
+        "unplaced_runs": unplaced,
+        "link_m": link_m,
+        "pair_distance_min_m": float(finite.min()) if finite.size else None,
+        "pair_distance_p5_m": q(5),
+        "pair_distance_median_m": q(50),
+        "join_all_m": spanning_link(dist) if n >= 2 else None,
+    }
+
+
+def spanning_link(dist: np.ndarray) -> float:
+    """The longest edge of the minimum spanning tree of `dist` (Prim): the
+    smallest single-linkage threshold that puts every run in one cluster."""
+    n = dist.shape[0]
+    inside = np.zeros(n, dtype=bool)
+    inside[0] = True
+    best = dist[0].copy()
+    longest = 0.0
+    for _ in range(n - 1):
+        cand = np.where(inside, np.inf, best)
+        v = int(np.argmin(cand))
+        longest = max(longest, float(cand[v]))
+        inside[v] = True
+        best = np.minimum(best, dist[v])
+    return longest
 
 
 def check(name: str, value, limit, op: str) -> dict:
@@ -432,7 +520,8 @@ def judge_walk(
             "recorder_gap_max_s": stop.get("sample_gap_max_s"),
             "joint_speed": joint_speeds(header, diag, s["segments"]["A"][0], e1),
             "script_start_tick_count": tick_count_at(diag, s["segments"]["A"][0]),
-            "touchdown_ticks": touchdown_ticks(diag, s["segments"]["A"][0], e1),
+            # Taken out by group_trajectories (an array is not JSON).
+            "trajectory_path": trajectory_path(diag, s["segments"]["A"][0], e1),
         },
     }
 
@@ -616,7 +705,8 @@ def main(argv: list[str] | None = None) -> int:
             "gaits": gaits,
             "walk_period_s": period,
             "steps_min": steps_limit,
-            "walk_trajectories": trajectories,
+            "walk_trajectories": trajectories["trajectories"],
+            "walk_trajectory_clusters": trajectories,
             "control_stop_window": control,
             "control_runs": [r.name for r in mpc_runs],
             "walk_pass": bool(walk) and all(r["pass"] for r in walk),
