@@ -13,7 +13,11 @@
 //   * a deactivation releases a tick waiting on the channel within a few ms;
 //   * a tick whose state source failed on a grid tick skips the trigger and
 //     keeps the grid;
-//   * the control: free_run plans do not arrive at that age.
+//   * the control: free_run plans do not arrive at that age;
+//   * free_run triggers on the same grid without waiting: every plan's
+//     observation is a grid tick, a solve still running coalesces the next
+//     request (the overrun) and the tick goes on, the activation arms the
+//     channel and the deactivation disarms it.
 
 #include "locomotion_mpc_stub.hpp"
 
@@ -24,6 +28,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -449,6 +454,117 @@ TEST_F(LocomotionMpcLockstepTest, FreeRunPlansDoNotArriveAtTheDeliveryAge) {
   ASSERT_GE(plans, 5);
   EXPECT_LT(at_delivery_age * 10, plans * 9) << "free-run ages are not the delivery's";
   EXPECT_FALSE(ctrl_->LastDiag().mpc_sync_lockstep);
+}
+
+// ── free_run: the same grid, no wait ────────────────────────────────────────
+
+class LocomotionMpcFreeRunGridTest : public LocomotionMpcLockstepTest {
+ protected:
+  void BringUpFreeRun() {
+    YAML::Node cfg = MpcConfig();
+    cfg["mpc"]["sync"]["mode"] = "free_run";
+    Configure(cfg, SimSyncedNode(), "test_locomotion_mpc_free_run_grid");
+    ASSERT_FALSE(ctrl_->MpcLockstep());
+    stub_ = SpawnStandingStub(*ctrl_);
+    ASSERT_NE(stub_, nullptr);
+    Activate();
+    MakeStanding();
+    n_ = ctrl_->MpcGridTicks();
+    ASSERT_EQ(n_, 35) << "the grid in either mode";
+  }
+
+  /// Rows at about the wall rate of the robot's ticks, so a solve has time to
+  /// land between two grid ticks.
+  std::vector<Row> PacedTicks(int count) {
+    std::vector<Row> rows;
+    for (int i = 0; i < count; ++i) {
+      rows.push_back(Record());
+      std::this_thread::sleep_for(1ms);
+    }
+    return rows;
+  }
+};
+
+// A solve that wakes at once reads the state of its own grid tick whatever
+// the ticks after it write; the slow half (solves longer than a period, so the
+// thread picks a coalesced request up mid-period) is what tells a grid-only
+// write from a write on every tick.
+TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNeverWaits) {
+  BringUpFreeRun();
+  EXPECT_TRUE(ctrl_->MpcChannel().Armed()) << "the activation arms it in free_run too";
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  const std::uint64_t coalesced = ctrl_->MpcChannel().CoalescedRequests();
+  std::vector<Row> rows = PacedTicks(static_cast<int>(4 * n_));
+  stub_->sleep_us = 60000;  // longer than a period of paced rows
+  const std::vector<Row> slow = PacedTicks(static_cast<int>(10 * n_));
+  stub_->sleep_us = 0;
+  rows.insert(rows.end(), slow.begin(), slow.end());
+  std::vector<std::uint64_t> triggers;
+  std::uint64_t last_plan = ctrl_->LastDiag().plan_id;
+  int plans = 0;
+  for (const Row& r : rows) {
+    if (r.trigger_tick != 0 && (triggers.empty() || r.trigger_tick != triggers.back())) {
+      triggers.push_back(r.trigger_tick);
+    }
+    EXPECT_EQ(r.wait_us, 0.0) << "tick " << r.tick;
+  }
+  ASSERT_GE(triggers.size(), 4U);
+  for (std::size_t i = 1; i < triggers.size(); ++i) {
+    EXPECT_EQ(triggers[i] - triggers[i - 1], static_cast<std::uint64_t>(n_));
+  }
+  for (const Row& r : rows) {
+    if (r.plan_id == 0 || r.plan_id == last_plan) {
+      continue;
+    }
+    last_plan = r.plan_id;
+    ++plans;
+    // The plan's observation: its first row's tick less its age, in ticks.
+    const double age_ticks = r.policy_age_us / static_cast<double>(kTickUs);
+    ASSERT_EQ(age_ticks, std::round(age_ticks)) << "tick " << r.tick;
+    const std::uint64_t observed = r.tick - static_cast<std::uint64_t>(age_ticks);
+    EXPECT_EQ((observed - triggers.front()) % static_cast<std::uint64_t>(n_), 0U)
+        << "plan " << r.plan_id << " observed at tick " << observed << ", off the grid";
+  }
+  EXPECT_GE(plans, 6) << "too few plans to judge";
+  EXPECT_GT(ctrl_->MpcChannel().CoalescedRequests(), coalesced) << "the slow half overran";
+  EXPECT_EQ(ctrl_->LastDiag().mpc_wait_count, 0U);
+  EXPECT_EQ(ctrl_->MpcChannel().IgnoredRequests(), 0U);
+  EXPECT_EQ(ctrl_->LastDiag().fault_count, 0U);
+
+  Deactivate();
+  EXPECT_FALSE(ctrl_->MpcChannel().Armed()) << "the deactivation disarms it";
+}
+
+TEST_F(LocomotionMpcFreeRunGridTest, ASolveLongerThanThePeriodCoalescesTheNextRequest) {
+  BringUpFreeRun();
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  const std::uint64_t coalesced = ctrl_->MpcChannel().CoalescedRequests();
+  stub_->sleep_us = 1000000;  // far longer than the rows below take
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::vector<Row> rows = Ticks(static_cast<int>(3 * n_));
+  // The rows ran three grid ticks while one solve slept: the tick did not
+  // wait for it (the 1 s would show), and the requests behind it coalesced.
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, 800ms) << "the tick waited for the solve";
+  EXPECT_GE(ctrl_->MpcChannel().CoalescedRequests(), coalesced + 1U);
+  for (const Row& r : rows) {
+    EXPECT_EQ(r.wait_us, 0.0) << "tick " << r.tick;
+  }
+  stub_->sleep_us = 0;
+}
+
+TEST_F(LocomotionMpcFreeRunGridTest, AStaleTickOnTheGridSkipsTheTriggerAndKeepsTheGrid) {
+  BringUpFreeRun();
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  std::uint64_t trigger = ctrl_->LastDiag().mpc_trigger_tick;
+  ASSERT_NE(trigger, 0U);
+  while (ctrl_->LastDiag().tick + 1 < trigger + static_cast<std::uint64_t>(n_)) {
+    static_cast<void>(Tick());
+  }
+  static_cast<void>(StaleTick());  // the grid tick with the source failed
+  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, trigger) << "no state to send: no trigger";
+  const std::uint64_t skipped_grid = ctrl_->LastDiag().tick;
+  ASSERT_TRUE(TickUntil([this, trigger] { return ctrl_->LastDiag().mpc_trigger_tick != trigger; }));
+  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, skipped_grid + static_cast<std::uint64_t>(n_));
 }
 
 }  // namespace

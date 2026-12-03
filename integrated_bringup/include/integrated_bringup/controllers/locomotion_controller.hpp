@@ -158,14 +158,20 @@
 //                 # LocomotionTruthLog (the T tier — locomotion-controller.md "Log tiers")
 //   mpc:          # optional; absent = no MPC (the idle reference only)
 //     enabled: bool             # false = as if absent
-//     period_nodes: N (≥ 1)     # the MPC thread's period, in OCP node intervals
+//     period_nodes: N (≥ 1)     # the MPC period, in OCP node intervals; period_nodes·dt
+//                               # must be a whole number of control ticks (either mode)
 //     max_policy_age_s: s (≥ 0) # a plan older than this is dropped (0 = the horizon only)
 //     riccati: {enabled: bool, ...}   # rtc_mpc MPCSolutionManager
 //     sanity: {joint_delta_rad, base_speed, wrench_scale}   # all > 0, below
 //     activation_height: config | measured   # optional; absent = config (below)
 //     ocp_type / solver / kinodynamic / max_stale_solutions   # rtc_mpc MPCFactory · manager
 //     sync:         # optional; absent = free_run
-//       mode: free_run | lockstep   # lockstep: the RT tick triggers the solve every
+//       mode: free_run | lockstep   # either mode: the RT tick writes the MPC state and
+//                                   # requests a solve on its grid only (every N ticks
+//                                   # from the stream's first latched tick), so every
+//                                   # solve's observation is on a node; free_run does not
+//                                   # wait and follows whatever plan has arrived.
+//                                   # lockstep: the RT tick triggers the solve every
 //                                   # N = period_nodes·dt/tick ticks (N integer) and waits
 //                                   # for it L ticks later; the plan is taken at exactly
 //                                   # L ticks of age. Sim only: configure is refused
@@ -569,10 +575,10 @@ class LocomotionController final : public rtc::RTControllerInterface {
   [[nodiscard]] bool SpawnMpcThread(std::unique_ptr<rtc::mpc::MPCHandlerBase> handler) noexcept;
   void StopMpcThread() noexcept;
   void PauseMpc() noexcept;  ///< the command timer off, sampling off, the thread paused
-  /// Lock-step: disarm the channel and wait (bounded, tens of ms) for a tick
-  /// released from its wait to leave Compute — before the thread is paused or
-  /// stopped (the channel's contract).
-  void ReleaseLockstepTick() noexcept;
+  /// Disarm the channel and wait (bounded, tens of ms) for the tick to leave
+  /// Compute (a lock-step tick released from its wait, a free run's request)
+  /// — before the thread is paused or stopped (the channel's contract).
+  void ReleaseTriggerTick() noexcept;
   void LogMpcTick() noexcept;
   // The velocity command (command.cpp). Off the RT thread: the subscription
   // callback (Store only), the timer (the filter's one writer).
@@ -602,6 +608,9 @@ class LocomotionController final : public rtc::RTControllerInterface {
   void FollowPlan(const rtc::ControllerState& state) noexcept;
   /// Lock-step (header): wait for a due solve, follow, trigger on the grid.
   void LockstepTick(const rtc::ControllerState& state) noexcept;
+  /// Free run (header): follow, write the state and trigger on the grid
+  /// without waiting.
+  void FreeRunTick(const rtc::ControllerState& state) noexcept;
   /// Lock-step: block until the outstanding solve is answered (or the timeout
   /// latches the fault, or the channel is disarmed).
   void WaitForSolve() noexcept;
@@ -767,13 +776,14 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::array<double, kLocomotionMaxBodyJoints> joint_hi_{};
   std::uint32_t all_contacts_mask_{0};
   std::int64_t tick_dt_ns_{0};
-  // ── Lock-step (mpc.sync.mode: lockstep; header) ──
+  // ── The solve trigger (mpc.sync; header) ──
   bool mpc_lockstep_{false};
-  std::int64_t mpc_grid_ticks_{0};             ///< N: the trigger period in ticks
+  std::int64_t mpc_grid_ticks_{0};             ///< N: the trigger period in ticks (either mode)
   std::int64_t mpc_delivery_ticks_{0};         ///< L: the delivery delay in ticks
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve
   rtc::mpc::SolveTriggerChannel mpc_channel_;  ///< owned here; the thread holds a pointer
-  // RT tick state of the lock-step.
+  // RT tick state of the trigger (the outstanding flag and the wait: the
+  // lock-step's only).
   bool mpc_trigger_outstanding_{false};
   std::uint64_t mpc_trigger_iter_{0};
   bool mpc_grid_known_{false};

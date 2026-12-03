@@ -204,7 +204,9 @@ void LocomotionController::StoreMpcCounters() noexcept {
     c.failed = t->FailedSolves();
     c.deadline_miss = t->DeadlineMissCount();
     c.withheld = t->WithheldCount();
-    c.overrun = t->OverrunCount();
+    // The RT tick's grid is the period: a request behind one still running
+    // is the overrun (the thread's own count is the periodic loop's).
+    c.overrun = t->OverrunCount() + mpc_channel_.CoalescedRequests();
   }
   mpc_counters_.Store(c);
 }

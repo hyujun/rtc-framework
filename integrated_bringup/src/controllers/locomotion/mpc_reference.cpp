@@ -95,22 +95,22 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("kinodynamic.horizon_nodes must be in [1, " + std::to_string(mpc::kMaxHorizon) +
          "] and dt > 0");
   }
-  // The lock-step's tick counts: the MPC period in ticks must be whole, the
-  // delivery within it (header). Whether this CM is a simulation's is the
-  // node's to say (on_configure).
+  // The tick counts: the RT tick requests every solve on its grid, so the MPC
+  // period in ticks must be whole (either mode); the lock-step's delivery lies
+  // within it (header). Whether this CM is a simulation's is the node's to
+  // say (on_configure).
   mpc_lockstep_ = cfg_.mpc.lockstep;
-  mpc_grid_ticks_ = 0;
   mpc_delivery_ticks_ = 0;
   mpc_wait_timeout_ns_ = 0;
+  const double period_ticks =
+      static_cast<double>(cfg_.mpc.period_nodes) * mpc_dt_ * 1e9 / static_cast<double>(tick_dt_ns_);
+  const double whole = std::round(period_ticks);
+  if (!(whole >= 1.0) || std::abs(period_ticks - whole) > 1e-6) {
+    Fail("mpc.period_nodes * dt must be a whole number of control ticks (" +
+         std::to_string(period_ticks) + "): the RT tick requests each solve on that grid");
+  }
+  mpc_grid_ticks_ = static_cast<std::int64_t>(whole);
   if (mpc_lockstep_) {
-    const double period_ticks = static_cast<double>(cfg_.mpc.period_nodes) * mpc_dt_ * 1e9 /
-                                static_cast<double>(tick_dt_ns_);
-    const double whole = std::round(period_ticks);
-    if (!(whole >= 1.0) || std::abs(period_ticks - whole) > 1e-6) {
-      Fail("sync.mode lockstep needs period_nodes * dt to be a whole number of control ticks (" +
-           std::to_string(period_ticks) + ")");
-    }
-    mpc_grid_ticks_ = static_cast<std::int64_t>(whole);
     mpc_delivery_ticks_ = cfg_.mpc.delivery_ticks == 0 ? mpc_grid_ticks_ : cfg_.mpc.delivery_ticks;
     if (mpc_delivery_ticks_ < 1 || mpc_delivery_ticks_ > mpc_grid_ticks_) {
       Fail("sync.delivery_ticks must be in [1, " + std::to_string(mpc_grid_ticks_) +
@@ -287,13 +287,12 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     }
     launch.solver_threads = handler->solver_config().num_threads;
     launch.workers = mpc_worker_slots_;
-    if (mpc_lockstep_) {
-      // One tick per request from the RT tick (the channel is this
-      // controller's, opened at configure); the publish rule reads the nodes
-      // from the delivery on.
-      launch.trigger = mpc::SolveTrigger::kExternal;
-      launch.channel = &mpc_channel_;
-    }
+    // One tick per request from the RT tick's grid (the channel is this
+    // controller's, opened at configure), in either mode; only the lock-step
+    // waits for the solve, so only its late solves are published anyway.
+    launch.trigger = mpc::SolveTrigger::kExternal;
+    launch.channel = &mpc_channel_;
+    launch.consumer_waits = mpc_lockstep_;
     auto thread = std::make_unique<mpc::HandlerMPCThread>();
     thread->Configure(*mpc_model_, std::move(handler), std::move(phase_owned_));
     if (mpc_lockstep_) {
@@ -329,11 +328,12 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
   return true;
 }
 
-void LocomotionController::ReleaseLockstepTick() noexcept {
+void LocomotionController::ReleaseTriggerTick() noexcept {
   // The channel's contract (rtc_mpc solve_trigger_channel.hpp): disarm before
-  // the thread is paused or stopped. A tick waiting on the channel wakes with
-  // "cancelled" at once and finishes its tick (the QP, the logs: a few ms);
-  // wait for it to leave Compute, bounded so a stuck tick cannot hold the nrt
+  // the thread is paused or stopped. A lock-step tick waiting on the channel
+  // wakes with "cancelled" at once and finishes its tick (the QP, the logs: a
+  // few ms), a free run's request after the disarm is ignored; wait for the
+  // tick to leave Compute, bounded so a stuck tick cannot hold the nrt
   // executor for the wait timeout itself.
   mpc_channel_.Disarm();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
@@ -347,7 +347,7 @@ void LocomotionController::PauseMpc() noexcept {
   StopCommandTimer();  // its writer is the paused thread's phase manager
   mpc_manager_.SetEnabled(false);
   if (mpc_thread_) {
-    ReleaseLockstepTick();
+    ReleaseTriggerTick();
     mpc_thread_->Pause();
   }
 }
@@ -358,7 +358,7 @@ void LocomotionController::StopMpcThread() noexcept {
   mpc_timing_timer_.reset();
   mpc_timing_cb_group_.reset();
   if (mpc_thread_) {
-    ReleaseLockstepTick();
+    ReleaseTriggerTick();
     mpc_thread_->StopAndJoin();
     mpc_thread_.reset();
     phase_ = nullptr;  // owned by the thread
@@ -431,9 +431,10 @@ void LocomotionController::RestartMpcStream() noexcept {
     phase_->RequestReset();
   }
   mpc_manager_.SetStateEpoch(++mpc_state_epoch_);
-  // Lock-step: the grid restarts with the stream's first latched tick; a solve
-  // still running answers its request (the manager refuses its plan by epoch),
-  // and the next grid tick waits for it before it triggers.
+  // The grid restarts with the stream's first latched tick; a solve still
+  // running answers its request (the manager refuses its plan by epoch) — the
+  // lock-step's next grid tick waits for it before it triggers, a free run's
+  // request behind it is coalesced.
   mpc_grid_known_ = false;
   wbc_ref_ = mpc::WbcReference{};
   u_fb_norm_ = 0.0;
@@ -486,6 +487,31 @@ void LocomotionController::LockstepTick(const ControllerState& state) noexcept {
   WriteMpcState();
   mpc_channel_.RequestSolve();
   mpc_trigger_outstanding_ = mpc_channel_.Armed();
+  mpc_trigger_iter_ = it;
+}
+
+void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
+  if (!(source_ok_ && reference_latched_)) {
+    return;  // no plan to follow, nothing to send; the grid keeps its origin
+  }
+  FollowPlan(state);  // may latch the fault (a plan lost off a still double support)
+  if (fault_latched_tick_) {
+    return;
+  }
+  // The grid, as the lock-step's: the stream's first latched tick is its
+  // origin. The state goes out on it alone, so every solve's observation is a
+  // grid tick; the request does not wait (a solve still running coalesces it
+  // and the thread solves this state when it is done).
+  const std::uint64_t it = state.iteration;
+  if (!mpc_grid_known_) {
+    mpc_grid_known_ = true;
+    mpc_grid_origin_ = it;
+  }
+  if ((it - mpc_grid_origin_) % static_cast<std::uint64_t>(mpc_grid_ticks_) != 0) {
+    return;
+  }
+  WriteMpcState();
+  mpc_channel_.RequestSolve();
   mpc_trigger_iter_ = it;
 }
 

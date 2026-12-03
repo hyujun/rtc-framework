@@ -28,12 +28,15 @@
 #                     it was held to, -0.02, was not met);
 #                     the other riccati keys are the manager's (rtc_mpc
 #                     manager/mpc_solution_manager.hpp).
-#   sync              optional. mode free_run: the MPC thread runs on the wall
-#                     clock at 1 / (period_nodes · dt) — the real robot. mode
-#                     lockstep (simulation only; the controller manager must run
-#                     in sim lock-step, else configure is refused): the RT tick
-#                     requests a solve every period_nodes · dt / tick ticks and
-#                     waits for it delivery_ticks later, so the plan's age at
+#   sync              optional. Either mode: the RT tick writes the MPC state
+#                     and requests a solve every period_nodes · dt / tick ticks
+#                     (whole, else configure is refused), so each solve starts
+#                     from a state on a node. mode free_run: the tick does not
+#                     wait and follows the plan once it arrives — the real
+#                     robot. mode lockstep (simulation only; the controller
+#                     manager must run in sim lock-step, else configure is
+#                     refused): the RT tick waits for each solve
+#                     delivery_ticks after its request, so the plan's age at
 #                     delivery is exactly that many ticks whatever the host's
 #                     speed; the simulator's real-time factor follows. The
 #                     launch sets the mode (mpc_sync).

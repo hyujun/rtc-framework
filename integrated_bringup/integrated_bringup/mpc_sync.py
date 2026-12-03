@@ -137,12 +137,14 @@ def apply_mpc_sync(
 def mpc_sync_argument_description() -> str:
     """The ``DeclareLaunchArgument`` description, so the launches say the same."""
     return (
-        "How the MPC thread is clocked: lockstep (the RT tick triggers and waits for "
-        "each solve; the simulator waits for the tick, so the real-time factor follows "
-        "the solve) or free_run (wall clock, as on the robot). Empty -> the YAML's "
-        "mpc.sync.mode (free_run). lockstep also sets the simulator's "
-        "sync_timeout_armed_ms (4000 unless given) and refuses a wait_timeout_s at or "
-        "above it; a sim_overlay may not set mpc.sync.mode. lockstep needs whole tick "
-        "ratios (period_nodes * dt / tick, control_rate / command.sample_rate_hz): an "
-        "overlay that breaks them fails the controller's configure — run it free_run"
+        "How the MPC thread is clocked — either way the RT tick triggers each solve "
+        "every period_nodes * dt / tick ticks (whole, else the controller's configure "
+        "fails): lockstep (the tick waits for each solve; the simulator waits for the "
+        "tick, so the real-time factor follows the solve) or free_run (the tick does "
+        "not wait, as on the robot). Empty -> the YAML's mpc.sync.mode (free_run). "
+        "lockstep also sets the simulator's sync_timeout_armed_ms (4000 unless given) "
+        "and refuses a wait_timeout_s at or above it; a sim_overlay may not set "
+        "mpc.sync.mode. lockstep also needs control_rate / command.sample_rate_hz "
+        "whole: an overlay that breaks it fails the controller's configure — run it "
+        "free_run"
     )

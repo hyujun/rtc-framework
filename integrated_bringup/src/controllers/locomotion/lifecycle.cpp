@@ -79,21 +79,21 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_configure(
     // (cm_sim_time_sync, read-only, false or absent anywhere else) — refused
     // here, before anything of the mode exists (fail-closed).
     mpc_channel_.Close();
+    if (mpc_enabled_ && mpc_lockstep_ && (!node || !CmSimTimeSync(*node))) {
+      RCLCPP_ERROR(logger_,
+                   "[locomotion] configure refused: mpc.sync.mode lockstep needs a controller "
+                   "manager in simulation lock-step (cm_sim_time_sync true); this one is not "
+                   "— use free_run on real hardware");
+      ResetLogState();
+      return CallbackReturn::FAILURE;
+    }
+    // Either mode: the RT tick requests every solve on this channel.
+    if (mpc_enabled_ && !mpc_channel_.Open()) {
+      RCLCPP_ERROR(logger_, "[locomotion] configure refused: the solve trigger channel's eventfds");
+      ResetLogState();
+      return CallbackReturn::FAILURE;
+    }
     if (mpc_enabled_ && mpc_lockstep_) {
-      if (!node || !CmSimTimeSync(*node)) {
-        RCLCPP_ERROR(logger_,
-                     "[locomotion] configure refused: mpc.sync.mode lockstep needs a controller "
-                     "manager in simulation lock-step (cm_sim_time_sync true); this one is not "
-                     "— use free_run on real hardware");
-        ResetLogState();
-        return CallbackReturn::FAILURE;
-      }
-      if (!mpc_channel_.Open()) {
-        RCLCPP_ERROR(logger_,
-                     "[locomotion] configure refused: the solve trigger channel's eventfds");
-        ResetLogState();
-        return CallbackReturn::FAILURE;
-      }
       mpc_manager_.SetDeliveryDelayNs(mpc_delivery_ticks_ * tick_dt_ns_);
       RCLCPP_INFO(logger_,
                   "[locomotion] MPC lock-step: a solve every %ld ticks, delivered %ld ticks after "
@@ -102,6 +102,10 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_configure(
                   cfg_.mpc.wait_timeout_s);
     } else {
       mpc_manager_.SetDeliveryDelayNs(0);
+      if (mpc_enabled_) {
+        RCLCPP_INFO(logger_, "[locomotion] MPC free run: a solve requested every %ld ticks",
+                    static_cast<long>(mpc_grid_ticks_));
+      }
     }
 
     // The status topic, with or without an MPC.
@@ -252,16 +256,14 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_activate(
   if (mpc_thread_) {
     if (rc == CallbackReturn::SUCCESS) {
       mpc_thread_->Resume();
-      if (mpc_lockstep_) {
-        // Resume, then arm (the channel's contract); the tick's lock-step
-        // state starts afresh with this activation.
-        mpc_trigger_outstanding_ = false;
-        mpc_trigger_iter_ = 0;
-        mpc_grid_known_ = false;
-        mpc_wait_us_ = 0.0;
-        mpc_wait_count_ = 0;
-        mpc_channel_.Arm();
-      }
+      // Resume, then arm (the channel's contract), in either mode; the tick's
+      // trigger state starts afresh with this activation.
+      mpc_trigger_outstanding_ = false;
+      mpc_trigger_iter_ = 0;
+      mpc_grid_known_ = false;
+      mpc_wait_us_ = 0.0;
+      mpc_wait_count_ = 0;
+      mpc_channel_.Arm();
     } else {
       PauseMpc();  // nothing will deactivate a refused activation
     }
