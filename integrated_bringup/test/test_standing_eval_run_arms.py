@@ -974,3 +974,53 @@ def test_a_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path, extra)
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, *extra])
     assert e.value.code == 2
+
+
+def test_the_halton_points_fill_the_unit_interval_by_halves_and_thirds():
+    assert [run_arms.halton(i, 2) for i in range(1, 5)] == [0.5, 0.25, 0.75, 0.125]
+    assert [run_arms.halton(i, 3) for i in range(1, 4)] == pytest.approx([1 / 3, 2 / 3, 1 / 9])
+
+
+def test_a_command_cell_is_a_function_of_the_run_number(monkeypatch, tmp_path):
+    assert run_arms.cell_command(_args()) is None
+    cell = {"cell_scale": (0.97, 1.03), "cell_yaw_delay": (0.0, 1.0)}
+    first = [run_arms.cell_command(_args(run_k=k, **cell)) for k in range(36)]
+    assert first[0] == pytest.approx({"scale": 1.0, "yaw_delay_s": 1 / 3})
+    assert first[1] == pytest.approx({"scale": 0.985, "yaw_delay_s": 2 / 3})
+    assert all(0.97 <= c["scale"] <= 1.03 and 0.0 <= c["yaw_delay_s"] <= 1.0 for c in first)
+    assert len({(c["scale"], c["yaw_delay_s"]) for c in first}) == 36
+    # One option alone leaves the other at its nominal value.
+    assert run_arms.cell_command(_args(run_k=2, cell_scale=(0.97, 1.03)))["yaw_delay_s"] == 0.0
+    assert run_arms.cell_command(_args(run_k=2, cell_yaw_delay=(0.0, 1.0)))["scale"] == 1.0
+
+    seen = []
+
+    class Proc:
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(run_arms.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
+    monkeypatch.setattr(run_arms, "read_events", lambda path: [{"event": "start", "wall": 1.0}])
+    assert run_arms._twist_start(_args(run_k=1, run_out=tmp_path, mpc_sync="free_run", **cell))[0]
+    cmd = seen[-1]
+    assert float(cmd[cmd.index("--scale") + 1]) == first[1]["scale"]
+    assert float(cmd[cmd.index("--yaw-delay") + 1]) == first[1]["yaw_delay_s"]
+    assert "--start-at" not in cmd  # a command cell needs no sim-clock start
+    assert cmd[-2:] == ["--script", "walk"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--cell-scale", "1.03", "0.97"],  # LO above HI
+        ["--cell-scale", "0", "1.03"],
+        ["--cell-yaw-delay", "0", "2.0"],  # D would have no length left
+        ["--cell-yaw-delay", "-0.1", "0.5"],
+        ["--cell-scale", "0.97", "1.03", "--script", "turn"],
+    ],
+)
+def test_a_command_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path, extra):
+    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    with pytest.raises(SystemExit) as e:
+        run_arms.main([*argv, *extra])
+    assert e.value.code == 2

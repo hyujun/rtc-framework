@@ -31,6 +31,9 @@ coordinate of a ``run_arms --cmd-start`` cell), and the batch's sample count:
 ``walk_trajectories``, the clusters of runs whose planar base paths over the
 script stay within ``TRAJECTORY_LINK_M`` of each other (group_trajectories),
 with the pairwise distances it rests on in ``walk_trajectory_clusters``.
+A run of a command cell (``run_arms --cell-scale`` / ``--cell-yaw-delay``) is
+judged on its own cell's script (``run.json``'s ``cell``,
+walk_metrics.run_script): its commands, its yaw step's time.
 """
 
 from __future__ import annotations
@@ -186,8 +189,9 @@ def touchdowns_per_cycle(gait_yaml: Path, walk_gait: str = WALK_GAIT) -> int:
 
 def steps_min(walk_period_s: float, touchdowns: int, script=wm.WALK_SCRIPT) -> int:
     """The step count's limit: STEPS_FRACTION of the touch-downs scheduled over
-    the script's walking segments (B – D, where walk_summary counts them)."""
-    walking_s = sum(seg.length_s for seg in script if seg.name in ("B", "C", "D"))
+    the script's walking part (B's start to D's end, where walk_summary counts
+    them — the same length in every walk_metrics.walk_cell)."""
+    walking_s = wm.walking_length(script)
     scheduled = touchdowns * walking_s / walk_period_s
     return math.ceil(round(STEPS_FRACTION * scheduled, 9))
 
@@ -433,8 +437,18 @@ def judge_walk(
 ) -> dict:
     note = json.loads((run / "run.json").read_text())
     header, diag = load_diag(run)
+    try:
+        script = wm.run_script(note.get("script", "walk"), note)  # its cell's, if it ran one
+    except ValueError as e:
+        return {"run": run.name, "pass": False, "error": str(e), "note_error": note.get("error")}
     s = wm.walk_summary(
-        header, diag, gaits, WALK_GAIT, walk_period_s=walk_period_s, truth=load_truth(run, diag)
+        header,
+        diag,
+        gaits,
+        WALK_GAIT,
+        script=script,
+        walk_period_s=walk_period_s,
+        truth=load_truth(run, diag),
     )
     if "error" in s:
         return {

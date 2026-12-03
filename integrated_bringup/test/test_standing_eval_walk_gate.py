@@ -359,3 +359,36 @@ def test_runs_from_different_start_points_on_one_path_are_one_trajectory():
         {"report": {"trajectory_path": walk_gate.trajectory_path(d, 0.5, 1.5)}} for d in (a, b)
     ]
     assert walk_gate.group_trajectories(walk)["trajectories"] == 1
+
+
+def test_every_command_cell_is_held_to_the_same_step_count():
+    nominal = walk_gate.steps_min(1.1, 2)
+    for scale, delay in ((0.97, 0.0), (1.03, 0.999), (1.0, 0.5)):
+        assert walk_gate.steps_min(1.1, 2, walk_gate.wm.walk_cell(scale, delay)) == nominal
+
+
+def test_a_cell_run_is_summarised_on_its_own_script(monkeypatch, tmp_path):
+    seen = {}
+
+    def summary(header, diag, gaits, walk_gait="walk", stance_gait=None, script=None, **kw):
+        seen.update(stance_gait=stance_gait, script=script)
+        return {"error": "stub"}
+
+    monkeypatch.setattr(walk_gate, "load_diag", lambda run: ([], {}))
+    monkeypatch.setattr(walk_gate, "load_truth", lambda run, diag: None)
+    monkeypatch.setattr(walk_gate.wm, "walk_summary", summary)
+    run = tmp_path / "walk_0"
+    run.mkdir()
+    cell = {"scale": 1.02, "yaw_delay_s": 0.4}
+    (run / "run.json").write_text(json.dumps({"script": "walk", "cell": cell}))
+    r = walk_gate.judge_walk(run, ["stance", "slow_walk", "walk"], 1.1, {}, 3.0, 18)
+    assert r["error"] == "stub"
+    assert seen == {"stance_gait": None, "script": walk_gate.wm.walk_cell(1.02, 0.4)}
+
+    (run / "run.json").write_text(json.dumps({"script": "walk"}))
+    walk_gate.judge_walk(run, ["stance", "slow_walk", "walk"], 1.1, {}, 3.0, 18)
+    assert seen["script"] is walk_gate.wm.WALK_SCRIPT
+
+    (run / "run.json").write_text(json.dumps({"script": "walk", "cell": {"scale": 0.4}}))
+    refused = walk_gate.judge_walk(run, ["walk"], 1.1, {}, 3.0, 18)
+    assert refused["pass"] is False and "scale" in refused["error"]

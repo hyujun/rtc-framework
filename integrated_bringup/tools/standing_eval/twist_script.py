@@ -26,6 +26,9 @@ over the status messages heard before the start (a late message only raises the
 estimate). Until the start the zero command is published. A controller already
 past T when the script is ready is exit 7 (event ``start_passed``): the run is
 refused, not started late.
+``--scale S`` and ``--yaw-delay D`` publish a cell of the walk script
+instead (rtc_tools.analysis.walk_metrics.walk_cell: every command × S, the yaw
+step D seconds later, the length unchanged); the start line carries both.
 After the script it publishes the zero command ``--rest-count`` times and
 exits 0; SIGINT (the caller's stop) does the same at once.
 
@@ -52,6 +55,7 @@ import time
 from rtc_tools.analysis.walk_metrics import (
     COMMAND_SCRIPTS,
     command_at,
+    run_script,
     script_length,
     segment_at,
 )
@@ -182,10 +186,26 @@ def main(argv: list[str] | None = None) -> int:
         "force [N] at the origin of --push-body (the simulator's /sim/set_external_wrench)",
     )
     p.add_argument("--push-body", help="the simulated body the push acts on")
+    p.add_argument(
+        "--scale",
+        type=float,
+        default=1.0,
+        help="a walk cell: every command times this (walk_metrics.walk_cell)",
+    )
+    p.add_argument(
+        "--yaw-delay",
+        type=float,
+        default=0.0,
+        help="a walk cell: the yaw step this many seconds later [s] (walk_metrics.walk_cell)",
+    )
     args = p.parse_args(argv)
     if args.push is not None and not args.push_body:
         p.error("--push needs --push-body")
-    script = COMMAND_SCRIPTS[args.script]
+    cell = {"scale": args.scale, "yaw_delay_s": args.yaw_delay}
+    try:
+        script = run_script(args.script, {"cell": cell})
+    except ValueError as e:
+        p.error(str(e))
     if not args.rtf > 0.0 or not args.rate > 0.0 or not args.control_rate > 0.0:
         p.error("--rtf, --rate and --control-rate must be positive")
     if args.clock != "sim" and (args.publish == "sim" or args.start_at is not None):
@@ -319,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
             clock=args.clock,
             publish=args.publish,
             script=args.script,
+            **cell,
             **start_fields,
         )
         period = 1.0 / args.rate

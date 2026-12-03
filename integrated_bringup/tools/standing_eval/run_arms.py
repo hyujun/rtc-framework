@@ -104,6 +104,17 @@ error instead of starting late. ``--k0 N`` numbers the runs N … N + K − 1 (a
 batch continued or run in parts keeps one start per k); run.json records
 ``cmd_start_s``, and the script's start line the activation's sim time.
 
+``--cell-scale LO HI`` / ``--cell-yaw-delay LO HI`` (the walk script; either
+clock) give each walk run a COMMAND cell: every command times a scale, and the
+yaw step delayed by a hold of B's command (rtc_tools.analysis.walk_metrics.
+walk_cell — B, C and the script's length stay, D is shorter, so the judged
+windows and the step count's limit are the same in every cell). Run k's values
+are element k + 1 of the Halton sequence in base 2 (scale) and base 3 (delay)
+over the given ranges — a function of k alone, so a batch run in parts gets the
+same cells, and the first K of them cover the ranges evenly for any K; without
+one option its value is nominal (1, 0 s). run.json's ``cell`` records both, and
+walk_gate.py / walk_eval judge the run on its own cell's script.
+
 ``--source inekf`` runs every arm on the estimated base (sim_overlay:=
 estimator_inekf); an arm that already runs with an overlay gets the two merged
 into one file under ``<out>/overlays/`` (one overlay per launch; two that set
@@ -614,21 +625,55 @@ def cmd_start_s(args: argparse.Namespace) -> float | None:
     return t0 + getattr(args, "run_k", 0) * getattr(args, "cmd_start_step", 0.0)
 
 
+def halton(i: int, base: int) -> float:
+    """The i-th element (i ≥ 1) of the van der Corput sequence in `base`, in (0, 1)."""
+    f, x = 1.0, 0.0
+    while i > 0:
+        f /= base
+        x += f * (i % base)
+        i //= base
+    return x
+
+
+def cell_command(args: argparse.Namespace) -> dict | None:
+    """The run's command cell (module docstring): ``scale`` and ``yaw_delay_s``
+    from run number k's Halton point (bases 2 and 3, element k + 1) over the
+    ``--cell-scale`` / ``--cell-yaw-delay`` ranges; None without either option."""
+    scale_range = getattr(args, "cell_scale", None)
+    delay_range = getattr(args, "cell_yaw_delay", None)
+    if scale_range is None and delay_range is None:
+        return None
+    i = getattr(args, "run_k", 0) + 1
+
+    def at(rng, u: float, nominal: float) -> float:
+        return nominal if rng is None else rng[0] + u * (rng[1] - rng[0])
+
+    return {
+        "scale": at(scale_range, halton(i, 2), 1.0),
+        "yaw_delay_s": at(delay_range, halton(i, 3), 0.0),
+    }
+
+
 def cell_arguments(args: argparse.Namespace) -> list[str]:
-    """The command script's cell arguments (``--cmd-start``); none without one."""
+    """The command script's cell arguments (``--cmd-start``, the command cell);
+    none without either."""
+    out: list[str] = []
     start = cmd_start_s(args)
-    if start is None:
-        return []
-    return [
-        "--publish",
-        "sim",
-        "--start-at",
-        repr(start),
-        "--tick-topic",
-        args.status_topic,
-        "--control-rate",
-        repr(args.control_rate),
-    ]
+    if start is not None:
+        out += [
+            "--publish",
+            "sim",
+            "--start-at",
+            repr(start),
+            "--tick-topic",
+            args.status_topic,
+            "--control-rate",
+            repr(args.control_rate),
+        ]
+    cell = cell_command(args)
+    if cell is not None:
+        out += ["--scale", repr(cell["scale"]), "--yaw-delay", repr(cell["yaw_delay_s"])]
+    return out
 
 
 def _twist_start(args: argparse.Namespace) -> tuple[bool, dict, str]:
@@ -987,6 +1032,8 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
         "source": args.source,
         "script": args.script,
         "cmd_start_s": cmd_start_s(args) if arm in WALK_ARMS else None,
+        # The command cell (walk_metrics.walk_cell) the judges read the run on.
+        "cell": cell_command(args) if arm in WALK_ARMS else None,
         # The disturbances the run was given (None = none), for the judge.
         "scenario": {
             "push": None
@@ -1184,6 +1231,24 @@ def main(argv: list[str] | None = None) -> int:
         "--cmd-start-step", type=float, default=0.0, help="the start's step per run number [s]"
     )
     p.add_argument(
+        "--cell-scale",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("LO", "HI"),
+        help="walk arms: a command cell per run, every command times a scale in [LO, HI] "
+        "(module docstring)",
+    )
+    p.add_argument(
+        "--cell-yaw-delay",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("LO", "HI"),
+        help="walk arms: a command cell per run, the yaw step delayed by [LO, HI] s "
+        "(module docstring)",
+    )
+    p.add_argument(
         "--status-topic",
         default="/locomotion_controller/g1/locomotion_status",
         help="--cmd-start: the controller's status topic (its tick count)",
@@ -1317,6 +1382,18 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--cmd-start needs --mpc-sync lockstep (the script follows the sim's time)")
         if not (args.cmd_start > 0.0 and args.cmd_start_step >= 0.0 and args.control_rate > 0.0):
             p.error("--cmd-start and --control-rate must be > 0, --cmd-start-step >= 0")
+    if args.cell_scale is not None or args.cell_yaw_delay is not None:
+        if args.script != "walk":
+            p.error("--cell-scale / --cell-yaw-delay make cells of the walk script only")
+        lo_s, hi_s = args.cell_scale or (1.0, 1.0)
+        lo_d, hi_d = args.cell_yaw_delay or (0.0, 0.0)
+        try:  # both ends must make a cell
+            wm.walk_cell(lo_s, lo_d)
+            wm.walk_cell(hi_s, hi_d)
+        except ValueError as e:
+            p.error(str(e))
+        if not (lo_s <= hi_s and lo_d <= hi_d):
+            p.error("--cell-scale / --cell-yaw-delay: LO must be <= HI")
     if args.mpc_threads is not None:
         check_mpc_threads(p, args.mpc_threads, args.launch)
     if args.push is not None:

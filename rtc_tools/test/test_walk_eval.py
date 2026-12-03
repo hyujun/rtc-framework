@@ -852,3 +852,27 @@ def test_a_free_run_note_keeps_the_rtf_check_and_has_no_lockstep_checks(tmp_path
     v = lockstep_validity(tmp_path, appended=lockstep_columns(), sync="free_run", rtf=0.5)
     assert "rtf" in v["checks"] and not v["checks"]["rtf"]
     assert not any(k.startswith("lockstep") for k in v["checks"])
+
+
+def test_a_cell_run_is_read_on_its_own_commands(tmp_path):
+    # run_arms records a walk cell in run.json; walk_eval reads that run on the
+    # cell's commands. At twice the commanded speed no row reaches 90 % of the
+    # script's speed, so the run has no straight window and no speed ratio.
+    write_run(tmp_path / "C_0", *synthetic(), note={"provenance": PROVENANCE})
+    write_run(
+        tmp_path / "C_1",
+        *synthetic(),
+        note={"provenance": PROVENANCE, "cell": {"scale": 2.0, "yaw_delay_s": 0.0}},
+    )
+    runs = we.evaluate_batch(tmp_path, {"arms": {"C": {"runs": "C_*"}}})["arms"]["C"]["runs"]
+    key = we.metric_key("v_ratio", we.TIER_TRUTH)
+    assert runs[0]["metrics"][key] is not None
+    assert runs[1]["metrics"][key] is None
+    # A cell of another script is that run's error, not the batch's.
+    write_run(
+        tmp_path / "T_0",
+        *synthetic(),
+        note={"provenance": PROVENANCE, "cell": {"scale": 1.02, "yaw_delay_s": 0.0}},
+    )
+    out = we.evaluate_batch(tmp_path, {"script": "turn", "arms": {"T": {"runs": "T_*"}}})
+    assert "walk script" in out["arms"]["T"]["runs"][0]["error"]

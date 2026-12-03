@@ -143,6 +143,78 @@ COMMAND_SCRIPTS: dict[str, tuple[Segment, ...]] = {
 }
 
 
+# A cell of the walk script (walk_cell): the hold that delays its yaw step.
+CELL_HOLD = "B+"
+# find_segments' default stop level [m/s]: the command must cross it for the
+# script to be found, so a cell's walking speed stays above it.
+SEGMENT_STOP_VX = 0.25
+
+
+def walk_cell(scale: float = 1.0, yaw_delay_s: float = 0.0) -> tuple[Segment, ...]:
+    """WALK_SCRIPT for one evaluation cell: every command (v_x, v_y and ω_z)
+    times `scale`, and the yaw step `yaw_delay_s` later — a hold of B's command
+    (segment :data:`CELL_HOLD`) between B and C, and D that much shorter.
+
+    B, C, the script's length and its walking part (B's start to D's end) stay
+    as they are, so the windows read off B and C, and the step count's limit,
+    are the same in every cell; ``walk_cell()`` is WALK_SCRIPT itself. The
+    delay is in [0, D's length): D keeps some length. The scale keeps B's
+    speed above :data:`SEGMENT_STOP_VX`, or the run's script could not be found.
+    """
+    d = next(s for s in WALK_SCRIPT if s.name == "D")
+    b = next(s for s in WALK_SCRIPT if s.name == "B")
+    if not (math.isfinite(scale) and b.vx1 * scale > SEGMENT_STOP_VX):
+        raise ValueError(
+            f"a cell's scale must be finite with B's speed above {SEGMENT_STOP_VX} m/s "
+            f"(scale > {SEGMENT_STOP_VX / b.vx1}), got {scale}"
+        )
+    if not (math.isfinite(yaw_delay_s) and 0.0 <= yaw_delay_s < d.length_s):
+        raise ValueError(f"a cell's yaw delay must be in [0, {d.length_s}) s, got {yaw_delay_s}")
+    if scale == 1.0 and yaw_delay_s == 0.0:
+        return WALK_SCRIPT
+
+    def scaled(s: Segment, length_s: float | None = None, name: str | None = None) -> Segment:
+        return Segment(
+            name if name is not None else s.name,
+            s.length_s if length_s is None else length_s,
+            s.vx0 * scale,
+            s.vx1 * scale,
+            s.wz * scale,
+            s.vy0 * scale,
+            s.vy1 * scale,
+        )
+
+    out: list[Segment] = []
+    for s in WALK_SCRIPT:
+        if s.name == "D":
+            out.append(scaled(s, s.length_s - yaw_delay_s))
+            continue
+        out.append(scaled(s))
+        if s.name == "B" and yaw_delay_s > 0.0:
+            out.append(scaled(s, yaw_delay_s, CELL_HOLD))
+    return tuple(out)
+
+
+def run_script(name: str, note: dict | None = None) -> tuple[Segment, ...]:
+    """The command script one run published: :data:`COMMAND_SCRIPTS` ``[name]``,
+    or the walk cell its ``run.json`` records (``cell``: ``scale``,
+    ``yaw_delay_s``; run_arms). A cell is a cell of the walk script only."""
+    cell = (note or {}).get("cell")
+    if not cell or (cell.get("scale", 1.0) == 1.0 and cell.get("yaw_delay_s", 0.0) == 0.0):
+        return COMMAND_SCRIPTS[name]
+    if name != "walk":
+        raise ValueError(f"a cell ({cell}) is a cell of the walk script, not of '{name}'")
+    return walk_cell(float(cell.get("scale", 1.0)), float(cell.get("yaw_delay_s", 0.0)))
+
+
+def walking_length(script: Sequence[Segment]) -> float:
+    """From B's start to D's end [s] — the walking part a walk run's steps are
+    counted over (walk_summary's ``walking`` rows)."""
+    names = [s.name for s in script]
+    i0, i1 = names.index("B"), names.index("D")
+    return sum(s.length_s for s in script[i0 : i1 + 1])
+
+
 def script_length(script: Sequence[Segment] = WALK_SCRIPT) -> float:
     """The script's length [s]."""
     return sum(s.length_s for s in script)
@@ -253,7 +325,7 @@ def find_segments(
     cmd_vx: np.ndarray,
     script: Sequence[Segment] = WALK_SCRIPT,
     start_vx: float = 0.01,
-    stop_vx: float = 0.25,
+    stop_vx: float = SEGMENT_STOP_VX,
 ) -> Segments | None:
     """The script's segments on the log's time axis (module docstring); None if absent."""
     above = np.flatnonzero(cmd_vx > start_vx)
