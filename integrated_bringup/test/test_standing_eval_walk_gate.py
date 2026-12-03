@@ -243,26 +243,112 @@ def test_the_joint_speeds_are_the_peaks_of_the_scripts_rows():
     assert walk_gate.tick_count_at(diag, 5.0) is None
 
 
-def test_runs_with_the_same_planned_touchdowns_are_one_trajectory():
+def test_a_path_is_the_planar_base_position_from_its_start_on_a_fixed_grid():
     import numpy as np
 
-    t = np.arange(10) * 0.1
-    diag = {
-        "t_relative_s": t,
-        "tick_count": np.arange(10) + 100.0,
-        # bit 0 lands on rows 2 and 8, bit 1 on row 5; row 8 is outside the window
-        "contact_mask": np.array([0, 0, 1, 1, 0, 2, 2, 0, 1, 1], dtype=float),
-    }
-    assert walk_gate.touchdown_ticks(diag, 0.1, 0.75) == [102, 105]
-    assert walk_gate.touchdown_ticks({"t_relative_s": t}, 0.0, 1.0) is None
+    t = np.arange(0.0, 3.0, 0.002)
+    diag = {"t_relative_s": t, "base_px": 5.0 + 0.5 * t, "base_py": -2.0 + 0.0 * t}
+    path = walk_gate.trajectory_path(diag, 1.0, 2.0, step=0.1)
+    assert path.shape == (11, 2)
+    np.testing.assert_allclose(path[:, 0], 0.05 * np.arange(11), atol=1e-12)
+    np.testing.assert_allclose(path[:, 1], 0.0, atol=1e-12)
 
+    # A NaN row is skipped, not interpolated through.
+    holed = {k: v.copy() for k, v in diag.items()}
+    holed["base_px"][700] = np.nan
+    np.testing.assert_allclose(walk_gate.trajectory_path(holed, 1.0, 2.0, step=0.1), path)
+
+    # A log that ends within cover_tol of t1 holds its last position; one that
+    # ends earlier, starts after t0, runs back in time or lacks a column has none.
+    short = {k: v[t < 1.95] for k, v in diag.items()}
+    held = walk_gate.trajectory_path(short, 1.0, 2.0, step=0.1, cover_tol=0.1)
+    assert held.shape == (11, 2)
+    assert held[-1, 0] == pytest.approx(0.5 * (t[t < 1.95][-1] - 1.0))
+    assert walk_gate.trajectory_path(short, 1.0, 2.0, step=0.1, cover_tol=0.01) is None
+    assert walk_gate.trajectory_path(diag, -0.5, 2.0, step=0.1) is None
+    back = {k: v.copy() for k, v in diag.items()}
+    back["t_relative_s"][900] = back["t_relative_s"][899]
+    assert walk_gate.trajectory_path(back, 1.0, 2.0, step=0.1) is None
+    assert walk_gate.trajectory_path({"t_relative_s": t, "base_px": t}, 1.0, 2.0) is None
+
+
+def _path(offset_y: float, n: int = 5):
+    import numpy as np
+
+    # A straight walk along x that has drifted `offset_y` sideways by its last
+    # sample (linearly, from 0 at the start).
+    s = np.linspace(0.0, 1.0, n)
+    return np.stack([s, offset_y * s], axis=1)
+
+
+def _walk(*offsets):
+    return [{"report": {"trajectory_path": None if o is None else _path(o)}} for o in offsets]
+
+
+def test_runs_whose_paths_stay_within_the_link_are_one_trajectory():
+    walk = _walk(0.0, 0.02, 0.01)
+    out = walk_gate.group_trajectories(walk, link_m=0.03)
+    assert out["trajectories"] == 1 and out["unplaced_runs"] == 0
+    assert [r["report"]["trajectory"] for r in walk] == [0, 0, 0]
+    assert all("trajectory_path" not in r["report"] for r in walk)
+    assert out["pair_distance_min_m"] == pytest.approx(0.01)
+    assert out["pair_distance_median_m"] == pytest.approx(0.01)
+    assert out["join_all_m"] == pytest.approx(0.01)
+
+
+def test_single_linkage_chains_runs_further_apart_than_the_link():
+    # A–B 2 cm, B–C 2 cm, A–C 4 cm: one cluster at 3 cm, and the link that
+    # joins all three is the longest chain edge, not A–C.
+    out = walk_gate.group_trajectories(_walk(0.0, 0.02, 0.04), link_m=0.03)
+    assert out["trajectories"] == 1
+    assert out["join_all_m"] == pytest.approx(0.02)
+
+
+def test_runs_further_apart_than_the_link_are_separate_trajectories():
+    walk = _walk(0.0, 0.2, 0.0, 0.21)
+    out = walk_gate.group_trajectories(walk, link_m=0.03)
+    assert out["trajectories"] == 2
+    assert [r["report"]["trajectory"] for r in walk] == [0, 1, 0, 1]
+    assert out["join_all_m"] == pytest.approx(0.2)
+    # The link is inclusive: a distance at it links, one just above it does not.
+    assert walk_gate.group_trajectories(_walk(0.0, 0.03), link_m=0.03)["trajectories"] == 1
+    assert walk_gate.group_trajectories(_walk(0.0, 0.0301), link_m=0.03)["trajectories"] == 2
+
+
+def test_a_run_without_a_path_adds_no_sample():
+    walk = [*_walk(0.0, None, 0.01), {"error": "no rows"}]
+    out = walk_gate.group_trajectories(walk, link_m=0.03)
+    assert out["trajectories"] == 1 and out["unplaced_runs"] == 2
+    assert [r.get("report", {}).get("trajectory") for r in walk] == [0, None, 0, None]
+
+    one = walk_gate.group_trajectories(_walk(0.0), link_m=0.03)
+    assert one["trajectories"] == 1
+    assert one["pair_distance_min_m"] is None and one["join_all_m"] is None
+    none = walk_gate.group_trajectories([], link_m=0.03)
+    assert none["trajectories"] == 0 and none["pair_distance_median_m"] is None
+    json.dumps(none, allow_nan=False)  # strict JSON: None, never NaN
+
+
+def test_paths_of_different_lengths_are_never_linked():
+    assert walk_gate.trajectory_distance(_path(0.0, 5), _path(0.0, 6)) == math.inf
     walk = [
-        {"report": {"touchdown_ticks": [102, 105]}},
-        {"report": {"touchdown_ticks": [103, 105]}},
-        {"report": {"touchdown_ticks": [102, 105]}},
-        {"report": {"touchdown_ticks": None}},  # no ticks: its own trajectory
-        {"error": "no rows"},
+        {"report": {"trajectory_path": _path(0.0, 5)}},
+        {"report": {"trajectory_path": _path(0.0, 6)}},
     ]
-    assert walk_gate.group_trajectories(walk) == 4
-    assert [r.get("report", {}).get("trajectory") for r in walk] == [0, 1, 0, None, None]
-    assert all("touchdown_ticks" not in r.get("report", {}) for r in walk)
+    out = walk_gate.group_trajectories(walk, link_m=1.0)
+    assert out["trajectories"] == 2 and out["pair_distance_min_m"] is None
+
+
+def test_runs_from_different_start_points_on_one_path_are_one_trajectory():
+    # The planned touch-down ticks no longer decide it — they told apart runs
+    # whose paths stayed within cm of each other. The paths, each from its own
+    # start, do.
+    import numpy as np
+
+    t = np.arange(0.0, 2.0, 0.002)
+    a = {"t_relative_s": t, "base_px": 0.3 * t, "base_py": 0.0 * t}
+    b = {"t_relative_s": t, "base_px": 1.0 + 0.3 * t, "base_py": 0.5 + 0.001 * t}
+    walk = [
+        {"report": {"trajectory_path": walk_gate.trajectory_path(d, 0.5, 1.5)}} for d in (a, b)
+    ]
+    assert walk_gate.group_trajectories(walk)["trajectories"] == 1
