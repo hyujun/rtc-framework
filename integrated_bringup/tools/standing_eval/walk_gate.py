@@ -446,7 +446,7 @@ def judge_walk(
         diag,
         gaits,
         WALK_GAIT,
-        script,
+        script=script,
         walk_period_s=walk_period_s,
         truth=load_truth(run, diag),
     )
