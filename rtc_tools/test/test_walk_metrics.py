@@ -75,10 +75,10 @@ def _gait_mask(p: float) -> int:
     return 2
 
 
-def synthetic(swap_slots: bool = False, settle_noise_s: float = 0.0):
+def synthetic(swap_slots: bool = False, settle_noise_s: float = 0.0, script=wm.WALK_SCRIPT):
     t = np.arange(0.0, 40.0, DT)
     n = len(t)
-    cmd = np.array([wm.command_at(wm.WALK_SCRIPT, x - A) for x in t])
+    cmd = np.array([wm.command_at(script, x - A) for x in t])
     e = A + 16.0
     psi = np.cumsum(cmd[:, 2]) * DT
     vxw = cmd[:, 0] * np.cos(psi)
@@ -410,3 +410,68 @@ def test_a_log_that_names_no_contact_is_an_error_not_a_pass():
     header, diag, truth = synthetic()
     header = [h for h in header if not h.startswith("lambda_")]
     assert "error" in wm.walk_summary(header, diag, GAITS, walk_period_s=CYCLE, truth=truth)
+
+
+# ── walk cells ────────────────────────────────────────────────────────────
+
+
+def test_the_nominal_cell_is_the_walk_script():
+    assert wm.walk_cell() is wm.WALK_SCRIPT
+    assert wm.walk_cell(1.0, 0.0) is wm.WALK_SCRIPT
+    assert wm.run_script("walk", {}) is wm.WALK_SCRIPT
+    assert wm.run_script("turn", {"cell": None}) is wm.COMMAND_SCRIPTS["turn"]
+    assert wm.run_script("walk", {"cell": {"scale": 1.0, "yaw_delay_s": 0.0}}) is wm.WALK_SCRIPT
+
+
+@pytest.mark.parametrize(("scale", "delay"), [(0.97, 0.0), (1.03, 0.6), (1.0, 0.999)])
+def test_a_cell_keeps_b_c_the_length_and_the_walking_part(scale, delay):
+    cell = wm.walk_cell(scale, delay)
+    by = {s.name: s for s in cell}
+    nominal = {s.name: s for s in wm.WALK_SCRIPT}
+    assert wm.script_length(cell) == pytest.approx(wm.script_length(wm.WALK_SCRIPT))
+    assert wm.walking_length(cell) == pytest.approx(wm.walking_length(wm.WALK_SCRIPT))
+    assert wm.walking_length(wm.WALK_SCRIPT) == pytest.approx(14.0)
+    for name in ("A", "B", "C", "E"):
+        assert by[name].length_s == nominal[name].length_s
+    assert by["D"].length_s == pytest.approx(2.0 - delay)
+    assert (wm.CELL_HOLD in by) == (delay > 0.0)
+    assert len({s.name for s in cell}) == len(cell)
+    assert wm.windows_fit(1.1, cell) is None
+    # Every command is scaled; the yaw step starts `delay` after B's end.
+    assert wm.command_at(cell, 5.0) == pytest.approx((0.5 * scale, 0.0, 0.0))
+    assert wm.command_at(cell, 10.0 + delay + 0.01) == pytest.approx(
+        (0.5 * scale, 0.0, 0.3 * scale)
+    )
+    if delay > 0.0:
+        assert wm.command_at(cell, 10.0 + 0.5 * delay)[2] == 0.0
+    assert wm.command_at(cell, 15.999)[2] == 0.0  # D
+    assert wm.command_at(cell, 20.0) == (0.0, 0.0, 0.0)  # E
+    assert wm.run_script("walk", {"cell": {"scale": scale, "yaw_delay_s": delay}}) == cell
+
+
+@pytest.mark.parametrize(
+    ("scale", "delay"),
+    [(0.0, 0.0), (-1.0, 0.0), (math.nan, 0.0), (1.0, -0.1), (1.0, 2.0), (1.0, math.inf)],
+)
+def test_a_cell_that_cannot_be_made_is_refused(scale, delay):
+    with pytest.raises(ValueError):
+        wm.walk_cell(scale, delay)
+
+
+def test_a_cell_of_another_script_is_refused():
+    with pytest.raises(ValueError, match="walk script"):
+        wm.run_script("turn", {"cell": {"scale": 1.02}})
+
+
+def test_a_cell_run_is_judged_on_its_own_commands():
+    cell = wm.walk_cell(1.03, 0.6)
+    header, diag, truth = synthetic(script=cell)
+    s = wm.walk_summary(header, diag, GAITS, script=cell, walk_period_s=CYCLE, truth=truth)
+    assert s["tracking"]["vx_err_rms"] == pytest.approx(0.0, abs=1e-12)
+    assert s["tracking"]["vx_mean_err"] == pytest.approx(0.0, abs=1e-9)
+    assert s["tracking"]["yaw_rate_err_rms"] == pytest.approx(0.0, abs=1e-12)
+    assert s["drift"]["lateral_drift_m"] == pytest.approx(0.0, abs=1e-3)
+    assert s["segments"]["C"][0] == pytest.approx(s["segments"]["B"][1] + 0.6)
+    # Read on the nominal script, the same run misses the speed it was given.
+    nominal = wm.walk_summary(header, diag, GAITS, walk_period_s=CYCLE, truth=truth)
+    assert nominal["tracking"]["vx_mean_err"] == pytest.approx(0.5 * 0.03, abs=1e-9)

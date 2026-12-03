@@ -95,3 +95,17 @@ def test_a_cell_needs_the_sim_clock_and_the_tick_topic(argv):
     with pytest.raises(SystemExit) as e:
         twist_script.main(argv)
     assert e.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--script", "turn", "--scale", "1.02"],  # a cell is a cell of the walk script
+        ["--yaw-delay", "2.0"],  # D would have no length left
+        ["--scale", "0"],
+    ],
+)
+def test_a_command_cell_that_cannot_be_made_is_refused(argv):
+    with pytest.raises(SystemExit) as e:
+        twist_script.main(argv)
+    assert e.value.code == 2

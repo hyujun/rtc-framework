@@ -1131,7 +1131,9 @@ def validity_spec(data: Mapping | None) -> ValiditySpec:
 def evaluate_batch(root: Path, spec: Mapping) -> dict:
     """Every arm of a batch (module docstring); `spec` is the batch's registration.
 
-    ``spec``: ``script`` (a :data:`walk_metrics.COMMAND_SCRIPTS` name), ``tier``,
+    ``spec``: ``script`` (a :data:`walk_metrics.COMMAND_SCRIPTS` name; a run that
+    records a walk cell in its ``run.json`` is read on that cell's commands,
+    :func:`walk_metrics.run_script`), ``tier``,
     ``arms`` ({name: {runs: glob under `root`, overlay: suffix | sha256 | null,
     validity: fields that replace the batch's for this arm — how a deliberately
     perturbed plant declares the model difference it runs with}}),
@@ -1140,7 +1142,8 @@ def evaluate_batch(root: Path, spec: Mapping) -> dict:
     ``foot_width_m`` (the sole's width [m] the foot gap is judged against;
     without it the narrow fraction is refused).
     """
-    script = wm.COMMAND_SCRIPTS[spec.get("script", "walk")]
+    script_name = spec.get("script", "walk")
+    script = wm.COMMAND_SCRIPTS[script_name]
     tier = spec.get("tier", TIER_TRUTH)
     width = spec.get("foot_width_m")
     if width is not None and not (
@@ -1166,7 +1169,9 @@ def evaluate_batch(root: Path, spec: Mapping) -> dict:
                 continue
             try:
                 note = json.loads(note_path.read_text())
-                run = Run(load_run(run_dir / CONTROLLER_DIR), script, width)
+                # A run of a walk cell (its run.json's ``cell``) on its own commands.
+                run_script = wm.run_script(script_name, note) if note.get("cell") else script
+                run = Run(load_run(run_dir / CONTROLLER_DIR), run_script, width)
                 validity = run_validity(run, run_dir, note, arm_vspec, arm.get("overlay"))
                 values, refused = evaluate_available(run)
             except Exception as exc:  # one unreadable run must not take the batch with it
