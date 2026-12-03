@@ -440,7 +440,7 @@ def judge_walk(
     try:
         script = wm.run_script(note.get("script", "walk"), note)  # its cell's, if it ran one
     except ValueError as e:
-        return {"run": run.name, "pass": False, "error": str(e)}
+        return {"run": run.name, "pass": False, "error": str(e), "note_error": note.get("error")}
     s = wm.walk_summary(
         header,
         diag,

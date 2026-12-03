@@ -451,7 +451,15 @@ def test_a_cell_keeps_b_c_the_length_and_the_walking_part(scale, delay):
 
 @pytest.mark.parametrize(
     ("scale", "delay"),
-    [(0.0, 0.0), (-1.0, 0.0), (math.nan, 0.0), (1.0, -0.1), (1.0, 2.0), (1.0, math.inf)],
+    [
+        (0.0, 0.0),
+        (-1.0, 0.0),
+        (math.nan, 0.0),
+        (0.5, 0.0),  # B at 0.25 m/s: the script would not be found in cmd_vx
+        (1.0, -0.1),
+        (1.0, 2.0),
+        (1.0, math.inf),
+    ],
 )
 def test_a_cell_that_cannot_be_made_is_refused(scale, delay):
     with pytest.raises(ValueError):

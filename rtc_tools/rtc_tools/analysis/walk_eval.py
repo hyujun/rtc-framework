@@ -1170,7 +1170,11 @@ def evaluate_batch(root: Path, spec: Mapping) -> dict:
             try:
                 note = json.loads(note_path.read_text())
                 # A run of a walk cell (its run.json's ``cell``) on its own commands.
-                run_script = wm.run_script(script_name, note) if note.get("cell") else script
+                run_script = (
+                    wm.run_script(note.get("script", script_name), note)
+                    if note.get("cell")
+                    else script
+                )
                 run = Run(load_run(run_dir / CONTROLLER_DIR), run_script, width)
                 validity = run_validity(run, run_dir, note, arm_vspec, arm.get("overlay"))
                 values, refused = evaluate_available(run)

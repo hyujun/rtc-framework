@@ -145,6 +145,9 @@ COMMAND_SCRIPTS: dict[str, tuple[Segment, ...]] = {
 
 # A cell of the walk script (walk_cell): the hold that delays its yaw step.
 CELL_HOLD = "B+"
+# find_segments' default stop level [m/s]: the command must cross it for the
+# script to be found, so a cell's walking speed stays above it.
+SEGMENT_STOP_VX = 0.25
 
 
 def walk_cell(scale: float = 1.0, yaw_delay_s: float = 0.0) -> tuple[Segment, ...]:
@@ -155,11 +158,16 @@ def walk_cell(scale: float = 1.0, yaw_delay_s: float = 0.0) -> tuple[Segment, ..
     B, C, the script's length and its walking part (B's start to D's end) stay
     as they are, so the windows read off B and C, and the step count's limit,
     are the same in every cell; ``walk_cell()`` is WALK_SCRIPT itself. The
-    delay is in [0, D's length): D keeps some length.
+    delay is in [0, D's length): D keeps some length. The scale keeps B's
+    speed above :data:`SEGMENT_STOP_VX`, or the run's script could not be found.
     """
     d = next(s for s in WALK_SCRIPT if s.name == "D")
-    if not (math.isfinite(scale) and scale > 0.0):
-        raise ValueError(f"a cell's scale must be finite and > 0, got {scale}")
+    b = next(s for s in WALK_SCRIPT if s.name == "B")
+    if not (math.isfinite(scale) and b.vx1 * scale > SEGMENT_STOP_VX):
+        raise ValueError(
+            f"a cell's scale must be finite with B's speed above {SEGMENT_STOP_VX} m/s "
+            f"(scale > {SEGMENT_STOP_VX / b.vx1}), got {scale}"
+        )
     if not (math.isfinite(yaw_delay_s) and 0.0 <= yaw_delay_s < d.length_s):
         raise ValueError(f"a cell's yaw delay must be in [0, {d.length_s}) s, got {yaw_delay_s}")
     if scale == 1.0 and yaw_delay_s == 0.0:
@@ -317,7 +325,7 @@ def find_segments(
     cmd_vx: np.ndarray,
     script: Sequence[Segment] = WALK_SCRIPT,
     start_vx: float = 0.01,
-    stop_vx: float = 0.25,
+    stop_vx: float = SEGMENT_STOP_VX,
 ) -> Segments | None:
     """The script's segments on the log's time axis (module docstring); None if absent."""
     above = np.flatnonzero(cmd_vx > start_vx)
