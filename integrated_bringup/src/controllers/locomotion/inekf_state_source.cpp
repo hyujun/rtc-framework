@@ -482,7 +482,11 @@ bool InekfStateSource::Update(const rtc::ControllerState& state, const DeviceInd
   bool kinematics_ok = joints_ok && !joints.body_stale;
   if (!imu_missing) {  // an IMU sample implies the body device
     const int64_t skew = tel.skew_ns < 0 ? -tel.skew_ns : tel.skew_ns;
-    kinematics_ok = kinematics_ok && skew <= skew_ns_;
+    // Before the start the sample only tests stillness and places the gauge;
+    // with every joint within init.joint_speed_tolerance the skew moves the
+    // stance points by at most that speed times the skew, so any skew the
+    // state stays valid under may start it (header §Start).
+    kinematics_ok = kinematics_ok && skew <= (started_ ? skew_ns_ : skew_invalid_ns_);
     skew_invalid = skew > skew_invalid_ns_;
   }
   const auto ns = static_cast<std::size_t>(num_slots_);

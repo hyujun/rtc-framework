@@ -101,7 +101,7 @@ TEST_F(InekfSourceAlloc, EveryUpdatePathAllocatesNothing) {
   Gated(20);
   EXPECT_FALSE(out_.estimator.initialized);
   imu = still;
-  Gated(1);  // the start
+  Gated(1, 1, 3 * kT);  // the start, on a skewed still sample
   ASSERT_TRUE(out_.valid);
   Gated(40);  // nominal: propagate, contacts inserted, confirmed, updated
   ASSERT_EQ(0b11U, out_.estimator.estimated_mask);

@@ -165,6 +165,7 @@ void LocomotionController::ServiceRequests() noexcept {
 void LocomotionController::RestartReference() noexcept {
   reference_latched_ = false;
   hand_hold_mask_ = 0;
+  start_hold_captured_ = false;
   source_bad_ticks_ = 0;
   init_wait_ticks_ = 0;
   guard_fail_ticks_ = 0;
@@ -382,6 +383,7 @@ void LocomotionController::FillOutput(const ControllerState& state,
   }
 
   const bool commanding = mode_ == Mode::kNominal || mode_ == Mode::kDegraded;
+  const bool start_hold = !commanding && HoldsForTheStart();
   if (commanding) {
     if (target_wbc_) {
       UpdateServoTarget();
@@ -402,7 +404,14 @@ void LocomotionController::FillOutput(const ControllerState& state,
     }
   } else {
     target_seeded_ = false;  // the next commanding tick starts from the measurement
-    FillDamping(state, body);
+    if (start_hold) {
+      FillStartHold(state, body);
+    } else {
+      FillDamping(state, body);
+    }
+  }
+  if (!start_hold) {
+    start_hold_captured_ = false;  // the next hold episode captures afresh
   }
   for (int i = 0; i < body.num_channels; ++i) {
     const auto ui = static_cast<std::size_t>(i);
@@ -473,6 +482,52 @@ void LocomotionController::FillDamping(const ControllerState& state,
     tau_[i] = ff;
     body.commands[i] = dev.positions[i];
     body.feedforward[i] = ff;
+  }
+}
+
+bool LocomotionController::HoldsForTheStart() const noexcept {
+  // The init-timeout's own predicate (ReadState): an estimating source that has
+  // not started, outside the E-STOP and the fault, before any latch. A started
+  // source whose pose the guard refuses waits in damping, as a truth source does.
+  return mode_ == Mode::kWaiting && source_ != nullptr && !estop_active_ && !fault_latched_tick_ &&
+         !reference_latched_ && measured_.kind == loco::StateSourceKind::kEstimated &&
+         !measured_.estimator.initialized;
+}
+
+void LocomotionController::FillStartHold(const ControllerState& state,
+                                         rtc::DeviceOutput& body) noexcept {
+  const auto slot = static_cast<std::size_t>(indices_.body.device);
+  const int n = static_cast<int>(nb_);
+  if (state.num_devices <= static_cast<int>(slot) ||
+      !rtc::IsDeviceReadable(state.devices[slot], n)) {
+    body.num_channels = 0;  // nothing honest to command: the backend's safe output
+    return;
+  }
+  const auto& dev = state.devices[slot];
+  if (!start_hold_captured_) {
+    // The torque the joints carry on this tick — the one the robot stood on
+    // before this controller commanded anything — held with the pose, so the
+    // switch takes no support away. A joint without a readable, finite effort
+    // holds its pose only.
+    const bool effort_ok = rtc::IsLaneReadable(dev, rtc::StateLane::kEffort, n);
+    for (std::size_t i = 0; i < nb_; ++i) {
+      start_hold_q_[i] = dev.positions[i];
+      const double e = dev.efforts[i];
+      start_hold_tau_[i] = effort_ok && std::isfinite(e) ? e : 0.0;
+    }
+    start_hold_captured_ = true;
+  }
+  // The hold's own servo gains: the run gains are below the stiffness that keeps
+  // a standing body from leaning over its feet, and the torque held here is a
+  // constant that does not grow with the lean (header, Modes).
+  body.num_channels = n;
+  for (std::size_t i = 0; i < nb_; ++i) {
+    const double ff = std::clamp(start_hold_tau_[i], -tau_max_[i], tau_max_[i]);
+    tau_[i] = ff;
+    body.commands[i] = start_hold_q_[i];
+    body.feedforward[i] = ff;
+    body.pd_kp[i] = hold_kp_[i];
+    body.pd_kd[i] = hold_kd_[i];
   }
 }
 
@@ -657,11 +712,14 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     const double v = dev.velocities[i];
     const double cmd = body.num_channels > 0 ? body.commands[i] : q;
     const double ff = body.num_channels > 0 ? body.feedforward[i] : 0.0;
-    const double servo = kp_[i] * (cmd - q) - kd_[i] * v;
+    // The gains this tick put on the wire (the start hold sends its own).
+    const double kp = body.has_pd_gains ? body.pd_kp[i] : kp_[i];
+    const double kd = body.has_pd_gains ? body.pd_kd[i] : kd_[i];
+    const double servo = kp * (cmd - q) - kd * v;
     d.v[i] = v;
     d.tau_servo[i] = servo;
-    d.servo_kp[i] = kp_[i] * (cmd - q);
-    d.servo_kd[i] = -kd_[i] * v;
+    d.servo_kp[i] = kp * (cmd - q);
+    d.servo_kd[i] = -kd * v;
     servo2 += servo * servo;
     ff2 += ff * ff;
   }

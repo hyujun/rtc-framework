@@ -56,14 +56,21 @@
 //                                    the FSM's invalid rule (no update, modes
 //                                    kept), the IMU still propagates
 //   s > max_skew_invalid_ticks·T     the same, and the state is invalid (kImuSkew)
+// Before the start the first bound is max_skew_invalid_ticks·T instead (§Start).
 // Unreadable, stale or non-finite body joints make the kinematics NaN in the same way.
 //
 // ### Start (stationary window)
 //
 // Until the filter runs, every new sample is tested on its own: ‖ω‖ ≤
 // core.stationary_gyro_tolerance, |‖a‖ − g₀| ≤ core.stationary_accel_tolerance,
-// the kinematics valid, every body joint speed ≤ init.joint_speed_tolerance, and
-// at least one planned contact. init.window_ticks consecutive passing samples
+// the kinematics valid (the skew bound below), every body joint speed ≤
+// init.joint_speed_tolerance, and at least one planned contact. Before the
+// start the kinematics' skew bound is max_skew_invalid_ticks·T, not
+// max_joint_imu_skew_ticks·T: such a sample never steps the filter, it only
+// tests stillness and places the gauge, and with every joint within
+// init.joint_speed_tolerance the skew moves a stance point by at most that
+// speed × the skew × the lever of the chain (a tick whose state would be
+// kImuSkew still starts nothing). init.window_ticks consecutive passing samples
 // start it: Initialize(window means, window = count·T, yaw = init.yaw, stance
 // points = r_c of the planned contacts of the last sample). A failing sample, a
 // gap or the core's refusal restarts the window. With window_ticks = 1 the

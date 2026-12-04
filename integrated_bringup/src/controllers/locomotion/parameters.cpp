@@ -202,7 +202,8 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
   out.estimator = locomotion::ParseEstimatorConfig(cfg["estimator"], root + ".estimator");
 
   const std::string pd = root + ".pd_feedforward";
-  CheckKeys(cfg["pd_feedforward"], pd, {"kp", "kd", "target", "target_time_constant_s"});
+  CheckKeys(cfg["pd_feedforward"], pd,
+            {"kp", "kd", "target", "target_time_constant_s", "start_hold"});
   const YAML::Node target = cfg["pd_feedforward"]["target"];
   if (!target.IsScalar() || (target.Scalar() != "plan" && target.Scalar() != "wbc")) {
     Refuse(pd + ".target", "expected \"plan\" or \"wbc\", got " + Spelling(target));
@@ -212,6 +213,10 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
   out.pd_kd = ReadGains(cfg["pd_feedforward"], "kd", pd);
   out.pd_target_time_constant_s =
       ReadPositive(cfg["pd_feedforward"], "target_time_constant_s", pd, /*zero_ok=*/true);
+  const std::string hold = pd + ".start_hold";
+  CheckKeys(cfg["pd_feedforward"]["start_hold"], hold, {"kp", "kd"});
+  out.start_hold_kp = ReadGains(cfg["pd_feedforward"]["start_hold"], "kp", hold);
+  out.start_hold_kd = ReadGains(cfg["pd_feedforward"]["start_hold"], "kd", hold);
 
   const std::string fault = root + ".fault";
   CheckKeys(cfg["fault"], fault, {"max_source_bad_ticks", "damping_kd", "pose_guard"});
