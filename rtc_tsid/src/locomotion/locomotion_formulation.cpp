@@ -32,7 +32,8 @@ void RefuseUnknownKeys(const YAML::Node& map, std::initializer_list<const char*>
 }
 
 // Per contact (contact_overrides.<name>); `contact` also takes t_ramp, which
-// is one value for the whole contact set.
+// must be 0: the locomotion controller switches a contact at once on every
+// support change, so a ramp would be silently overwritten.
 constexpr std::initializer_list<const char*> kContactKeys = {
     "friction_coeff",           "friction_faces",   "patch_half_length_x", "patch_half_length_y",
     "torsional_friction_coeff", "normal_force_min", "normal_force_max"};
@@ -153,8 +154,9 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
     }
   }
   t_ramp_ = common && common["t_ramp"] ? common["t_ramp"].as<double>() : 0.0;
-  if (!(std::isfinite(t_ramp_) && t_ramp_ >= 0.0)) {
-    throw std::invalid_argument("whole_body_qp.contact.t_ramp must be finite and >= 0");
+  if (t_ramp_ != 0.0) {
+    throw std::invalid_argument(
+        "whole_body_qp.contact.t_ramp must be 0: a support change switches the contact at once");
   }
   for (const auto& c : spec.contacts) {
     YAML::Node e(YAML::NodeType::Map);

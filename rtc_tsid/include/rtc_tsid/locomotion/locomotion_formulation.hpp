@@ -50,6 +50,7 @@ namespace rtc::tsid {
 //   contact: {friction_coeff, friction_faces, patch_half_length_x,
 //             patch_half_length_y, torsional_friction_coeff,
 //             normal_force_min, normal_force_max, t_ramp}   # every contact
+//                                   # t_ramp must be 0 (instant switching)
 //   contact_overrides: {<contact name>: {…same keys but t_ramp}}  # optional
 //   tasks:       {posture: {…}, feet: {…}, torso: {…}, force: {…}, com: {…}?}
 //   constraints: {eom: {}, contact: {…}, friction_cone: {zero_torsion_equality?},

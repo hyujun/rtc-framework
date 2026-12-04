@@ -72,7 +72,7 @@ locomotion_controller:
       patch_half_length_x: 0.08        # [m] CoP bound, inside the sole half length (0.09)
       patch_half_length_y: 0.025       # [m] CoP bound, inside the sole half width (0.03)
       torsional_friction_coeff: 0.0
-      t_ramp: 0.0                      # [s] force ramp on a support change
+      t_ramp: 0.0                      # [s] must be 0: a support change is instant
     tasks:
       posture: {kp: 55.0, kd: 10.4, weight: 0.2}
       feet:                            # [lin; ang], world axes
