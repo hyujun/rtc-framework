@@ -53,6 +53,8 @@ class PipelineTestController : public RTControllerInterface {
   static constexpr double kKp1 = 12.5;
   static constexpr double kKd0 = 1.25;
   static constexpr double kKd1 = 0.5;
+  static constexpr double kDq0 = -0.75;  // the servo's velocity target
+  static constexpr double kDq1 = 2.5;
 
   // Captured YAML values (post-override). Static: the registry factory creates
   // the instance CM-side, so tests read these after on_configure.
@@ -431,6 +433,8 @@ class PipelineTestController : public RTControllerInterface {
       out.devices[0].pd_kp[1] = kKp1;
       out.devices[0].pd_kd[0] = kKd0;
       out.devices[0].pd_kd[1] = kKd1;
+      out.devices[0].pd_velocities[0] = kDq0;
+      out.devices[0].pd_velocities[1] = kDq1;
     }
     InjectDevice0CommandType(out);
     InjectOutputFault(out);
@@ -792,6 +796,7 @@ class PipelineStubBackend : public DeviceBackend {
     last_has_pd_gains_ = slot.has_pd_gains;
     last_pd_kp_ = {slot.pd_kp[0], slot.pd_kp[1]};
     last_pd_kd_ = {slot.pd_kd[0], slot.pd_kd[1]};
+    last_pd_velocities_ = {slot.pd_velocities[0], slot.pd_velocities[1]};
     last_actual_positions_[0] = slot.actual_positions[0];
     last_actual_positions_[1] = slot.actual_positions[1];
     write_count_.fetch_add(1, std::memory_order_release);
@@ -846,6 +851,8 @@ class PipelineStubBackend : public DeviceBackend {
 
   const std::array<double, 2>& LastPdKd() const { return last_pd_kd_; }
 
+  const std::array<double, 2>& LastPdVelocities() const { return last_pd_velocities_; }
+
   /// Ticks on which this position-only backend was handed kTorque — the count
   /// the #342 guard must hold at zero for the whole run.
   int TorqueWriteCount() const { return torque_write_count_.load(std::memory_order_relaxed); }
@@ -865,6 +872,7 @@ class PipelineStubBackend : public DeviceBackend {
   bool last_has_pd_gains_{false};
   std::array<double, 2> last_pd_kp_{};
   std::array<double, 2> last_pd_kd_{};
+  std::array<double, 2> last_pd_velocities_{};
   std::array<double, 2> last_actual_positions_{};
 };
 

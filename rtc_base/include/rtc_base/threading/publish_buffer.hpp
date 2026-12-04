@@ -51,11 +51,13 @@ struct PublishSnapshot {
     // Per-joint feedforward torque (Nm) — mirrors DeviceOutput::feedforward.
     // Consumed by the backend only when command_type == kPdFeedforward.
     std::array<double, kMaxDeviceChannels> feedforward{};
-    // Per-joint PD gains — mirror DeviceOutput::pd_kp / pd_kd / has_pd_gains.
-    // Copied only when has_pd_gains is set; the backend forwards them only for
+    // Per-joint PD gains and the servo's velocity target — mirror
+    // DeviceOutput::pd_kp / pd_kd / pd_velocities / has_pd_gains. Copied only
+    // when has_pd_gains is set; the backend forwards them only for
     // kPdFeedforward and only when they cover every command channel.
     std::array<double, kMaxDeviceChannels> pd_kp{};
     std::array<double, kMaxDeviceChannels> pd_kd{};
+    std::array<double, kMaxDeviceChannels> pd_velocities{};
     bool has_pd_gains{false};
     // Resolved per-group command type (DeviceOutput::command_type override
     // collapsed against the global default by the RT loop). The backend reads

@@ -447,6 +447,11 @@ ControllerOutputValidation ValidateControllerOutput(const ControllerOutput& out,
                                  std::isfinite(dout.pd_kd[ci]) && dout.pd_kd[ci] >= 0.0)) {
         return {OutputRejectReason::kInvalidPdGain, i, c};
       }
+      // The velocity target rides with the gains and reaches the servo as a
+      // torque (kd times it): screened with them, as a command.
+      if (dout.has_pd_gains && !std::isfinite(dout.pd_velocities[ci])) {
+        return {OutputRejectReason::kNonFiniteCommand, i, c};
+      }
     }
   }
   return {};

@@ -1220,6 +1220,8 @@ bool MuJoCoSimulator::Initialize() noexcept {
       g->initial_qpos.resize(ncj, 0.0);
       g->gainprm_yaml.resize(ncj, 0.0);
       g->biasprm2_yaml.resize(ncj, 0.0);
+      g->servo_velocities.assign(ncj, 0.0);
+      g->pending_velocities.assign(ncj, 0.0);
       // YAML home pose, when given, outranks the MJCF keyframe read further
       // below. Validated here rather than there so the message can name the
       // group and both counts while the config is still in scope.
@@ -1958,6 +1960,7 @@ void MuJoCoSimulator::SetCommand(std::size_t group_idx, const std::vector<double
   {
     std::lock_guard lock(g.cmd_mutex);
     g.pending_cmd = cmd;
+    g.pending_velocities.assign(static_cast<std::size_t>(g.num_command_joints), 0.0);
   }
   g.cmd_pending.store(true, std::memory_order_release);
   NotifyCommandArrived();
@@ -1966,8 +1969,8 @@ void MuJoCoSimulator::SetCommand(std::size_t group_idx, const std::vector<double
 void MuJoCoSimulator::StageCommand(std::size_t group_idx, JointControlMode mode,
                                    const std::vector<double>& cmd,
                                    const std::vector<double>& feedforward,
-                                   const std::vector<double>& kp,
-                                   const std::vector<double>& kd) noexcept {
+                                   const std::vector<double>& kp, const std::vector<double>& kd,
+                                   const std::vector<double>& velocities) noexcept {
   if (group_idx >= groups_.size())
     return;
   auto& g = *groups_[group_idx];
@@ -1992,6 +1995,10 @@ void MuJoCoSimulator::StageCommand(std::size_t group_idx, JointControlMode mode,
       g.staged_kp = kp;
       g.staged_kd = kd;
       g.staged_has_gains = true;
+    }
+    g.pending_velocities.assign(ncj, 0.0);
+    if (mode == JointControlMode::kPdFeedforward && has_gains && velocities.size() == ncj) {
+      std::copy_n(velocities.begin(), ncj, g.pending_velocities.begin());
     }
     g.staged_mode = mode;
   }

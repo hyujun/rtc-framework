@@ -302,6 +302,33 @@ TEST(ValidateControllerOutput, ClaimedPdGainOutOfContractIsRejectedRegardlessOfC
   }
 }
 
+// The velocity target rides with the gains and reaches the servo as kd times
+// it: screened with them, as a command, in any command type. Any finite value
+// is legal (it is a velocity, signed).
+TEST(ValidateControllerOutput, ClaimedPdVelocityNonFiniteIsRejectedRegardlessOfCommandType) {
+  for (const double value : {kNaN, kInf, -kInf}) {
+    const auto state = MakeState();
+    auto out = WithPdGains(MakeOutput(state));
+    out.command_type = rtc::CommandType::kPosition;
+    out.devices[0].pd_velocities[0] = -3.0;
+    out.devices[0].pd_velocities[1] = value;
+
+    const auto v = rtc::ValidateControllerOutput(out, state);
+
+    EXPECT_EQ(rtc::OutputRejectReason::kNonFiniteCommand, v.reason) << value;
+    EXPECT_EQ(0, v.device_idx);
+    EXPECT_EQ(1, v.channel_idx);
+  }
+}
+
+TEST(ValidateControllerOutput, UnclaimedPdVelocityIsIgnored) {
+  const auto state = MakeState();
+  auto out = MakeOutput(state);
+  out.devices[0].pd_velocities[0] = kNaN;
+
+  EXPECT_TRUE(rtc::ValidateControllerOutput(out, state).Ok());
+}
+
 TEST(ValidateControllerOutput, FaultInSecondDeviceIsReported) {
   const auto state = MakeState(/*num_devices=*/2);
   auto out = MakeOutput(state);

@@ -657,6 +657,12 @@ struct DeviceOutput {
   // the actuator keeps whatever it last ran with. [0, num_channels) is read.
   std::array<double, kMaxDeviceChannels> pd_kp{};
   std::array<double, kMaxDeviceChannels> pd_kd{};
+  // The servo's velocity target [rad/s], carried with the gains (has_pd_gains):
+  // the servo then runs kp (commands - q) + kd (pd_velocities - dq) + feedforward.
+  // Unlike the gains it does not persist — an output without gains leaves the
+  // servo a velocity target of 0. Zero (the default) is the plain
+  // kp (commands - q) - kd dq servo. [0, num_channels) is read.
+  std::array<double, kMaxDeviceChannels> pd_velocities{};
   bool has_pd_gains{false};
   GoalType goal_type{GoalType::kJoint};
   // Per-device command type override. nullopt → inherit ControllerOutput::

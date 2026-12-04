@@ -1676,7 +1676,25 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
       }
     }
 
-    sim_->StageCommand(group_idx, mode, cmd, feedforward, kp, kd);
+    // The servo's velocity target rides with the gains: taken only when this
+    // message's gains were, one finite value per gain. Otherwise 0, and so on
+    // every message without it (not sticky).
+    std::vector<double> velocities;
+    if (!msg->velocities.empty() && mode == urtc::JointControlMode::kPdFeedforward) {
+      bool ok = !kp.empty() && msg->velocities.size() == msg->kp.size();
+      for (double v : msg->velocities)
+        ok = ok && std::isfinite(v);
+      if (ok) {
+        velocities = remap(msg->velocities);
+      } else {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                             "[MuJoCoSimulatorNode] Group[%zu] velocity target ignored: it rides "
+                             "with accepted kp/kd, one finite value per gain",
+                             group_idx);
+      }
+    }
+
+    sim_->StageCommand(group_idx, mode, cmd, feedforward, kp, kd, velocities);
   }
 
   // True iff every group joint index is named exactly once in msg->joint_names.

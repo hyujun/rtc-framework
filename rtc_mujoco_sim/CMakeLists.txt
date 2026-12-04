@@ -323,6 +323,16 @@ if(mujoco_FOUND)
         MOTOR_ARM_GEARED_MJCF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/motor_arm_geared.xml")
     endif()
 
+    # The pd_feedforward servo's velocity target: the motor arm (the servo the
+    # gain lane installs) and the ctrl-limited arm (an actuator force limit).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_servo_velocity_target.cpp")
+      ament_add_gtest(test_servo_velocity_target test/test_servo_velocity_target.cpp)
+      target_link_libraries(test_servo_velocity_target mujoco_simulator_lib)
+      target_compile_definitions(test_servo_velocity_target PRIVATE
+        MOTOR_ARM_MJCF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/motor_arm.xml"
+        SERVO_ARM_CTRL_LIMITED_MJCF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/servo_arm_ctrl_limited.xml")
+    endif()
+
     # Torque mode on actuators the XML wrote as servos: needs `<position>` and
     # `<velocity>` actuators WITH a ctrlrange next to a ctrl-limited `<motor>`,
     # so the same switch has a clamp to lift and a clamp to keep.
