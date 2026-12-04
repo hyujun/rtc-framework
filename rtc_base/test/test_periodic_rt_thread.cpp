@@ -15,15 +15,19 @@
 #include "rtc_base/testing/wait_until.hpp"
 #include "rtc_base/threading/periodic_rt_thread.hpp"
 #include "rtc_base/threading/thread_config.hpp"
+#include "rtc_base/threading/thread_utils.hpp"
 #include "rtc_base/timing/rt_tick_timing_sample.hpp"
 
 #include <gtest/gtest.h>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/types.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,6 +97,65 @@ TEST(PeriodicRtThread, StartIsNoopOnNonPositiveFrequency) {
   t.Start(MakeCfg("rtc_test_b", -10.0));
   EXPECT_FALSE(t.Running());
   EXPECT_EQ(t.ticks.load(), 0u);
+}
+
+namespace {
+
+// Thread ids of this process whose comm is `name`, read once — no waiting.
+std::vector<pid_t> TidsNamed(const std::string& name) {
+  std::vector<pid_t> tids;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc/self/task")) {
+    std::ifstream comm(entry.path() / "comm");
+    std::string line;
+    if (std::getline(comm, line) && line == name) {
+      tids.push_back(static_cast<pid_t>(std::stoi(entry.path().filename().string())));
+    }
+  }
+  return tids;
+}
+
+// Whether thread `tid` may run on exactly one logical CPU, `cpu`, read once.
+bool PinnedTo(pid_t tid, int cpu) {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(tid, sizeof(set), &set) != 0) {
+    return false;
+  }
+  return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
+}
+
+// Whether this process may run on logical CPU `cpu` at all (a taskset or a
+// cpuset can leave it out, and then a pin there cannot take).
+bool ProcessMayRunOn(int cpu) {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  return sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_ISSET(cpu, &set);
+}
+
+}  // namespace
+
+// The thread config is applied by the time Start() returns: the name and the
+// pin are read right after it, with no wait, on every path that spawns.
+TEST(PeriodicRtThread, StartReturnsWithTheThreadConfigApplied) {
+  const int cpu = rtc::SlotToLogicalCpu(MakeNonRtConfig("").cpu_core);
+  const bool pin_can_take = ProcessMayRunOn(cpu);
+  CountingThread t;
+  t.Start(MakeCfg("rtc_test_cfg1", 100.0));
+  auto tids = TidsNamed("rtc_test_cfg1");
+  ASSERT_EQ(tids.size(), 1u) << "Start() returned before the thread named itself";
+  if (pin_can_take) {
+    EXPECT_TRUE(PinnedTo(tids[0], cpu)) << "Start() returned before the thread pinned itself";
+  }
+
+  // Start() on a running loop is a no-op and returns without waiting.
+  t.Start(MakeCfg("rtc_test_cfg_x", 100.0));
+  EXPECT_TRUE(TidsNamed("rtc_test_cfg_x").empty());
+
+  // A restart after Join() waits again.
+  t.Join();
+  t.Start(MakeCfg("rtc_test_cfg2", 100.0));
+  EXPECT_EQ(TidsNamed("rtc_test_cfg2").size(), 1u) << "restart returned before the config";
+  t.Join();
 }
 
 TEST(PeriodicRtThread, JoinIsIdempotent) {
@@ -520,6 +583,20 @@ TEST(PeriodicRtThread, SelfExitClearsRunningAndRestartsWithoutJoin) {
       << "Start() before Join() did not spawn a live loop";
   t.Join();
   EXPECT_FALSE(t.Running());
+}
+
+TEST(PeriodicRtThread, RestartAfterSelfExitReturnsWithTheThreadConfigApplied) {
+  ExitingThread t;
+  t.exit_after.store(2);
+  t.Start(MakeCfg("rtc_test_cfg3", 200.0));
+  EXPECT_EQ(TidsNamed("rtc_test_cfg3").size(), 1u);
+  ASSERT_TRUE(WaitUntil([&] { return !t.Running(); })) << "loop did not self-exit";
+
+  // No Join(): the dead loop's flag must not release the fresh Start() early.
+  t.exit_after.store(t.ticks.load() + 1000);
+  t.Start(MakeCfg("rtc_test_cfg4", 200.0));
+  EXPECT_EQ(TidsNamed("rtc_test_cfg4").size(), 1u) << "restart returned before the config";
+  t.Join();
 }
 
 namespace {
