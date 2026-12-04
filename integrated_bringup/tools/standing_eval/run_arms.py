@@ -14,7 +14,9 @@ message for ``--duration`` s. The arms differ only in the switch step:
           must answer ok and the active controller must be it  — the latched pose
   mpc     the same switch, the launch with enable_mpc:=true: the controller
           stands on its MPC's plan
-  mpc_fb  as mpc, with the plan's Riccati feedback on (sim_overlay:=mpc_riccati)
+  mpc_nofb
+          as mpc, with the plan's Riccati feedback off, which the
+          profiles ship on (sim_overlay:=mpc_riccati_off)     — what the feedback adds
   reentry the loco switch, then an EVENT SCRIPT under one long recording,
           the operator's way back after a stop: window A (``--duration``) →
           /rtc_cm/trigger_estop → ``--hold`` → /rtc_cm/clear_estop (the CM
@@ -150,7 +152,7 @@ from rtc_tools.launch.cpu_shield import mpc_solver_threads
 from rtc_tools.validation.model_match import model_match
 
 LOCO = "locomotion_controller"
-ARMS = ("servo", "loco", "lowpd", "mpc", "mpc_fb", "reentry", "estop", "walk", "walk_estop")
+ARMS = ("servo", "loco", "lowpd", "mpc", "mpc_nofb", "reentry", "estop", "walk", "walk_estop")
 # arms whose switch step activates the locomotion controller without its MPC
 # under --mpc-layout (the walk arms activate it with its MPC, always)
 LOCO_ARMS = ("loco", "reentry", "estop")
@@ -175,7 +177,7 @@ def default_overlay(arm: str, mpc_layout: bool) -> str | None:
     """The sim_overlay an arm runs with when none is given (module docstring)."""
     if arm in LOCO_ARMS and mpc_layout:
         return "mpc_off"
-    return {"mpc_fb": "mpc_riccati"}.get(arm)
+    return {"mpc_nofb": "mpc_riccati_off"}.get(arm)
 
 
 def source_overlays(
@@ -226,7 +228,7 @@ def launch_args(
     mpc_sync: str | None = None,
 ) -> list[str]:
     """The arm's launch arguments (module docstring); `overlays` replaces an arm's overlay."""
-    under_mpc = arm in ("mpc", "mpc_fb", *WALK_ARMS) or mpc_layout
+    under_mpc = arm in ("mpc", "mpc_nofb", *WALK_ARMS) or mpc_layout
     overlay = overlays.get(arm, default_overlay(arm, mpc_layout))
     pool = (
         [f"layout_profile:={WORKER_PROFILE}", f"mpc_threads:={mpc_threads}"]

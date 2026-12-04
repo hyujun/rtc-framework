@@ -31,7 +31,7 @@ POOL = ["layout_profile:=mpc_par_sim", "mpc_threads:=2"]
         ("lowpd", False, []),
         ("loco", False, []),
         ("mpc", False, ["enable_mpc:=true"]),
-        ("mpc_fb", False, ["enable_mpc:=true", "sim_overlay:=mpc_riccati"]),
+        ("mpc_nofb", False, ["enable_mpc:=true", "sim_overlay:=mpc_riccati_off"]),
         ("servo", True, ["enable_mpc:=true"]),
         ("loco", True, ["enable_mpc:=true", "sim_overlay:=mpc_off"]),
         ("mpc", True, ["enable_mpc:=true"]),
@@ -58,7 +58,7 @@ def test_without_threads_the_arguments_are_unchanged(arm, mpc_layout, expected):
         ("servo", False, []),  # no MPC layout: nothing to seat
         ("loco", False, []),
         ("mpc", False, ["enable_mpc:=true", *POOL]),
-        ("mpc_fb", False, ["enable_mpc:=true", *POOL, "sim_overlay:=mpc_riccati"]),
+        ("mpc_nofb", False, ["enable_mpc:=true", *POOL, "sim_overlay:=mpc_riccati_off"]),
         # one CPU layout for every arm of an --mpc-layout evaluation
         ("servo", True, ["enable_mpc:=true", *POOL]),
         ("loco", True, ["enable_mpc:=true", *POOL, "sim_overlay:=mpc_off"]),
@@ -71,7 +71,7 @@ def test_threads_add_the_worker_profile_under_the_mpc_layout(arm, mpc_layout, ex
 
 
 def test_an_arm_overlay_still_replaces_its_own():
-    assert run_arms.launch_args("mpc_fb", False, {"mpc_fb": "/x.yaml"}, 3) == [
+    assert run_arms.launch_args("mpc_nofb", False, {"mpc_nofb": "/x.yaml"}, 3) == [
         "enable_mpc:=true",
         "layout_profile:=mpc_par_sim",
         "mpc_threads:=3",
@@ -92,7 +92,7 @@ def test_the_inekf_source_puts_its_overlay_on_every_arm():
 @pytest.mark.parametrize(
     ("arm", "mpc_layout", "own"),
     [
-        ("mpc_fb", False, "mpc_riccati"),  # its own overlay
+        ("mpc_nofb", False, "mpc_riccati_off"),  # its own overlay
         ("loco", True, "mpc_off"),  # mpc_off under the MPC layout
     ],
 )
@@ -104,8 +104,8 @@ def test_the_inekf_source_merges_into_an_arm_that_has_an_overlay(tmp_path, arm, 
     loco = params["locomotion_controller"]
     assert loco["estimator"]["source"] == "inekf"  # the estimator overlay's
     assert (
-        loco["mpc"]["riccati"]["enabled"] is True
-        if own == "mpc_riccati"
+        loco["mpc"]["riccati"]["enabled"] is False
+        if own == "mpc_riccati_off"
         else (loco["mpc"]["enabled"] is False)
     )  # the arm's own
     meta = json.loads(merged.with_suffix(".meta.json").read_text())
@@ -711,8 +711,8 @@ def test_the_checkout_state_is_a_commit_and_a_flag():
 
 
 def test_an_arm_named_once_keeps_its_overlay_as_given(tmp_path):
-    out = run_arms.arm_overlays(["walk"], ["walk=mpc_riccati"], None, tmp_path, "g1_loco")
-    assert out == {"walk": "mpc_riccati"}
+    out = run_arms.arm_overlays(["walk"], ["walk=mpc_riccati_off"], None, tmp_path, "g1_loco")
+    assert out == {"walk": "mpc_riccati_off"}
     assert not list(tmp_path.iterdir())  # nothing merged, nothing written
     with pytest.raises(ValueError, match="ARM=NAME"):
         run_arms.arm_overlays(["walk"], ["walk"], None, tmp_path, "g1_loco")
@@ -725,23 +725,25 @@ def test_several_overlays_of_one_arm_are_merged(tmp_path):
         "      mpc:\n        max_policy_age_s: 0.35\n"
     )
     out = run_arms.arm_overlays(
-        ["walk"], [f"walk={cand}", "walk=mpc_riccati"], None, tmp_path / "o", "g1_loco"
+        ["walk"], [f"walk={cand}", "walk=mpc_riccati_off"], None, tmp_path / "o", "g1_loco"
     )
     merged = yaml.safe_load(Path(out["walk"]).read_text())
     mpc = merged["integrated_rt_controller"]["ros__parameters"]["locomotion_controller"]["mpc"]
-    assert mpc == {"max_policy_age_s": 0.35, "riccati": {"enabled": True}}
+    assert mpc == {"max_policy_age_s": 0.35, "riccati": {"enabled": False}}
     cand.write_text(
         "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
-        "      mpc:\n        riccati:\n          enabled: false\n"
+        "      mpc:\n        riccati:\n          enabled: true\n"
     )
     with pytest.raises(ValueError, match="riccati"):
         run_arms.arm_overlays(
-            ["walk"], [f"walk={cand}", "walk=mpc_riccati"], None, tmp_path / "o", "g1_loco"
+            ["walk"], [f"walk={cand}", "walk=mpc_riccati_off"], None, tmp_path / "o", "g1_loco"
         )
 
 
 def test_friction_is_a_piece_of_every_arms_overlay(tmp_path):
-    out = run_arms.arm_overlays(["mpc", "walk"], ["walk=mpc_riccati"], 0.4, tmp_path, "g1_loco")
+    out = run_arms.arm_overlays(
+        ["mpc", "walk"], ["walk=mpc_riccati_off"], 0.4, tmp_path, "g1_loco"
+    )
     alone = yaml.safe_load(Path(out["mpc"]).read_text())  # the friction piece by itself
     override = alone["mujoco_simulator"]["ros__parameters"]["solver"]["contact_override"]
     assert override == {"enable": True, "o_friction": [0.4, 0.4, 0.005, 0.0001, 0.0001]}

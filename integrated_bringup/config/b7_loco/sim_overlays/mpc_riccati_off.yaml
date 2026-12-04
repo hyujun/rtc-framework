@@ -1,0 +1,13 @@
+# sim overlay — locomotion_controller's MPC with the plan's feedback gain off
+#
+#   ros2 launch integrated_bringup sim_b7_loco.launch.py enable_mpc:=true sim_overlay:=mpc_riccati_off
+#
+# b7_loco ships the Riccati feedback of the sampled plan on (controllers/locomotion/
+# mpc.yaml mpc.riccati); this turns it off and nothing else, so a run against the shipped
+# MPC shows what the feedback adds. run_arms' mpc_nofb arm names it.
+integrated_rt_controller:
+  ros__parameters:
+    locomotion_controller:
+      mpc:
+        riccati:
+          enabled: false
