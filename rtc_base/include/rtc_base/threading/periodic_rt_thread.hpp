@@ -25,7 +25,9 @@
 //
 // Thread model:
 //   - Start() spawns one std::jthread that runs RunLoop until RequestStop()
-//     is observed (cooperative cancellation via stop_token).
+//     is observed (cooperative cancellation via stop_token), and returns only
+//     once that thread has applied its thread config (name / affinity /
+//     scheduler) — the config is in place when Start() returns.
 //   - The loop calls subclass's OnTick() every period.
 //   - Pause() makes the loop block on a condition_variable at the top of
 //     the next iteration; Resume() / RequestStop() wake it.
@@ -81,6 +83,14 @@ class PeriodicRtThread {
 
   /// Spawn the loop thread. Idempotent once running. `cfg.frequency_hz`
   /// must be > 0; otherwise the call is a no-op and Running() stays false.
+  ///
+  /// Returns after the new thread has run ApplyThreadConfigVerbose() — whether
+  /// or not every part of the config took — and before OnLoopEntry(). So the
+  /// thread's name, affinity and scheduler are observable (/proc, sched_get*)
+  /// as soon as Start() returns, and OnLoopEntry()'s work is not waited for.
+  /// The wait lasts the new thread's first scheduling plus a few syscalls; call
+  /// Start() from a non-RT thread, never from the loop thread or its hooks. The
+  /// no-op paths (already running, bad frequency) return without waiting.
   void Start(const PeriodicRtThreadConfig& cfg) {
     if (running_.exchange(true)) {
       return;
@@ -96,7 +106,11 @@ class PeriodicRtThread {
     cfg_ = cfg;
     period_ns_ = static_cast<std::uint64_t>(1.0e9 / cfg.frequency_hz + 0.5);
     budget_us_ = static_cast<double>(period_ns_) / 1000.0;
+    // A thread left from a self-exit is past its config_applied_ store, so the
+    // reset cannot be overwritten by it.
+    config_applied_.store(false, std::memory_order_relaxed);
     thread_ = std::jthread([this](std::stop_token stoken) { RunLoop(std::move(stoken)); });
+    config_applied_.wait(false, std::memory_order_acquire);
   }
 
   /// Request the loop to stop and wake any pending pause/wait. Non-blocking.
@@ -303,6 +317,9 @@ class PeriodicRtThread {
  private:
   void RunLoop(std::stop_token stoken) {
     const bool thread_config_applied = rtc::ApplyThreadConfigVerbose(cfg_.thread_config);
+    // Release Start(): the config is in place (or failed and will not be retried).
+    config_applied_.store(true, std::memory_order_release);
+    config_applied_.notify_one();
     OnLoopEntry(thread_config_applied);
 
     // Anchor the absolute-time wake schedule to "now".
@@ -445,6 +462,10 @@ class PeriodicRtThread {
   PeriodicRtThreadConfig cfg_{};
   std::jthread thread_;
   std::atomic<bool> running_{false};
+
+  // Set by the loop thread once its thread config has been applied; Start()
+  // waits on it. Reset by every Start() that spawns.
+  std::atomic<bool> config_applied_{false};
 
   // Pause / Resume.
   std::atomic<bool> paused_{false};
