@@ -153,8 +153,7 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
       tsid["hqp"]["solver_per_level"] = YAML::Clone(wbq["solver"]);
     }
   }
-  t_ramp_ = common && common["t_ramp"] ? common["t_ramp"].as<double>() : 0.0;
-  if (t_ramp_ != 0.0) {
+  if (common && common["t_ramp"] && common["t_ramp"].as<double>() != 0.0) {
     throw std::invalid_argument(
         "whole_body_qp.contact.t_ramp must be 0: a support change switches the contact at once");
   }
@@ -278,7 +277,7 @@ ContactState LocomotionFormulationBuilder::MakeContactState() const {
     c.active = true;
     c.activation = 1.0;
     c.activation_target = 1.0;
-    c.t_ramp_sec = t_ramp_;
+    c.t_ramp_sec = 0.0;
   }
   s.RecomputeActive(contacts_);
   return s;

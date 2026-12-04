@@ -96,7 +96,7 @@ class LocomotionFormulationBuilder {
             double control_period);
 
   // A ContactState for this contact set: sized, normals seeded, every contact
-  // active (fully), t_ramp from the YAML.
+  // active (fully), switching at once (t_ramp_sec 0).
   [[nodiscard]] ContactState MakeContactState() const;
 
   // Push the reference to the frame tasks and the contact-dependent state
@@ -150,8 +150,6 @@ class LocomotionFormulationBuilder {
 
   [[nodiscard]] const ReferenceKinematics& Kinematics() const noexcept { return kinematics_; }
 
-  [[nodiscard]] double RampTime() const noexcept { return t_ramp_; }
-
  private:
   TSIDController controller_;
   ContactManagerConfig contacts_;
@@ -162,7 +160,6 @@ class LocomotionFormulationBuilder {
   ForceTask* force_{nullptr};
   CoMTask* com_{nullptr};
   ContactConstraint* contact_rows_{nullptr};
-  double t_ramp_{0.0};
   WbcMargins margins_;
   SolveHealth health_;
 };
