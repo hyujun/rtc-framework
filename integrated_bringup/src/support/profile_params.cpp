@@ -31,6 +31,37 @@ YAML::Node LoadProfileParams(const std::vector<std::string>& files) {
   return merged;
 }
 
+YAML::Node OverlaySection(const YAML::Node& file, const std::string& key) {
+  // A const subscript that misses gives a node on which only IsDefined() is
+  // safe, and a subscript of a scalar throws: check each level before the next.
+  const auto map_at = [](const YAML::Node& parent, const std::string& k) {
+    const YAML::Node child = parent[k];
+    return child.IsDefined() && child.IsMap() ? child : YAML::Node(YAML::NodeType::Map);
+  };
+  if (!file.IsDefined() || !file.IsMap()) {
+    return YAML::Node(YAML::NodeType::Map);
+  }
+  // A ROS parameter file: the controller's node block, or any node's block.
+  bool parameter_file = file["integrated_rt_controller"].IsDefined();
+  for (auto it = file.begin(); it != file.end() && !parameter_file; ++it) {
+    const YAML::Node block = it->second;
+    parameter_file = block.IsMap() && block["ros__parameters"].IsDefined();
+  }
+  if (parameter_file) {
+    // The wildcard first, so the node's own block wins where both set a key.
+    YAML::Node section(YAML::NodeType::Map);
+    for (const char* node : {"/**", "integrated_rt_controller", "/integrated_rt_controller"}) {
+      MergeParamsInto(section, map_at(map_at(map_at(file, node), "ros__parameters"), key));
+    }
+    return section;
+  }
+  const YAML::Node keyed = file[key];
+  if (keyed.IsDefined()) {
+    return keyed.IsMap() ? YAML::Clone(keyed) : YAML::Node(YAML::NodeType::Map);
+  }
+  return YAML::Clone(file);
+}
+
 namespace {
 
 [[noreturn]] void Refuse(const std::string& key, const std::string& why) {

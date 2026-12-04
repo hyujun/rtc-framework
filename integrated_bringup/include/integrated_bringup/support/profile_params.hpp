@@ -37,6 +37,22 @@ void MergeParamsInto(YAML::Node& dst, const YAML::Node& src);
 /// @throws YAML::Exception when a file cannot be read or parsed.
 [[nodiscard]] YAML::Node LoadProfileParams(const std::vector<std::string>& files);
 
+/// @brief A controller's section `key` of an overlay file, in any of its three
+///        forms:
+///          1. a ROS parameter file (a sim overlay):
+///             `integrated_rt_controller: ros__parameters: <key>: {…}`
+///          2. a file keyed by the controller: `<key>: {…}`
+///          3. the section itself: `{…}`
+///        A file is form 1 when it has an `integrated_rt_controller` key or any
+///        top-level block with `ros__parameters`; it gives the `<key>` maps of
+///        its `/**`, `integrated_rt_controller` and `/integrated_rt_controller`
+///        blocks merged in that order (the node's own wins), or an empty map when
+///        none has one — it overlays some other node or controller. Form 1 wins
+///        over form 2, and a form-2 `<key>` that is not a map gives an empty map,
+///        as does a file that is not a map (empty, a scalar). Reads `file` only;
+///        the result is a copy.
+[[nodiscard]] YAML::Node OverlaySection(const YAML::Node& file, const std::string& key);
+
 /// @brief The system model config of a profile's `urdf` block (header).
 /// @param urdf_path     the resolved URDF / xacro file (`package` + `path`)
 /// @param closure_path  the resolved closure sidecar; required when `extended`

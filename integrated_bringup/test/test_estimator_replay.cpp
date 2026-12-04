@@ -202,6 +202,77 @@ TEST(ProfileParams, TheUrdfBlockReadsIntoTheModelConfigAndRefusesMalformedOnes) 
                std::invalid_argument);
 }
 
+namespace {
+
+// A tree's content regardless of its emitter style (flow or block): a merged
+// section and the file it came from print differently but hold the same keys.
+std::string Content(const YAML::Node& n) {
+  if (n.IsMap()) {
+    std::string s = "{";
+    for (auto it = n.begin(); it != n.end(); ++it) {
+      s += it->first.as<std::string>() + ":" + Content(it->second) + ";";
+    }
+    return s + "}";
+  }
+  if (n.IsSequence()) {
+    std::string s = "[";
+    for (const auto& e : n) {
+      s += Content(e) + ",";
+    }
+    return s + "]";
+  }
+  return n.IsScalar() ? n.Scalar() : "~";
+}
+
+}  // namespace
+
+TEST(ProfileParams, AnOverlayGivesTheSameSectionInEachOfItsThreeForms) {
+  constexpr const char* kKey = "locomotion_controller";
+  const auto section = [&](const std::string& text) {
+    const YAML::Node file = YAML::Load(text);
+    const std::string before = YAML::Dump(file);
+    const YAML::Node out = integrated_bringup::OverlaySection(file, kKey);
+    EXPECT_EQ(before, YAML::Dump(file)) << "the file was changed: " << text;
+    EXPECT_TRUE(out.IsMap()) << text;
+    return Content(out);
+  };
+  const std::string leaf = "{estimator: {inekf: {imu: {accel_sigma: 0.05}}}}";
+  const std::string bare = section(leaf);
+  EXPECT_EQ(bare, "{estimator:{inekf:{imu:{accel_sigma:0.05;};};};}");
+  EXPECT_EQ(
+      bare,
+      section("integrated_rt_controller: {ros__parameters: {locomotion_controller: " + leaf + "}}"))
+      << "the sim overlay form";
+  EXPECT_EQ(bare, section("locomotion_controller: " + leaf)) << "the controller-key form";
+
+  // The wildcard and slash-qualified node names are the same form; the node's
+  // own block wins over the wildcard.
+  EXPECT_EQ(bare, section("/**: {ros__parameters: {locomotion_controller: " + leaf + "}}"));
+  EXPECT_EQ(bare, section("/integrated_rt_controller: {ros__parameters: {locomotion_controller: " +
+                          leaf + "}}"));
+  EXPECT_EQ(bare, section("/**: {ros__parameters: {locomotion_controller: {estimator: {inekf: "
+                          "{imu: {accel_sigma: 9.0}}}}}}\nintegrated_rt_controller: "
+                          "{ros__parameters: {locomotion_controller: " +
+                          leaf + "}}"));
+
+  // A parameter file for another node or controller gives nothing, not itself.
+  const std::string empty = "{}";
+  EXPECT_EQ(empty, section("integrated_rt_controller: {ros__parameters: {other: {a: 1}}}"));
+  EXPECT_EQ(empty, section("mujoco_simulator: {ros__parameters: {solver: {a: 1}}}"));
+  EXPECT_EQ(empty, section("integrated_rt_controller: {ros__parameters: 3}"));
+  EXPECT_EQ(empty, section("integrated_rt_controller: 3"));
+  // A controller key that holds no map (its entries commented out) gives nothing.
+  EXPECT_EQ(empty, section("locomotion_controller:"));
+  EXPECT_EQ(empty, section("locomotion_controller: 3"));
+  // Both forms at once: the sim overlay's.
+  EXPECT_EQ(bare, section("integrated_rt_controller: {ros__parameters: {locomotion_controller: " +
+                          leaf + "}}\nlocomotion_controller: {estimator: {source: truth}}"));
+  // A file that is not a map.
+  EXPECT_EQ(empty, section(""));
+  EXPECT_EQ(empty, section("3"));
+  EXPECT_EQ(empty, section("[1, 2]"));
+}
+
 // ── one tick rebuilt ────────────────────────────────────────────────────────
 
 TEST(RebuildState, TheReceiptsComeFromTheAgesAndTheSkew) {
