@@ -55,8 +55,8 @@ struct LocomotionDiagLogPod {
 
   /// What the controller commanded this tick.
   enum class Mode : std::uint8_t {
-    kWaiting =
-        0,  ///< no latched reference (no valid state yet, the E-STOP, the pose guard): damping
+    kWaiting = 0,   ///< no latched reference (no valid state yet, the E-STOP, the pose guard):
+                    ///< damping, or the start hold while an estimating source has not started
     kNominal = 1,   ///< the QP's torque
     kDegraded = 2,  ///< the QP missed: the last valid torque, held
     kFault = 3,     ///< latched: damping only (feedforward −Kd·v, target = measured q)

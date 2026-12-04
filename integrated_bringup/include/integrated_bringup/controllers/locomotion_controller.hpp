@@ -87,7 +87,8 @@
 // Modes (LocomotionDiagLogPod::Mode):
 //   waiting   no latched reference — before the first valid state, under the
 //             E-STOP, or while the pose guard refuses the pose: damping on the
-//             raw body lane, nothing solved, no state to the MPC
+//             raw body lane, nothing solved, no state to the MPC — except the
+//             start hold below
 //   nominal   the QP's torque
 //   degraded  the QP missed this tick — the last valid torque is held (zero
 //             until the first solve); the solve health classifies the run
@@ -95,6 +96,19 @@
 //             joint torque limit), position target = the measured q, the PD
 //             gains on the wire unchanged. The robot settles slowly under
 //             gravity; that is the intent (no large torque from a bad state).
+// The start hold: while an estimating source has not started (the predicate
+// of its init timeout below: not under the E-STOP, no fault, no reference), the
+// body is held instead of damped — position target = the body pose of the
+// first readable tick of this run of hold ticks, feedforward = that tick's
+// measured joint torque (the effort lane) − Kd_fault·v, the sum clamped to the
+// joint torque limit. That torque is the last one applied: the previous
+// controller's at an activation, the CM's hold after an E-STOP clear. A joint
+// without a readable, finite effort holds its pose with no torque. Damping
+// alone would drop the support the previous controller gave, so the robot
+// would sag from the switch and never give the estimator a still sample. Any
+// tick that does not hold (a restart, the E-STOP, the fault, the start) drops
+// the captured pose. Once the source has started, a pose the guard refuses
+// waits in damping, as for any source.
 // Fault causes: the QP's health reached Fault; the source was not ok for more
 // than fault.max_source_bad_ticks ticks in a row while a reference was
 // latched (an unlatched controller only waits); the source restarted its
@@ -652,6 +666,11 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The servo target of this tick into target_q_ (header, "The servo target").
   void UpdateServoTarget() noexcept;
   void FillDamping(const rtc::ControllerState& state, rtc::DeviceOutput& body) noexcept;
+  /// Whether this tick's waiting output is the start hold (header, Modes).
+  [[nodiscard]] bool HoldsForTheStart() const noexcept;
+  /// The start hold: the body at its first readable pose of the episode, with
+  /// that tick's measured torque (header, Modes).
+  void FillStartHold(const rtc::ControllerState& state, rtc::DeviceOutput& body) noexcept;
   void FillHands(const rtc::ControllerState& state, rtc::ControllerOutput& out) noexcept;
   void FillLogs(const rtc::ControllerState& state, const rtc::ControllerOutput& out, int64_t now_ns,
                 double tick_us) noexcept;
@@ -735,6 +754,11 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The hand joints' hold targets, by full-model joint index; bit h = hand h is held.
   std::array<double, locomotion::kMaxStateJoints> hand_hold_{};
   uint32_t hand_hold_mask_{0};
+  /// The start hold's pose and torque, body roster order; captured on the first
+  /// readable tick of a hold episode, dropped on every tick that does not hold.
+  std::array<double, kLocomotionMaxBodyJoints> start_hold_q_{};
+  std::array<double, kLocomotionMaxBodyJoints> start_hold_tau_{};
+  bool start_hold_captured_{false};
   LocomotionDiagLogPod diag_{};
   LocomotionTruthLogPod truth_log_{};
   JointFeedforwardLogPod joint_log_{};

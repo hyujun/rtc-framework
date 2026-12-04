@@ -271,6 +271,82 @@ TEST_F(InekfSourceTest, MovingJointsOrNoPlannedContactKeepItFromStarting) {
   EXPECT_TRUE(Step(*src, out));
 }
 
+// A late first sample (the IMU three ticks behind the joints, as an activation
+// can meet) still starts: with the joints still, the skew moves nothing the
+// start reads. The run after it is the coherent start's, bit for bit.
+TEST_F(InekfSourceTest, AStillFirstSampleStartsDespiteASkewThatOnlySkipsUpdatesAfterTheStart) {
+  const int64_t skew = shipped_.policy.max_joint_imu_skew_ticks * kT;
+  const int64_t late = 3 * kT + 200'000;  // 6.2 ms: past the update bound, inside the invalid one
+  ASSERT_GT(late, skew);
+  ASSERT_LE(late, shipped_.policy.max_skew_invalid_ticks * kT);
+  for (const int64_t first : {late, -late}) {
+    auto ref = MakeSource(shipped_);
+    auto src = MakeSource(shipped_);
+    MeasuredRobotState r{};
+    MeasuredRobotState out{};
+    // Both sources read the same tick: the clock and the IMU sequence go back
+    // after the reference's step.
+    auto& seq = state_.devices[loco_rig::kBody].imu_sequence[0];
+    const auto same_tick = [&](int64_t joint_after_ns) {
+      const int64_t t0 = now_;
+      const uint64_t s0 = seq;
+      const bool ok = Step(*ref, r);
+      now_ = t0;
+      seq = s0;
+      return ok && Step(*src, out, 1, joint_after_ns);
+    };
+    ASSERT_TRUE(same_tick(first)) << first << " " << loco::ToString(out.status);
+    ASSERT_TRUE(r.valid);
+    EXPECT_EQ(StateSourceStatus::kOk, out.status) << first;
+    EXPECT_TRUE(out.estimator.initialized) << first;
+    EXPECT_NE(0U, out.valid_mask & loco::kBaseBit) << first;
+    for (std::size_t i = 0; i < 7; ++i) {
+      EXPECT_TRUE(BitsEqual(r.q[i], out.q[i])) << first << " q[" << i << "]";
+    }
+    for (int t = 1; t <= 10; ++t) {
+      ASSERT_TRUE(same_tick(0)) << t;
+      EXPECT_EQ(1, out.estimator.periods) << t;
+      EXPECT_EQ(r.estimator.report_valid, out.estimator.report_valid) << t;
+      for (std::size_t i = 0; i < 13; ++i) {
+        const double a = i < 7 ? r.q[i] : r.v[i - 7];
+        const double b = i < 7 ? out.q[i] : out.v[i - 7];
+        EXPECT_TRUE(BitsEqual(a, b)) << first << " tick " << t << " [" << i << "]";
+      }
+    }
+  }
+}
+
+TEST_F(InekfSourceTest, TheStartAcceptsSkewUpToTheInvalidBoundOnlyWithTheJointsStill) {
+  const int64_t invalid = shipped_.policy.max_skew_invalid_ticks * kT;
+  MeasuredRobotState out{};
+  {
+    auto src = MakeSource(shipped_);
+    EXPECT_TRUE(Step(*src, out, 1, invalid)) << "on the invalid bound";
+  }
+  {
+    auto src = MakeSource(shipped_);
+    EXPECT_FALSE(Step(*src, out, 1, invalid + 1));
+    EXPECT_EQ(StateSourceStatus::kImuSkew, out.status);
+    EXPECT_FALSE(out.estimator.initialized) << "a kImuSkew tick starts nothing";
+    EXPECT_TRUE(Step(*src, out)) << "the next coherent still sample starts it";
+  }
+  {
+    auto src = MakeSource(shipped_);
+    state_.devices[loco_rig::kBody].velocities[3] = 0.06;  // above joint_speed_tolerance
+    EXPECT_FALSE(Step(*src, out, 1, 3 * kT));
+    EXPECT_EQ(StateSourceStatus::kNotInitialized, out.status);
+    state_.devices[loco_rig::kBody].velocities[3] = 0.0;
+  }
+  {
+    InekfSourceConfig cfg = shipped_;
+    cfg.init.window_ticks = 3;
+    auto src = MakeSource(cfg);
+    EXPECT_FALSE(Step(*src, out, 1, 3 * kT));
+    EXPECT_FALSE(Step(*src, out, 1, -3 * kT));
+    EXPECT_TRUE(Step(*src, out, 1, 3 * kT)) << "skewed still samples fill the window";
+  }
+}
+
 TEST_F(InekfSourceTest, TheFirstStanceComesTheFsmDwellsAfterTheStart) {
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
