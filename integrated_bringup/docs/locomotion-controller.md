@@ -206,6 +206,11 @@ ros2 run rtc_tools plot_locomotion_diag <session> --z-ref 0.764431 --stance-csv 
     - double 입력의 재생은 bit 동일하다 (`test_estimator_replay`).
     - rig 의 CSV 왕복은 base 차 ≤ 1e-6 이다.
   - `--joint-sigma σ [--joint-seed n]` 은 source 가 읽는 관절 위치에 seed 고정 white noise N(0, σ²) 를 더한다 (sim 의 encoder 는 정확하다). truth 접촉 속도는 기록된 관절로 계산한다. 기본 0 은 bit 동일이고, 값은 sidecar 에 남는다. 그 재생의 NIS 는 보고만 한다.
+  - `--overlay` 는 여러 번 줄 수 있고, 순서대로 controller section 에 얹는다. 받는 형식은 셋이다.
+    - ROS 파라미터 파일 (sim overlay): `integrated_rt_controller:` · `/integrated_rt_controller:` · `/**:` 블록의 `ros__parameters.locomotion_controller` 를 wildcard 먼저 합친다.
+    - `locomotion_controller:` 키 파일.
+    - section 자체.
+    - 값을 하나도 주지 않거나, 출하 section 에 없는 최상위 키 (다른 controller 의 파일, 오타) 를 가진 파일은 거부한다. 그대로 두면 A/B 가 같은 설정끼리의 비교가 된다.
   - 지표는 `rtc_tools` `estimator_metrics` 가 계산한다.
   - `g1_loco` 의 `estimator.inekf` noise 값은 이 재생으로 맞춘 것이다. `imu.accel_sigma` 와 `core.contact_noise_density` 는 sim 이 넣는 noise 가 아니라 기록된 보행에서 상태 공분산이 참값 오차와 맞도록 고른 값이다 (지지 높이 pin 을 켠 재생으로 WE-F09 #1206 재적합 — tilt · 속도 · 높이의 보행 ANEES 1, 근거는 `runtime.yaml` 의 주석).
     - 맞춘 녹음의 sim 은 IMU 의 step 평균을 낸다 (`imu_rate_export: tick_mean`). 순간값 export (`sample`) 의 녹음이면 가속도계 오차가 보행 중 주입 noise 의 수십 배라 같은 값이 맞지 않는다.

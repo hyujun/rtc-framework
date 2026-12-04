@@ -12,8 +12,10 @@
 // replayed from its last one unless --run names another. The
 // model and the estimator.inekf section are the profile's (installed share by
 // default), each --overlay laid on the controller's section in order — a sim
-// overlay file (integrated_rt_controller: ros__parameters: <key>: …) or the
-// section itself — so an A/B runs one input through two configs. Writes the
+// overlay file (integrated_rt_controller: ros__parameters: <key>: …, or any ROS
+// parameter file), a file keyed by the controller (<key>: …) or the section
+// itself; one that sets nothing, or a key the section does not have, is
+// refused — so an A/B runs one input through two configs. Writes the
 // replay CSV (17 significant digits) and <out>.json (counts, extrinsic,
 // contact names, Update() wall time — reported, not judged). --joint-sigma adds
 // seeded white noise to the joint positions the source reads (the truth
@@ -54,7 +56,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -142,17 +146,18 @@ std::string ShareFile(const std::string& package, const std::string& rel) {
   return ament_index_cpp::get_package_share_directory(package) + "/" + rel;
 }
 
-// The controller's section of an overlay file: a sim overlay's node block, a
-// file keyed by the controller, or the section itself.
-YAML::Node OverlaySection(const YAML::Node& file) {
-  const YAML::Node node = file["integrated_rt_controller"]["ros__parameters"][kKey];
-  if (node) {
-    return node;
+// Whether `n` holds a value anywhere below it (a scalar or a sequence), rather
+// than only maps whose entries were all left out.
+bool SetsAValue(const YAML::Node& n) {
+  if (!n.IsMap()) {
+    return n.IsScalar() || n.IsSequence();
   }
-  if (file[kKey]) {
-    return file[kKey];
+  for (auto it = n.begin(); it != n.end(); ++it) {
+    if (SetsAValue(it->second)) {
+      return true;
+    }
   }
-  return file;
+  return false;
 }
 
 double Percentile(std::vector<double> x, double p) {
@@ -233,7 +238,21 @@ int Run(const Args& a) {
   YAML::Node ctrl = rtc::LoadControllerConfig(
       (profile / "controllers" / (std::string(kKey) + ".yaml")).string(), kKey);
   for (const auto& o : a.overlays) {
-    integrated_bringup::MergeParamsInto(ctrl, OverlaySection(YAML::LoadFile(o)));
+    const YAML::Node section = integrated_bringup::OverlaySection(YAML::LoadFile(o), kKey);
+    // An A/B against an overlay that changes nothing would compare a config
+    // with itself: refuse one that sets no value, or that names a key the
+    // controller's section does not have (another controller's file read as
+    // a bare section, a typo).
+    if (!SetsAValue(section)) {
+      throw std::invalid_argument("--overlay " + o + ": nothing for " + kKey);
+    }
+    for (auto it = section.begin(); it != section.end(); ++it) {
+      const auto key = it->first.as<std::string>();
+      if (!std::as_const(ctrl)[key].IsDefined()) {
+        throw std::invalid_argument("--overlay " + o + ": '" + key + "' is not a key of " + kKey);
+      }
+    }
+    integrated_bringup::MergeParamsInto(ctrl, section);
   }
   const loco::HumanoidModelConfig model = loco::LoadHumanoidModelConfig(ctrl["model"], "model");
   loco::ValidateAgainstModel(model, *full, "model");
