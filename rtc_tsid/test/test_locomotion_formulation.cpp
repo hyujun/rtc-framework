@@ -249,12 +249,6 @@ TEST(LocomotionFormulation, ASwingFootLeavesTheContactRowsAndItsTaskTakesOver) {
   const CommandOutput& o1 = c1.Solve();
   ASSERT_TRUE(o1.tau_valid);
   EXPECT_EQ((o1.tau - tau0).lpNorm<Eigen::Infinity>(), 0.0);
-  // t_ramp from the YAML reaches the contact state.
-  YAML::Node ramp = YAML::Load(kLocoWbq);
-  ramp["contact"]["t_ramp"] = 0.05;
-  LocoRig rr(ramp);
-  EXPECT_EQ(rr.contacts.contacts[0].t_ramp_sec, 0.05);
-  EXPECT_EQ(rr.b.RampTime(), 0.05);
 }
 
 // ── Swing tracking ────────────────────────────────────────────────────────────
@@ -567,6 +561,7 @@ TEST(LocomotionFormulation, YamlRefusalsHaveAnAcceptedTwin) {
   refused([](YAML::Node& n) { n["contact_overrides"]["foot_z"]["friction_coeff"] = 0.5; });
   refused([](YAML::Node& n) { n["formulation_type"] = "lqp"; });
   refused([](YAML::Node& n) { n["contact"]["t_ramp"] = -1.0; });
+  refused([](YAML::Node& n) { n["contact"]["t_ramp"] = 0.05; });  // a ramp would be overwritten
   refused([](YAML::Node& n) { n["contact_overrides"]["foot_b"]["t_ramp"] = 0.05; });  // one ramp
   refused([](YAML::Node& n) { n["tasks"]["feet"]["frame"] = "left_sole"; });  // the builder's key
   refused([](YAML::Node& n) { n["tasks"]["torso"] = YAML::Load("[0, 0, 0, 1, 1, 1]"); });
@@ -577,6 +572,16 @@ TEST(LocomotionFormulation, YamlRefusalsHaveAnAcceptedTwin) {
   no_limits["constraints"].remove("joint_limit");
   no_limits["constraints"].remove("torque_limit");
   EXPECT_NO_THROW(LocoRig{no_limits});
+  YAML::Node instant = YAML::Load(kLocoWbq);  // t_ramp 0 and no t_ramp: no ramp anywhere
+  instant["contact"]["t_ramp"] = 0.0;
+  YAML::Node no_ramp = YAML::Load(kLocoWbq);
+  no_ramp["contact"].remove("t_ramp");
+  for (const YAML::Node& n : {instant, no_ramp}) {
+    LocoRig ri(n);
+    for (const auto& c : ri.contacts.contacts) {
+      EXPECT_EQ(c.t_ramp_sec, 0.0);
+    }
+  }
   YAML::Node over = YAML::Load(kLocoWbq);
   over["contact_overrides"]["foot_b"]["friction_coeff"] = 0.6;
   LocoRig r(over);
