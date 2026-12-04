@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -32,7 +33,8 @@ void RefuseUnknownKeys(const YAML::Node& map, std::initializer_list<const char*>
 }
 
 // Per contact (contact_overrides.<name>); `contact` also takes t_ramp, which
-// is one value for the whole contact set.
+// must be 0: the locomotion controller switches a contact at once on every
+// support change, so a ramp would be silently overwritten.
 constexpr std::initializer_list<const char*> kContactKeys = {
     "friction_coeff",           "friction_faces",   "patch_half_length_x", "patch_half_length_y",
     "torsional_friction_coeff", "normal_force_min", "normal_force_max"};
@@ -152,9 +154,11 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
       tsid["hqp"]["solver_per_level"] = YAML::Clone(wbq["solver"]);
     }
   }
-  t_ramp_ = common && common["t_ramp"] ? common["t_ramp"].as<double>() : 0.0;
-  if (!(std::isfinite(t_ramp_) && t_ramp_ >= 0.0)) {
-    throw std::invalid_argument("whole_body_qp.contact.t_ramp must be finite and >= 0");
+  // Anything but a number converts to NaN, so it is refused here by name too.
+  if (common && common["t_ramp"] &&
+      common["t_ramp"].as<double>(std::numeric_limits<double>::quiet_NaN()) != 0.0) {
+    throw std::invalid_argument(
+        "whole_body_qp.contact.t_ramp must be 0: a support change switches the contact at once");
   }
   for (const auto& c : spec.contacts) {
     YAML::Node e(YAML::NodeType::Map);
@@ -276,7 +280,7 @@ ContactState LocomotionFormulationBuilder::MakeContactState() const {
     c.active = true;
     c.activation = 1.0;
     c.activation_target = 1.0;
-    c.t_ramp_sec = t_ramp_;
+    c.t_ramp_sec = 0.0;
   }
   s.RecomputeActive(contacts_);
   return s;
