@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -153,7 +154,9 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
       tsid["hqp"]["solver_per_level"] = YAML::Clone(wbq["solver"]);
     }
   }
-  if (common && common["t_ramp"] && common["t_ramp"].as<double>() != 0.0) {
+  // Anything but a number converts to NaN, so it is refused here by name too.
+  if (common && common["t_ramp"] &&
+      common["t_ramp"].as<double>(std::numeric_limits<double>::quiet_NaN()) != 0.0) {
     throw std::invalid_argument(
         "whole_body_qp.contact.t_ramp must be 0: a support change switches the contact at once");
   }

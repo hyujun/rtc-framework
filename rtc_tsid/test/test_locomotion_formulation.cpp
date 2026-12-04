@@ -562,6 +562,8 @@ TEST(LocomotionFormulation, YamlRefusalsHaveAnAcceptedTwin) {
   refused([](YAML::Node& n) { n["formulation_type"] = "lqp"; });
   refused([](YAML::Node& n) { n["contact"]["t_ramp"] = -1.0; });
   refused([](YAML::Node& n) { n["contact"]["t_ramp"] = 0.05; });  // a ramp would be overwritten
+  refused([](YAML::Node& n) { n["contact"]["t_ramp"] = YAML::Load("~"); });  // not a number
+  refused([](YAML::Node& n) { n["contact"]["t_ramp"] = YAML::Load("[0]"); });
   refused([](YAML::Node& n) { n["contact_overrides"]["foot_b"]["t_ramp"] = 0.05; });  // one ramp
   refused([](YAML::Node& n) { n["tasks"]["feet"]["frame"] = "left_sole"; });  // the builder's key
   refused([](YAML::Node& n) { n["tasks"]["torso"] = YAML::Load("[0, 0, 0, 1, 1, 1]"); });
