@@ -26,8 +26,8 @@
 // Thread model:
 //   - Start() spawns one std::jthread that runs RunLoop until RequestStop()
 //     is observed (cooperative cancellation via stop_token), and returns only
-//     once that thread has applied its thread config (name / affinity /
-//     scheduler) — the config is in place when Start() returns.
+//     once that thread has attempted its thread config (name / affinity /
+//     scheduler) — what took is observable when Start() returns.
 //   - The loop calls subclass's OnTick() every period.
 //   - Pause() makes the loop block on a condition_variable at the top of
 //     the next iteration; Resume() / RequestStop() wake it.
@@ -52,8 +52,10 @@
 #include <cmath>  // std::abs
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>  // std::fprintf
 #include <functional>
 #include <mutex>
+#include <semaphore>
 #include <stop_token>
 #include <thread>
 
@@ -86,11 +88,15 @@ class PeriodicRtThread {
   ///
   /// Returns after the new thread has run ApplyThreadConfigVerbose() — whether
   /// or not every part of the config took — and before OnLoopEntry(). So the
-  /// thread's name, affinity and scheduler are observable (/proc, sched_get*)
-  /// as soon as Start() returns, and OnLoopEntry()'s work is not waited for.
-  /// The wait lasts the new thread's first scheduling plus a few syscalls; call
-  /// Start() from a non-RT thread, never from the loop thread or its hooks. The
-  /// no-op paths (already running, bad frequency) return without waiting.
+  /// part of the config that took (name, affinity, scheduler) is observable
+  /// (/proc, sched_get*) as soon as Start() returns, and OnLoopEntry()'s work
+  /// is not waited for. The wait lasts the new thread's first scheduling plus a
+  /// few syscalls; call Start() from a non-RT thread, never from the loop
+  /// thread or its hooks. It is bounded by kConfigWait: a thread that cannot
+  /// run that far (pinned onto a core a busier SCHED_FIFO thread holds, or
+  /// blocked writing its log line) costs a warning on stderr, not a stuck
+  /// lifecycle transition, and Start() then returns as it did before the wait.
+  /// The no-op paths (already running, bad frequency) return without waiting.
   void Start(const PeriodicRtThreadConfig& cfg) {
     if (running_.exchange(true)) {
       return;
@@ -106,12 +112,23 @@ class PeriodicRtThread {
     cfg_ = cfg;
     period_ns_ = static_cast<std::uint64_t>(1.0e9 / cfg.frequency_hz + 0.5);
     budget_us_ = static_cast<double>(period_ns_) / 1000.0;
-    // A thread left from a self-exit is past its config_applied_ store, so the
-    // reset cannot be overwritten by it.
-    config_applied_.store(false, std::memory_order_relaxed);
+    // Drop a release a timed-out wait left behind. A thread left from a
+    // self-exit has already released (running_ clears after it), so the new
+    // thread's release is the only one this wait can take.
+    while (config_applied_.try_acquire()) {
+    }
     thread_ = std::jthread([this](std::stop_token stoken) { RunLoop(std::move(stoken)); });
-    config_applied_.wait(false, std::memory_order_acquire);
+    if (!config_applied_.try_acquire_for(kConfigWait)) {
+      std::fprintf(stderr,
+                   "[PeriodicRtThread] '%s' did not apply its thread config within %lld ms; "
+                   "Start() returns without it\n",
+                   cfg_.thread_config.name != nullptr ? cfg_.thread_config.name : "(unnamed)",
+                   static_cast<long long>(kConfigWait.count()));
+    }
   }
+
+  /// Longest Start() waits for the new thread's config (see Start()).
+  static constexpr std::chrono::milliseconds kConfigWait{1000};
 
   /// Request the loop to stop and wake any pending pause/wait. Non-blocking.
   /// Safe to call from any non-RT thread, including the destructor.
@@ -318,8 +335,7 @@ class PeriodicRtThread {
   void RunLoop(std::stop_token stoken) {
     const bool thread_config_applied = rtc::ApplyThreadConfigVerbose(cfg_.thread_config);
     // Release Start(): the config is in place (or failed and will not be retried).
-    config_applied_.store(true, std::memory_order_release);
-    config_applied_.notify_one();
+    config_applied_.release();
     OnLoopEntry(thread_config_applied);
 
     // Anchor the absolute-time wake schedule to "now".
@@ -463,9 +479,9 @@ class PeriodicRtThread {
   std::jthread thread_;
   std::atomic<bool> running_{false};
 
-  // Set by the loop thread once its thread config has been applied; Start()
-  // waits on it. Reset by every Start() that spawns.
-  std::atomic<bool> config_applied_{false};
+  // Released once by each spawned loop thread after its thread config; Start()
+  // takes it (bounded by kConfigWait). Drained by every Start() that spawns.
+  std::counting_semaphore<> config_applied_{0};
 
   // Pause / Resume.
   std::atomic<bool> paused_{false};

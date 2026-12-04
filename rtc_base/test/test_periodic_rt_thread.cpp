@@ -15,6 +15,7 @@
 #include "rtc_base/testing/wait_until.hpp"
 #include "rtc_base/threading/periodic_rt_thread.hpp"
 #include "rtc_base/threading/thread_config.hpp"
+#include "rtc_base/threading/thread_utils.hpp"
 #include "rtc_base/timing/rt_tick_timing_sample.hpp"
 
 #include <gtest/gtest.h>
@@ -113,14 +114,22 @@ std::vector<pid_t> TidsNamed(const std::string& name) {
   return tids;
 }
 
-// Whether thread `tid` is pinned to exactly `core`, read once.
-bool PinnedTo(pid_t tid, int core) {
+// Whether thread `tid` may run on exactly one logical CPU, `cpu`, read once.
+bool PinnedTo(pid_t tid, int cpu) {
   cpu_set_t set;
   CPU_ZERO(&set);
   if (sched_getaffinity(tid, sizeof(set), &set) != 0) {
     return false;
   }
-  return CPU_COUNT(&set) == 1 && CPU_ISSET(core, &set);
+  return CPU_COUNT(&set) == 1 && CPU_ISSET(cpu, &set);
+}
+
+// Whether this process may run on logical CPU `cpu` at all (a taskset or a
+// cpuset can leave it out, and then a pin there cannot take).
+bool ProcessMayRunOn(int cpu) {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  return sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_ISSET(cpu, &set);
 }
 
 }  // namespace
@@ -128,11 +137,15 @@ bool PinnedTo(pid_t tid, int core) {
 // The thread config is applied by the time Start() returns: the name and the
 // pin are read right after it, with no wait, on every path that spawns.
 TEST(PeriodicRtThread, StartReturnsWithTheThreadConfigApplied) {
+  const int cpu = rtc::SlotToLogicalCpu(MakeNonRtConfig("").cpu_core);
+  const bool pin_can_take = ProcessMayRunOn(cpu);
   CountingThread t;
   t.Start(MakeCfg("rtc_test_cfg1", 100.0));
   auto tids = TidsNamed("rtc_test_cfg1");
   ASSERT_EQ(tids.size(), 1u) << "Start() returned before the thread named itself";
-  EXPECT_TRUE(PinnedTo(tids[0], 0)) << "Start() returned before the thread pinned itself";
+  if (pin_can_take) {
+    EXPECT_TRUE(PinnedTo(tids[0], cpu)) << "Start() returned before the thread pinned itself";
+  }
 
   // Start() on a running loop is a no-op and returns without waiting.
   t.Start(MakeCfg("rtc_test_cfg_x", 100.0));
