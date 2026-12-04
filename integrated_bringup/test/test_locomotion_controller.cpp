@@ -363,6 +363,13 @@ TEST(LocomotionControllerConfig, RefusesEachMalformedRuntimeSection) {
   refused([](YAML::Node& c) { c["pd_feedforward"]["target_time_constant_s"] = ".inf"; },
           "infinite target_time_constant_s");
   refused([](YAML::Node& c) { c["fault"]["max_source_bad_ticks"] = 0; }, "zero bad ticks");
+  refused([](YAML::Node& c) { c["pd_feedforward"].remove("start_hold"); }, "missing start_hold");
+  refused([](YAML::Node& c) { c["pd_feedforward"]["start_hold"].remove("kd"); },
+          "missing start_hold kd");
+  refused([](YAML::Node& c) { c["pd_feedforward"]["start_hold"]["kp"][0] = -1.0; },
+          "negative start_hold kp");
+  refused([](YAML::Node& c) { c["pd_feedforward"]["start_hold"]["extra"] = 1; },
+          "unknown start_hold key");
   refused([](YAML::Node& c) { c["fault"].remove("damping_kd"); }, "missing damping");
   refused([](YAML::Node& c) { c["estimator"]["source"] = "imu"; }, "estimator source");
   refused([](YAML::Node& c) { c.remove("whole_body_qp"); }, "no whole_body_qp");
@@ -455,6 +462,8 @@ TEST(LocomotionControllerConfig, EveryProfileThatShipsTheYamlLoadsIt) {
     EXPECT_EQ(parsed.pd_kp.size(), roster.size());
     EXPECT_EQ(parsed.pd_kd.size(), roster.size());
     EXPECT_EQ(parsed.damping_kd.size(), roster.size());
+    EXPECT_EQ(parsed.start_hold_kp.size(), roster.size());
+    EXPECT_EQ(parsed.start_hold_kd.size(), roster.size());
     ASSERT_EQ(cfg["topics"].size(), 1 + parsed.model.hand_groups.size());
   }
 }

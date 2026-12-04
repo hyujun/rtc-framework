@@ -246,10 +246,14 @@ std::string LocomotionController::WireDevices() {
     contact_force_stride_ =
         body->sensor_layout ? body->sensor_layout->inference_values_per_group : 0;
     contact_moment_lane_ = body->sensor_layout && body->sensor_layout->has_native_moment;
-    if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {
-      return "pd_feedforward.kp / kd and fault.damping_kd need one gain per body joint (" +
+    if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_ ||
+        cfg_.start_hold_kp.size() != nb_ || cfg_.start_hold_kd.size() != nb_) {
+      return "pd_feedforward.kp / kd, pd_feedforward.start_hold.kp / kd and fault.damping_kd "
+             "need one gain per body joint (" +
              std::to_string(nb_) + "), got " + std::to_string(cfg_.pd_kp.size()) + " / " +
-             std::to_string(cfg_.pd_kd.size()) + " / " + std::to_string(cfg_.damping_kd.size());
+             std::to_string(cfg_.pd_kd.size()) + ", " + std::to_string(cfg_.start_hold_kp.size()) +
+             " / " + std::to_string(cfg_.start_hold_kd.size()) + " and " +
+             std::to_string(cfg_.damping_kd.size());
     }
     std::vector<loco::HandRoster> hands;
     hand_joint_names_.clear();
@@ -280,6 +284,8 @@ std::string LocomotionController::WireDevices() {
       kp_[i] = cfg_.pd_kp[i];
       kd_[i] = cfg_.pd_kd[i];
       damping_kd_[i] = cfg_.damping_kd[i];
+      hold_kp_[i] = cfg_.start_hold_kp[i];
+      hold_kd_[i] = cfg_.start_hold_kd[i];
     }
     const auto body_age_ns = static_cast<int64_t>(cfg_.estimator.body_max_age_ms * 1e6);
     const auto hand_age_ns = static_cast<int64_t>(cfg_.estimator.hand_max_age_ms * 1e6);

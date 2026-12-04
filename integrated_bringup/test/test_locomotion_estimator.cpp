@@ -159,27 +159,29 @@ class LocomotionStartHoldTest : public LocomotionEstimatorTest {
     return c;
   }
 
-  // The body output of a hold tick: the captured pose, the captured torque less
-  // the damping of this tick's velocity, the sum clamped to the joint limit.
+  // The body output of a hold tick: the captured pose, the captured torque
+  // clamped to the joint limit, the start_hold gains on the wire.
   void ExpectStartHold(const rtc::ControllerOutput& out, const Capture& c) const {
     const auto& body = out.devices[kBody];
-    const auto& dev = state_.devices[kBody];
-    const auto kd = cfg_["fault"]["damping_kd"].as<std::vector<double>>();
+    const auto kp = cfg_["pd_feedforward"]["start_hold"]["kp"].as<std::vector<double>>();
+    const auto kd = cfg_["pd_feedforward"]["start_hold"]["kd"].as<std::vector<double>>();
+    const auto run_kp = cfg_["pd_feedforward"]["kp"].as<std::vector<double>>();
     const auto& limits = devices_.at("g1").joint_limits;
     const int n = static_cast<int>(kd.size());
-    const bool v_ok = rtc::IsLaneReadable(dev, rtc::StateLane::kVelocity, n);
     ASSERT_EQ(body.num_channels, n);
+    ASSERT_TRUE(body.has_pd_gains);
     for (std::size_t i = 0; i < kd.size(); ++i) {
       const double lim = limits && !limits->max_torque.empty()
                              ? limits->max_torque[i]
                              : std::numeric_limits<double>::infinity();
-      const double v = v_ok && std::isfinite(dev.velocities[i]) ? dev.velocities[i] : 0.0;
-      const double ff = std::clamp(c.tau[i] - kd[i] * v, -lim, lim);
+      const double ff = std::clamp(c.tau[i], -lim, lim);
       EXPECT_TRUE(BitsEqual(body.commands[i], c.q[i])) << i;
       EXPECT_TRUE(BitsEqual(body.feedforward[i], ff))
           << i << ": " << body.feedforward[i] << " vs " << ff;
+      EXPECT_EQ(body.pd_kp[i], kp[i]) << i;
+      EXPECT_EQ(body.pd_kd[i], kd[i]) << i;
+      ASSERT_NE(kp[i], run_kp[i]) << i << ": the shipped hold gains are not the run gains";
     }
-    ExpectShippedGains(out);
   }
 
   // The body moves on: the pose sags, the lane's torque and speed change.

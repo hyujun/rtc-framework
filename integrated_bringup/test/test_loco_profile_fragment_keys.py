@@ -130,7 +130,13 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
     assert sorted(_at(tree, ALL_JOINT_MAP)) == sorted(everything), ALL_JOINT_MAP
     assert list(_at(tree, GROUP_MAP)) == groups, GROUP_MAP
     # the per-joint rows of the body servo
-    for path in ("pd_feedforward.kp", "pd_feedforward.kd", "fault.damping_kd"):
+    for path in (
+        "pd_feedforward.kp",
+        "pd_feedforward.kd",
+        "pd_feedforward.start_hold.kp",
+        "pd_feedforward.start_hold.kd",
+        "fault.damping_kd",
+    ):
         assert len(_at(tree, path)) == len(body), path
     # the joints the plan may move by name exist in the body
     for entry in tree["reference"]["arm_swing"]["joints"]:
