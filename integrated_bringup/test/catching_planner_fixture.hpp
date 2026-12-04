@@ -161,8 +161,9 @@ inline std::vector<pid_t> ThreadsNamed(const std::string& name) {
   return out;
 }
 
-/// Wait until exactly `count` threads carry `name` (the loop names itself on
-/// entry, a moment after Start returns). Returns the final list.
+/// Wait until exactly `count` threads carry `name`. A loop is named by the time
+/// its Start returns; the wait is for a joined thread that is still listed (see
+/// ThreadsNamed). Returns the final list.
 inline std::vector<pid_t> WaitForThreadsNamed(
     const std::string& name, std::size_t count,
     std::chrono::milliseconds limit = std::chrono::milliseconds(2000)) {
