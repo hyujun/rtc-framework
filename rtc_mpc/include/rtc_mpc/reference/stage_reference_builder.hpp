@@ -60,8 +60,19 @@
 /// `t_td` from its phase there, one period when the contact never lifts). x ·
 /// y · yaw run one cubic Hermite each from the lift-off pose (the previous
 /// landing target, else the measured one), at rest, to the landing target at
-/// rest; a stretch under way at `t0` starts at `t0` from the measured pose and
-/// world velocity of the contact frame. The yaw target is taken within π of the
+/// rest. A stretch under way at `t0` starts at `t0`: from where the last
+/// successful Build's curve of the same stretch is at `t0` (pose and rate);
+/// else from the measured pose and world velocity of the contact frame. The
+/// same stretch is the contact's first in that Build's window (its start was
+/// measured or continued, not a planned landing) with the same touch-down (a
+/// reset or a switch that moves it plans anew). Within `2·dt` of touch-down
+/// (`t_td − t0 ≤ 2·dt`) a stretch under way no longer moves its target: it
+/// keeps the last Build's target of the same stretch (a continued curve: the
+/// same curve), and with no curve to continue it holds the target (twist 0) —
+/// over so short a stretch any other start or target asks a rate ·
+/// acceleration `∝ Δ/T` · `Δ/T²` of the node before a stance node. The curve
+/// is the reference's own, so a foot off it does not move it (the shipped
+/// position weight is 0). The yaw target is taken within π of the
 /// start. `contact_pose` x · y · yaw, `contact_twist` ẋ · ẏ · ω_z and
 /// `contact_acceleration` ẍ · ÿ · α_z come from those curves; z is the swing
 /// plan above. Stance nodes after a touch-down hold its landing target, a
@@ -146,7 +157,7 @@ enum class ReferenceError {
   kScheduleMismatch,  ///< the window's contact count is not the model's, or a mode bit beyond it
   kSnapshotMismatch,  ///< `nq` / `nv` differ, or the free-flyer quaternion is not unit
   kNonFiniteInput,    ///< a NaN / ±inf in the snapshot or the command, or a knot (or a foothold
-                      ///< curve) that overflowed
+                      ///< curve, or with the foothold on a contact velocity) that overflowed
   kWindowTooShort,    ///< a node falls outside the window (@ref SampleNodes)
   kBaseBelowTerrain,  ///< `base_height ≤` the terrain height under the base
   kSwingCapacity,     ///< more swing stretches than @ref kMaxSwingsPerContact
@@ -236,9 +247,16 @@ class StageReferenceBuilder {
   struct Foothold {
     CubicSegment x{}, y{}, psi{};
     double land_x{0.0}, land_y{0.0}, land_psi{0.0};  ///< the target (or the held pose)
-    bool curve{false};    ///< false: the stretch holds (land_x, land_y, land_psi)
-    bool landing{false};  ///< it touches down in the window (stance after it holds the target)
+    bool curve{false};       ///< false: the stretch holds (land_x, land_y, land_psi)
+    bool landing{false};     ///< it touches down in the window (stance after it holds the target)
+    bool first{false};       ///< the contact's first stretch in the window (a measured start)
+    double touch_down{0.0};  ///< [s] when `landing`
   };
+
+  /// The last successful Build's first stretch of `contact` when it lands at `touch_down`, or
+  /// null.
+  [[nodiscard]] const Foothold* CarriedStretch(std::size_t contact,
+                                               double touch_down) const noexcept;
 
   /// A contact's planar pose at `q_default` relative to the base (Init).
   struct Nominal {
@@ -260,6 +278,9 @@ class StageReferenceBuilder {
   std::vector<ArmJoint> arm_joints_{};  ///< empty when arm swing is off
   std::array<std::array<SwingTrajectory, kMaxSwingsPerContact>, kMaxContacts> swings_{};
   std::array<std::array<Foothold, kMaxSwingsPerContact>, kMaxContacts> footholds_{};
+  /// The last successful Build's `footholds_` (a stretch under way continues its curve).
+  std::array<std::array<Foothold, kMaxSwingsPerContact>, kMaxContacts> carried_{};
+  std::array<std::size_t, kMaxContacts> n_carried_{};
   std::array<Nominal, kMaxContacts> nominal_{};
   std::array<std::uint32_t, kMaxHorizon + 1> modes_{};
   SwingConfig swing_{};

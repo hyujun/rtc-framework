@@ -41,6 +41,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -682,6 +683,312 @@ TEST(Foothold, TheCurvesAreConsistentContinuousAndStartFromTheMeasuredFoot) {
     ++stood;
   }
   EXPECT_GT(stood, 10);
+}
+
+// ── Continued curves ──────────────────────────────────────────────────────────
+
+// The shipped walk rebuilt every two nodes with the base moving at the
+// command and the measured feet moving with their own velocity. Each stretch
+// under way starts where the last Build's curve is at t0 (its node-0 pose and
+// rate are the last horizon's node 2), not at the measured foot. Within 2·dt
+// of touch-down the target and the curve stay the last Build's. Node 0's
+// planar acceleration of a stretch under way stays within twice the largest
+// of the curves planned from lift-off at rest. A builder with no curve to
+// continue holds the landing target over so short a stretch.
+TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDown) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  StageReferenceBuilder b;
+  ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
+                   kShippedDt),
+            ReferenceError::kNoError);
+  const double t_start = 1200.0;
+  GaitScheduler s;
+  ShippedWalkAt(s, t_start);
+  const double vx = 0.5;
+  const double vy = 0.05;
+  const double wz = 0.2;
+  const FilteredCommand cmd = Command(vx, vy, wz);
+  const double step = 2.0 * kShippedDt;
+  const double hold = 2.0 * kShippedDt;
+
+  double px = 0.3;
+  double py = -0.2;
+  double yaw = 0.4;
+  HorizonReference prev{};
+  bool have_prev = false;
+  double a_lin_ref = 0.0;  // the largest planned from lift-off at rest
+  double a_ang_ref = 0.0;
+  double a_lin_max = 0.0;  // node 0 of a stretch under way
+  double a_ang_max = 0.0;
+  int continued = 0;
+  int held_within_one = 0;
+  int held_within_two = 0;
+  int fresh_holds = 0;
+  for (int k = 0; k < 160; ++k) {
+    const double t0 = t_start + step * k;
+    if (k > 0) {
+      ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{vx, vy, wz}), GaitSchedulerError::kNoError);
+      px += step * (std::cos(yaw) * vx - std::sin(yaw) * vy);
+      py += step * (std::sin(yaw) * vx + std::cos(yaw) * vy);
+      yaw += step * wz;
+    }
+    MPCStateSnapshot snap = g.Measured(yaw, true);
+    snap.q[0] = px;
+    snap.q[1] = py;
+    snap.v[0] = vx;
+    snap.v[1] = vy;
+    snap.v[5] = wz;
+    ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+    const HorizonReference& h = b.active();
+    ASSERT_NEAR(h.stages[0].time, t0, 1e-9);
+    for (std::size_t c = 0; c < 2; ++c) {
+      SCOPED_TRACE("build " + std::to_string(k) + " contact " + std::to_string(c));
+      std::array<SwingInterval, kMaxSwingsPerContact> iv{};
+      const std::size_t n = SwingIntervals(s.schedule(), c, iv);
+      const double* acc0 = &h.stages[0].contact_acceleration[6 * c];
+      for (std::size_t i = 0; i < n; ++i) {
+        if (iv[i].open_start || iv[i].open_end || iv[i].lift_off < t0) {
+          continue;
+        }
+        for (std::uint32_t j = 0; j < h.n_stages; ++j) {  // planned from lift-off at rest
+          const StageReference& st = h.stages[j];
+          if (st.time >= iv[i].lift_off && st.time < iv[i].touch_down) {
+            const double* a = &st.contact_acceleration[6 * c];
+            a_lin_ref = std::max({a_lin_ref, std::abs(a[0]), std::abs(a[1])});
+            a_ang_ref = std::max(a_ang_ref, std::abs(a[5]));
+          }
+        }
+      }
+      if (n == 0 || !iv[0].open_start || (h.stages[0].mode & (1U << c)) != 0) {
+        continue;  // no stretch under way at t0
+      }
+      a_lin_max = std::max({a_lin_max, std::abs(acc0[0]), std::abs(acc0[1])});
+      a_ang_max = std::max(a_ang_max, std::abs(acc0[5]));
+      const double T = iv[0].touch_down - t0;
+      if (have_prev && (prev.stages[2].mode & (1U << c)) == 0) {
+        ++continued;
+        const StageReference& was = prev.stages[2];
+        const StageReference& now = h.stages[0];
+        EXPECT_NEAR(now.contact_pose[7 * c], was.contact_pose[7 * c], 1e-9);
+        EXPECT_NEAR(now.contact_pose[7 * c + 1], was.contact_pose[7 * c + 1], 1e-9);
+        EXPECT_NEAR(AngleDiff(PoseYaw(&now.contact_pose[7 * c]), PoseYaw(&was.contact_pose[7 * c])),
+                    0.0, 1e-9);
+        for (const int i : {0, 1, 5}) {
+          EXPECT_NEAR(now.contact_twist[6 * c + i], was.contact_twist[6 * c + i], 1e-7) << i;
+        }
+        if (T <= hold) {
+          held_within_one += T <= kShippedDt;
+          held_within_two += T > kShippedDt;
+          // the same curve: its acceleration, and the landing every later node holds
+          for (const int i : {0, 1, 5}) {
+            EXPECT_NEAR(now.contact_acceleration[6 * c + i], was.contact_acceleration[6 * c + i],
+                        1e-6 * (1.0 + std::abs(was.contact_acceleration[6 * c + i])))
+                << i;
+          }
+          for (std::uint32_t j = 0; j + 2 < prev.n_stages; ++j) {
+            const StageReference& later = h.stages[j];
+            if (later.time >= iv[0].touch_down && (later.mode & (1U << c)) != 0) {
+              const StageReference& before = prev.stages[j + 2];
+              ASSERT_NE(before.mode & (1U << c), 0U);
+              EXPECT_NEAR(later.contact_pose[7 * c], before.contact_pose[7 * c], 1e-12);
+              EXPECT_NEAR(later.contact_pose[7 * c + 1], before.contact_pose[7 * c + 1], 1e-12);
+              break;
+            }
+          }
+        }
+      }
+      if (T <= hold && fresh_holds < 6) {
+        // No curve to continue: the stretch holds its landing target, at rest.
+        StageReferenceBuilder fresh;
+        ASSERT_EQ(fresh.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0),
+                             kShippedNodes, kShippedDt),
+                  ReferenceError::kNoError);
+        ASSERT_EQ(fresh.Build(s, snap, cmd), ReferenceError::kNoError);
+        const HorizonReference& f = fresh.active();
+        int stance = 0;
+        while (stance < kShippedNodes && (f.stages[stance].mode & (1U << c)) == 0) {
+          ++stance;
+        }
+        ASSERT_LT(stance, kShippedNodes);
+        for (int j = 0; j < stance; ++j) {
+          EXPECT_EQ(f.stages[j].contact_pose[7 * c], f.stages[stance].contact_pose[7 * c]);
+          EXPECT_EQ(f.stages[j].contact_pose[7 * c + 1], f.stages[stance].contact_pose[7 * c + 1]);
+          for (const int i : {0, 1, 5}) {
+            EXPECT_EQ(f.stages[j].contact_twist[6 * c + i], 0.0);
+            EXPECT_EQ(f.stages[j].contact_acceleration[6 * c + i], 0.0);
+          }
+        }
+        // Built again with the base 3.6 cm off, it keeps that target (the same stretch).
+        const double land_x = f.stages[stance].contact_pose[7 * c];
+        const double land_y = f.stages[stance].contact_pose[7 * c + 1];
+        MPCStateSnapshot moved = snap;
+        moved.q[0] += 0.03;
+        moved.q[1] -= 0.02;
+        ASSERT_EQ(fresh.Build(s, moved, cmd), ReferenceError::kNoError);
+        const HorizonReference& f2 = fresh.active();
+        for (int j = 0; j <= stance; ++j) {
+          EXPECT_EQ(f2.stages[j].contact_pose[7 * c], land_x) << j;
+          EXPECT_EQ(f2.stages[j].contact_pose[7 * c + 1], land_y) << j;
+        }
+        ++fresh_holds;
+      }
+    }
+    prev = h;
+    have_prev = true;
+  }
+  EXPECT_GT(continued, 40);
+  EXPECT_GT(held_within_one, 2);
+  EXPECT_GT(held_within_two, 2);
+  EXPECT_EQ(fresh_holds, 6);
+  ASSERT_GT(a_lin_ref, 0.5);
+  ASSERT_GT(a_ang_ref, 0.05);
+  EXPECT_LE(a_lin_max, 2.0 * a_lin_ref);
+  EXPECT_LE(a_ang_max, 2.0 * a_ang_ref);
+  std::printf("a_lin node0 %.3g / ref %.3g, a_ang node0 %.3g / ref %.3g\n", a_lin_max, a_lin_ref,
+              a_ang_max, a_ang_ref);
+}
+
+namespace {
+
+/// Entries of contact `c`'s pose · twist · acceleration that differ between two horizons.
+int ContactDiffs(const HorizonReference& a, const HorizonReference& b, std::size_t c) {
+  int diffs = a.n_stages != b.n_stages ? 1 : 0;
+  for (std::uint32_t j = 0; j < std::min(a.n_stages, b.n_stages); ++j) {
+    for (std::size_t i = 0; i < 7; ++i) {
+      diffs += a.stages[j].contact_pose[7 * c + i] != b.stages[j].contact_pose[7 * c + i];
+    }
+    for (std::size_t i = 0; i < 6; ++i) {
+      diffs += a.stages[j].contact_twist[6 * c + i] != b.stages[j].contact_twist[6 * c + i];
+      diffs += a.stages[j].contact_acceleration[6 * c + i] !=
+               b.stages[j].contact_acceleration[6 * c + i];
+    }
+  }
+  return diffs;
+}
+
+/// Contact `c`'s first stretch of the window when it is under way at the window's start.
+bool UnderWay(const GaitScheduler& s, std::size_t c, SwingInterval& iv) {
+  std::array<SwingInterval, kMaxSwingsPerContact> all{};
+  const std::size_t n = SwingIntervals(s.schedule(), c, all);
+  if (n == 0 || !all[0].open_start || all[0].open_end) {
+    return false;
+  }
+  iv = all[0];
+  return true;
+}
+
+}  // namespace
+
+// A curve is continued only for the same stretch. One whose touch-down moved
+// (here a schedule with another phase) and one the last Build planned from its
+// predicted landing (no Build while the foot stood) start from the measured
+// foot, as with a builder that has nothing to continue.
+TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  const FilteredCommand cmd = Command(0.5, 0.0, 0.0);
+  const PlanarVelocity moving{0.5, 0.0, 0.0};
+  const double t_a = 1200.0;
+  const double step = 2.0 * kShippedDt;
+  const auto snap_at = [&](double t, double dx) {
+    MPCStateSnapshot sn = g.Measured(0.0, true);
+    sn.q[0] = 0.3 + 0.5 * (t - t_a) + dx;
+    sn.v[0] = 0.5;
+    return sn;
+  };
+  const auto fresh_build = [&](const GaitScheduler& s, const MPCStateSnapshot& sn) {
+    StageReferenceBuilder f;
+    EXPECT_EQ(f.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
+                     kShippedDt),
+              ReferenceError::kNoError);
+    EXPECT_EQ(f.Build(s, sn, cmd), ReferenceError::kNoError);
+    return f.active();
+  };
+  const auto new_builder = [&](StageReferenceBuilder& b) {
+    ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
+                     kShippedDt),
+              ReferenceError::kNoError);
+  };
+
+  // Another touch-down: the same window time on two schedules a phase apart.
+  {
+    GaitScheduler sa, sb;
+    ShippedWalkAt(sa, t_a);
+    ShippedWalkAt(sb, t_a, 0.05);
+    bool found = false;
+    for (int k = 0; k < 40 && !found; ++k) {
+      const double t = t_a + step * k;
+      if (k > 0) {
+        ASSERT_EQ(sa.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+        ASSERT_EQ(sb.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+      }
+      for (std::size_t c = 0; c < 2 && !found; ++c) {
+        SwingInterval ia{}, ib{};
+        if (!UnderWay(sa, c, ia) || !UnderWay(sb, c, ib) || ia.touch_down - t <= 3.0 * kShippedDt ||
+            ib.touch_down - t <= 3.0 * kShippedDt ||
+            std::abs(ia.touch_down - ib.touch_down) < 0.01) {
+          continue;
+        }
+        found = true;
+        SCOPED_TRACE("contact " + std::to_string(c));
+        const MPCStateSnapshot first = snap_at(t, 0.0);
+        const MPCStateSnapshot off = snap_at(t, 0.03);
+        StageReferenceBuilder b;
+        new_builder(b);
+        ASSERT_EQ(b.Build(sa, first, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(b.Build(sb, off, cmd), ReferenceError::kNoError);
+        EXPECT_EQ(ContactDiffs(b.active(), fresh_build(sb, off), c), 0);
+        // control: the same schedule continues the curve, not the measured foot
+        StageReferenceBuilder same;
+        new_builder(same);
+        ASSERT_EQ(same.Build(sa, first, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(same.Build(sa, off, cmd), ReferenceError::kNoError);
+        EXPECT_GT(ContactDiffs(same.active(), fresh_build(sa, off), c), 0);
+      }
+    }
+    ASSERT_TRUE(found);
+  }
+
+  // A predicted lift-off: built while the foot is in the air, next built when
+  // its following stretch is under way.
+  {
+    int checked = 0;
+    for (std::size_t c = 0; c < 2; ++c) {
+      SCOPED_TRACE("contact " + std::to_string(c));
+      GaitScheduler sc;
+      ShippedWalkAt(sc, t_a);
+      StageReferenceBuilder b;
+      new_builder(b);
+      double t = t_a;
+      SwingInterval iv{};
+      int k = 0;
+      while (!UnderWay(sc, c, iv) && k++ < 40) {
+        t += step;
+        ASSERT_EQ(sc.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+      }
+      ASSERT_TRUE(UnderWay(sc, c, iv));
+      ASSERT_EQ(b.Build(sc, snap_at(t, 0.0), cmd), ReferenceError::kNoError);
+      const double landed = iv.touch_down;
+      // skip the stance (no Build) to the next stretch, well before its touch-down
+      k = 0;
+      while ((!UnderWay(sc, c, iv) || iv.touch_down <= landed + 1e-6) && k++ < 60) {
+        t += step;
+        ASSERT_EQ(sc.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+      }
+      ASSERT_TRUE(UnderWay(sc, c, iv));
+      ASSERT_GT(iv.touch_down - t, 3.0 * kShippedDt);
+      const MPCStateSnapshot sn = snap_at(t, 0.0);
+      ASSERT_EQ(b.Build(sc, sn, cmd), ReferenceError::kNoError);
+      EXPECT_EQ(ContactDiffs(b.active(), fresh_build(sc, sn), c), 0);
+      ++checked;
+    }
+    EXPECT_EQ(checked, 2);
+  }
 }
 
 // ── Fallbacks ─────────────────────────────────────────────────────────────────

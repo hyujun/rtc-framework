@@ -58,6 +58,9 @@ void YawQuaternion(double psi, double* out) noexcept {
 /// before the start [s] (phases are milliseconds and longer).
 constexpr double kPhaseSnap = 1e-6;
 
+/// Within this many nodes of touch-down a stretch under way keeps its target (file comment).
+constexpr double kLandingHoldNodes = 2.0;
+
 /// The three base knots (file comment) and what continues them past `H`.
 struct BaseKnots {
   double p0x, p0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2;
@@ -382,6 +385,7 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   q_default_ = std::move(q_default);
   arm_joints_ = std::move(arm);
   nominal_ = nominal;
+  n_carried_.fill(0);  // a re-Init continues no curve
   foothold_ = cfg.foothold_enabled;
   swing_ = swing;
   terrain_ = terrain;
@@ -499,6 +503,9 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       foot[c].vx = vf.linear()[0];
       foot[c].vy = vf.linear()[1];
       foot[c].wz = vf.angular()[2];
+      if (!std::isfinite(foot[c].vx) || !std::isfinite(foot[c].vy) || !std::isfinite(foot[c].wz)) {
+        return ReferenceError::kNonFiniteInput;  // finite joint velocities that overflowed
+      }
     }
   }
 
@@ -583,6 +590,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       n_footholds[c] = i + 1;
       fh.curve = false;
       fh.landing = false;
+      fh.first = i == 0;
       fh.land_x = cx;
       fh.land_y = cy;
       fh.land_psi = cpsi;
@@ -597,15 +605,37 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       const double cb = std::cos(bpsi);
       const double sb = std::sin(bpsi);
       const Nominal& nm = nominal_[c];
-      const double lx = bx + cb * nm.x - sb * nm.y + 0.5 * t_st * vcx;
-      const double ly = by + sb * nm.x + cb * nm.y + 0.5 * t_st * vcy;
+      double lx = bx + cb * nm.x - sb * nm.y + 0.5 * t_st * vcx;
+      double ly = by + sb * nm.x + cb * nm.y + 0.5 * t_st * vcy;
       double lpsi = bpsi + nm.psi + 0.5 * t_st * wz;
-      // The start: a stretch under way at t0 from the measured pose and velocity.
+      // The start (file comment): lift-off at rest, or a stretch under way at
+      // t0 where the last Build's curve is then, else the measured foot.
       const bool under_way = iv.open_start;
       const double ts = under_way ? schedule.t0 : iv.lift_off;
-      const double sx = under_way ? foot[c].x : cx;
-      const double sy = under_way ? foot[c].y : cy;
-      const double spsi = under_way ? foot[c].psi : cpsi;
+      double sx = cx, sy = cy, spsi = cpsi;
+      double svx = 0.0, svy = 0.0, swz = 0.0;
+      const Foothold* prev = under_way ? CarriedStretch(c, t_td) : nullptr;
+      const bool continued =
+          prev != nullptr && prev->curve && prev->x.t0 <= ts && ts < prev->x.t0 + prev->x.dt;
+      if (continued) {
+        double unused = 0.0;
+        prev->x.Evaluate(ts, sx, svx, unused);
+        prev->y.Evaluate(ts, sy, svy, unused);
+        prev->psi.Evaluate(ts, spsi, swz, unused);
+      } else if (under_way) {
+        sx = foot[c].x;
+        sy = foot[c].y;
+        spsi = foot[c].psi;
+        svx = foot[c].vx;
+        svy = foot[c].vy;
+        swz = foot[c].wz;
+      }
+      const bool closing = under_way && t_td - ts <= kLandingHoldNodes * dt_ + kPhaseSnap;
+      if (closing && prev != nullptr) {
+        lx = prev->land_x;
+        ly = prev->land_y;
+        lpsi = prev->land_psi;
+      }
       if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lpsi)) {
         return ReferenceError::kNonFiniteInput;
       }
@@ -614,16 +644,14 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       fh.land_y = ly;
       fh.land_psi = lpsi;
       fh.landing = true;
-      if (t_td - ts > kMinSwingDuration) {
-        const SwingError ex =
-            BuildCubicSegment(ts, sx, under_way ? foot[c].vx : 0.0, t_td, lx, 0.0, fh.x);
-        const SwingError ey =
-            BuildCubicSegment(ts, sy, under_way ? foot[c].vy : 0.0, t_td, ly, 0.0, fh.y);
-        const SwingError ep =
-            BuildCubicSegment(ts, spsi, under_way ? foot[c].wz : 0.0, t_td, lpsi, 0.0, fh.psi);
+      fh.touch_down = t_td;
+      if (t_td - ts > kMinSwingDuration && (continued || !closing)) {
+        const SwingError ex = BuildCubicSegment(ts, sx, svx, t_td, lx, 0.0, fh.x);
+        const SwingError ey = BuildCubicSegment(ts, sy, svy, t_td, ly, 0.0, fh.y);
+        const SwingError ep = BuildCubicSegment(ts, spsi, swz, t_td, lpsi, 0.0, fh.psi);
         if (ex != SwingError::kNoError || ey != SwingError::kNoError ||
             ep != SwingError::kNoError) {
-          return ReferenceError::kNonFiniteInput;  // a measured velocity overflowed a curve
+          return ReferenceError::kNonFiniteInput;  // a start velocity overflowed a curve
         }
         fh.curve = true;
       }
@@ -759,7 +787,21 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   out.nv = static_cast<std::uint32_t>(nv);
   out.n_contact_vars = static_cast<std::uint32_t>(layout.n_contact_vars);
   active_ = 1 - active_;
+  for (std::size_t c = 0; foothold_ && c < n_contacts; ++c) {
+    std::copy_n(footholds_[c].begin(), n_footholds[c], carried_[c].begin());
+    n_carried_[c] = n_footholds[c];
+  }
   return ReferenceError::kNoError;
+}
+
+const StageReferenceBuilder::Foothold* StageReferenceBuilder::CarriedStretch(
+    std::size_t contact, double touch_down) const noexcept {
+  if (n_carried_[contact] == 0) {
+    return nullptr;
+  }
+  const Foothold& fh = carried_[contact][0];
+  return fh.first && fh.landing && std::abs(fh.touch_down - touch_down) <= kPhaseSnap ? &fh
+                                                                                      : nullptr;
 }
 
 }  // namespace rtc::mpc
