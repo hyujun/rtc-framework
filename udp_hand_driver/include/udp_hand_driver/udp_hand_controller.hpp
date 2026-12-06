@@ -70,6 +70,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -405,7 +406,10 @@ class UdpHandController final : public HandCommLoopMember {
   /// Prepare and begin a run. On the own loop (no AttachLoop) this also
   /// launches the CommLoop thread; on an attached loop it does not — the loop
   /// owner starts that thread once every hand on it has started (a hand whose
-  /// Start() failed must not leave the others transacting).
+  /// Start() failed must not leave the others transacting). Returns false when
+  /// the run cannot be prepared or, on the own loop, when the CommLoop thread
+  /// cannot be created — Stop() has then run, so IsRunning() is false and the
+  /// comm is closed.
   [[nodiscard]] bool Start() {
     if (!PrepareRun()) {
       return false;
@@ -420,7 +424,14 @@ class UdpHandController final : public HandCommLoopMember {
     // per-tick RtTickTimingPayload is pushed by the base after each OnTick
     // (see MarkState/MarkCompute in RunCommCycle).
     own_loop_.SetTimingProducer(timing_producer_);
-    own_loop_.Start({.thread_config = thread_cfg_, .frequency_hz = loop_rate_hz_});
+    try {
+      own_loop_.Start({.thread_config = thread_cfg_, .frequency_hz = loop_rate_hz_});
+    } catch (const std::exception& e) {
+      RCLCPP_ERROR(::udp_hand_driver::logging::ControllerLogger(),
+                   "CommLoop thread could not be created: %s", e.what());
+      Stop();
+      return false;
+    }
     RCLCPP_INFO(::udp_hand_driver::logging::ControllerLogger(),
                 "CommLoop thread started (mode=%s, loop_rate=%.1f Hz)",
                 is_bulk_ ? "bulk" : "individual", loop_rate_hz_);

@@ -3,6 +3,8 @@
 // Tier 2: Uses fake_hand UdpHandController. Requires rclcpp for logging.
 // Tests run the detector's 50Hz thread and verify failure detection.
 
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
+#include "rtc_base/testing/wait_until.hpp"
 #include "udp_hand_driver/udp_hand_failure_detector.hpp"
 #include "warn_capture.hpp"
 
@@ -16,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <string>
+#include <system_error>
 #include <thread>
 
 namespace udp_hand_driver::test {
@@ -472,6 +475,44 @@ TEST_F(HandFailureDetectorTest, DoubleStart_Ignored) {
   detector.Start();  // Second start should be ignored
   std::this_thread::sleep_for(50ms);
   detector.Stop();
+}
+
+// pthread_create is refused (RLIMIT_NPROC lowered). Start() lets the error out
+// and must not leave running_ set: a latched flag turned every later Start()
+// into a no-op, so the hand ran with no detector. The retry has to detect.
+TEST_F(HandFailureDetectorTest, FailedStartDoesNotLatchRunning) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  UdpHandFailureDetectorConfig cfg{};
+  cfg.failure_threshold = 3;
+  cfg.check_motor = true;
+  cfg.check_sensor = false;
+  cfg.check_link = false;
+  cfg.min_rate_hz = 0.0;
+  UdpHandFailureDetector detector(*controller_, cfg);
+  std::atomic<int> callbacks{0};
+  detector.SetFailureCallback([&](const std::string&) { callbacks.fetch_add(1); });
+  FeedCommands(std::array<float, kNumHandMotors>{}, 10);
+
+  bool threw = false;
+  {
+    rtc::testing::ScopedNprocLimit limit;
+    ASSERT_TRUE(limit.Lowered());
+    try {
+      detector.Start();
+    } catch (const std::system_error&) {
+      threw = true;
+    }
+  }
+  ASSERT_TRUE(threw);
+
+  detector.Start();  // no Stop() in between
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return callbacks.load() >= 1; }));
+  detector.Stop();
+  EXPECT_TRUE(detector.failed());
 }
 
 // ── Link-down forensic dump + single-shot latch ─────────────────────────────
