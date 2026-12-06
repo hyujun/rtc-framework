@@ -310,6 +310,21 @@ if(BUILD_TESTING)
       rtc_controller_manager_lib)
   endif()
 
+  # Start / stop of the non-RT publish lane: a Stop right after Start joins at
+  # once, and a thread that cannot be created leaves the lane stopped.
+  ament_add_gtest(test_nrt_publish_loop
+    test/test_nrt_publish_loop.cpp
+    ENV ROS_DOMAIN_ID=44)
+  if(TARGET test_nrt_publish_loop)
+    target_include_directories(test_nrt_publish_loop PRIVATE include test)
+    rtc_base_add_test_includes(test_nrt_publish_loop)
+    ament_target_dependencies(test_nrt_publish_loop
+      rclcpp rclcpp_lifecycle std_msgs sensor_msgs
+      rtc_controller_interface rtc_base rtc_msgs)
+    target_link_libraries(test_nrt_publish_loop
+      rtc_controller_manager_lib)
+  endif()
+
   ament_add_gtest(test_state_lane_teardown
     test/test_state_lane_teardown.cpp
     ENV ROS_DOMAIN_ID=44)

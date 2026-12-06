@@ -134,6 +134,10 @@ class ControllerLifecycleTestAccess {
     }
   }
 
+  static bool IsNrtPublishRunning(const RtControllerNode& node) {
+    return node.nrt_publish_running_.load(std::memory_order_acquire);
+  }
+
   static void SetActiveIdx(RtControllerNode& node, int idx) {
     node.active_controller_idx_.store(idx, std::memory_order_release);
   }
