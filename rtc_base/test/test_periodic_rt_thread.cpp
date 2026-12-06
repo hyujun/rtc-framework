@@ -12,6 +12,7 @@
 // remains fast on a busy CI host. Scheduler determinism isn't required —
 // only that the lifecycle / counters / hooks behave as documented.
 
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
 #include "rtc_base/testing/wait_until.hpp"
 #include "rtc_base/threading/periodic_rt_thread.hpp"
 #include "rtc_base/threading/thread_config.hpp"
@@ -29,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -751,4 +753,38 @@ TEST(PeriodicRtThread, RequestLoopExitInOnLoopEntryRunsNoTick) {
   EXPECT_TRUE(WaitUntil([&] { return t.ticks.load() >= 2; }));
   t.Join();
   EXPECT_EQ(t.entries.load(), 2);
+}
+
+// ── Thread creation failure ─────────────────────────────────────────────────
+// A Start() whose std::jthread cannot be created (pthread_create → EAGAIN) must
+// not leave running_ latched: Running() stays honest, and a retry without
+// Join() spawns. The throw alone proves nothing — the old code threw too; what
+// it got wrong was the flag, and the retry it then silently ignored.
+TEST(PeriodicRtThread, FailedThreadCreationDoesNotLatchRunning) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  CountingThread t;
+  bool threw = false;
+  {
+    rtc::testing::ScopedNprocLimit limit;
+    ASSERT_TRUE(limit.Lowered());
+    try {
+      t.Start(MakeCfg("rtc_test_nproc", 100.0));
+    } catch (const std::system_error&) {
+      threw = true;
+    }
+  }
+  EXPECT_TRUE(threw) << "Start() should surface the thread-creation failure";
+  EXPECT_FALSE(t.Running()) << "Running() reports a thread that was never created";
+
+  // Retry WITHOUT Join(): a latched running_ would make this a silent no-op.
+  t.Start(MakeCfg("rtc_test_nproc", 100.0));
+  EXPECT_TRUE(t.Running());
+  EXPECT_TRUE(WaitUntil([&] { return t.ticks.load() >= 3; }))
+      << "the retry after a failed Start() never ticked";
+  t.Join();
+  EXPECT_FALSE(t.Running());
 }

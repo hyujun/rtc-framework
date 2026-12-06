@@ -27,7 +27,8 @@
 //   - Start() spawns one std::jthread that runs RunLoop until RequestStop()
 //     is observed (cooperative cancellation via stop_token), and returns only
 //     once that thread has attempted its thread config (name / affinity /
-//     scheduler) — what took is observable when Start() returns.
+//     scheduler) — what took is observable when Start() returns. If the
+//     thread cannot be created, Start() throws and Running() stays false.
 //   - The loop calls subclass's OnTick() every period.
 //   - Pause() makes the loop block on a condition_variable at the top of
 //     the next iteration; Resume() / RequestStop() wake it.
@@ -97,6 +98,12 @@ class PeriodicRtThread {
   /// blocked writing its log line) costs a warning on stderr, not a stuck
   /// lifecycle transition, and Start() then returns as it did before the wait.
   /// The no-op paths (already running, bad frequency) return without waiting.
+  ///
+  /// Start() leaves Running() false when thread creation throws: the
+  /// std::system_error (pthread_create) or std::bad_alloc propagates to the
+  /// caller, nothing else is undone, and a later Start() spawns normally. A
+  /// thread left from an earlier self-exit is not joined on that path —
+  /// Join(), the next successful Start() or the destructor joins it.
   void Start(const PeriodicRtThreadConfig& cfg) {
     if (running_.exchange(true)) {
       return;
@@ -117,7 +124,15 @@ class PeriodicRtThread {
     // thread's release is the only one this wait can take.
     while (config_applied_.try_acquire()) {
     }
-    thread_ = std::jthread([this](std::stop_token stoken) { RunLoop(std::move(stoken)); });
+    // running_ went up first so a second Start() cannot race this one, and so
+    // a new thread that self-exits at once leaves it false; a failed spawn has
+    // no thread to clear it, so it is cleared here.
+    try {
+      thread_ = std::jthread([this](std::stop_token stoken) { RunLoop(std::move(stoken)); });
+    } catch (...) {
+      running_.store(false);
+      throw;
+    }
     if (!config_applied_.try_acquire_for(kConfigWait)) {
       std::fprintf(stderr,
                    "[PeriodicRtThread] '%s' did not apply its thread config within %lld ms; "
@@ -421,7 +436,8 @@ class PeriodicRtThread {
       // Running() reports a dead thread as alive and a Start() before Join()
       // silently no-ops on the exchange(true) guard. Join() keys on
       // thread_.joinable(), not running_, so it still joins correctly; a later
-      // Start() move-assigns a fresh jthread (which joins this dead one first).
+      // Start() move-assigns a fresh jthread, which creates the new thread and
+      // then joins this dead one.
       running_.store(false, std::memory_order_release);
     }
   }
