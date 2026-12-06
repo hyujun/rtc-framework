@@ -110,10 +110,10 @@ TEST(TransceiverTest, InvokesCallbackOnDecode) {
 
   std::atomic<int> cb_count{0};
   std::atomic<int32_t> last_payload{0};
-  rx.SetCallback([&](const FakePacket& p) {
+  ASSERT_TRUE(rx.SetCallback([&](const FakePacket& p) {
     last_payload.store(p.payload, std::memory_order_relaxed);
     cb_count.fetch_add(1, std::memory_order_relaxed);
-  });
+  }));
 
   ASSERT_TRUE(rx.StartRecv());
 
@@ -269,12 +269,15 @@ TEST(TransceiverTest, RestartRightAfterStopSucceeds) {
 
 // A transport whose first-generation Recv() parks on a gate — after the loop's
 // stop check, where a real socket would next read fd_ — and then records
-// whether it sees a newer generation than the one it started on.
+// whether it sees a newer generation than the one it started on, and whether
+// Close() ran while a Recv() was still inside the transport.
 class GatedTransport : public rtc::TransportInterface {
  public:
   std::atomic<int> opens{0};
   std::atomic<bool> parked{false};
   std::atomic<int> stale_reads{0};
+  std::atomic<int> recv_in_flight{0};
+  std::atomic<int> closes_during_recv{0};
 
   bool Open() override {
     opens.fetch_add(1);
@@ -282,11 +285,17 @@ class GatedTransport : public rtc::TransportInterface {
     return true;
   }
 
-  void Close() noexcept override { open_ = false; }
+  void Close() noexcept override {
+    if (recv_in_flight.load() > 0) {
+      closes_during_recv.fetch_add(1);
+    }
+    open_ = false;
+  }
 
   ssize_t Send(std::span<const uint8_t> /*data*/) noexcept override { return 0; }
 
   ssize_t Recv(std::span<uint8_t> /*buffer*/) noexcept override {
+    recv_in_flight.fetch_add(1);
     thread_local int my_generation = 0;
     if (my_generation == 0) {
       my_generation = opens.load();
@@ -302,6 +311,7 @@ class GatedTransport : public rtc::TransportInterface {
       stale_reads.fetch_add(1);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    recv_in_flight.fetch_sub(1);
     return -1;
   }
 
@@ -326,38 +336,85 @@ class GatedTransport : public rtc::TransportInterface {
   bool released_{false};
 };
 
-// ── Transceiver: a stopped loop never reads the reopened transport ──────────
-// The stopped loop is held inside Recv() past its stop check. If StartRecv()
-// reopened before joining it, the loop would wake on the new generation and
-// read (decode, call back) alongside the new loop. The gate opens as soon as
-// the transport is reopened, or after 200 ms when StartRecv() is (correctly)
-// waiting for the old loop first.
-TEST(TransceiverTest, AStoppedLoopNeverReadsTheReopenedTransport) {
-  auto owned = std::make_unique<GatedTransport>();
-  GatedTransport* const transport = owned.get();
+rtc::ThreadConfig GateTestThreadConfig() {
   rtc::ThreadConfig thread_cfg{};
   thread_cfg.cpu_core = -1;
   thread_cfg.sched_policy = SCHED_OTHER;
   thread_cfg.name = "xcvr_gate_test";
-  rtc::Transceiver<FakeCodec> rx(std::move(owned), thread_cfg);
+  return thread_cfg;
+}
+
+// Opens the gate once the transport has been opened `opens` times, or after
+// `budget` when nothing will reopen it (Stop() and StartRecv() wait for the
+// parked loop first).
+std::thread ReleaseGateAfter(GatedTransport& transport, int opens,
+                             std::chrono::milliseconds budget) {
+  return std::thread([&transport, opens, budget] {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (transport.opens.load() < opens && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    transport.Release();
+  });
+}
+
+// ── Transceiver: Stop() closes only after the loop has left Recv() ──────────
+// Close() does not wake a blocked recv, so a Stop() that closed without
+// joining left the loop to call recv on a descriptor the process may already
+// have handed to someone else. The loop is held inside Recv(); Stop() must
+// wait for it before it closes.
+TEST(TransceiverTest, StopClosesOnlyAfterTheLoopLeftRecv) {
+  auto owned = std::make_unique<GatedTransport>();
+  GatedTransport* const transport = owned.get();
+  rtc::Transceiver<FakeCodec> rx(std::move(owned), GateTestThreadConfig());
 
   ASSERT_TRUE(rx.StartRecv());
   ASSERT_TRUE(rtc::testing::WaitUntil([&] { return transport->parked.load(); }));
+  std::thread releaser = ReleaseGateAfter(*transport, 2, std::chrono::milliseconds(100));
   rx.Stop();
+  releaser.join();
 
-  std::thread releaser([&] {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-    while (transport->opens.load() < 2 && std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    transport->Release();
-  });
+  EXPECT_FALSE(rx.IsRunning());
+  EXPECT_FALSE(transport->is_open());
+  EXPECT_EQ(transport->closes_during_recv.load(), 0) << "Close() ran while the loop was in Recv()";
+}
+
+// ── Transceiver: a stopped loop never reads the reopened transport ──────────
+// The stopped loop is held inside Recv() past its stop check. If it were still
+// there when the transport reopened, it would wake on the new generation and
+// read (decode, call back) alongside the new loop. Stop() and StartRecv() both
+// wait for it, so the gate opens on its 200 ms budget.
+TEST(TransceiverTest, AStoppedLoopNeverReadsTheReopenedTransport) {
+  auto owned = std::make_unique<GatedTransport>();
+  GatedTransport* const transport = owned.get();
+  rtc::Transceiver<FakeCodec> rx(std::move(owned), GateTestThreadConfig());
+
+  ASSERT_TRUE(rx.StartRecv());
+  ASSERT_TRUE(rtc::testing::WaitUntil([&] { return transport->parked.load(); }));
+  std::thread releaser = ReleaseGateAfter(*transport, 2, std::chrono::milliseconds(200));
+  rx.Stop();
   const bool restarted = rx.StartRecv();
   releaser.join();
   rx.Stop();
 
   EXPECT_TRUE(restarted);
   EXPECT_EQ(transport->stale_reads.load(), 0) << "the stopped loop read the reopened transport";
+}
+
+// ── Transceiver: SetCallback() is refused while the loop runs ───────────────
+// The loop calls callback_ without a lock; replacing it under the loop is a
+// data race. Refused while running, accepted again once Stop() has returned.
+TEST(TransceiverTest, SetCallbackIsRefusedWhileTheLoopRuns) {
+  auto owned = std::make_unique<GatedTransport>();
+  GatedTransport* const transport = owned.get();
+  transport->Release();  // never park: this case only needs a running loop
+  rtc::Transceiver<FakeCodec> rx(std::move(owned), GateTestThreadConfig());
+
+  EXPECT_TRUE(rx.SetCallback([](const FakePacket&) {}));
+  ASSERT_TRUE(rx.StartRecv());
+  EXPECT_FALSE(rx.SetCallback([](const FakePacket&) {}));
+  rx.Stop();
+  EXPECT_TRUE(rx.SetCallback([](const FakePacket&) {}));
 }
 
 }  // namespace

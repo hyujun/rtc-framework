@@ -26,7 +26,7 @@ UdpTransportConfig config{.bind_port = 9000,
                           .target_address = "192.168.1.100",
                           .target_port = 9001};
 Transceiver<MyCodec> xcvr(std::make_unique<UdpTransport>(config));
-xcvr.SetCallback([](const MyCodec::State& s) { /* mutex 해제 후 호출 */ });
+(void)xcvr.SetCallback([](const MyCodec::State& s) { /* mutex 해제 후 호출 */ });
 if (!xcvr.StartRecv()) { /* Open 실패 */ }
 
 MyCodec::SendPacket cmd{};
@@ -170,7 +170,7 @@ struct MyCodec {
 
 ### Transceiver (`transceiver.hpp`)
 
-`TransportInterface` 를 `unique_ptr` 로 소유하고, `std::jthread` 수신 루프가 `Recv` → 크기 검사 → `Codec::Decode` → 최신 상태 갱신 (mutex) → 콜백 순으로 돈다. 생성자의 `ThreadConfig` 기본값은 `kRtUdpRecvConfig` 이고, 수신 스레드의 RT 설정 적용이 실패해도 계속 돈다. `Stop()` 은 join 하지 않고 다음 `StartRecv()` 가 이전 루프를 join 한다 (최대 recv 타임아웃, 기본 100 ms) — 계약은 헤더.
+`TransportInterface` 를 `unique_ptr` 로 소유하고, `std::jthread` 수신 루프가 `Recv` → 크기 검사 → `Codec::Decode` → 최신 상태 갱신 (mutex) → 콜백 순으로 돈다. 생성자의 `ThreadConfig` 기본값은 `kRtUdpRecvConfig` 이고, 수신 스레드의 RT 설정 적용이 실패해도 계속 돈다. `Stop()` 은 루프가 끝나길 기다린 뒤 닫는다 (최대 recv 타임아웃, 기본 100 ms) — 계약은 헤더.
 
 | 메서드 | 설명 |
 |---|---|
@@ -178,7 +178,7 @@ struct MyCodec {
 | `Stop()` | 수신 중단 + 전송 `Close()` |
 | `Send(pkt)` | 스택 배열로 `memcpy` 후 전송 |
 | `GetLatestState()` | 최신 상태 복사본 (mutex) |
-| `SetCallback(fn)` | 새 데이터 수신 시 콜백 (`std::function<void(const State&)>`) |
+| `SetCallback(fn)` | 새 데이터 수신 시 콜백 (`std::function<void(const State&)>`). 실행 중이면 `false` |
 | `IsRunning()` · `recv_count()` · `send_count()` | atomic 조회. `recv_count()` 는 디코딩 성공 시에만 증가 |
 | `transport()` | 하위 전송 포인터 |
 

@@ -61,7 +61,7 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
 | `ur5e_bt_coordinator/` | BT gtest | 실제 grasp smoke |
 | Launch · YAML config | `--ctest-args -R 'test_launch_'` + 변경한 YAML 의 parse · 범위 | 짧은 sim/실기 smoke |
 | Threading (`ApplyThreadConfig`) | `rtc_base` thread-config gtest + RT 권한 | `check_rt_setup.sh --summary` |
-| Thread 시작 · 정지 (`Start` 계열 · 스레드를 띄우는 lifecycle 콜백) | 생성 실패 gtest — soft `RLIMIT_NPROC` 를 낮춰 `pthread_create` 를 거부시킨다 (`rtc_base/testing/rlimit_nproc_guard.hpp`; root · `CAP_SYS_RESOURCE` 면 `NOT_EVALUATED` skip = 미검증, `noexcept` 경로는 death test): `PeriodicRtThread.*` · `TransceiverTest.*` · `HandFailureDetectorTest.FailedStart*` · `FakeHandControllerTest.OwnLoopSpawn*` · `Lifecycle.SimThreadSpawn*` · `NrtPublishLoopTest.*` · `WbcMpcSpawn.*` | Active 에서 `ros2 lifecycle set <node> shutdown` — deactivate 로그가 cleanup 보다 먼저 |
+| Thread 시작 · 정지 (`Start` 계열 · 스레드를 띄우는 lifecycle 콜백) | 생성 실패 gtest — soft `RLIMIT_NPROC` 를 낮춰 `pthread_create` 를 거부시킨다 (`rtc_base/testing/rlimit_nproc_guard.hpp`; root · `CAP_SYS_RESOURCE` 면 `NOT_EVALUATED` skip = 미검증, `noexcept` 경로는 death test): `PeriodicRtThread.*` · `TransceiverTest.*` · `HandFailureDetectorTest.FailedStart*` · `FakeHandControllerTest.OwnLoopSpawn*` · `UdpHandNodeLifecycleTest.CommLoopSpawn*` · `Lifecycle.SimThreadSpawn*` · `NrtPublishLoopTest.*` · `WbcMpcSpawn.*` | Active 에서 `ros2 lifecycle set <node> shutdown` — deactivate 로그가 cleanup 보다 먼저 |
 | RT 회귀 의심 | `mpc_timing_log.csv` · `cm_timing_log.csv` p99 | `enable_tracing:=true` + Perfetto ([tracing.md](tracing.md)) |
 | RT host 환경 | `check_rt_setup.sh --summary` + `verify_rt_runtime.sh` | `cyclictest --mlockall --smp -p 80 -i 200` · `rtla osnoise top` |
 

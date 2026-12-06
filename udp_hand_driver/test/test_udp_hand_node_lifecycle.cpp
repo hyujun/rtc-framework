@@ -18,6 +18,7 @@
 // real and stay assertable.
 
 #include "rtc_base/testing/isolated_session_dir.hpp"
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
 #include "silent_loopback_socket.hpp"
 #include "udp_hand_driver/udp_hand_node.hpp"
 #include "warn_capture.hpp"
@@ -1428,6 +1429,39 @@ TEST_F(UdpHandNodeLifecycleTest, AHandThatFailsToStartLeavesNoHandRunning) {
   ASSERT_EQ(node->activate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
   EXPECT_TRUE(node->HandRunning(0));
   EXPECT_TRUE(node->HandRunning(1));
+  EXPECT_EQ(ThreadsNamed("hand_comm"), 1);
+  ASSERT_EQ(node->deactivate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  ASSERT_EQ(node->cleanup().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED);
+  exec_.remove_node(node->get_node_base_interface());
+}
+
+// pthread_create is refused (RLIMIT_NPROC lowered) when the activation starts
+// the CommLoop thread. That takes the same rollback as a loop that did not
+// start: the node stays Inactive with no hand running, and the next activate
+// succeeds without a reconfigure. Letting the exception reach rclcpp_lifecycle
+// instead sent the node through on_error to Unconfigured.
+TEST_F(UdpHandNodeLifecycleTest, CommLoopSpawnFailureLeavesTheNodeInactive) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  auto node = std::make_shared<TestableHandNode>(LoopmodelOptions());
+  exec_.add_node(node->get_node_base_interface());
+  ASSERT_EQ(node->configure().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+
+  std::uint8_t under_limit = 0;
+  {
+    rtc::testing::ScopedNprocLimit limit;
+    ASSERT_TRUE(limit.Lowered());
+    under_limit = node->activate().id();
+  }
+  EXPECT_EQ(under_limit, lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  EXPECT_FALSE(node->HandRunning(0));
+  EXPECT_EQ(ThreadsNamed("hand_comm"), 0);
+
+  ASSERT_EQ(node->activate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  EXPECT_TRUE(node->HandRunning(0));
   EXPECT_EQ(ThreadsNamed("hand_comm"), 1);
   ASSERT_EQ(node->deactivate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
   ASSERT_EQ(node->cleanup().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED);

@@ -67,12 +67,10 @@ class Transceiver {
   /// transport closed and IsRunning() false — when the transport cannot open
   /// or the thread cannot be created, and when the loop is already running.
   ///
-  /// After Stop(), the stopped loop may still sit inside Recv(): Close() does
-  /// not wake a thread blocked in recv/read. StartRecv() joins it before
-  /// reopening, so it blocks up to one recv timeout (plus any callback in
-  /// progress) — and, with a recv timeout <= 0, until traffic arrives.
-  /// Reopening first let that loop read the new transport alongside the new
-  /// one, or kept a UDP port bound so the reopen failed.
+  /// A loop left behind by an earlier run is joined before the transport
+  /// reopens (Stop() normally joined it already); reopening first let that loop
+  /// read the new transport alongside the new one, or kept a UDP port bound so
+  /// the reopen failed.
   ///
   /// StartRecv(), Stop(), SetCallback() and the destructor are called from one
   /// controlling thread, never from the recv callback (StartRecv() there would
@@ -99,18 +97,34 @@ class Transceiver {
     return true;
   }
 
-  /// Requests the recv loop to stop and closes the transport. Does not join:
-  /// the loop leaves at its next Recv() timeout, and the next StartRecv() or
-  /// the destructor joins it.
+  /// Stops the recv loop, waits for it to leave, then closes the transport.
+  /// Close() does not wake a thread blocked in recv/read, so the wait lasts up
+  /// to one recv timeout plus any callback in progress — and, with a recv
+  /// timeout <= 0, until traffic arrives. Closing first raced the loop's next
+  /// Recv() on the same fd, which the process may already have reused.
+  /// From the recv callback it cannot join its own thread: it then only
+  /// requests the stop and closes, and the loop leaves after the callback.
   void Stop() noexcept {
     running_.store(false, std::memory_order_release);
     recv_thread_.request_stop();
+    if (recv_thread_.joinable() && recv_thread_.get_id() != std::this_thread::get_id()) {
+      recv_thread_.join();
+    }
     if (transport_) {
       transport_->Close();
     }
   }
 
-  void SetCallback(StateCallback cb) noexcept { callback_ = std::move(cb); }
+  /// Replaces the callback the recv loop invokes after each decode. Refused
+  /// (false, callback unchanged) while the loop runs: the loop reads
+  /// callback_ without a lock, so a replacement under it is a data race.
+  [[nodiscard]] bool SetCallback(StateCallback cb) noexcept {
+    if (running_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    callback_ = std::move(cb);
+    return true;
+  }
 
   // Snapshot of the most recently decoded State.
   //

@@ -346,10 +346,12 @@ RTControllerInterface::CallbackReturn DemoWbcController::on_activate(
   // failed on_activate the controller manager leaves the previous controller
   // active and never calls on_deactivate for this one, so anything that runs
   // before a FAILURE leaks half-activated — publishers enabled on a controller
-  // that is not, in fact, active. (The one later refusal, a multi-threaded
-  // solver the profile cannot host, needs the factory and the MPC thread to
-  // decide, so it undoes the owned-topic activation itself; the rest of what
-  // runs before it is idempotent or latched once per lifetime.)
+  // that is not, in fact, active. (The later refusals come from
+  // SpawnMpcThreadIfNeeded — a multi-threaded solver the profile cannot host,
+  // a spawn that threw, or an earlier refusal still latched; they need the
+  // factory and the MPC thread to decide, so that path undoes the owned-topic
+  // activation itself. The rest of what runs before it is idempotent or
+  // latched once per lifetime.)
   //
   // Refusing is the safe direction. Under a profile that dropped the MPC cores
   // the cset shield has already handed them back to the system cpuset;
