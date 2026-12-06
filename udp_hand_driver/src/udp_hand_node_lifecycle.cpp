@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -1208,14 +1209,20 @@ UdpHandNode::CallbackReturn UdpHandNode::on_activate(const rclcpp_lifecycle::Sta
   }
   // The controllers are attached, so their Start() prepared each run but left
   // the thread to us: started only once every hand on the loop has started.
-  comm_loop_.Start(
-      {.thread_config = udp_hand_driver::kHandCommThreadConfig, .frequency_hz = loop_rate_hz_});
+  // A thread that cannot be created throws with Running() false; it takes the
+  // same rollback as a loop that did not start, back to Inactive, so a retry
+  // is an activate and not a reconfigure.
+  try {
+    comm_loop_.Start(
+        {.thread_config = udp_hand_driver::kHandCommThreadConfig, .frequency_hz = loop_rate_hz_});
+  } catch (const std::exception& e) {
+    RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(),
+                 "CommLoop thread could not be created: %s", e.what());
+  }
   if (!comm_loop_.Running()) {
     // PeriodicRtThread::Start() is a silent no-op on a bad rate or a loop that
     // still runs; neither is reachable from configure, but a dead loop must
-    // not pass for an active node. A thread that cannot be created is not
-    // caught here: Start() throws with Running() false, and rclcpp_lifecycle
-    // turns the exception into on_error.
+    // not pass for an active node.
     RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(), "CommLoop thread did not start");
     for (auto& u : units_) {
       u->controller->Stop();

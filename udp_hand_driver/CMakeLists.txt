@@ -241,6 +241,7 @@ if(BUILD_TESTING)
     src/udp_hand_node_stats.cpp
     ENV ROS_DOMAIN_ID=54)
   target_include_directories(test_udp_hand_node_lifecycle PRIVATE include)
+  rtc_base_add_test_includes(test_udp_hand_node_lifecycle)  # rtc::testing::ScopedNprocLimit
   # Forensic-artifact schema fixtures (stats JSON key set, timing CSV header) —
   # the G-1 "existing keys preserved" gate of epic #895 (#897).
   target_compile_definitions(test_udp_hand_node_lifecycle
