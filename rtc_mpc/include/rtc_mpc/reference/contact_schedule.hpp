@@ -36,6 +36,18 @@ namespace rtc::mpc {
 
 inline constexpr std::size_t kMaxScheduleEvents = 31;
 
+/// @brief [s] How far after a node time an event still counts as on that node
+///        (@ref SampleNodes, @ref SampleGridNodes and the reference builder's
+///        stretch choice read the mode at `t_node + kEventSnap`). A gait whose
+///        phase starts are whole node steps (@ref EventsOnNodeGrid) puts its
+///        events on nodes in exact arithmetic, but the event (anchor + tiles +
+///        switching time) and the node (grid anchor + i·dt) are rounded apart by
+///        a few ulp of the phase time either way; an event an ulp after its node
+///        would otherwise read as the next node's — a whole dt late. 1 ns is
+///        far above that rounding (about 1e-12 s at 10^4 s of phase time) and far
+///        below any phase length.
+inline constexpr double kEventSnap = 1e-9;
+
 struct ContactSchedule {
   double t0{0.0};                                       ///< window start [s]
   double t_end{0.0};                                    ///< window end [s]
@@ -60,7 +72,7 @@ static_assert(sizeof(ContactSchedule) == sizeof(double) * (2 + kMaxScheduleEvent
 [[nodiscard]] bool NextEvent(const ContactSchedule& s, double t, double& t_event,
                              std::uint32_t& mode_after) noexcept;
 
-/// @brief `out[k] = ModeAt(t_start + k·dt)` for `k = 0 … horizon`. false (out
+/// @brief `out[k] = ModeAt(t_start + k·dt + kEventSnap)` for `k = 0 … horizon`. false (out
 ///        untouched) when `out` is shorter than `horizon + 1`, `dt ≤ 0`, an
 ///        input is non-finite, or a node falls outside `[t0, t_end]`.
 [[nodiscard]] bool SampleNodes(const ContactSchedule& s, double t_start, double dt,
@@ -85,7 +97,7 @@ struct NodeGrid {
 ///        beyond ±2^52.
 [[nodiscard]] bool NodeIndexAt(const NodeGrid& grid, double t, std::int64_t& out) noexcept;
 
-/// @brief `out[k] = ModeAt(grid.Time(first + k))` for `k = 0 … horizon`.
+/// @brief `out[k] = ModeAt(grid.Time(first + k) + kEventSnap)` for `k = 0 … horizon`.
 ///        false (out untouched) when `out` is shorter than `horizon + 1`, the
 ///        grid is not valid, node 0 is before `t0`, or the last node is past
 ///        `t_end` by more than rounding (a few ulp — such a node reads the end

@@ -716,13 +716,18 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       std::size_t pick = 0;
       const bool in_swing = !stance && n_swings[c] > 0;
       if (in_swing) {
-        // The stretch this node is in: the last one starting at or before t_k.
+        // The stretch this node is in: the last one starting at or before t_k
+        // (an event up to kEventSnap after the node is on it, as in the mode).
         for (std::size_t i = 1; i < n_swings[c]; ++i) {
-          if (intervals[c][i].lift_off <= st.time) {
+          if (intervals[c][i].lift_off <= st.time + kEventSnap) {
             pick = i;
           }
         }
-        sample = swings_[c][pick].Evaluate(st.time);
+        // A lift-off rounded just after its node reads the curve's start, not
+        // the stance before it.
+        const double lo = intervals[c][pick].lift_off;
+        sample =
+            swings_[c][pick].Evaluate(st.time < lo && lo - st.time <= kEventSnap ? lo : st.time);
       }
       double* pose = &st.contact_pose[7 * c];
       pose[0] = foot[c].x;
@@ -745,7 +750,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
           fh = &footholds_[c][pick];
         } else if (stance) {
           for (std::size_t i = 0; i < n_footholds[c]; ++i) {
-            if (footholds_[c][i].landing && intervals[c][i].touch_down <= st.time) {
+            if (footholds_[c][i].landing && intervals[c][i].touch_down <= st.time + kEventSnap) {
               fh = &footholds_[c][i];
             }
           }

@@ -199,6 +199,13 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
          std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
+  if (!phase_->events_on_node_grid()) {
+    RCLCPP_WARN(logger_,
+                "[locomotion] gait switching_times / switch_lead are not whole multiples of the "
+                "MPC dt (%.4f s): a touch-down between two nodes reaches the plan's contact mode "
+                "up to one dt late",
+                mpc_dt_);
+  }
 
   // The command: at rest at the configured stance height until a command
   // source drives the filter. The builder reads the height of a command that

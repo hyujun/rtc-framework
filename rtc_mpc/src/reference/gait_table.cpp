@@ -140,6 +140,28 @@ double MinPhase(const GaitTable& table) noexcept {
   return std::isfinite(m) ? m : 0.0;
 }
 
+bool EventsOnNodeGrid(const GaitTable& table, double dt) noexcept {
+  if (!std::isfinite(dt) || !(dt > 0.0) || table.n_gaits == 0) {
+    return false;
+  }
+  const auto whole = [dt](double t) {
+    const double steps = t / dt;
+    return std::isfinite(steps) && std::fabs(steps - std::round(steps)) <= kNodeStepTolerance;
+  };
+  if (!whole(table.switch_lead)) {
+    return false;
+  }
+  for (std::size_t k = 0; k < table.n_gaits && k < kMaxGaits; ++k) {
+    const GaitTemplate& g = table.gaits[k];
+    for (std::size_t j = 0; j <= g.n_phases && j <= kMaxGaitPhases; ++j) {
+      if (!whole(g.switching_time[j])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 GaitTableError ValidateGaitTable(const GaitTable& t) noexcept {
   if (t.n_contacts == 0 || t.n_contacts > kMaxContactBits) {
     return GaitTableError::kBadContactList;

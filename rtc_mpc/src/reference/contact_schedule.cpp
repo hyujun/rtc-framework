@@ -52,7 +52,7 @@ bool SampleNodes(const ContactSchedule& s, double t_start, double dt, std::size_
     return false;
   }
   for (std::size_t k = 0; k <= horizon; ++k) {
-    out[k] = ModeAt(s, t_start + static_cast<double>(k) * dt);
+    out[k] = ModeAt(s, t_start + static_cast<double>(k) * dt + kEventSnap);
   }
   return true;
 }
@@ -94,7 +94,7 @@ bool SampleGridNodes(const ContactSchedule& s, const NodeGrid& grid, std::int64_
     return false;
   }
   for (std::size_t k = 0; k <= horizon; ++k) {
-    out[k] = ModeAt(s, grid.Time(first + static_cast<std::int64_t>(k)));
+    out[k] = ModeAt(s, grid.Time(first + static_cast<std::int64_t>(k)) + kEventSnap);
   }
   return true;
 }
