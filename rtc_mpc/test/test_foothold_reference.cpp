@@ -271,7 +271,7 @@ void ShippedWalkAt(GaitScheduler& s, double t0, double lead = 0.0) {
 }
 
 /// One contact's landings in the horizon: each closed stretch touching down at
-/// or before the last node, with the stance after it.
+/// or before the last node (within the event snap), with the stance after it.
 struct Landing {
   std::size_t contact;
   double t_td;       // absolute
@@ -284,7 +284,7 @@ std::vector<Landing> Landings(const ContactSchedule& w, double t_last) {
     std::array<SwingInterval, kMaxSwingsPerContact> iv{};
     const std::size_t n = SwingIntervals(w, c, iv);
     for (std::size_t i = 0; i < n; ++i) {
-      if (!iv[i].open_end && iv[i].touch_down <= t_last) {
+      if (!iv[i].open_end && iv[i].touch_down <= t_last + rtc::mpc::kEventSnap) {
         out.push_back({c, iv[i].touch_down,
                        i + 1 < n ? iv[i + 1].lift_off : std::numeric_limits<double>::infinity()});
       }
@@ -294,12 +294,14 @@ std::vector<Landing> Landings(const ContactSchedule& w, double t_last) {
 }
 
 /// Every stance node from `l.t_td` up to the next lift-off holds `target`
-/// (planar twist and acceleration 0); returns how many it checked.
+/// (planar twist and acceleration 0); returns how many it checked. A node
+/// reads an event within `kEventSnap` after it as on it (ModeAt's sample).
 int ExpectLandingHeld(const HorizonReference& h, const Landing& l, const Planar& target) {
   int checked = 0;
   for (std::uint32_t k = 0; k < h.n_stages; ++k) {
     const StageReference& st = h.stages[k];
-    if (st.time < l.t_td || st.time >= l.next_lift) {
+    const double sample = st.time + rtc::mpc::kEventSnap;
+    if (sample < l.t_td || sample >= l.next_lift) {
       continue;
     }
     SCOPED_TRACE("contact " + std::to_string(l.contact) + " node " + std::to_string(k));
@@ -1054,7 +1056,7 @@ TEST(Foothold, PastTheWindowTheGaitTableAndTheLiftOffPoseStandIn) {
 }
 
 // A switch to stance (a gait whose contacts never lift): the foot landing at
-// the switch takes one stance period (0.5 s) as its T_st.
+// the switch takes one stance period (the shipped stance gait's) as its T_st.
 TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
   if (UrdfMissing()) {
     GTEST_SKIP() << "G1 URDF not installed";
@@ -1062,6 +1064,8 @@ TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
   const G1 g;
   const auto nominal = NominalOracle(g);
   const double H = (kShippedNodes - 1) * kShippedDt;
+  const double stance_period = ShippedTable().gaits[0].period;
+  ASSERT_EQ(ShippedTable().gaits[0].n_phases, 1U) << "gait 0 is the stance";
   int found = 0;
   for (int j = 0; j < 23 && found == 0; ++j) {
     const double t0 = 800.0 + 0.0123;
@@ -1085,9 +1089,9 @@ TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
     for (const Landing& l : Landings(s.schedule(), b.active().stages[kShippedNodes - 1].time)) {
       if (std::abs(l.t_td - t_s) < 1e-9) {
         ASSERT_FALSE(std::isfinite(l.next_lift));
-        EXPECT_GT(
-            ExpectLandingHeld(b.active(), l, base.Landing(nominal[l.contact], l.t_td - t0, 0.5)),
-            0);
+        EXPECT_GT(ExpectLandingHeld(b.active(), l,
+                                    base.Landing(nominal[l.contact], l.t_td - t0, stance_period)),
+                  0);
         ++found;
       }
     }
