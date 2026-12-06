@@ -131,6 +131,12 @@ class MPCThread : public rtc::PeriodicRtThread {
 
   /// @brief Spawn the base main solve loop. No-op if already running or
   ///        not initialised.
+  ///
+  /// Throws what PeriodicRtThread::Start() throws when the loop thread cannot
+  /// be created (std::system_error, std::bad_alloc), with Running() false.
+  /// After that the object is only started again or destroyed: the pool
+  /// verdict reads kPending until then, and the next Start() resets it and
+  /// stop_nudged_ anew.
   void Start();
 
   /// @brief Stop and join the main loop. Idempotent.
