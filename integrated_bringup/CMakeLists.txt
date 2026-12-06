@@ -423,6 +423,7 @@ if(BUILD_TESTING)
     test/test_wbc_position_margin_box.cpp
     test/test_demo_wbc_config_lint.cpp)
   ib_timeout_per_file(test_demo_wbc_suite)
+  rtc_base_add_test_includes(test_demo_wbc_suite)  # rtc::testing::ScopedNprocLimit
   target_link_libraries(test_demo_wbc_suite
     ${PROJECT_NAME}_demo_controllers
     yaml-cpp

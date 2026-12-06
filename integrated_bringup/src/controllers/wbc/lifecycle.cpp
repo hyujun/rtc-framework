@@ -410,8 +410,9 @@ RTControllerInterface::CallbackReturn DemoWbcController::on_activate(
   // Trajectory / FSM / target-slot init happens lazily in Compute() via
   // DrainTargetSlot's first-tick path (needs the current device state).
   if (!SpawnMpcThreadIfNeeded()) {
-    // A refused parallel solver configuration (logged at the refusal). Undo the
-    // one step above that outlives a FAILURE, the owned-topic activation.
+    // A refused parallel solver configuration or a spawn that threw (logged at
+    // the refusal). Undo the one step above that outlives a FAILURE, the
+    // owned-topic activation.
     DeactivateOwnedTopics(prev, owned_topics_);
     return CallbackReturn::FAILURE;
   }

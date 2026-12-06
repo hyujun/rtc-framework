@@ -2027,109 +2027,133 @@ bool DemoWbcController::SpawnMpcThreadIfNeeded() noexcept {
                  "reconfigure the controller (or fix the profile / num_threads) first");
     return false;
   }
-  if (mpc_enabled_ && !mpc_thread_) {
-    const auto thread_configs = rtc::SelectThreadConfigs();
-    const int nq = static_cast<int>(combined_cache_.q().size());
-    const int nv = static_cast<int>(combined_cache_.v().size());
+  // Everything below can throw: the Eigen seeds and make_unique allocate,
+  // the phase manager's Update may, and Start() throws when its thread cannot
+  // be created. This function is noexcept, so an escaped exception would
+  // terminate the process; it refuses the activation instead.
+  try {
+    if (mpc_enabled_ && !mpc_thread_) {
+      const auto thread_configs = rtc::SelectThreadConfigs();
+      const int nq = static_cast<int>(combined_cache_.q().size());
+      const int nv = static_cast<int>(combined_cache_.v().size());
 
-    rtc::mpc::MpcThreadLaunchConfig launch{};
-    launch.main = thread_configs.mpc.main;
-    launch.target_frequency_hz = mpc_target_frequency_hz_;
+      rtc::mpc::MpcThreadLaunchConfig launch{};
+      launch.main = thread_configs.mpc.main;
+      launch.target_frequency_hz = mpc_target_frequency_hz_;
 
-    bool thread_started = false;
+      bool thread_started = false;
 
-    if (mpc_engine_ == MpcEngine::kHandler && mpc_model_handler_ && phase_manager_owned_) {
-      // Build the initial PhaseContext from the idle phase so the factory
-      // can size its OCP + solver workspace. GraspPhaseManager and all
-      // downstream solvers live in the reduced (mimic-locked) MPC model's
-      // index space, so seed zeros at those dims — not the full_model's.
-      Eigen::VectorXd q_zero = Eigen::VectorXd::Zero(combined_cache_.model()->nq);
-      Eigen::VectorXd v_zero = Eigen::VectorXd::Zero(combined_cache_.model()->nv);
-      Eigen::VectorXd sensor_zero = Eigen::VectorXd::Zero(0);
-      const pinocchio::SE3 tcp_identity = pinocchio::SE3::Identity();
-      const auto initial_ctx =
-          phase_manager_owned_->Update(q_zero, v_zero, sensor_zero, tcp_identity, /*t=*/0.0);
+      if (mpc_engine_ == MpcEngine::kHandler && mpc_model_handler_ && phase_manager_owned_) {
+        // Build the initial PhaseContext from the idle phase so the factory
+        // can size its OCP + solver workspace. GraspPhaseManager and all
+        // downstream solvers live in the reduced (mimic-locked) MPC model's
+        // index space, so seed zeros at those dims — not the full_model's.
+        Eigen::VectorXd q_zero = Eigen::VectorXd::Zero(combined_cache_.model()->nq);
+        Eigen::VectorXd v_zero = Eigen::VectorXd::Zero(combined_cache_.model()->nv);
+        Eigen::VectorXd sensor_zero = Eigen::VectorXd::Zero(0);
+        const pinocchio::SE3 tcp_identity = pinocchio::SE3::Identity();
+        const auto initial_ctx =
+            phase_manager_owned_->Update(q_zero, v_zero, sensor_zero, tcp_identity, /*t=*/0.0);
 
-      std::unique_ptr<rtc::mpc::MPCHandlerBase> handler;
-      const auto status = rtc::mpc::MPCFactory::Create(
-          mpc_light_cfg_, *mpc_model_handler_, initial_ctx, handler, mpc_worker_slots_.count);
+        std::unique_ptr<rtc::mpc::MPCHandlerBase> handler;
+        const auto status = rtc::mpc::MPCFactory::Create(
+            mpc_light_cfg_, *mpc_model_handler_, initial_ctx, handler, mpc_worker_slots_.count);
 
-      if (MpcFactoryFailureRefusesActivation(status, handler != nullptr)) {
-        mpc_spawn_refused_ = true;
-        // A parallel solver that cannot run as configured is refused outright:
-        // the mock engine would let the controller look active with no solver.
-        RCLCPP_ERROR(
-            logger_,
-            "[wbc] MPCFactory::Create refused the %d-thread solver config (err=%d, init=%d); "
-            "this run's layout profile reserves %d MPC worker slot(s). Launch with a "
-            "worker profile that has num_threads - 1 slots, or set "
-            "mpc.solver.num_threads: 1.",
-            status.requested_threads, static_cast<int>(status.error),
-            static_cast<int>(status.init_error), mpc_worker_slots_.count);
-        return false;
-      }
-      if (status.error != rtc::mpc::MPCFactoryError::kNoError || !handler) {
-        RCLCPP_ERROR(logger_,
-                     "[wbc] MPCFactory::Create failed (err=%d, init=%d) — "
-                     "falling back to mock engine",
-                     static_cast<int>(status.error), static_cast<int>(status.init_error));
-        mpc_engine_ = MpcEngine::kMock;
-      } else {
-        launch.solver_threads = handler->solver_config().num_threads;
-        launch.workers = mpc_worker_slots_;
-        // A cross-mode swap re-creates the handler from the rich config on the
-        // MPC thread and refuses a thread count other than this one; check it
-        // now rather than at the first closure phase.
-        if (const int rich = ConfiguredSolverThreads(mpc_rich_cfg_);
-            rich > 0 && rich != launch.solver_threads) {
-          // Nothing consumed yet: no latch, a retry re-checks the same files.
-          RCLCPP_ERROR(logger_,
-                       "[wbc] the contact_rich solver has num_threads %d, the contact_light one %d "
-                       "— the MPC thread's pool serves one count; activation refused",
-                       rich, launch.solver_threads);
-          return false;
-        }
-        auto hthread = std::make_unique<rtc::mpc::HandlerMPCThread>();
-        hthread->Configure(*mpc_model_handler_, std::move(handler), std::move(phase_manager_owned_),
-                           mpc_light_cfg_, mpc_rich_cfg_);
-        hthread->Init(mpc_manager_, launch);
-        hthread->Start();
-        // One thread keeps the historical start (no wait): only a pool has a
-        // verdict worth blocking the activation on.
-        if (launch.solver_threads > 1 && !AwaitMpcPool(*hthread)) {
-          RCLCPP_ERROR(logger_,
-                       "[wbc] the MPC thread refused its %d-thread solver pool before its first "
-                       "tick (reason on stderr) — activation refused",
-                       launch.solver_threads);
-          hthread->StopAndJoin();
-          // The handler and the phase manager went into the refused thread;
-          // the borrowed pointer must not outlive them.
-          phase_manager_ptr_ = nullptr;
+        if (MpcFactoryFailureRefusesActivation(status, handler != nullptr)) {
           mpc_spawn_refused_ = true;
+          // A parallel solver that cannot run as configured is refused outright:
+          // the mock engine would let the controller look active with no solver.
+          RCLCPP_ERROR(
+              logger_,
+              "[wbc] MPCFactory::Create refused the %d-thread solver config (err=%d, init=%d); "
+              "this run's layout profile reserves %d MPC worker slot(s). Launch with a "
+              "worker profile that has num_threads - 1 slots, or set "
+              "mpc.solver.num_threads: 1.",
+              status.requested_threads, static_cast<int>(status.error),
+              static_cast<int>(status.init_error), mpc_worker_slots_.count);
           return false;
         }
-        mpc_thread_ = std::move(hthread);
+        if (status.error != rtc::mpc::MPCFactoryError::kNoError || !handler) {
+          RCLCPP_ERROR(logger_,
+                       "[wbc] MPCFactory::Create failed (err=%d, init=%d) — "
+                       "falling back to mock engine",
+                       static_cast<int>(status.error), static_cast<int>(status.init_error));
+          mpc_engine_ = MpcEngine::kMock;
+        } else {
+          launch.solver_threads = handler->solver_config().num_threads;
+          launch.workers = mpc_worker_slots_;
+          // A cross-mode swap re-creates the handler from the rich config on the
+          // MPC thread and refuses a thread count other than this one; check it
+          // now rather than at the first closure phase.
+          if (const int rich = ConfiguredSolverThreads(mpc_rich_cfg_);
+              rich > 0 && rich != launch.solver_threads) {
+            // Nothing consumed yet: no latch, a retry re-checks the same files.
+            RCLCPP_ERROR(
+                logger_,
+                "[wbc] the contact_rich solver has num_threads %d, the contact_light one %d "
+                "— the MPC thread's pool serves one count; activation refused",
+                rich, launch.solver_threads);
+            return false;
+          }
+          auto hthread = std::make_unique<rtc::mpc::HandlerMPCThread>();
+          hthread->Configure(*mpc_model_handler_, std::move(handler),
+                             std::move(phase_manager_owned_), mpc_light_cfg_, mpc_rich_cfg_);
+          hthread->Init(mpc_manager_, launch);
+          hthread->Start();
+          // One thread keeps the historical start (no wait): only a pool has a
+          // verdict worth blocking the activation on.
+          if (launch.solver_threads > 1 && !AwaitMpcPool(*hthread)) {
+            RCLCPP_ERROR(logger_,
+                         "[wbc] the MPC thread refused its %d-thread solver pool before its first "
+                         "tick (reason on stderr) — activation refused",
+                         launch.solver_threads);
+            hthread->StopAndJoin();
+            // The handler and the phase manager went into the refused thread;
+            // the borrowed pointer must not outlive them.
+            phase_manager_ptr_ = nullptr;
+            mpc_spawn_refused_ = true;
+            return false;
+          }
+          mpc_thread_ = std::move(hthread);
+          mpc_manager_.SetEnabled(true);
+          thread_started = true;
+          RCLCPP_INFO(logger_, "MPC thread started (handler): core=%d prio=%d freq=%.1f Hz",
+                      launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
+        }
+      }
+
+      if (!thread_started) {
+        // Mock fallback — linear interpolation placeholder.
+        auto mock = std::make_unique<rtc::mpc::MockMPCThread>();
+        mock->Configure(nq, nv, /*horizon=*/10, /*dt_node=*/0.01);
+        mock->SetTarget(combined_cache_.q());
+        mock->Init(mpc_manager_, launch);
+        mock->Start();
+        mpc_thread_ = std::move(mock);
         mpc_manager_.SetEnabled(true);
-        thread_started = true;
-        RCLCPP_INFO(logger_, "MPC thread started (handler): core=%d prio=%d freq=%.1f Hz",
+        RCLCPP_INFO(logger_, "MPC thread started (mock): core=%d prio=%d freq=%.1f Hz",
                     launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
       }
     }
-
-    if (!thread_started) {
-      // Mock fallback — linear interpolation placeholder.
-      auto mock = std::make_unique<rtc::mpc::MockMPCThread>();
-      mock->Configure(nq, nv, /*horizon=*/10, /*dt_node=*/0.01);
-      mock->SetTarget(combined_cache_.q());
-      mock->Init(mpc_manager_, launch);
-      mock->Start();
-      mpc_thread_ = std::move(mock);
-      mpc_manager_.SetEnabled(true);
-      RCLCPP_INFO(logger_, "MPC thread started (mock): core=%d prio=%d freq=%.1f Hz",
-                  launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
-    }
+  } catch (const std::exception& e) {
+    RefuseMpcSpawnAfterThrow(e.what());
+    return false;
+  } catch (...) {
+    RefuseMpcSpawnAfterThrow("unknown exception");
+    return false;
   }
   return true;
+}
+
+void DemoWbcController::RefuseMpcSpawnAfterThrow(const char* what) noexcept {
+  // The throw may have come after the handler and the phase manager moved into
+  // a thread object that is gone now; the borrowed pointer must not outlive
+  // them, and only a reconfigure rebuilds them — the same latch as the pool
+  // refusal.
+  phase_manager_ptr_ = nullptr;
+  mpc_spawn_refused_ = true;
+  RCLCPP_ERROR(logger_, "[wbc] the MPC thread could not be started (%s) — activation refused",
+               what);
 }
 
 // ── E-STOP ───────────────────────────────────────────────────────────────────

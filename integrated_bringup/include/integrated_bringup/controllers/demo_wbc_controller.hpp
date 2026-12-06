@@ -1177,13 +1177,21 @@ class DemoWbcController final : public RTControllerInterface {
   // path. MPCFactory is given a zero-initialised PhaseContext, matching the
   // legacy InitializeHoldPosition semantics.
   //
-  // Returns false only for a multi-threaded solver (`solver.num_threads` > 1)
-  // that could not run as configured — the factory refused it (more threads
-  // than the layout profile reserves worker slots for) or the MPC thread
-  // refused its pool before the first tick. That case gets no mock fallback:
-  // the caller fails the activation. Every other failure keeps the historical
-  // mock fallback and returns true.
+  // Returns false — no mock fallback, the caller fails the activation — when:
+  //  - a multi-threaded solver (`solver.num_threads` > 1) could not run as
+  //    configured: the factory refused it (more threads than the layout
+  //    profile reserves worker slots for), the contact_rich and contact_light
+  //    thread counts differ, or the MPC thread refused its pool before the
+  //    first tick;
+  //  - the spawn threw (an allocation, or a thread that could not be created);
+  //  - an earlier refusal is latched (see mpc_spawn_refused_).
+  // Every other failure (a factory or config failure on one thread) keeps the
+  // historical mock fallback and returns true.
   [[nodiscard]] bool SpawnMpcThreadIfNeeded() noexcept;
+
+  // SpawnMpcThreadIfNeeded's catch: drops the borrowed phase manager, latches
+  // the refusal and logs `what`.
+  void RefuseMpcSpawnAfterThrow(const char* what) noexcept;
 
   // LoadConfig section 7: parse `mpc:` and pre-build the handler-mode model /
   // phase-manager preconditions. Self-contained (reads cfg, sets mpc_* members);
@@ -1272,8 +1280,9 @@ class DemoWbcController final : public RTControllerInterface {
   rtc::MpcWorkerSlots mpc_worker_slots_{};
   // Set when SpawnMpcThreadIfNeeded refused a multi-threaded solver after the
   // factory or the thread consumed what it needs (the handler, the phase
-  // manager): a later activation must refuse again instead of reaching the
-  // mock fallback. The next ConfigureMpc (LoadConfig) clears it.
+  // manager), or when the spawn threw: a later activation must refuse again
+  // instead of reaching the mock fallback. The next ConfigureMpc (LoadConfig)
+  // clears it.
   bool mpc_spawn_refused_{false};
   MpcEngine mpc_engine_{MpcEngine::kMock};
   // MPC solve-loop frequency (Hz). Loaded from YAML `mpc.target_frequency_hz`
