@@ -117,10 +117,14 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
     // All resource allocation happens in on_configure().
   }
 
+  // Ctrl-C reaches here without any transition: the Jazzy LifecycleNode
+  // destructor does not call on_shutdown, and the launch sends no SHUTDOWN.
+  // So the CSV lanes are drained and closed here, after the sim has stopped.
   ~MuJoCoSimulatorNode() override {
     if (sim_ && sim_->IsRunning()) {
       sim_->Stop();
     }
+    DrainAndCloseCsvLanes();
   }
 
   /// Tier 1: parameters, simulator, publishers, subscribers.
@@ -267,10 +271,7 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
 
     // One last drain before the file closes, so the tail of the run is not the
     // part that goes missing.
-    DrainClockLaneToCsv();
-    CloseClockLaneCsv();
-    DrainBallContactToCsv();
-    CloseBallContactCsv();
+    DrainAndCloseCsvLanes();
 
     LifecycleNode::on_deactivate(state);
     RCLCPP_INFO(get_logger(), "[MuJoCoSimulatorNode] Deactivated");
@@ -281,6 +282,8 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
   CallbackReturn on_cleanup(const rclcpp_lifecycle::State& /*state*/) override {
     status_timer_.reset();
     ext_report_timer_.reset();
+    clock_lane_timer_.reset();
+    ball_contact_timer_.reset();
     for (auto& h : group_handles_) {
       h.fake_timer.reset();
       h.cmd_sub.reset();
@@ -314,7 +317,10 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
   }
 
   CallbackReturn on_shutdown(const rclcpp_lifecycle::State& state) override {
-    if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
+    // `state`, not get_current_state(): inside a transition callback the
+    // machine is already in TRANSITION_STATE_SHUTTINGDOWN, and the previous
+    // primary state arrives as the argument.
+    if (state.id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
       on_deactivate(state);
     }
     return on_cleanup(state);
@@ -337,9 +343,12 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
     if (sim_ && sim_->IsRunning()) {
       sim_->Stop();
     }
+    DrainAndCloseCsvLanes();
 
     status_timer_.reset();
     ext_report_timer_.reset();
+    clock_lane_timer_.reset();
+    ball_contact_timer_.reset();
     for (auto& h : group_handles_) {
       h.fake_timer.reset();
       h.cmd_sub.reset();
@@ -1351,6 +1360,15 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
       RCLCPP_INFO(get_logger(), "[MuJoCoSimulatorNode] clock lane wrote %llu rows, 0 dropped",
                   static_cast<unsigned long long>(clock_lane_written_));
     }
+  }
+
+  // Drains both CSV lanes and closes the files. Call with the sim stopped;
+  // each step is a no-op when its file is not open.
+  void DrainAndCloseCsvLanes() {
+    DrainClockLaneToCsv();
+    CloseClockLaneCsv();
+    DrainBallContactToCsv();
+    CloseBallContactCsv();
   }
 
   void DrainClockLaneToCsv() {
