@@ -1893,9 +1893,25 @@ void MuJoCoSimulator::Start() noexcept {
     return;
   }
 
-  sim_thread_ = std::jthread([this](std::stop_token st) { SimLoop(st); });
+  // Start() is noexcept: a thread that cannot be created (std::system_error
+  // from pthread_create, or std::bad_alloc) is reported, not thrown.
+  try {
+    sim_thread_ = std::jthread([this](std::stop_token st) { SimLoop(st); });
+  } catch (const std::exception& e) {
+    running_.store(false);
+    fprintf(stderr, "[MuJoCoSimulator] sim thread could not be created: %s\n", e.what());
+    return;
+  }
   if (cfg_.enable_viewer) {
-    viewer_thread_ = std::jthread([this](std::stop_token st) { ViewerLoop(st); });
+    // SimLoop does not depend on the viewer: carry on headless, as ViewerLoop
+    // does when it cannot open a window.
+    try {
+      viewer_thread_ = std::jthread([this](std::stop_token st) { ViewerLoop(st); });
+    } catch (const std::exception& e) {
+      fprintf(stderr,
+              "[MuJoCoSimulator] viewer thread could not be created (%s); running headless\n",
+              e.what());
+    }
   }
 }
 

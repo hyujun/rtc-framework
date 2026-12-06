@@ -229,6 +229,16 @@ class MuJoCoSimulatorNode : public rclcpp_lifecycle::LifecycleNode {
       OpenBallContactCsv();
     }
     sim_->Start();
+    if (!sim_->IsRunning()) {
+      // The sim thread could not be created (Start() logged why). Undo this
+      // activation — the CSVs above and the base activation at the top — and
+      // stay Inactive.
+      RCLCPP_ERROR(get_logger(), "[MuJoCoSimulatorNode] Simulation thread did not start");
+      CloseClockLaneCsv();
+      CloseBallContactCsv();
+      LifecycleNode::on_deactivate(state);
+      return CallbackReturn::FAILURE;
+    }
     CreateTimers();
 
     RCLCPP_INFO(get_logger(), "[MuJoCoSimulatorNode] Activated");
