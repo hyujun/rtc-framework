@@ -2021,10 +2021,12 @@ bool DemoWbcController::SpawnMpcThreadIfNeeded() noexcept {
   if (mpc_spawn_refused_) {
     // Latched by an earlier refusal: its handler and phase manager are gone,
     // so a retry would find nothing to build and fall through to the mock
-    // engine. Only a reconfigure (LoadConfig) clears this.
+    // engine. Only a reconfigure (LoadConfig) clears this. The refusal's own
+    // log says which it was: a solver pool the profile cannot host, or a spawn
+    // that threw.
     RCLCPP_ERROR(logger_,
-                 "[wbc] the multi-threaded MPC solver was refused at an earlier activation — "
-                 "reconfigure the controller (or fix the profile / num_threads) first");
+                 "[wbc] the MPC thread was refused at an earlier activation (see that "
+                 "activation's error) — reconfigure the controller first");
     return false;
   }
   // Everything below can throw: the Eigen seeds and make_unique allocate,
@@ -2114,11 +2116,13 @@ bool DemoWbcController::SpawnMpcThreadIfNeeded() noexcept {
             mpc_spawn_refused_ = true;
             return false;
           }
+          // Log before committing: everything after the commit is noexcept, so
+          // the catch below never refuses with a thread already published.
+          RCLCPP_INFO(logger_, "MPC thread started (handler): core=%d prio=%d freq=%.1f Hz",
+                      launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
           mpc_thread_ = std::move(hthread);
           mpc_manager_.SetEnabled(true);
           thread_started = true;
-          RCLCPP_INFO(logger_, "MPC thread started (handler): core=%d prio=%d freq=%.1f Hz",
-                      launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
         }
       }
 
@@ -2129,10 +2133,10 @@ bool DemoWbcController::SpawnMpcThreadIfNeeded() noexcept {
         mock->SetTarget(combined_cache_.q());
         mock->Init(mpc_manager_, launch);
         mock->Start();
-        mpc_thread_ = std::move(mock);
-        mpc_manager_.SetEnabled(true);
         RCLCPP_INFO(logger_, "MPC thread started (mock): core=%d prio=%d freq=%.1f Hz",
                     launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz);
+        mpc_thread_ = std::move(mock);
+        mpc_manager_.SetEnabled(true);
       }
     }
   } catch (const std::exception& e) {
