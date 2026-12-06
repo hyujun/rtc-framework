@@ -63,23 +63,51 @@ class Transceiver {
 
   // -- Receive path ----------------------------------------------------------
 
-  // Opens the transport and starts the recv jthread. Returns false on failure.
+  /// Opens the transport and starts the recv jthread. Returns false — with the
+  /// transport closed and IsRunning() false — when the transport cannot open
+  /// or the thread cannot be created, and when the loop is already running.
+  ///
+  /// After Stop(), the stopped loop may still sit inside Recv(): Close() does
+  /// not wake a thread blocked in recv/read. StartRecv() joins it before
+  /// reopening, so it blocks up to one recv timeout (plus any callback in
+  /// progress) — and, with a recv timeout <= 0, until traffic arrives.
+  /// Reopening first let that loop read the new transport alongside the new
+  /// one, or kept a UDP port bound so the reopen failed.
+  ///
+  /// StartRecv(), Stop(), SetCallback() and the destructor are called from one
+  /// controlling thread, never from the recv callback (StartRecv() there would
+  /// join its own thread). Concurrent calls from different threads are not
+  /// supported.
   [[nodiscard]] bool StartRecv() {
+    if (running_.load(std::memory_order_acquire))
+      return false;
+    if (recv_thread_.joinable()) {
+      recv_thread_.request_stop();
+      recv_thread_.join();
+    }
     if (!transport_ || !transport_->Open())
       return false;
 
     running_.store(true, std::memory_order_release);
-    recv_thread_ = std::jthread([this](std::stop_token st) { RecvLoop(std::move(st)); });
+    try {
+      recv_thread_ = std::jthread([this](std::stop_token st) { RecvLoop(std::move(st)); });
+    } catch (...) {
+      running_.store(false, std::memory_order_release);
+      transport_->Close();
+      return false;
+    }
     return true;
   }
 
+  /// Requests the recv loop to stop and closes the transport. Does not join:
+  /// the loop leaves at its next Recv() timeout, and the next StartRecv() or
+  /// the destructor joins it.
   void Stop() noexcept {
     running_.store(false, std::memory_order_release);
     recv_thread_.request_stop();
     if (transport_) {
       transport_->Close();
     }
-    // jthread destructor joins automatically.
   }
 
   void SetCallback(StateCallback cb) noexcept { callback_ = std::move(cb); }
