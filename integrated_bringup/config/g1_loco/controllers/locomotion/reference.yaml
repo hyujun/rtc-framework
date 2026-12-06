@@ -17,9 +17,12 @@
 # to gain 0.45, and intermediate_fraction its 70 % averaged-velocity knot. Arm
 # swing is on (the original swings shoulder pitch and elbow with its left /
 # right phase; here the phase is the gait's): its gain was tuned in W8-F05
-# (#1155) and the shipped 0.15 kept. The foothold (swing x · y · yaw planned
-# to a landing target from the command) ships off: the feet's planar reference
-# is where they are measured, as before the key existed.
+# (#1155) and the shipped 0.15 kept. The foothold is on: each swing foot's
+# x · y · yaw is planned from where it lifted off to a landing target set by
+# the command (off, the feet's planar reference is where they are measured).
+# It ships with mpc.yaml's contact_tracking acceleration rows halved — at the
+# earlier weights it cost the walk 2.5 % of its forward tracking; the
+# numbers are in mpc.yaml.
 locomotion_controller:
   reference:
     intermediate_fraction: 0.7
@@ -67,4 +70,4 @@ locomotion_controller:
         - {name: right_shoulder_pitch_joint, sign: 1}
         - {name: right_elbow_joint, sign: 1}
     foothold:
-      enabled: false             # landing-target reference off until its batch (#1193)
+      enabled: true              # swing x · y · yaw to a landing target (header)
