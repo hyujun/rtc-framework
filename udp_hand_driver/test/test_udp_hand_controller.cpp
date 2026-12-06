@@ -8,6 +8,7 @@
 // deterministically (thread-free) by the FakeLpfStep suite. rclcpp::init() is
 // NOT required — rclcpp logging works without node context.
 
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
 #include "rtc_base/testing/wait_until.hpp"
 #include "rtc_base/threading/seqlock.hpp"
 #include "silent_loopback_socket.hpp"
@@ -181,6 +182,29 @@ TEST_F(FakeHandControllerTest, GetLatestPositions_FollowsCmd) {
   const auto positions = controller_->GetLatestPositions();
   EXPECT_FLOAT_EQ(positions[0], 1.5f);
   EXPECT_FLOAT_EQ(positions[5], -3.0f);
+}
+
+// pthread_create is refused (RLIMIT_NPROC lowered) on the own-loop path.
+// Start() must report it through its bool, not an escaping exception, and
+// undo the run: IsRunning() false, and a retry without Stop() runs the loop.
+TEST_F(FakeHandControllerTest, OwnLoopSpawnFailureReturnsFalseAndCleansUp) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  bool started = true;
+  {
+    rtc::testing::ScopedNprocLimit limit;
+    ASSERT_TRUE(limit.Lowered());
+    EXPECT_NO_THROW(started = controller_->Start());
+  }
+  EXPECT_FALSE(started);
+  EXPECT_FALSE(controller_->IsRunning());
+
+  ASSERT_TRUE(controller_->Start());
+  EXPECT_TRUE(controller_->IsRunning());
+  EXPECT_TRUE(PollUntil([&] { return controller_->cycle_count() > 0; }, 1s));
 }
 
 // ── CycleCount (self-clocked, advances on its own) ───────────────────────────

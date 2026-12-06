@@ -170,7 +170,7 @@ struct MyCodec {
 
 ### Transceiver (`transceiver.hpp`)
 
-`TransportInterface` 를 `unique_ptr` 로 소유하고, `std::jthread` 수신 루프가 `Recv` → 크기 검사 → `Codec::Decode` → 최신 상태 갱신 (mutex) → 콜백 순으로 돈다. 생성자는 `Transceiver(unique_ptr<TransportInterface>, const ThreadConfig& = kRtUdpRecvConfig)` 이고, 수신 스레드의 RT 설정 적용이 실패해도 계속 돈다 (rtprio 가 없는 사용자 대비). `Stop()` 은 소켓 타임아웃 (기본 100 ms) 만큼 지연될 수 있다.
+`TransportInterface` 를 `unique_ptr` 로 소유하고, `std::jthread` 수신 루프가 `Recv` → 크기 검사 → `Codec::Decode` → 최신 상태 갱신 (mutex) → 콜백 순으로 돈다. 생성자의 `ThreadConfig` 기본값은 `kRtUdpRecvConfig` 이고, 수신 스레드의 RT 설정 적용이 실패해도 계속 돈다. `Stop()` 은 join 하지 않고 다음 `StartRecv()` 가 이전 루프를 join 한다 (최대 recv 타임아웃, 기본 100 ms) — 계약은 헤더.
 
 | 메서드 | 설명 |
 |---|---|

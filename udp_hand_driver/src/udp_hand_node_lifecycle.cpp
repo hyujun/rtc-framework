@@ -1213,7 +1213,9 @@ UdpHandNode::CallbackReturn UdpHandNode::on_activate(const rclcpp_lifecycle::Sta
   if (!comm_loop_.Running()) {
     // PeriodicRtThread::Start() is a silent no-op on a bad rate or a loop that
     // still runs; neither is reachable from configure, but a dead loop must
-    // not pass for an active node.
+    // not pass for an active node. A thread that cannot be created is not
+    // caught here: Start() throws with Running() false, and rclcpp_lifecycle
+    // turns the exception into on_error.
     RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(), "CommLoop thread did not start");
     for (auto& u : units_) {
       u->controller->Stop();

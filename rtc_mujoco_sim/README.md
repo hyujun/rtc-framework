@@ -37,6 +37,8 @@ ros2 topic hz /joint_states
 ros2 lifecycle set /mujoco_simulator deactivate   # 런타임 정지 / activate 로 재개
 ```
 
+Active 에서 `shutdown` 해도 deactivate 를 거쳐 CSV lane 을 drain 한다. sim 스레드를 만들지 못하면 activate 가 실패해 Inactive 로 남고, 뷰어 스레드만 실패하면 headless 로 돈다.
+
 뷰어 조작은 [뷰어 단축키](#뷰어-단축키) — 일시정지 `Space`, 리셋 `R`, 도움말 `F1`.
 
 ## 인터페이스

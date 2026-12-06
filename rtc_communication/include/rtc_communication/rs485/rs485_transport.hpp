@@ -119,9 +119,11 @@ class Rs485Transport : public TransportInterface {
   }
 
   // Only closes the fd. The framer state (have_/buf_) is reset by Open(), not
-  // here: Transceiver::Stop() calls Close() from the control thread to wake a
-  // recv thread that may be blocked inside Recv(), so Close() must not touch
-  // state that Recv() is concurrently reading/writing.
+  // here: Transceiver::Stop() calls Close() from the control thread while the
+  // recv thread may still be inside Recv(), so Close() must not touch state
+  // that Recv() is concurrently reading/writing. Closing the fd does not wake
+  // a blocked read(); the VMIN/VTIME timeout does, and Transceiver::StartRecv()
+  // joins that thread before Open() resets the framer.
   void Close() noexcept override { port_.Close(); }
 
   // Writes a caller-encoded frame verbatim (completing short tty writes). On a

@@ -26,7 +26,6 @@ namespace urtc = rtc;
 
 void RtControllerNode::NrtPublishLoopEntry(const urtc::ThreadConfig& cfg) {
   static_cast<void>(urtc::ApplyThreadConfigVerbose(cfg));
-  nrt_publish_running_.store(true, std::memory_order_release);
 
   urtc::PublishSnapshot snap{};
 
@@ -113,8 +112,19 @@ void RtControllerNode::WaitForNrtPublishWakeup() {
   }
 }
 
+// The flag goes up before the thread exists, never inside it: a Stop() that
+// ran before the new thread's first instruction would otherwise be overwritten,
+// and its join would wait until rclcpp::ok() turned false. If the thread cannot
+// be created the flag comes back down and the error propagates (on_activate →
+// rclcpp_lifecycle → on_error).
 void RtControllerNode::StartNrtPublishLoop(const urtc::ThreadConfig& nrt_pub_cfg) {
-  nrt_publish_thread_ = std::jthread([this, nrt_pub_cfg]() { NrtPublishLoopEntry(nrt_pub_cfg); });
+  nrt_publish_running_.store(true, std::memory_order_release);
+  try {
+    nrt_publish_thread_ = std::jthread([this, nrt_pub_cfg]() { NrtPublishLoopEntry(nrt_pub_cfg); });
+  } catch (...) {
+    nrt_publish_running_.store(false, std::memory_order_release);
+    throw;
+  }
 }
 
 void RtControllerNode::StopNrtPublishLoop() {

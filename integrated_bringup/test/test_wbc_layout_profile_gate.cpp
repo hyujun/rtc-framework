@@ -22,10 +22,12 @@
 //     anything ordered before the FAILURE stays half-activated for good.
 
 #include "integrated_bringup/controllers/demo_wbc_controller.hpp"
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
 
 #include <lifecycle_msgs/msg/state.hpp>
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <memory>
 #include <string_view>
@@ -154,6 +156,49 @@ TEST(WbcLayoutProfileGate, OnlyARefusedThreadedSolverSkipsTheMockFallback) {
   rtc::mpc::MPCFactoryStatus ok{};
   ok.requested_threads = 4;
   EXPECT_FALSE(DemoWbcController::MpcFactoryFailureRefusesActivation(ok, true));
+}
+
+// ── The MPC thread cannot be created ───────────────────────────────────────
+//
+// pthread_create is refused (RLIMIT_NPROC lowered) while on_activate spawns the
+// MPC thread — the mock engine's here, since the arm-only fixture never
+// reaches the handler engine. SpawnMpcThreadIfNeeded is noexcept, so a thread
+// error that escaped it would terminate the process; a death test keeps that
+// from taking the whole suite down. The child must exit 0: the activation was
+// refused, the refusal stays latched for the next activation, and a
+// reconfigure clears it.
+TEST(WbcMpcSpawn, ThreadSpawnFailureRefusesActivation) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        auto owned = MakeController();
+        auto& ctrl = *owned;
+        Configure(ctrl, /*mpc_enabled=*/true, DemoWbcController::kDefaultLayoutProfile);
+        RTControllerInterface::CallbackReturn under_limit{};
+        {
+          rtc::testing::ScopedNprocLimit limit;
+          if (!limit.Lowered()) {
+            _exit(5);
+          }
+          under_limit = ctrl.on_activate(InactiveState());
+        }
+        if (under_limit != RTControllerInterface::CallbackReturn::FAILURE) {
+          _exit(2);
+        }
+        if (ctrl.on_activate(InactiveState()) != RTControllerInterface::CallbackReturn::FAILURE) {
+          _exit(3);  // the refusal must stay latched until a reconfigure
+        }
+        Configure(ctrl, /*mpc_enabled=*/true, DemoWbcController::kDefaultLayoutProfile);
+        _exit(ctrl.on_activate(InactiveState()) != RTControllerInterface::CallbackReturn::FAILURE
+                  ? 0
+                  : 4);
+      },
+      ::testing::ExitedWithCode(0), "");
 }
 
 }  // namespace

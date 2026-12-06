@@ -8,7 +8,8 @@
 //   1. All-zero data for N consecutive checks
 //   2. Duplicate (unchanged) data for N consecutive checks
 //
-// On failure, invokes a registered callback (typically triggers global E-Stop).
+// On failure, invokes a registered callback with a reason string. The hand
+// node's callback logs it and saves the comm stats; it does not trigger E-STOP.
 // A condition that persists is logged when it first reaches its threshold and
 // then every kFailureRelogChecks checks (ShouldLogStreak), not on every pass.
 
@@ -114,12 +115,19 @@ class UdpHandFailureDetector {
   /// Register a callback invoked when a failure is detected.
   void SetFailureCallback(FailureCallback cb) { on_failure_ = std::move(cb); }
 
-  /// Start the 50 Hz detector thread.
+  /// Start the 50 Hz detector thread. A no-op while running. If the thread
+  /// cannot be created, the std::system_error (or std::bad_alloc) propagates
+  /// with running_ cleared, so a later Start() spawns normally.
   void Start() {
     if (running_.load(std::memory_order_relaxed))
       return;
     running_.store(true, std::memory_order_relaxed);
-    thread_ = std::jthread([this](std::stop_token st) { DetectLoop(st); });
+    try {
+      thread_ = std::jthread([this](std::stop_token st) { DetectLoop(st); });
+    } catch (...) {
+      running_.store(false, std::memory_order_relaxed);
+      throw;
+    }
     RCLCPP_DEBUG(::udp_hand_driver::logging::FailureLogger(), "Detector thread started (50 Hz)");
   }
 
@@ -408,7 +416,7 @@ class UdpHandFailureDetector {
       return;
     }
     ++link_down_checks_;
-    // Name the latched channels + their streaks for the log/E-STOP reason.
+    // Name the latched channels + their streaks for the log and failure reason.
     // Non-RT detector thread — string building is fine here.
     const std::string detail = LinkDownChannelDetail(comm_thr, sensor_thr);
     if (ShouldLogStreak(link_down_checks_, 1)) {
@@ -423,7 +431,7 @@ class UdpHandFailureDetector {
   }
 
   // Build a "kind=streak/threshold" list of the channels that have latched, for
-  // the link-down log + E-STOP reason. Detector thread only (allocates).
+  // the link-down log and failure reason. Detector thread only (allocates).
   [[nodiscard]] std::string LinkDownChannelDetail(uint32_t comm_thr, uint32_t sensor_thr) const {
     struct Ch {
       RequestKind kind;

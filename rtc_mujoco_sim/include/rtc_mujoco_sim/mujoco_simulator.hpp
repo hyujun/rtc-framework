@@ -758,7 +758,9 @@ class MuJoCoSimulator {
   // Load MJCF model and resolve joint indices.  Must be called before Start().
   [[nodiscard]] bool Initialize() noexcept;
 
-  // Start simulation and viewer threads.
+  // Start simulation and viewer threads. If the sim thread cannot be created,
+  // logs to stderr and leaves IsRunning() false — the caller checks it. If only
+  // the viewer thread cannot be created, the simulation runs headless.
   void Start() noexcept;
 
   // Signal stop and join all threads.

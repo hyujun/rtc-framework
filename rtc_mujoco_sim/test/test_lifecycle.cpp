@@ -1,10 +1,12 @@
 // ── test_lifecycle.cpp ────────────────────────────────────────────────────────
 // Start/Stop/Pause/Reset/StepOnce — exercises the SimLoop thread.
 // ──────────────────────────────────────────────────────────────────────────────
+#include "rtc_base/testing/rlimit_nproc_guard.hpp"
 #include "rtc_base/testing/wait_until.hpp"
 #include "test_fixture.hpp"
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +45,43 @@ TEST(Lifecycle, StartTwiceIsNoOp) {
   sim.Start();  // no crash, still running
   EXPECT_TRUE(sim.IsRunning());
   sim.Stop();
+}
+
+// pthread_create is refused (RLIMIT_NPROC lowered). Start() is noexcept, so
+// a thread error that escaped it would terminate the process: a death test
+// keeps that from taking the whole binary down. The child must exit 0 —
+// Start() returned with IsRunning() false, and a retry runs the sim.
+TEST(Lifecycle, SimThreadSpawnFailureDoesNotTerminate) {
+  if (!rtc::testing::NprocLimitBites()) {
+    RecordProperty("thread_create_failure_path",
+                   "NOT_EVALUATED (privileged: RLIMIT_NPROC does not bind)");
+    GTEST_SKIP() << "RLIMIT_NPROC does not refuse thread creation in this process";
+  }
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(
+      {
+        MuJoCoSimulator sim(test::MakeMinimalConfig());
+        if (!sim.Initialize()) {
+          _exit(4);
+        }
+        bool running_after_failure = true;
+        {
+          rtc::testing::ScopedNprocLimit limit;
+          if (!limit.Lowered()) {
+            _exit(5);
+          }
+          sim.Start();
+          running_after_failure = sim.IsRunning();
+        }
+        if (running_after_failure) {
+          _exit(2);
+        }
+        sim.Start();
+        const bool retried = sim.IsRunning();
+        sim.Stop();
+        _exit(retried ? 0 : 3);
+      },
+      ::testing::ExitedWithCode(0), "");
 }
 
 TEST(Lifecycle, PausedByDefaultOnStart) {
