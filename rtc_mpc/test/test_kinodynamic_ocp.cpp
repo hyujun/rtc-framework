@@ -1861,7 +1861,8 @@ TEST_P(KinodynamicSolve, StandingConvergesFromAMovingBase) {
 // stalls in the line search (#1249: α at its floor from iteration 10, dual
 // 1.6e-3, primal within tolerance; the model's derivatives match finite
 // differences): its plan is held to what the publish rules read — the
-// residuals and the loads — and its convergence is reported.
+// residuals and the loads, its dual residual to twice the stall's — and its
+// convergence is reported.
 TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded) {
   const bool sie = std::string_view(GetParam()) == "semi_implicit_euler";
   const Eigen::VectorXd shipped = tu::ShippedStand(model_);
@@ -1899,7 +1900,11 @@ TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded
         GetParam(), v_x, out->iterations, out->converged ? 1 : 0, out->residuals.prim_inf,
         out->residuals.dual_inf, ms / std::max(1, out->iterations), ds_nodes, fz_min);
     const bool stalls = sie && v_x == 0.0;  // #1249
-    if (!stalls) {
+    if (stalls) {
+      // Twice the measured stall (dual 1.56e-3), so a worse stall still fails;
+      // an unconverged cold plan is withheld at publish (kColdWithheld).
+      EXPECT_LE(out->residuals.dual_inf, 2 * 1.56e-3) << "v_x " << v_x;
+    } else {
       EXPECT_TRUE(out->converged) << "v_x " << v_x;
     }
     if (sie && v_x > 0.0) {

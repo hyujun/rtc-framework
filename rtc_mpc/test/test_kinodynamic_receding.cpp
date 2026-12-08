@@ -176,6 +176,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     ASSERT_EQ(handler_.Init(model_, YAML::Load(tu::kG1SolesYaml)),
               rtc::mpc::RobotModelInitError::kNoError);
     stand_ = tu::G1Stand(model_);
+    shipped_ = tu::ShippedStand(model_);
     ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(tu::G1KinodynamicNode(GetParam()), handler_, cfg_),
               rtc::mpc::KinodynamicOCPConfigError::kNoError);
   }
@@ -228,14 +229,14 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
   }
 
   /// The mode flips of Run's window over ticks 1 … kTicks from the schedule
-  /// alone: the scheduler and the reference builder, no solve, the stand pose
+  /// alone: the scheduler and the reference builder, no solve, the shipped stand
   /// as every tick's state (a node's mode is the schedule's, not the state's).
   /// With @p reset_tick ≥ 1 that tick requests a reset (Run's reset);
   /// @p off_reset, if given, gets the flips of every other tick.
   [[nodiscard]] int ScheduleFlips(double lead, int reset_tick = -1,
                                   int* off_reset = nullptr) const {
-    tu::ShippedWalkWindow walk(model_, handler_, stand_, kT0, 0.5, lead);
-    const MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    tu::ShippedWalkWindow walk(model_, handler_, shipped_, kT0, 0.5, lead);
+    const MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
     std::vector<std::uint32_t> prev(static_cast<std::size_t>(tu::kKinoNodes + 1), 0U);
     int flips = 0;
     if (off_reset != nullptr) {
@@ -295,7 +296,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     }
   }
 
-  /// Ticks 0 … kTicks of the shipped walk from the stand pose, each tick's
+  /// Ticks 0 … kTicks of the shipped walk from the shipped stand, each tick's
   /// state the previous solution's node 1. Tick 0 is the cold start;
   /// `solver` is the one budget; `lead` is the window's
   /// warm-up lead (ShippedWalkWindow); tick @p reset_tick (≥ 1) requests a
@@ -304,13 +305,13 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
                         KinodynamicOCP::QuadraticCostDerivatives derivatives =
                             KinodynamicOCP::QuadraticCostDerivatives::kStructured,
                         double lead = 0.0, int reset_tick = -1) {
-    tu::ShippedWalkWindow walk(model_, handler_, stand_, kT0, 0.5, lead);
+    tu::ShippedWalkWindow walk(model_, handler_, shipped_, kT0, 0.5, lead);
     KinodynamicOCP ocp(cfg_, KinodynamicOCP::StageKinematics::kShared, derivatives);
     Core core;
     PhaseContext ctx = Context(&walk.horizon());
     EXPECT_EQ(core.Init(solver, handler_, {}, ctx, ocp), rtc::mpc::MPCInitError::kNoError);
     auto out = std::make_unique<MPCSolution>();
-    MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
     std::vector<Tick> ticks;
     std::vector<std::uint32_t> prev_modes;
     for (int n = 0; n <= kTicks; ++n) {
@@ -380,7 +381,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     cmd.base_height = 0.7925;
     m.SetCommand(cmd);
     m.SetPolicyEnabled(false);
-    const MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    const MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
     EXPECT_NE(GridTick(m, snap, 16.0).horizon, nullptr);
     m.RequestGait(2);
     std::int64_t index = 0;
@@ -402,7 +403,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     cmd.base_height = 0.7925;
     m.SetCommand(cmd);
     m.SetPolicyEnabled(false);
-    const MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    const MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
     EXPECT_NE(GridTick(m, snap, 16.0).horizon, nullptr);
     std::int64_t index = 0;
     for (int i = 0; i < 30; ++i) {
@@ -518,7 +519,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     rtc::mpc::LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
     std::int64_t index = opts.stance ? StanceManager(m) : WalkManager(m, opts.v_x);
     const double dt = tu::kKinoDt;
-    MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
     for (std::size_t i = 0; i < 3; ++i) {
       snap.v[i] = opts.base_v0;
     }
@@ -618,6 +619,9 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
   pinocchio::Model model_;
   rtc::mpc::RobotModelHandler handler_;
   Eigen::VectorXd stand_;
+  /// The shipped stand (arms at q_default): the start of every window on the
+  /// shipped gait and reference, as locomotion takes over (#1244).
+  Eigen::VectorXd shipped_;
   KinodynamicOCPConfig cfg_;
 };
 
@@ -883,7 +887,7 @@ TEST_P(KinodynamicReceding, TheOnlineBudgetKeepsThePrimalResidualBounded) {
 TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
   rtc::mpc::LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   std::int64_t index = WalkManager(m);
-  MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
   PhaseContext ctx = GridTick(m, snap, m.grid().Time(index));
   KinodynamicOCP ocp(cfg_);
   Core core;
@@ -1045,7 +1049,7 @@ TEST_P(KinodynamicReceding, OnTheGridAnOverrunShiftsTwoNodesWithoutAModeLeak) {
 TEST_P(KinodynamicReceding, AGridIndexThatGoesBackOrJumpsColdSeeds) {
   rtc::mpc::LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   const std::int64_t index = WalkManager(m);
-  const MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  const MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
   PhaseContext ctx = GridTick(m, snap, m.grid().Time(index));
   KinodynamicOCP ocp(cfg_);
   Core core;
@@ -1175,7 +1179,7 @@ PlanDistance ConsecutiveJumpP99(const std::vector<PlanSlice>& plans,
 // solve on 300 iterations / 20 AL iterations until converged, then the online
 // pair); that comparison was measured once on the issue before the standing
 // budget was deleted and cannot be re-run after it.
-// Five scenarios, each 40 solves of a two-node period from the stand pose:
+// Five scenarios, each 40 solves of a two-node period from the shipped stand:
 // stance cold (A), stance from a moving base (B), the walk window cold at
 // v_x 0.5 (C1) and 0 (C0), and a re-seed 20 solves into the walk (D, the
 // state arriving with a new state_epoch). Pass: (i) the first publishable
