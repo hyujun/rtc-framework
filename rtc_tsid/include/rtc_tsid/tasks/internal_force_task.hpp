@@ -67,7 +67,7 @@ class InternalForceTask final : public TaskBase {
   // ControlReference::lambda_des). Inactive slot entries are ignored.
   void SetSqueezeReference(const Eigen::VectorXd& lambda_squeeze_des) noexcept;
 
-  void UpdateResidualDim(const ContactState& contacts) noexcept;
+  void UpdateResidualDim(const ContactState& contacts) noexcept override;
 
  private:
   int nv_{0};

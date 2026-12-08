@@ -104,8 +104,8 @@ TEST_F(WeightScalingTest, ContactConsistencyBlockScaling) {
 
   const int n_vars = robot_info_.nv + contact_cfg_.max_contact_vars;
 
-  // ResidualDim is updated by a previous call (one-tick lag pattern).
-  // Drive a baseline pass first to set current_residual_dim_.
+  // Driven directly (no formulation to call UpdateResidualDim), the task sets
+  // its dimension inside ComputeResidual: a baseline pass sets it first.
   contacts_.contacts[0].activation = 1.0;
   Eigen::MatrixXd J_warm(3, n_vars);
   Eigen::VectorXd r_warm(3);

@@ -28,11 +28,9 @@ void ContactConsistencyTask::ComputeResidual(const PinocchioCache& cache,
                                              const ContactState& contacts, int /*n_vars*/,
                                              Eigen::Ref<Eigen::MatrixXd> J_block,
                                              Eigen::Ref<Eigen::VectorXd> r_block) noexcept {
-  // ResidualDim() 은 WQPFormulation 이 미리 호출하여 J_block / r_block 의 row 수를
-  // 결정한다 (ForceTask 와 같은 한-tick 지연 패턴). 본 ComputeResidual 호출 *이후*
-  // current_residual_dim_ 가 갱신되므로, 첫 tick 또는 active contact 가 바뀐 직후
-  // 한 tick 은 contribution 이 비어 있다 — 그래도 무해 (cost 0).
-  current_residual_dim_ = contacts.active_contact_vars;
+  // The formulation sized J_block / r_block after UpdateResidualDim; this is
+  // the same value, kept for a caller that drives the task directly.
+  UpdateResidualDim(contacts);
   if (!manager_ || current_residual_dim_ == 0) {
     return;
   }

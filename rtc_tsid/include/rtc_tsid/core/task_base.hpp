@@ -30,6 +30,17 @@ class TaskBase {
   // QP cost에 기여하는 residual 차원
   [[nodiscard]] virtual int ResidualDim() const noexcept = 0;
 
+  /// @brief Bring ResidualDim() up to date with this tick's contacts.
+  ///
+  /// A formulation calls it on every active task before it reads
+  /// ResidualDim() or calls AccumulateCost / ComputeResidual, so a task whose
+  /// row count follows the contact set (force, contact consistency, object
+  /// wrench / SE3, internal force) sizes its block for THIS tick: without it
+  /// the view is cut at the previous tick's count and a touchdown tick loses
+  /// the new contact's rows (#1040). The default is a no-op for a task whose
+  /// dimension does not depend on contacts. RT-safe: no allocation, no throw.
+  virtual void UpdateResidualDim(const ContactState& /*contacts*/) noexcept {}
+
   // (J, r) 계산 — RT-safe: 내부 할당 금지
   // J_block: [ResidualDim × n_vars], caller가 zero-init
   // r_block: [ResidualDim]

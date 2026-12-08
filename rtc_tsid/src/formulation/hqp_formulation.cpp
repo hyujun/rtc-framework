@@ -298,6 +298,8 @@ const SolveResult& HQPFormulation::Solve(const PinocchioCache& cache, const Cont
     for (int t = 0; t < n_level_tasks; ++t) {
       const int ti = task_indices[static_cast<size_t>(t)];
       const auto& task = tasks_[static_cast<size_t>(ti)];
+      // Size the task for this tick's contacts first (TaskBase::UpdateResidualDim).
+      task->UpdateResidualDim(contacts);
       const int rdim = task->ResidualDim();
 
       auto J_view = J_workspace_.topLeftCorner(rdim, n_vars);

@@ -9,6 +9,7 @@
 #pragma GCC diagnostic pop
 
 #include "panda_fixture.hpp"
+#include "residual_dim_probe.hpp"
 #include "rtc_tsid/constraints/eom_constraint.hpp"
 #include "rtc_tsid/constraints/friction_cone_constraint.hpp"
 #include "rtc_tsid/constraints/joint_limit_constraint.hpp"
@@ -580,6 +581,40 @@ TEST_F(WQPFormulationTest, TSIDComputeSurfaceContactTauResidual) {
   // tau_proj_3 ≠ tau_proj when moment is non-zero. Skip equality check (might
   // be 0 when posture-only drives λ_moment ≈ 0), but document expected drift.
   (void)tau_proj_3;
+}
+
+// #1040: a task whose rows follow the contact set is sized for THIS tick's
+// contacts — the formulation calls UpdateResidualDim before it reads
+// ResidualDim(). Before, the view was cut at the previous tick's count: 0 rows
+// on the first tick, the old count on every change.
+TEST_F(WQPFormulationTest, ATaskIsSizedForThisTicksContacts) {
+  YAML::Node config;
+  config["formulation_type"] = "wqp";
+  auto formulation = CreateFormulation(*model_, robot_info_, contact_cfg_, config);
+  ASSERT_NE(formulation, nullptr);
+
+  auto posture = std::make_unique<PostureTask>();
+  YAML::Node task_cfg;
+  task_cfg["kp"] = 100.0;
+  task_cfg["kd"] = 20.0;
+  posture->Init(*model_, robot_info_, cache_, task_cfg);
+  formulation->AddTask(std::move(posture));
+  auto owned = std::make_unique<test::ResidualDimProbe>(robot_info_.nv);
+  test::ResidualDimProbe* probe = owned.get();
+  probe->SetWeight(10.0);
+  formulation->AddTask(std::move(owned));
+
+  const Eigen::VectorXd q = pinocchio::neutral(*model_);
+  cache_.Update(q, Eigen::VectorXd::Zero(robot_info_.nv));
+  ref_.q_des = q;
+  ref_.v_des = Eigen::VectorXd::Zero(robot_info_.nv);
+  ref_.a_des.setZero(robot_info_.nv);
+
+  for (const int vars : {3, 5, 0, 2}) {
+    contacts_.active_contact_vars = vars;
+    (void)formulation->Solve(cache_, ref_, contacts_, robot_info_);
+    EXPECT_EQ(probe->RowsSeen(), vars) << "active_contact_vars " << vars;
+  }
 }
 
 }  // namespace

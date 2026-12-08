@@ -44,6 +44,12 @@ class ContactConsistencyTask final : public TaskBase {
                        Eigen::Ref<Eigen::MatrixXd> J_block,
                        Eigen::Ref<Eigen::VectorXd> r_block) noexcept override;
 
+  // Σ(active contact_dim) of this tick (TaskBase::UpdateResidualDim); 0 rows
+  // without a manager, where ComputeResidual writes none.
+  void UpdateResidualDim(const ContactState& contacts) noexcept override {
+    current_residual_dim_ = manager_ ? contacts.active_contact_vars : 0;
+  }
+
   // ContactManagerConfig 포인터 설정 (init 후 controller 가 wire). manager 없이는
   // residual 이 0 contribution (no-op) — 안전 fallback.
   void SetContactManager(const ContactManagerConfig* manager) noexcept;

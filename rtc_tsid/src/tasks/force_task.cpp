@@ -25,7 +25,8 @@ void ForceTask::Init(const pinocchio::Model& /*model*/, const RobotModelInfo& ro
 }
 
 void ForceTask::UpdateResidualDim(const ContactState& contacts) noexcept {
-  current_residual_dim_ = contacts.active_contact_vars;
+  // Unwired, the task writes no row (ComputeResidual returns first): 0 rows.
+  current_residual_dim_ = manager_ ? contacts.active_contact_vars : 0;
 }
 
 void ForceTask::ComputeResidual(const PinocchioCache& /*cache*/, const ControlReference& ref,
@@ -35,8 +36,9 @@ void ForceTask::ComputeResidual(const PinocchioCache& /*cache*/, const ControlRe
   if (!manager_)
     return;
 
-  // active contact에 따라 residual dim 갱신
-  current_residual_dim_ = contacts.active_contact_vars;
+  // active contact에 따라 residual dim 갱신 (formulation 이 먼저 부른
+  // UpdateResidualDim 과 같은 값 — task 를 직접 부르는 caller 용)
+  UpdateResidualDim(contacts);
   if (current_residual_dim_ == 0)
     return;
 
@@ -87,8 +89,9 @@ bool ForceTask::AccumulateCost(const PinocchioCache& /*cache*/, const ControlRef
                                Eigen::Ref<Eigen::VectorXd> g) noexcept {
   // The same walk as ComputeResidual, with its early returns and its update of
   // the residual dimension. The dense caller sizes J by the dimension it read
-  // BEFORE that update, so rows at or past it never reached the product —
-  // `rows_in` keeps that.
+  // before that update — the current one when the formulation called
+  // UpdateResidualDim first, as WQPFormulation does; a direct caller that did
+  // not gets only the rows that dimension held, and `rows_in` keeps that.
   if (!manager_)
     return true;
   const int rows_in = current_residual_dim_;

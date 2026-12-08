@@ -286,5 +286,17 @@ TEST_F(ObjectSE3TaskTest, ComputeIsAllocationFree) {
       << "ObjectSE3Task::ComputeResidual must be allocation-free in the RT path";
 }
 
+// #1040: the formulation sizes the task through TaskBase::UpdateResidualDim
+// before it reads ResidualDim() — this override is what it reaches.
+TEST_F(ObjectSE3TaskTest, TheFormulationsHookSizesTheTask) {
+  Configure({{"panda_link3", 3}, {"panda_link5", 3}, {"panda_link7", 3}});
+  ObjectSE3Task task;
+  WireTask(task);
+
+  TaskBase& base = task;
+  base.UpdateResidualDim(contacts_);
+  EXPECT_EQ(task.ResidualDim(), 6);
+}
+
 }  // namespace
 }  // namespace rtc::tsid

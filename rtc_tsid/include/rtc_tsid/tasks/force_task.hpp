@@ -51,8 +51,8 @@ class ForceTask final : public TaskBase {
   /// @param lambda_des_all 전체 contact force [max_contact_vars]
   void SetForceReferences(const Eigen::VectorXd& lambda_des_all) noexcept;
 
-  /// @brief 현재 active contact 기준 residual_dim 갱신 (solve 전 호출)
-  void UpdateResidualDim(const ContactState& contacts) noexcept;
+  /// @brief 현재 active contact 기준 residual_dim 갱신 (formulation 이 solve 전 호출)
+  void UpdateResidualDim(const ContactState& contacts) noexcept override;
 
  private:
   int nv_{0};

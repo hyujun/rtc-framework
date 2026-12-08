@@ -101,7 +101,7 @@ void ObjectSE3Task::ComputeResidual(const PinocchioCache& cache, const ControlRe
                                     const ContactState& contacts, int /*n_vars*/,
                                     Eigen::Ref<Eigen::MatrixXd> J_block,
                                     Eigen::Ref<Eigen::VectorXd> r_block) noexcept {
-  // One-tick lag pattern (matches Object/Internal force tasks).
+  // Same value the formulation's UpdateResidualDim call left, for a direct caller.
   UpdateResidualDim(contacts);
   if (current_residual_dim_ == 0) {
     return;

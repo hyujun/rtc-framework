@@ -98,13 +98,10 @@ class ObjectSE3Task final : public TaskBase {
                 const Eigen::Matrix<double, 6, 1>& kd) noexcept;
 
   // Update ResidualDim() based on contact activity AND provider validity.
-  // Mirrors the one-tick-lag pattern of ForceTask / Object/Internal force
-  // tasks: WQPFormulation polls ResidualDim() *before* ComputeResidual is
-  // called, so the first tick after a contact toggle or validity flip
-  // carries the prior dim. Caller may invoke this explicitly from the
-  // controller's per-tick reset path; ComputeResidual also recomputes it
-  // on entry.
-  void UpdateResidualDim(const ContactState& contacts) noexcept;
+  // The formulation calls it before reading ResidualDim()
+  // (TaskBase::UpdateResidualDim); ComputeResidual also recomputes it on
+  // entry, to the same value.
+  void UpdateResidualDim(const ContactState& contacts) noexcept override;
 
  private:
   int nv_{0};

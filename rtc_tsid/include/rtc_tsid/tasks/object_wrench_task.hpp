@@ -22,9 +22,8 @@ namespace rtc::tsid {
 // cumulative slot offset, inactive slots stay 0 so the QP solution drifts
 // to 0 via Hessian regularization).
 //
-// ResidualDim() returns 6 when ≥ 1 contact is active, else 0. The one-tick
-// lag (UpdateResidualDim called from ComputeResidual before formulation
-// finalizes) matches ForceTask / ContactConsistencyTask.
+// ResidualDim() returns 6 when ≥ 1 contact is active, else 0, as of the
+// formulation's UpdateResidualDim call before the solve (TaskBase).
 //
 // Caller wiring (DemoWbcController, Stage B-2 wiring out of scope):
 //   1. SetContactManager(...)         — manager_cfg lookup
@@ -71,7 +70,7 @@ class ObjectWrenchTask final : public TaskBase {
     w_obj_des_ = w_obj_des;
   }
 
-  void UpdateResidualDim(const ContactState& contacts) noexcept;
+  void UpdateResidualDim(const ContactState& contacts) noexcept override;
 
  private:
   int nv_{0};

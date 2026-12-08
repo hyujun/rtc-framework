@@ -292,7 +292,9 @@ bool LocomotionFormulationBuilder::UpdateReferences(const ControlReference& ref,
   for (std::size_t i = 0; i < feet_.size() && i < contacts.contacts.size(); ++i) {
     feet_[i]->SetActive(!contacts.contacts[i].active);
   }
-  // The force task's rows follow the contacts BEFORE the solve reads them (#1040).
+  // The solve sizes the force task itself (TaskBase::UpdateResidualDim, #1040);
+  // sizing it here as well lets a reader of Force() see this tick's rows
+  // between UpdateReferences and the solve.
   force_->UpdateResidualDim(contacts);
   if (!kinematics_.Update(ref.q_des, ref.v_des, ref.a_des)) {
     return false;
