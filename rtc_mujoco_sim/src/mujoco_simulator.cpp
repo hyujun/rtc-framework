@@ -1419,6 +1419,12 @@ bool MuJoCoSimulator::Initialize() noexcept {
             viewer_sleep_ms_);
   }
 
+  // settle_steps (#991): refused before anything is placed.
+  if (cfg_.settle_steps < 0) {
+    fprintf(stderr, "[MuJoCoSimulator] ERROR: settle_steps=%d must be >= 0\n", cfg_.settle_steps);
+    return false;
+  }
+
   // ── Start keyframe (reset_keyframe) ─────────────────────────────────────
   // Resolved by NAME, not index: a scene may carry several keys and the one
   // the bringup wants need not be the first. An unknown name is a hard
@@ -1587,6 +1593,18 @@ bool MuJoCoSimulator::Initialize() noexcept {
   if (projectile_ball_body_id_ >= 0) {
     HandleProjectileBallReset();
     mj_forward(model_, data_);
+  }
+
+  // ── Settle (settle_steps, #991) ─────────────────────────────────────────
+  // Last, with everything placed: a parked object or ball (gravcomp on,
+  // contacts off) does not move, and the active object settles with the
+  // robot. The state read above predates the settle, so it is read again.
+  if (SettleAfterReset()) {
+    ReadState();
+    fprintf(stdout,
+            "[MuJoCoSimulator] settled %d physics steps at initial_qpos before the first "
+            "state (start and every reset; clock back at 0)\n",
+            cfg_.settle_steps);
   }
 
   // ── Summary ─────────────────────────────────────────────────────────────
@@ -2278,6 +2296,16 @@ std::vector<double> MuJoCoSimulator::GetQposForTest() const noexcept {
   if (!model_ || !data_)
     return {};
   return std::vector<double>(data_->qpos, data_->qpos + model_->nq);
+}
+
+std::vector<double> MuJoCoSimulator::GetQvelForTest() const noexcept {
+  if (!model_ || !data_)
+    return {};
+  return std::vector<double>(data_->qvel, data_->qvel + model_->nv);
+}
+
+double MuJoCoSimulator::GetDataTimeForTest() const noexcept {
+  return data_ ? static_cast<double>(data_->time) : 0.0;
 }
 
 std::vector<double> MuJoCoSimulator::GetQpos0ForTest() const noexcept {

@@ -721,6 +721,26 @@ class MuJoCoSimulator {
     /// of the keyframe, in the same precedence as before.
     std::string reset_keyframe;
 
+    /// MuJoCo steps (each one substep, physics_timestep / n_substeps) run
+    /// after every start and reset, before the first state is published —
+    /// that publish waits for them — with each robot group's actuators held at its
+    /// initial_qpos (#991). A closed-loop scene (MJCF equality/connect) whose
+    /// initial_qpos is not the qpos0 assembly starts with the loop open: the
+    /// start and reset place the command joints only, and the passive joints
+    /// stay at qpos0 / the keyframe. The equality then snaps the loop shut in
+    /// the first few steps, and that velocity spike lands in the first
+    /// published samples. Settling closes the loop first. Then every qvel is
+    /// zeroed and the sim clock goes back to 0 — the settle is not part of
+    /// the episode (no clock-lane rows, no step count, no sim time). Only qvel
+    /// and time are reset: the solver warm start and actuator activations
+    /// keep their settle-end values (deterministically). Commands that arrive
+    /// during the settle are dropped, like the ones a reset drops.
+    /// 0 (the default) is the historical start, bit for bit. Runs only while
+    /// every robot group is in position mode (a torque-mode ctrl is not a
+    /// hold); otherwise it is skipped, or cut short, with a warning. A negative value
+    /// fails Initialize.
+    int settle_steps{0};
+
     // Per-step clock phase lane. Off by default: it costs a ring
     // write per step and a file on disk, and nothing outside a measurement run
     // wants either.
@@ -1004,6 +1024,10 @@ class MuJoCoSimulator {
   // (empty when the name is not a keyframe). Not RT: they allocate.
   [[nodiscard]] std::vector<double> GetQposForTest() const noexcept;
   [[nodiscard]] std::vector<double> GetQpos0ForTest() const noexcept;
+  // The whole qvel and mjData::time — what Config::settle_steps leaves behind
+  // (every dof at rest, the clock at 0). Not RT: GetQvelForTest allocates.
+  [[nodiscard]] std::vector<double> GetQvelForTest() const noexcept;
+  [[nodiscard]] double GetDataTimeForTest() const noexcept;
   [[nodiscard]] std::vector<double> GetKeyQposForTest(const std::string& key_name) const noexcept;
   [[nodiscard]] double GetActuatorForceForTest(std::size_t group_idx,
                                                std::size_t joint_idx) const noexcept;
@@ -1303,6 +1327,11 @@ class MuJoCoSimulator {
   // scene back to its start, so the two cannot drift (the pre-#976 Initialize
   // never reset at all and relied on mj_makeData being qpos0).
   void ResetDataToStart() noexcept;
+  // The settle step (Config::settle_steps) shared by Initialize and
+  // HandleReset. Called with the scene already at its start pose. Returns
+  // whether it stepped. false leaves mjData untouched: settle_steps 0, or a
+  // robot group not in position mode.
+  [[nodiscard]] bool SettleAfterReset() noexcept;
 
   std::atomic<bool> running_{false};
   std::atomic<uint64_t> step_count_{0};

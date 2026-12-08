@@ -837,6 +837,52 @@ void MuJoCoSimulator::ResetDataToStart() noexcept {
   }
 }
 
+bool MuJoCoSimulator::SettleAfterReset() noexcept {
+  if (cfg_.settle_steps <= 0) {
+    return false;
+  }
+  // The hold is the position servo on ctrl = initial_qpos. The mode survives
+  // a reset, and in torque or pd_feedforward mode the same ctrl is a torque
+  // (or a servo with gravity left on the arm), so stepping would move the
+  // robot instead of settling it. The mode is set from the command callback,
+  // so it can also change mid-settle: checked before every step.
+  const auto not_holding = [this]() -> const std::string* {
+    for (const auto& g : groups_) {
+      if (g->is_robot &&
+          g->control_mode.load(std::memory_order_relaxed) != JointControlMode::kPosition) {
+        return &g->name;
+      }
+    }
+    return nullptr;
+  };
+  if (const std::string* name = not_holding()) {
+    fprintf(stderr,
+            "[MuJoCoSimulator] WARN: settle_steps=%d skipped: group '%s' is not in position "
+            "mode, so its actuators cannot hold initial_qpos\n",
+            cfg_.settle_steps, name->c_str());
+    return false;
+  }
+  // PreparePhysicsStep each step, as the loop does: the servo gains a group
+  // starts with are applied lazily by the first one (control_mode_pending),
+  // and without it the hold would run on the XML gains.
+  for (int i = 0; i < cfg_.settle_steps; ++i) {
+    if (const std::string* name = not_holding()) {
+      fprintf(stderr,
+              "[MuJoCoSimulator] WARN: settle cut short after %d of %d steps: group '%s' left "
+              "position mode\n",
+              i, cfg_.settle_steps, name->c_str());
+      break;
+    }
+    PreparePhysicsStep();
+    mj_step(model_, data_);
+  }
+  // At rest, and at the start of the episode: the settle is not part of it.
+  mju_zero(data_->qvel, static_cast<int>(model_->nv));
+  data_->time = 0.0;
+  mj_forward(model_, data_);
+  return true;
+}
+
 void MuJoCoSimulator::HandleReset() noexcept {
   // One-shot span fired only on a reset request. Depending on the call site it
   // is either a sibling before sim_step (pre-publish reset) or a child of
@@ -888,6 +934,16 @@ void MuJoCoSimulator::HandleReset() noexcept {
     std::fill(ext_xfrc_.begin(), ext_xfrc_.end(), 0.0);
     std::fill(ext_point_.begin(), ext_point_.end(), 0.0);
     ext_xfrc_dirty_ = false;
+  }
+  // After the objects, the ball and the perturbation are back at the start,
+  // as in Initialize; before the clock anchors below, which read time 0.
+  if (SettleAfterReset()) {
+    // A command that landed during the settle was computed on the pre-reset
+    // state as well: dropped for the reason the loop above drops one.
+    for (auto& g : groups_) {
+      if (g->is_robot)
+        g->cmd_pending.store(false, std::memory_order_release);
+    }
   }
   step_count_.store(0, std::memory_order_relaxed);
   sim_time_sec_.store(0.0, std::memory_order_relaxed);
