@@ -3,7 +3,7 @@
 /// @file shipped_walk_fixture.hpp
 /// @brief The g1_loco profile's walk as shipped — copies of its gait, swing,
 ///        terrain and reference sections (this package reads no profile file)
-///        — and a window of it on the public G1 from the stand pose. Shared by
+///        — the shipped stand, and a window of it on the public G1. Shared by
 ///        the kinodynamic OCP, receding-horizon and phase-manager suites. Not
 ///        installed — test-local by design.
 
@@ -25,6 +25,23 @@
 #include <vector>
 
 namespace rtc::mpc::test_utils {
+
+/// The shipped stand: `G1Stand`'s base and legs, every joint the shipped
+/// `q_default` names at its value — the arms as the sim's initial_qpos and
+/// demo_joint_controller's arm_safe_position hold them when locomotion takes
+/// over. The hand's joints, absent from the public G1, are skipped.
+inline Eigen::VectorXd ShippedStand(const pinocchio::Model& model) {
+  Eigen::VectorXd q = G1Stand(model);
+  const YAML::Node root = YAML::Load(kShippedReferenceYaml);
+  const YAML::Node q_default = root["q_default"];
+  for (const auto& entry : q_default) {
+    const std::string name = entry.first.as<std::string>();
+    if (model.existJointName(name)) {
+      q[model.joints[model.getJointId(name)].idx_q()] = entry.second.as<double>();
+    }
+  }
+  return q;
+}
 
 /// A window of the shipped walk at @p t0, straight at @p v_x [m/s], the
 /// shipped nominal pelvis height (0.7644 m): stance from `t0 − 4 − lead`, walk

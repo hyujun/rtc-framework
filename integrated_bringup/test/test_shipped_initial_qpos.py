@@ -20,10 +20,10 @@ silently have no effect on the sim. A scene with no keyframe is skipped by the
 same rule that checks the others, not by an exception listing its name.
 
 The lane compiles only scenes in ``robot_descriptions``
-(robot_descriptions_scenes.py). ``ur5e_p1b`` and ``g1_p1b`` load theirs from
-``hand_description``, a separate project this workspace does not depend on, so
-the lane skips them with that reason — a test here never resolves a package
-outside the repo (#952).
+(robot_descriptions_scenes.py). ``ur5e_p1b``, ``g1_p1b`` and ``g1_loco`` load
+theirs from ``hand_description``, a separate project this workspace does not
+depend on, so the lane skips them with that reason — a test here never
+resolves a package outside the repo (#952).
 
 Values are compared **by joint name**, never as a qpos slice. The LEAP hand is
 the reason: its joints occupy qpos addresses 8, 7, 9, 10, 12, 11, ... so
@@ -135,7 +135,8 @@ def test_initial_qpos_entries_are_floats(profile: str) -> None:
 def test_the_keyframe_lane_has_cases() -> None:
     # Without this a rule that matched nothing would leave the lane vacuous.
     cases = {p for p in PROFILES if is_scene_case(_model_path(p))}
-    assert cases >= {"ur5e_p1a", "iiwa7_leap", "g1_loco"}
+    # g1_loco left the lane with its model (hand_description, #1244).
+    assert cases >= {"ur5e_p1a", "iiwa7_leap"}
 
 
 @pytest.mark.parametrize("profile", PROFILES)
