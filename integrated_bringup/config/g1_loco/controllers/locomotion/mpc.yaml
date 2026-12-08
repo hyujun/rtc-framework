@@ -119,6 +119,17 @@
 #     walking backward the feet step closer (0.132 → 0.089 m) and land
 #     faster (0.18 → 0.50 m/s), turning in place 0.17 → 0.39 m/s; the foot
 #     touches 3 – 6 ticks after the planned touch-down.
+#     Two rows then left that rule (sim walk evaluation, 10 cells,
+#     2026-12-09): the swing height velocity is 45 (rule: 15) and the stance
+#     angular velocity 18 (rule: 60). Of eight weights screened at × 0.3 and
+#     × 3 these two moved the backward walk and the turn in place without
+#     harm. Walking backward the feet step 0.090 → 0.109 m apart and land at
+#     0.45 / 0.51 → 0.34 / 0.39 m/s, turning in place the right sole lands at
+#     0.41 → 0.28 m/s, fast forward walking at 0.18 → 0.09 m/s; command
+#     tracking gives up 0.004 – 0.029. The swing height velocity is bounded
+#     above: the sole touches 1 – 4 ticks after the planned touch-down at 45,
+#     on it at 70, and before it from 100 (3 – 4 ticks; 8 – 9 at 150), which
+#     is the early scuff the hard rows had.
 #     The CoP rectangle is 0.07 × 0.02 (inside the
 #     whole-body QP's 0.08 × 0.025). The swing x · y acceleration rows (0.0015 linear,
 #     0.001 angular) are half the earlier 0.003 · 0.002, set with the
@@ -339,7 +350,7 @@ locomotion_controller:
         swing:                       # z of position · linear_velocity · linear_acceleration:
           position: [0.0, 0.0, 1500.0]            # the whole swing; the rest × impact_proximity
           orientation: [5000.0, 5000.0, 0.0]
-          linear_velocity: [0.0035, 0.0035, 15.0]
+          linear_velocity: [0.0035, 0.0035, 45.0]
           angular_velocity: [4.0, 4.0, 4.0]
           linear_acceleration: [0.0015, 0.0015, 0.15]
           angular_acceleration: [0.001, 0.001, 0.001]
@@ -347,7 +358,7 @@ locomotion_controller:
           position: [0.0, 0.0, 1500.0]
           orientation: [960.0, 960.0, 0.0]
           linear_velocity: [60.0, 60.0, 15.0]
-          angular_velocity: [60.0, 60.0, 60.0]
+          angular_velocity: [18.0, 18.0, 18.0]
           linear_acceleration: [0.15, 0.15, 0.15]
           angular_acceleration: [0.15, 0.15, 0.15]
       constraints:

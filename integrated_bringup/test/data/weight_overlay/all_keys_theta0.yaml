@@ -179,7 +179,7 @@ integrated_rt_controller:
               linear_velocity:
               - 0.0035
               - 0.0035
-              - 15.0
+              - 45.0
               angular_velocity:
               - 4.0
               - 4.0
@@ -206,9 +206,9 @@ integrated_rt_controller:
               - 60.0
               - 15.0
               angular_velocity:
-              - 60.0
-              - 60.0
-              - 60.0
+              - 18.0
+              - 18.0
+              - 18.0
               linear_acceleration:
               - 0.15
               - 0.15

@@ -1,0 +1,27 @@
+{
+  "theta": {
+    "base_position": 0.0,
+    "base_orientation": 0.0,
+    "joint_position": 0.0,
+    "base_linear_velocity": 0.0,
+    "base_angular_velocity": 0.0,
+    "joint_velocity": 0.0,
+    "contact_force": 0.0,
+    "contact_moment": 0.0,
+    "joint_acceleration": 0.0,
+    "contact_swing": 0.0,
+    "contact_stance": 0.0
+  },
+  "gauge": "joint_acceleration",
+  "write_all": true,
+  "groups_path": "integrated_bringup/test/data/weight_overlay/mpc_groups.yaml",
+  "groups_sha256": "fc95ab1c9d770a0d4478a815ac675f3530dfc06132ffa2dceb57c4442edc7e0f",
+  "shipped_path": "integrated_bringup/config/g1_loco/controllers/locomotion/mpc.yaml",
+  "shipped_sha256": "b2e51968aa8f7595d1de60b5d68870b75cc8a7f36afb2a9dc1c366251be99b88",
+  "components": [
+    {
+      "path": "generated weights",
+      "sha256": "e74e85975b26037100487c5263a26b24f58410d03370357a7958065aa42b4391"
+    }
+  ]
+}
