@@ -78,8 +78,8 @@ struct DenseCost {
   Eigen::VectorXd g;
 };
 
-// `rdims`: the residual dimension Solve read from each task — before it called
-// into the task.
+// `rdims`: the residual dimension Solve read from each task — after
+// UpdateResidualDim, before ComputeResidual.
 DenseCost DenseCostOf(const std::vector<std::unique_ptr<TaskBase>>& tasks,
                       const std::vector<int>& rdims, const PinocchioCache& cache,
                       const ControlReference& ref, const ContactState& contacts, int n_vars) {
@@ -297,17 +297,19 @@ TEST(QpAssemblyTest, PointContactsAreAssembledAsDense) {
   EXPECT_GT(qp.H(nv + 5, nv + 5), 1e-8) << "the standing slot's λ lost its force cost";
 }
 
-// Solve reads the force task's residual dimension before the task updates it.
-// An owner that does not bring it up to date first (the builder does) gets the
-// rows the stale dimension leaves — the shortcut keeps exactly those.
-TEST(QpAssemblyTest, AStaleForceDimensionKeepsTheRowsTheDenseViewKept) {
+// Solve brings the force task's residual dimension up to date before it reads
+// it (TaskBase::UpdateResidualDim, #1040). An owner that did not (the builder
+// does) still gets every active λ's row on the touchdown tick, and the shortcut
+// adds the rows the dense view now holds.
+TEST(QpAssemblyTest, AStaleForceDimensionIsBroughtUpToDateBeforeTheSolve) {
   test::LocoRig rig;
   rig.Set(test::QStand(*rig.model), Eigen::VectorXd::Zero(rig.info.nv));
   rig.Release(1);
   rig.WeightOn({0});
   rig.Solve();  // the force task now holds 6
 
-  // Both feet again, straight through the formulation: 12 active λ, 6 rows.
+  // Both feet again, straight through the formulation: 12 active λ, the task
+  // still at 6 rows when Solve is called.
   auto& c = rig.contacts.contacts[1];
   c.active = true;
   c.activation = 1.0;
@@ -315,15 +317,16 @@ TEST(QpAssemblyTest, AStaleForceDimensionKeepsTheRowsTheDenseViewKept) {
   rig.contacts.RecomputeActive(rig.b.Contacts());
   rig.WeightOn({0, 1});
   WQPFormulation& wqp = Wqp(rig);
-  const std::vector<int> rdims = ResidualDims(wqp.TasksForTesting());
   ASSERT_EQ(wqp.GetTask("force")->ResidualDim(), 6);
   ASSERT_EQ(rig.contacts.active_contact_vars, 12);
   (void)wqp.Solve(rig.cache, rig.ref, rig.contacts, rig.info);
-  ExpectAssembledAsDense(rig, "stale dimension", rdims);
+  EXPECT_EQ(wqp.GetTask("force")->ResidualDim(), 12);
+  ExpectAssembledAsDense(rig, "stale dimension");
   const int nv = rig.info.nv;
   const QPData& qp = wqp.LastQpForTesting();
   EXPECT_GT(qp.H(nv + 5, nv + 5), 1e-8);
-  EXPECT_EQ(qp.H(nv + 6, nv + 6), 1e-8) << "a row past the dimension Solve read was added";
+  EXPECT_GT(qp.H(nv + 6, nv + 6), 1e-8) << "the touchdown foot's first λ row is not in the cost";
+  EXPECT_GT(qp.H(nv + 11, nv + 11), 1e-8) << "the touchdown foot's last λ row is not in the cost";
 }
 
 // A force reference shorter than a contact's slice: the dense path leaves that
