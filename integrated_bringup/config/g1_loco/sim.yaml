@@ -64,7 +64,7 @@
           # ── Floating-base ground truth (#976) ──────────────────────────────
           # Read from the simulator's SimSensorState topic of this group
           # (mujoco_simulator.yaml robot_response.g1.sensor_topic). Names are
-          # the MJCF's (robots/g1/mjcf/g1_29dof_floating.xml): the pelvis frame
+          # the MJCF's (g1_29dof_floating_with_proto_1b.xml, the public G1's): the pelvis frame
           # sensors are `objtype="xbody"` (body frame).
           base_state:
             sensor_topic: "/g1/sim_sensors"

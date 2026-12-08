@@ -37,9 +37,9 @@
     # ── Robot model ──────────────────────────────────────────────────────────
     # The floating-base G1 (wrists rigid) with the real proto1b hand on the
     # right wrist in place of the rubber hand — the control twin of
-    # mujoco_simulator.yaml's model_path. Without hand_description, the public
-    # test pairs are robot_descriptions' (hand-less G1, or the synthetic hand's
-    # URDF in controller-only tests).
+    # mujoco_simulator.yaml's model_path. Tests take robot_descriptions' public
+    # pairs instead (hand-less G1, or the synthetic hand's URDF in
+    # controller-only tests); the sim needs hand_description.
     urdf:
       package: "hand_description"
       path: "robots/unitree_g1_p1b/urdf/g1_29dof_floating_with_proto_1b.urdf.xacro"
@@ -97,7 +97,7 @@
           - "right_shoulder_roll_joint"
           - "right_shoulder_yaw_joint"
           - "right_elbow_joint"
-        # All four rows are the URDF's values (g1_29dof_floating.urdf), 23
+        # All four rows are the public G1 URDF's values (g1_29dof_floating.urdf), 23
         # entries each. The controller manager takes the tighter of these and
         # the URDF, so a looser number here has no effect.
         joint_limits:

@@ -22,9 +22,9 @@ mujoco_simulator:
     # servos. It is the same model as _base.yaml's control URDF (mass, CoM,
     # inertia — a hand on both or on neither). Keyframe "stand" holds the
     # shipped arm pose (elbows 1.28, shoulder rolls ±0.20).
-    # Without hand_description, `model_path:=` the public hand-less pair's
-    # MJCF (robot_descriptions/robots/g1/mjcf/g1_29dof_floating.xml) only
-    # together with its URDF — never one of the two alone.
+    # The sim needs hand_description: the profile's hand is a physics group
+    # of this scene. robot_descriptions' public pairs (the hand-less G1, the
+    # synthetic hand's URDF) serve the tests only.
     model_path: "package://hand_description/robots/unitree_g1_p1b/mjcf/g1_29dof_floating_with_proto_1b.xml"
 
     # ── Sync timeout ─────────────────────────────────────────────────────────
@@ -64,7 +64,7 @@ mujoco_simulator:
 
     # ── Robot Response (MuJoCo physics) ──────────────────────────────────────
     # command_joint_names: matched to actuators by XML joint name. The union
-    #   over the robot groups must equal the model's actuated joints (23) or
+    #   over the robot groups must equal the model's actuated joints (33) or
     #   Initialize() fails.
     # state_joint_names:   published joints — spelled out so the freejoint
     #   (not a command joint) never lands on the topic.

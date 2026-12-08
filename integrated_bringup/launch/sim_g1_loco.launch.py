@@ -61,9 +61,8 @@ rtc_teleop_input with `config/g1_loco/teleop_input.yaml` and the sim_recover
 node (integrated_bringup.teleop_launch).
 
 The robot model (URDF + MJCF) is the G1 with the real proto1b hand of the
-private `hand_description` package — one model on both sides. Without it,
-pass the public hand-less pair of `robot_descriptions` (`model_path:=` and the
-controller's `urdf`) together, never one of the two alone.
+private `hand_description` package — one model on both sides, so this launch
+needs that package. robot_descriptions' public pairs serve the tests only.
 """
 
 import os
@@ -467,7 +466,7 @@ def generate_launch_description():
         default_value="",
         description=(
             "Override model_path from YAML. "
-            "Empty -> use YAML value (robot_descriptions' floating-base G1 MJCF). "
+            "Empty -> use YAML value (hand_description's G1 + proto1b MJCF). "
             "Absolute path -> use specified MuJoCo scene.xml"
         ),
     )

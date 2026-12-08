@@ -4,9 +4,12 @@
 //   (a) the CM model — tree model `g1` of the shipped urdf: block, configuration order
 //   (b) the device rosters — _base.yaml devices.g1.joint_state_names and the simulator's
 //       robot_response.g1.command_joint_names (mujoco_simulator.yaml)
-//   (c) the plant — the MJCF <actuator> children in document order (MuJoCo numbers
-//       actuators by appearance; test_g1_floating_stance pins actuator name == joint
-//       name), and its `stand` keyframe's ctrl / qpos lengths
+//   (c) the public test plant (robot_descriptions' hand-less G1 MJCF) — its <actuator>
+//       children in document order (MuJoCo numbers actuators by appearance;
+//       test_g1_floating_stance pins actuator name == joint name), and its `stand`
+//       keyframe's ctrl / qpos lengths. The shipped plant is hand_description's, which a
+//       test here never opens (#952): its actuator order and its keyframe against the
+//       simulator YAML are checked by that package's own check tool (#1244).
 // The comparison is CompareJointOrder, the same one ValidateDevices refuses a roster
 // with at configure (humanoid_model_config.hpp).
 //
@@ -63,6 +66,7 @@ const std::vector<std::string>& SimulatorRoster() {
   return roster;
 }
 
+/// The public test plant (not the shipped one — see the header's (c)).
 std::string PlantMjcf() {
   return ament_index_cpp::get_package_share_directory("robot_descriptions") +
          "/robots/g1/mjcf/g1_29dof_floating.xml";

@@ -27,7 +27,7 @@
 | `p2` | `robot_p2.launch.py` | `sim_p2.launch.py` | `hand_joint_controller` | hand_joint |
 | `p2_left` | `robot_p2.launch.py side:=left` | `sim_p2.launch.py side:=left` | `hand_joint_controller` | hand_joint |
 
-- 실로봇은 UR5e 두 종 (`ur5e_p1a`, `ur5e_p1b`) 과 proto2 손 단독 (`p2` 오른손 · `p2_left` 왼손, CAN FD — 한 bringup 에 한 손) 입니다. `iiwa7_leap` · `g1_p1b` · `g1_loco` · `b7_loco` 는 sim 전용입니다. `g1_p1b` · `b7_loco` · `p2` · `p2_left` 의 모델은 비공개 `hand_description` 패키지의 것이라 그 패키지가 설치되어 있어야 뜹니다.
+- 실로봇은 UR5e 두 종 (`ur5e_p1a`, `ur5e_p1b`) 과 proto2 손 단독 (`p2` 오른손 · `p2_left` 왼손, CAN FD — 한 bringup 에 한 손) 입니다. `iiwa7_leap` · `g1_p1b` · `g1_loco` · `b7_loco` 는 sim 전용입니다. `g1_p1b` · `g1_loco` · `b7_loco` · `p2` · `p2_left` 의 모델은 비공개 `hand_description` 패키지의 것이라 그 패키지가 설치되어 있어야 뜹니다.
 - YAML 이 없는 로봇에서는 그 컨트롤러가 인스턴스화되지 않고 목록에도 나타나지 않습니다 (`p2` · `p2_left` 는 `hand_joint_controller` 만, 나머지는 `demo_joint_controller` 를 싣는다).
 - 시작 컨트롤러는 `initial_controller:=<key>` 로 바꿉니다 (sim launch 공통 인자).
 
@@ -74,7 +74,7 @@ GUI 의 컨트롤러 라디오에서 컨트롤러를 고르고 `Switch Controlle
 | `sim_ur5e_p1b.launch.py` | MuJoCo sim 의 UR5e + proto_1b 손. 공 발사 · `object_pool` · 포구 시험의 기본 launch | `ros2 launch integrated_bringup sim_ur5e_p1b.launch.py enable_viewer:=false` |
 | `sim_iiwa7_leap.launch.py` | MuJoCo sim 의 iiwa7 + LEAP 손 (손 sensor 스택 없음). 공 발사 있음 | `ros2 launch integrated_bringup sim_iiwa7_leap.launch.py enable_viewer:=false enable_mpc:=true` |
 | `sim_g1_p1b.launch.py` | MuJoCo sim 의 Unitree G1 상체 (fixed base) + proto_1b 오른손. 실기 launch 없음 | `ros2 launch integrated_bringup sim_g1_p1b.launch.py use_cpu_affinity:=false` |
-| `sim_g1_loco.launch.py` | MuJoCo sim 의 Unitree G1 전신 (부동 베이스, `stand` keyframe 에서 servo PD 로 서 있음) + 합성 손 (LPF). 보행 MPC 의 plant. 실기 launch 없음 | `ros2 launch integrated_bringup sim_g1_loco.launch.py use_cpu_affinity:=false` |
+| `sim_g1_loco.launch.py` | MuJoCo sim 의 Unitree G1 전신 (부동 베이스, `stand` keyframe 에서 servo PD 로 서 있음) + proto1b 오른손. 보행 MPC 의 plant. 실기 launch 없음 | `ros2 launch integrated_bringup sim_g1_loco.launch.py use_cpu_affinity:=false` |
 | `sim_b7_loco.launch.py` | MuJoCo sim 의 b7 전신 (부동 베이스, `stand` keyframe 에서 servo PD) + proto2 두 손 (물리, device group 셋). 보행 MPC 의 둘째 plant. 모델은 비공개 패키지. 실기 launch 없음 | `ros2 launch integrated_bringup sim_b7_loco.launch.py use_cpu_affinity:=false` |
 | `sim_p2.launch.py` | MuJoCo sim 의 proto2 손 하나 (`side:=right` 기본 · `left`) (손가락 위, 낮은 servo PD) — `hand_joint_controller` 의 중력 feedforward 를 재는 plant. 모델은 비공개 패키지 | `ros2 launch integrated_bringup sim_p2.launch.py use_cpu_affinity:=false` |
 | `robot_p2.launch.py` | 실기 proto2 손 하나 (`side:=right` 기본 · `left`) (CAN FD `udp_hand_node` + RT 컨트롤러, 팔 없음). `sil_mode:=firmware` 면 vcan0 의 가짜 펌웨어 | `ros2 launch integrated_bringup robot_p2.launch.py` |
@@ -168,7 +168,7 @@ ros2 service call /rtc_cm/switch_controller rtc_msgs/srv/SwitchController \
 
 GUI 는 `ros2 run integrated_bringup demo_controller_gui --robot g1_p1b` ([demo_controller_gui](#demo_controller_gui)). 세션 로그는 `plot_rtc_log` 가 읽는다 ([rtc_tools README](../rtc_tools/README.md)).
 
-#### `sim_g1_loco` — Unitree G1 전신 (부동 베이스) + 합성 손
+#### `sim_g1_loco` — Unitree G1 전신 (부동 베이스) + proto1b 손
 
 ```bash
 ros2 launch integrated_bringup sim_g1_loco.launch.py                                              # viewer
@@ -176,7 +176,7 @@ ros2 launch integrated_bringup sim_g1_loco.launch.py enable_viewer:=false use_cp
 ros2 service call /sim/reset std_srvs/srv/Trigger                                                  # keyframe 으로 리셋
 ```
 
-- 보행 MPC 의 plant 다. device group 이 둘이다: `g1` (왼다리 6 + 오른다리 6 + 허리 3 + 왼팔 4 + 오른팔 4 = 23 관절, 이 순서, 손목 강체) 과 `p1b` (proto1b 손 10 관절). 모델은 비공개 `hand_description` 의 `robots/unitree_g1_p1b` 쌍이다 — 제어 URDF 와 sim MJCF 는 손이 둘 다 있거나 둘 다 없다. test 는 공개 `robot_descriptions` 쌍을 쓴다.
+- 보행 MPC 의 plant 다. device group 이 둘이다: `g1` (왼다리 6 + 오른다리 6 + 허리 3 + 왼팔 4 + 오른팔 4 = 23 관절, 이 순서, 손목 강체) 과 `p1b` (proto1b 손 10 관절). 모델은 비공개 `hand_description` 의 `robots/unitree_g1_p1b` 쌍 (제어 URDF · sim MJCF 가 같은 모델) 이고, 공개 쌍은 test 용이다.
 - `controllers/locomotion_controller.yaml` (+ `locomotion/` 의 조각 하나씩) 은 `locomotion_controller` 의 `model.*` · `runtime.yaml` (PD 게인 · fault · state source · 토픽 · Twist 명령 토픽 · 로그) · `command.*` (명령 필터) · `gait.*` (gait 표) · `swing.*` · `terrain.*` (swing 발 참조 · 지면) · `reference.*` (q_default · arm swing) · `whole_body_qp.*` · `mpc.*` 계약이다: 발 접촉 `left_sole` · `right_sole`, 양팔 끝 `left_wrist_yaw_link` · `base_adapter`, 몸통 `torso_link`, IMU site `pelvis` · `torso` (`model.imu`, primary `pelvis`).
   - 스키마 · 거부 규칙은 `model.*` 이 `controllers/locomotion/humanoid_model_config.hpp`, `whole_body_qp.*` 가 `rtc_tsid` 의 builder 헤더, `mpc.*` 가 `rtc_mpc` `ocp/kinodynamic_ocp_config.hpp` · `handler/mpc_factory.hpp` (`solver:`) · 컨트롤러 헤더 (소비자 키), 나머지가 `rtc_mpc` `reference/` 헤더가 갖고, 위 관절 순서 (모델 = `joint_state_names` = MJCF actuator) 는 `test_g1_loco_joint_order` 가, `model.imu.sites` = `imu_state.site_names` (순서 포함) 는 `test_loco_imu_lane_shipped` 가 본다.
 - 기동해 서 있는 것은 sim 의 `stand` keyframe (`reset_keyframe`) + MJCF `<position>` servo 다 — `locomotion_controller` 로는 `/rtc_cm/switch_controller` 로 넘어간다 ([locomotion-controller.md](docs/locomotion-controller.md)). `demo_joint_controller` (시작 컨트롤러) 는 측정 자세를 `pd_feedforward` 로 hold 하고 feedforward 는 0 이다 — 첫 명령에서 sim 이 `g1` 군을 PD-feedforward 모드로 바꾸고 중력 보상을 끄므로 그 뒤의 자세는 servo 의 것이다. 지표 (`run_stance_metrics`, [rtc_tools README](../rtc_tools/README.md)) 는 그 전환 뒤부터 잰다.
