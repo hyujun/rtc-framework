@@ -701,6 +701,21 @@ def test_a_run_whose_plant_is_not_in_the_log_has_no_model_match(tmp_path):
     assert "error" in unreadable and "mass_kg" not in unreadable
 
 
+def test_a_package_uri_plant_resolves_to_its_share_directory(tmp_path):
+    from ament_index_python.packages import get_package_share_directory
+
+    share = Path(get_package_share_directory("robot_descriptions"))
+    rel = "robots/g1/mjcf/g1_29dof_floating.xml"
+    assert run_arms.plant_path(f"package://robot_descriptions/{rel}") == share / rel
+    assert run_arms.plant_path("/abs/plant.xml") == Path("/abs/plant.xml")
+    base = tmp_path / "_base.yaml"
+    base.write_text("urdf: {package: robot_descriptions, path: nope.urdf}\n")
+    unknown = run_arms.model_record(
+        base, "[MuJoCoSimulator] Loaded 'package://no_such_pkg/a.xml'  nq=1"
+    )
+    assert "error" in unknown and unknown["plant"] == "package://no_such_pkg/a.xml"
+
+
 def test_the_checkout_state_is_a_commit_and_a_flag():
     state = run_arms.git_state()
     assert len(state["commit"]) == 40 and isinstance(state["dirty"], bool)
