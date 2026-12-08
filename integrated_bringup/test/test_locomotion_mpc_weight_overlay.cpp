@@ -150,7 +150,8 @@ void ExpectSameWeights(const rtc::mpc::KinodynamicOCPConfig& got,
   EXPECT_TRUE(BitEqual(got.state_weights, want.state_weights));
   EXPECT_TRUE(BitEqual(got.terminal_weights, want.terminal_weights));
   EXPECT_TRUE(BitEqual(got.input_weights, want.input_weights));
-  EXPECT_TRUE(BitEqual(got.contact_tracking_weights, want.contact_tracking_weights));
+  EXPECT_TRUE(BitEqual(got.contact_tracking.swing, want.contact_tracking.swing));
+  EXPECT_TRUE(BitEqual(got.contact_tracking.stance, want.contact_tracking.stance));
   EXPECT_EQ(got.terminal_scaling, want.terminal_scaling);
 }
 
@@ -162,7 +163,8 @@ TEST_F(LocomotionMpcWeightOverlay, AnOverlayOfEveryKeyAtThetaZeroLoadsTheShipped
       ApplyOverlay(tree, std::string(kFixtureDir) + "/all_keys_theta0.yaml");
   // state and terminal: 4 lists each (base position, orientation, linear and angular velocity)
   // and 2 × 23 joint leaves each; input: 2 lists + 23 joint leaves; contact_tracking: 6 lists
-  EXPECT_EQ(written, 2U * (4U + 2U * 23U) + 2U + 23U + 6U);
+  // in each of its two phases
+  EXPECT_EQ(written, 2U * (4U + 2U * 23U) + 2U + 23U + 2U * 6U);
   ExpectSameWeights(Load(tree), shipped);
 }
 
@@ -215,7 +217,8 @@ TEST_F(LocomotionMpcWeightOverlay, OneGroupAtThetaScalesExactlyThatGroup) {
 
     // what the group does not own is the shipped value, bit for bit
     EXPECT_TRUE(BitEqual(got.input_weights, shipped.input_weights));
-    EXPECT_TRUE(BitEqual(got.contact_tracking_weights, shipped.contact_tracking_weights));
+    EXPECT_TRUE(BitEqual(got.contact_tracking.swing, shipped.contact_tracking.swing));
+    EXPECT_TRUE(BitEqual(got.contact_tracking.stance, shipped.contact_tracking.stance));
     EXPECT_EQ(got.terminal_scaling, shipped.terminal_scaling);
     // what it owns moved, and equals shipped × 10^theta
     EXPECT_FALSE(BitEqual(got.state_weights, shipped.state_weights));

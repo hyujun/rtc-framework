@@ -1,31 +1,27 @@
 /// @file test_contact_constraints.cpp
-/// @brief The contact equality and the wrench cone residual of the
-///        kinodynamic OCP on the public G1 (two 6-D soles, and the same soles
-///        declared 3-D), and the frame kinematics they share: row counts from
-///        the force size, the mode mask read from the bound ODE, sign fixtures
-///        of the friction and centre-of-pressure rows, the equality values and
-///        Jacobians against their gain combination of the frame kinematics,
-///        and every analytic Jacobian against central finite differences.
+/// @brief The wrench cone residual of the kinodynamic OCP on the public G1
+///        (two 6-D soles, and the same soles declared 3-D), and the frame
+///        kinematics it shares with the contact tracking residual: row counts
+///        from the force size, the mode mask read from the bound ODE, sign
+///        fixtures of the friction and centre-of-pressure rows, the frame
+///        kinematics against independent pinocchio, and every analytic
+///        Jacobian against central finite differences.
 ///
 /// Pre-registered: the G1 gate set (seed 20261114, 250 samples, mode i mod 4);
-/// gains position_z 100, orientation 80, linear_velocity_xy 20,
-/// linear_velocity_z 10, angular_velocity 20, accelerations 1 (and a case of
-/// non-unit acceleration gains); friction μ 0.4, ε 25 N², grip 0 (and a grip
-/// case); the rectangle x ±0.09 m, y ±0.03 m. Mask: for every mode on every
-/// sample, inactive equality rows +0.0 (sign bit clear), inactive inequality
-/// rows exactly −1, their Jacobian rows bitwise zero. Friction fixtures to
-/// 1e-12 (the value against −h to 1e-15·max(1, |h|)); CoP fixtures to
-/// 1e-9·F_z on an edge, τ_z invariance to 1e-12·max(1, |w|). Equality values
-/// and composed Jacobians: rel 1e-12. Finite differences: central, h = 1e-6
-/// on the state tangent (`space.integrate`) and the input, on data objects of
-/// their own; element-wise `|J − J_fd| ≤ 1e-6 + 1e-5·|J_fd|`, every sample.
+/// friction μ 0.4, ε 25 N², grip 0 (and a grip case); the rectangle x ±0.09 m,
+/// y ±0.03 m. Mask: for every mode on every sample, inactive inequality rows
+/// exactly −1, their Jacobian rows bitwise zero. Friction fixtures to 1e-12
+/// (the value against −h to 1e-15·max(1, |h|)); CoP fixtures to 1e-9·F_z on an
+/// edge, τ_z invariance to 1e-12·max(1, |w|). Frame kinematics: rel 1e-12.
+/// Finite differences: central, h = 1e-6 on the state tangent
+/// (`space.integrate`) and the input, on data objects of their own;
+/// element-wise `|J − J_fd| ≤ 1e-6 + 1e-5·|J_fd|`, every sample.
 
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "rtc_mpc/ocp/contact_kinematics.hpp"
-#include "rtc_mpc/reference/stage_reference.hpp"
-#include "rtc_mpc/reference/surface_frame.hpp"
+#include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/jacobian_compare.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
@@ -60,17 +56,14 @@
 namespace {
 
 namespace tu = rtc::mpc::test_utils;
-using rtc::mpc::ContactConstraintResidual;
 using rtc::mpc::ContactKinematics;
 using rtc::mpc::ContactRectangle;
+using rtc::mpc::ContactTrackingResidual;
 using rtc::mpc::ContactWrenchConeResidual;
-using rtc::mpc::FootConstraintGains;
 using rtc::mpc::FrameMotion;
 using rtc::mpc::FrictionCone;
 using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::KinodynamicError;
-using rtc::mpc::StageReference;
-using rtc::mpc::SurfaceFrame;
 using tu::ColumnErr;
 using tu::CompareColumns;
 using tu::KinoSample;
@@ -94,27 +87,6 @@ contact_frames:
   - name: right_sole
     dim: 3
 )";
-
-FootConstraintGains RegisteredGains() {
-  FootConstraintGains g;
-  g.position_z = 100.0;
-  g.orientation = 80.0;
-  g.linear_velocity_xy = 20.0;
-  g.linear_velocity_z = 10.0;
-  g.angular_velocity = 20.0;
-  g.linear_acceleration_xy = 1.0;
-  g.linear_acceleration_z = 1.0;
-  g.angular_acceleration = 1.0;
-  return g;
-}
-
-FootConstraintGains NonUnitAccelerationGains() {
-  FootConstraintGains g = RegisteredGains();
-  g.linear_acceleration_xy = 0.6;
-  g.linear_acceleration_z = 1.7;
-  g.angular_acceleration = 0.35;
-  return g;
-}
 
 FrictionCone RegisteredFriction(double grip = 0.0) {
   FrictionCone f;
@@ -154,12 +126,6 @@ bool AnyNonZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {
   return (m.array() != 0.0).any();
 }
 
-Eigen::Matrix3d Skew(const Eigen::Vector3d& w) {
-  Eigen::Matrix3d s;
-  s << 0.0, -w.z(), w.y(), w.z(), 0.0, -w.x(), -w.y(), w.x(), 0.0;
-  return s;
-}
-
 /// Worst element-wise `|got − exp| / max(1, |exp|)`.
 double RelErr(const Eigen::Ref<const Eigen::MatrixXd>& got,
               const Eigen::Ref<const Eigen::MatrixXd>& exp) {
@@ -175,30 +141,6 @@ double RelErr(const Eigen::Ref<const Eigen::MatrixXd>& got,
 /// The FD gate's ratio over a whole block (≤ 1 passes).
 ColumnErr CompareBlock(const Eigen::MatrixXd& j, const Eigen::MatrixXd& j_fd) {
   return CompareColumns(j, j_fd, 0, static_cast<int>(j.cols()), kAbsTol, kRelTol);
-}
-
-/// A node reference with every pose, twist and acceleration entry drawn (the
-/// residual reads only the z ones).
-StageReference DrawStage(std::mt19937& rng, int nc) {
-  std::uniform_real_distribution<double> sym(-1.0, 1.0);
-  StageReference s{};
-  for (int k = 0; k < nc; ++k) {
-    const auto o = static_cast<std::size_t>(k);
-    for (std::size_t i = 0; i < 7; ++i) {
-      s.contact_pose[7 * o + i] = sym(rng);
-    }
-    for (std::size_t i = 0; i < 6; ++i) {
-      s.contact_twist[6 * o + i] = 0.5 * sym(rng);
-      s.contact_acceleration[6 * o + i] = 2.0 * sym(rng);
-    }
-  }
-  return s;
-}
-
-SurfaceFrame TerrainWithNormal(const Eigen::Vector3d& n) {
-  SurfaceFrame t = rtc::mpc::FlatSurface(0.0);
-  t.normal = {n.x(), n.y(), n.z()};
-  return t;
 }
 
 const Eigen::Vector3d kTiltedNormal = Eigen::Vector3d(0.1, -0.15, 1.0).normalized();
@@ -266,12 +208,6 @@ class ContactConstraintsTest : public ::testing::Test {
   }
 
   void RunMask(Rig& rig, const char* tag);
-  void RunValueGate(Rig& rig, const FootConstraintGains& g, const Eigen::Vector3d& n,
-                    const char* tag);
-  void RunComposedJacobianGate(Rig& rig, const FootConstraintGains& g, const Eigen::Vector3d& n,
-                               const char* tag);
-  void RunEqualityFdGate(Rig& rig, const FootConstraintGains& g, const Eigen::Vector3d& n,
-                         const std::string& tag);
   void RunInequalityFdGate(Rig& rig, const std::string& tag);
 
   pinocchio::Model model_;
@@ -286,55 +222,37 @@ TEST_F(ContactConstraintsTest, RowCountsFollowTheForceSize) {
     const Ode ode = rig->dyn.MakeOde(0).value();
     const int fs = rig->dyn.force_size();
     const int nc = rig->dyn.n_contacts();
-    const ContactConstraintResidual eq(ode, RegisteredGains());
     const ContactWrenchConeResidual ineq(ode, RegisteredFriction(), RegisteredRectangle());
-    const int eq_rows = (fs == 6 ? 6 : 3) + 1;
     const int ineq_rows = fs == 6 ? 5 : 1;
-    EXPECT_EQ(ContactConstraintResidual::EqualityRows(fs), eq_rows) << "fs " << fs;
     EXPECT_EQ(ContactWrenchConeResidual::InequalityRows(fs), ineq_rows) << "fs " << fs;
-    EXPECT_EQ(eq.force_size(), fs);
     EXPECT_EQ(ineq.force_size(), fs);
-    EXPECT_EQ(eq.n_contacts(), nc);
     EXPECT_EQ(ineq.n_contacts(), nc);
-    EXPECT_EQ(eq.rows_per_contact(), eq_rows);
     EXPECT_EQ(ineq.rows_per_contact(), ineq_rows);
-    EXPECT_EQ(eq.nr, nc * eq_rows) << "fs " << fs;
     EXPECT_EQ(ineq.nr, nc * ineq_rows) << "fs " << fs;
-    EXPECT_EQ(eq.ndx1, 2 * model_.nv);
     EXPECT_EQ(ineq.ndx1, 2 * model_.nv);
-    EXPECT_EQ(eq.nu, rig->dyn.nu());
     EXPECT_EQ(ineq.nu, rig->dyn.nu());
   }
-  // The public G1: two 6-D soles give 14 + 10 rows, two 3-D ones 8 + 2.
+  // The public G1: two 6-D soles give 10 rows, two 3-D ones 2.
   ASSERT_EQ(rig6_.dyn.force_size(), 6);
   ASSERT_EQ(rig3_.dyn.force_size(), 3);
   const Ode ode6 = rig6_.dyn.MakeOde(0).value();
   const Ode ode3 = rig3_.dyn.MakeOde(0).value();
-  EXPECT_EQ(ContactConstraintResidual(ode6, RegisteredGains()).nr, 14);
   EXPECT_EQ(ContactWrenchConeResidual(ode6, RegisteredFriction(), RegisteredRectangle()).nr, 10);
-  EXPECT_EQ(ContactConstraintResidual(ode3, RegisteredGains()).nr, 8);
   EXPECT_EQ(ContactWrenchConeResidual(ode3, RegisteredFriction(), RegisteredRectangle()).nr, 2);
 }
 
 // ── Mask ────────────────────────────────────────────────────────────────────
 
-// Every mode written on the one bound ODE, every gate sample: the rows of the
-// phase a contact is not in hold the inactive value with bitwise-zero
-// Jacobian rows; the rows of the phase it is in do not.
+// Every mode written on the one bound ODE, every gate sample: the rows of a
+// contact in swing hold exactly −1 with bitwise-zero Jacobian rows; those of a
+// contact in stance do not.
 void ContactConstraintsTest::RunMask(Rig& rig, const char* tag) {
   Ode ode = rig.dyn.MakeOde(0).value();
-  ContactConstraintResidual eq(ode, RegisteredGains());
   ContactWrenchConeResidual ineq(ode, RegisteredFriction(), RegisteredRectangle());
-  ASSERT_TRUE(eq.Bind(&ode));
   ASSERT_TRUE(ineq.Bind(&ode));
   const int nc = rig.dyn.n_contacts();
-  std::mt19937 rng(kGateSeed);
-  ASSERT_TRUE(eq.SetFromStage(DrawStage(rng, nc), rtc::mpc::FlatSurface(0.0)));
-  auto de = eq.createData();
   auto di = ineq.createData();
-  const int re = eq.rows_per_contact();
   const int ri = ineq.rows_per_contact();
-  const int sr = rig.stance_rows();
   int pass = 0;
   int total = 0;
   int shown = 0;
@@ -342,24 +260,11 @@ void ContactConstraintsTest::RunMask(Rig& rig, const char* tag) {
     ASSERT_TRUE(rig.dyn.SetMode(ode, mode));
     for (std::size_t i = 0; i < rig.samples.size(); ++i) {
       const KinoSample& s = rig.samples[i];
-      eq.evaluate(s.x, s.u, *de);
-      eq.computeJacobians(s.x, s.u, *de);
       ineq.evaluate(s.x, s.u, *di);
       ineq.computeJacobians(s.x, s.u, *di);
       bool ok = true;
       for (int k = 0; k < nc; ++k) {
         const bool stance = Rig::Stance(mode, k);
-        // Equality: in stance the swing row is inactive, in swing the stance rows.
-        const int in0 = stance ? k * re + sr : k * re;
-        const int in_n = stance ? 1 : sr;
-        const int act0 = stance ? k * re : k * re + sr;
-        const int act_n = stance ? sr : 1;
-        ok = ok && AllBitwiseZero(de->value_.segment(in0, in_n));
-        ok = ok && AllBitwiseZero(de->Jx_.middleRows(in0, in_n));
-        ok = ok && AllBitwiseZero(de->Ju_.middleRows(in0, in_n));
-        ok = ok && AnyNonZero(de->value_.segment(act0, act_n));
-        ok = ok && AnyNonZero(de->Jx_.middleRows(act0, act_n));
-        // Inequality: active in stance only.
         const Eigen::VectorXd vi = di->value_.segment(k * ri, ri);
         if (stance) {
           ok = ok && (vi.array() != ContactWrenchConeResidual::kInactiveValue).any();
@@ -373,8 +278,8 @@ void ContactConstraintsTest::RunMask(Rig& rig, const char* tag) {
       ++total;
       pass += ok ? 1 : 0;
       if (!ok && shown++ < kFailuresShown) {
-        ADD_FAILURE() << tag << " mode " << mode << " sample " << i << "\n eq  "
-                      << de->value_.transpose() << "\n ineq " << di->value_.transpose();
+        ADD_FAILURE() << tag << " mode " << mode << " sample " << i << "\n ineq "
+                      << di->value_.transpose();
       }
     }
   }
@@ -394,91 +299,39 @@ TEST_F(ContactConstraintsTest, InactiveRowsHoldTheInactiveValueForEveryMode3D) {
 // The mode is read from the bound ODE at evaluate: a SetMode after binding
 // moves the active rows, and the result is that of a residual bound to an
 // ODE made in the new mode.
-// A mode switched on the bound ODE between `evaluate` and
-// `computeJacobians` would pair the evaluated rows with the other mode's ODE
-// derivatives: the equality refuses it with a NaN Jacobian.
-TEST_F(ContactConstraintsTest, AModeSwitchBetweenEvaluateAndJacobiansGivesANaNJacobian) {
-  Rig& rig = rig6_;
-  const KinoSample& s = rig.samples[5];
-  Ode ode = rig.dyn.MakeOde(0b11).value();
-  ContactConstraintResidual eq(ode, RegisteredGains());
-  ASSERT_TRUE(eq.Bind(&ode));
-  auto d = eq.createData();
-  eq.evaluate(s.x, s.u, *d);
-  ASSERT_TRUE(rig.dyn.SetMode(ode, 0b01));
-  eq.computeJacobians(s.x, s.u, *d);
-  EXPECT_TRUE(d->Jx_.array().isNaN().all());
-  EXPECT_TRUE(d->Ju_.array().isNaN().all());
-  // Evaluated again in the new mode, the Jacobian is finite.
-  eq.evaluate(s.x, s.u, *d);
-  eq.computeJacobians(s.x, s.u, *d);
-  EXPECT_TRUE(d->Jx_.allFinite());
-  EXPECT_TRUE(d->Ju_.allFinite());
-}
-
 TEST_F(ContactConstraintsTest, SetModeAfterBindingMovesTheActiveRows) {
   Rig& rig = rig6_;
   const KinoSample& s = rig.samples[3];
-  const int nc = rig.dyn.n_contacts();
-  ASSERT_EQ(nc, 2);
-  std::mt19937 rng(kGateSeed + 1U);
-  const StageReference stage = DrawStage(rng, nc);
-  const SurfaceFrame flat = rtc::mpc::FlatSurface(0.0);
+  ASSERT_EQ(rig.dyn.n_contacts(), 2);
 
   Ode ode = rig.dyn.MakeOde(0b01).value();
-  ContactConstraintResidual eq(ode, RegisteredGains());
   ContactWrenchConeResidual ineq(ode, RegisteredFriction(), RegisteredRectangle());
-  ASSERT_TRUE(eq.Bind(&ode));
   ASSERT_TRUE(ineq.Bind(&ode));
-  ASSERT_TRUE(eq.SetFromStage(stage, flat));
-  auto de = eq.createData();
   auto di = ineq.createData();
-  const int re = eq.rows_per_contact();
   const int ri = ineq.rows_per_contact();
 
   auto run = [&] {
-    eq.evaluate(s.x, s.u, *de);
-    eq.computeJacobians(s.x, s.u, *de);
     ineq.evaluate(s.x, s.u, *di);
     ineq.computeJacobians(s.x, s.u, *di);
   };
   run();
   // Contact 0 in stance, contact 1 in swing.
-  EXPECT_TRUE(AnyNonZero(de->value_.segment(0, 6)));
-  EXPECT_TRUE(AllBitwiseZero(de->value_.segment(6, 1)));
-  EXPECT_TRUE(AllBitwiseZero(de->value_.segment(re, 6)));
-  EXPECT_NE(de->value_[re + 6], 0.0);
   EXPECT_TRUE((di->value_.segment(0, ri).array() != -1.0).any());
   EXPECT_TRUE((di->value_.segment(ri, ri).array() == -1.0).all());
 
   ASSERT_TRUE(rig.dyn.SetMode(ode, 0b10));
   run();
-  EXPECT_TRUE(AllBitwiseZero(de->value_.segment(0, 6)));
-  EXPECT_TRUE(AllBitwiseZero(de->Jx_.middleRows(0, 6)));
-  EXPECT_NE(de->value_[6], 0.0);
-  EXPECT_TRUE(AnyNonZero(de->value_.segment(re, 6)));
-  EXPECT_TRUE(AllBitwiseZero(de->value_.segment(re + 6, 1)));
-  EXPECT_TRUE(AllBitwiseZero(de->Jx_.middleRows(re + 6, 1)));
   EXPECT_TRUE((di->value_.segment(0, ri).array() == -1.0).all());
   EXPECT_TRUE(AllBitwiseZero(di->Ju_.middleRows(0, ri)));
   EXPECT_TRUE((di->value_.segment(ri, ri).array() != -1.0).any());
 
-  // The same as residuals bound to an ODE made in the new mode.
+  // The same as a residual bound to an ODE made in the new mode.
   Ode fresh = rig.dyn.MakeOde(0b10).value();
-  ContactConstraintResidual eq2(fresh, RegisteredGains());
   ContactWrenchConeResidual ineq2(fresh, RegisteredFriction(), RegisteredRectangle());
-  ASSERT_TRUE(eq2.Bind(&fresh));
   ASSERT_TRUE(ineq2.Bind(&fresh));
-  ASSERT_TRUE(eq2.SetFromStage(stage, flat));
-  auto de2 = eq2.createData();
   auto di2 = ineq2.createData();
-  eq2.evaluate(s.x, s.u, *de2);
-  eq2.computeJacobians(s.x, s.u, *de2);
   ineq2.evaluate(s.x, s.u, *di2);
   ineq2.computeJacobians(s.x, s.u, *di2);
-  EXPECT_TRUE(de->value_ == de2->value_);
-  EXPECT_TRUE(de->Jx_ == de2->Jx_);
-  EXPECT_TRUE(de->Ju_ == de2->Ju_);
   EXPECT_TRUE(di->value_ == di2->value_);
   EXPECT_TRUE(di->Jx_ == di2->Jx_);
   EXPECT_TRUE(di->Ju_ == di2->Ju_);
@@ -698,8 +551,7 @@ TEST_F(ContactConstraintsTest, FrameMotionAndTiltMatchIndependentKinematics) {
       EXPECT_LE(err, kValueRelTol);
       for (const Eigen::Vector3d& n : {Eigen::Vector3d(Eigen::Vector3d::UnitZ()), kTiltedNormal}) {
         Eigen::Vector3d e;
-        rtc::mpc::FrameTilt(f.rotation.col(2), n, ContactConstraintResidual::kMinArcNorm, e,
-                            nullptr);
+        rtc::mpc::FrameTilt(f.rotation.col(2), n, ContactTrackingResidual::kMinArcNorm, e, nullptr);
         const Eigen::Vector3d arc =
             -Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d(f.rotation.col(2)), n).vec();
         worst_tilt = std::max(worst_tilt, (e - arc).cwiseAbs().maxCoeff());
@@ -724,7 +576,7 @@ TEST_F(ContactConstraintsTest, FrameTiltDerivativeMatchesCentralDifferences) {
         i % 2 == 0 ? Eigen::Vector3d(Eigen::Vector3d::UnitZ()) : kTiltedNormal;
     Eigen::Vector3d e;
     Eigen::Matrix3d de_da;
-    rtc::mpc::FrameTilt(a, n, ContactConstraintResidual::kMinArcNorm, e, &de_da);
+    rtc::mpc::FrameTilt(a, n, ContactTrackingResidual::kMinArcNorm, e, &de_da);
     Eigen::MatrixXd fd(3, 3);
     for (int j = 0; j < 3; ++j) {
       Eigen::Vector3d ap = a;
@@ -733,8 +585,8 @@ TEST_F(ContactConstraintsTest, FrameTiltDerivativeMatchesCentralDifferences) {
       am[j] -= kH;
       Eigen::Vector3d ep;
       Eigen::Vector3d em;
-      rtc::mpc::FrameTilt(ap, n, ContactConstraintResidual::kMinArcNorm, ep, nullptr);
-      rtc::mpc::FrameTilt(am, n, ContactConstraintResidual::kMinArcNorm, em, nullptr);
+      rtc::mpc::FrameTilt(ap, n, ContactTrackingResidual::kMinArcNorm, ep, nullptr);
+      rtc::mpc::FrameTilt(am, n, ContactTrackingResidual::kMinArcNorm, em, nullptr);
       fd.col(j) = (ep - em) / (2.0 * kH);
     }
     const ColumnErr err = CompareBlock(Eigen::MatrixXd(de_da), fd);
@@ -849,172 +701,6 @@ TEST_F(ContactConstraintsTest, FrameJacobianMatchesCentralDifferences) {
   }
 }
 
-// ── Equality values and composed Jacobians ──────────────────────────────────
-
-void ContactConstraintsTest::RunValueGate(Rig& rig, const FootConstraintGains& g,
-                                          const Eigen::Vector3d& n, const char* tag) {
-  const int nc = rig.dyn.n_contacts();
-  const int sr = rig.stance_rows();
-  double worst_stance = 0.0;
-  double worst_swing = 0.0;
-  int pass = 0;
-  for (std::size_t i = 0; i < rig.samples.size(); ++i) {
-    const KinoSample& s = rig.samples[i];
-    const Ode ode = rig.dyn.MakeOde(s.mode).value();
-    ContactConstraintResidual eq(ode, g);
-    ASSERT_TRUE(eq.Bind(&ode));
-    std::mt19937 rng(static_cast<std::uint32_t>(i));
-    const StageReference stage = DrawStage(rng, nc);
-    ASSERT_TRUE(eq.SetFromStage(stage, TerrainWithNormal(n)));
-    auto d = eq.createData();
-    eq.evaluate(s.x, s.u, *d);
-
-    ContactKinematics kin(ode);
-    kin.Forward(ode, s.x, s.u);
-    const int re = sr + 1;
-    bool ok = true;
-    for (int k = 0; k < nc; ++k) {
-      FrameMotion f;
-      kin.FrameMotionOf(model_, ode.contact_ids_[static_cast<std::size_t>(k)], f);
-      const auto o = static_cast<std::size_t>(k);
-      const double z_t = stage.contact_pose[7 * o + 2];
-      const double vz_t = stage.contact_twist[6 * o + 2];
-      const double az_t = stage.contact_acceleration[6 * o + 2];
-      if (Rig::Stance(s.mode, k)) {
-        Eigen::VectorXd exp(sr);
-        exp[0] = g.linear_velocity_xy * f.linear_velocity.x() +
-                 g.linear_acceleration_xy * f.linear_acceleration.x();
-        exp[1] = g.linear_velocity_xy * f.linear_velocity.y() +
-                 g.linear_acceleration_xy * f.linear_acceleration.y();
-        exp[2] = g.position_z * (f.position.z() - z_t) +
-                 g.linear_velocity_z * f.linear_velocity.z() +
-                 g.linear_acceleration_z * f.linear_acceleration.z();
-        if (sr == 6) {
-          Eigen::Vector3d e;
-          rtc::mpc::FrameTilt(f.rotation.col(2), n, ContactConstraintResidual::kMinArcNorm, e,
-                              nullptr);
-          exp.segment<3>(3) = g.orientation * e + g.angular_velocity * f.angular_velocity +
-                              g.angular_acceleration * f.angular_acceleration;
-        }
-        const double err = RelErr(d->value_.segment(k * re, sr), exp);
-        worst_stance = std::max(worst_stance, err);
-        ok = ok && err <= kValueRelTol;
-      } else {
-        const double exp = g.position_z * (f.position.z() - z_t) +
-                           g.linear_velocity_z * (f.linear_velocity.z() - vz_t) +
-                           g.linear_acceleration_z * (f.linear_acceleration.z() - az_t);
-        const double err = std::abs(d->value_[k * re + sr] - exp) / std::max(1.0, std::abs(exp));
-        worst_swing = std::max(worst_swing, err);
-        ok = ok && err <= kValueRelTol;
-      }
-    }
-    pass += ok ? 1 : 0;
-    EXPECT_TRUE(ok) << tag << " sample " << i << " mode " << s.mode;
-  }
-  EXPECT_EQ(pass, static_cast<int>(rig.samples.size())) << tag;
-  std::printf("equality value (%s): worst rel stance %.3e swing %.3e\n", tag, worst_stance,
-              worst_swing);
-}
-
-TEST_F(ContactConstraintsTest, EqualityValueIsTheGainCombinationOfTheFrameKinematics) {
-  RunValueGate(rig6_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "6-D registered");
-  RunValueGate(rig6_, NonUnitAccelerationGains(), Eigen::Vector3d::UnitZ(), "6-D non-unit acc");
-  RunValueGate(rig6_, NonUnitAccelerationGains(), kTiltedNormal, "6-D non-unit acc tilted");
-  RunValueGate(rig3_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "3-D registered");
-  RunValueGate(rig3_, NonUnitAccelerationGains(), Eigen::Vector3d::UnitZ(), "3-D non-unit acc");
-}
-
-void ContactConstraintsTest::RunComposedJacobianGate(Rig& rig, const FootConstraintGains& g,
-                                                     const Eigen::Vector3d& n, const char* tag) {
-  constexpr int kRows = rtc::mpc::kFrameKinematicsRows;
-  constexpr int kP = 0;
-  constexpr int kTheta = 3;
-  constexpr int kV = 6;
-  constexpr int kW = 9;
-  constexpr int kA = 12;
-  constexpr int kAlpha = 15;
-  const int nc = rig.dyn.n_contacts();
-  const int sr = rig.stance_rows();
-  const int re = sr + 1;
-  const int ndx = rig.dyn.space()->ndx();
-  const int nu = rig.dyn.nu();
-  const int nv = model_.nv;
-  double worst = 0.0;
-  int pass = 0;
-  for (std::size_t i = 0; i < rig.samples.size(); ++i) {
-    const KinoSample& s = rig.samples[i];
-    const Ode ode = rig.dyn.MakeOde(s.mode).value();
-    ContactConstraintResidual eq(ode, g);
-    ASSERT_TRUE(eq.Bind(&ode));
-    std::mt19937 rng(static_cast<std::uint32_t>(i));
-    ASSERT_TRUE(eq.SetFromStage(DrawStage(rng, nc), TerrainWithNormal(n)));
-    auto d = eq.createData();
-    eq.evaluate(s.x, s.u, *d);
-    eq.computeJacobians(s.x, s.u, *d);
-
-    ContactKinematics kin(ode);
-    kin.Forward(ode, s.x, s.u);
-    kin.Derivatives(ode, s.x, s.u);
-    Eigen::MatrixXd kx(kRows, ndx);
-    Eigen::MatrixXd ku(kRows, nu);
-    Eigen::MatrixXd ex = Eigen::MatrixXd::Zero(eq.nr, ndx);
-    Eigen::MatrixXd eu = Eigen::MatrixXd::Zero(eq.nr, nu);
-    for (int k = 0; k < nc; ++k) {
-      const pinocchio::FrameIndex fid = ode.contact_ids_[static_cast<std::size_t>(k)];
-      kin.FrameJacobian(model_, fid, kx, ku);
-      const int o = k * re;
-      if (Rig::Stance(s.mode, k)) {
-        for (int r = 0; r < 2; ++r) {
-          ex.row(o + r) =
-              g.linear_velocity_xy * kx.row(kV + r) + g.linear_acceleration_xy * kx.row(kA + r);
-          eu.row(o + r) =
-              g.linear_velocity_xy * ku.row(kV + r) + g.linear_acceleration_xy * ku.row(kA + r);
-        }
-        ex.row(o + 2) = g.position_z * kx.row(kP + 2) + g.linear_velocity_z * kx.row(kV + 2) +
-                        g.linear_acceleration_z * kx.row(kA + 2);
-        eu.row(o + 2) = g.position_z * ku.row(kP + 2) + g.linear_velocity_z * ku.row(kV + 2) +
-                        g.linear_acceleration_z * ku.row(kA + 2);
-        if (sr == 6) {
-          FrameMotion f;
-          kin.FrameMotionOf(model_, fid, f);
-          const Eigen::Vector3d a = f.rotation.col(2);
-          Eigen::Vector3d e;
-          Eigen::Matrix3d de_da;
-          rtc::mpc::FrameTilt(a, n, ContactConstraintResidual::kMinArcNorm, e, &de_da);
-          // δa = δθ × a = −[a]× δθ.
-          const Eigen::Matrix3d de_dtheta = de_da * (-Skew(a));
-          ex.middleRows(o + 3, 3) = g.orientation * de_dtheta * kx.middleRows(kTheta, 3) +
-                                    g.angular_velocity * kx.middleRows(kW, 3) +
-                                    g.angular_acceleration * kx.middleRows(kAlpha, 3);
-          eu.middleRows(o + 3, 3) = g.orientation * de_dtheta * ku.middleRows(kTheta, 3) +
-                                    g.angular_velocity * ku.middleRows(kW, 3) +
-                                    g.angular_acceleration * ku.middleRows(kAlpha, 3);
-        }
-      } else {
-        ex.row(o + sr) = g.position_z * kx.row(kP + 2) + g.linear_velocity_z * kx.row(kV + 2) +
-                         g.linear_acceleration_z * kx.row(kA + 2);
-        eu.row(o + sr) = g.position_z * ku.row(kP + 2) + g.linear_velocity_z * ku.row(kV + 2) +
-                         g.linear_acceleration_z * ku.row(kA + 2);
-      }
-    }
-    // The θ rows have no v or u dependence.
-    static_cast<void>(nv);
-    const double err = std::max(RelErr(d->Jx_, ex), RelErr(d->Ju_, eu));
-    worst = std::max(worst, err);
-    pass += err <= kValueRelTol ? 1 : 0;
-    EXPECT_LE(err, kValueRelTol) << tag << " sample " << i << " mode " << s.mode;
-  }
-  EXPECT_EQ(pass, static_cast<int>(rig.samples.size())) << tag;
-  std::printf("equality jacobian vs composed frame jacobian (%s): worst rel %.3e\n", tag, worst);
-}
-
-TEST_F(ContactConstraintsTest, EqualityJacobianIsTheGainCombinationOfTheFrameJacobian) {
-  RunComposedJacobianGate(rig6_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "6-D registered");
-  RunComposedJacobianGate(rig6_, NonUnitAccelerationGains(), kTiltedNormal,
-                          "6-D non-unit acc tilted");
-  RunComposedJacobianGate(rig3_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "3-D registered");
-}
-
 // ── Finite differences ──────────────────────────────────────────────────────
 
 namespace {
@@ -1046,52 +732,6 @@ struct GroupErr {
 };
 
 }  // namespace
-
-void ContactConstraintsTest::RunEqualityFdGate(Rig& rig, const FootConstraintGains& g,
-                                               const Eigen::Vector3d& n, const std::string& tag) {
-  const Space& space = *rig.dyn.space();
-  const int ndx = space.ndx();
-  const int nu = rig.dyn.nu();
-  const int nc = rig.dyn.n_contacts();
-  GroupErr groups;
-  int pass_x = 0;
-  int pass_u = 0;
-  for (std::size_t i = 0; i < rig.samples.size(); ++i) {
-    const KinoSample& s = rig.samples[i];
-    const Ode ode = rig.dyn.MakeOde(s.mode).value();
-    ContactConstraintResidual eq(ode, g);
-    ASSERT_TRUE(eq.Bind(&ode));
-    std::mt19937 rng(static_cast<std::uint32_t>(i));
-    ASSERT_TRUE(eq.SetFromStage(DrawStage(rng, nc), TerrainWithNormal(n)));
-    auto data = eq.createData();
-    eq.evaluate(s.x, s.u, *data);
-    eq.computeJacobians(s.x, s.u, *data);
-    auto fd = eq.createData();
-    Eigen::MatrixXd jx_fd(eq.nr, ndx);
-    Eigen::MatrixXd ju_fd(eq.nr, nu);
-    CentralDifferences(
-        space, s.x, s.u,
-        [&](const Eigen::VectorXd& x, const Eigen::VectorXd& u) {
-          eq.evaluate(x, u, *fd);
-          return Eigen::VectorXd(fd->value_);
-        },
-        jx_fd, ju_fd);
-    const Eigen::MatrixXd jx = data->Jx_;
-    const Eigen::MatrixXd ju = data->Ju_;
-    const ColumnErr ex = CompareBlock(jx, jx_fd);
-    const ColumnErr eu = CompareBlock(ju, ju_fd);
-    groups.Fold(jx, jx_fd, ju, ju_fd, model_.nv, nc, rig.dyn.force_size());
-    pass_x += ex.ratio <= 1.0 ? 1 : 0;
-    pass_u += eu.ratio <= 1.0 ? 1 : 0;
-    EXPECT_LE(ex.ratio, 1.0) << tag << " sample " << i << " mode " << s.mode << " Jx abs "
-                             << ex.abs;
-    EXPECT_LE(eu.ratio, 1.0) << tag << " sample " << i << " mode " << s.mode << " Ju abs "
-                             << eu.abs;
-  }
-  EXPECT_EQ(pass_x, static_cast<int>(rig.samples.size())) << tag;
-  EXPECT_EQ(pass_u, static_cast<int>(rig.samples.size())) << tag;
-  groups.Print("equality", tag);
-}
 
 void ContactConstraintsTest::RunInequalityFdGate(Rig& rig, const std::string& tag) {
   const Space& space = *rig.dyn.space();
@@ -1146,49 +786,23 @@ TEST_F(ContactConstraintsTest, InequalityJacobiansMatchCentralDifferences3D) {
   RunInequalityFdGate(rig3_, "3D");
 }
 
-TEST_F(ContactConstraintsTest, EqualityJacobiansMatchCentralDifferences) {
-  RunEqualityFdGate(rig6_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "6D_registered");
-}
-
-// Beyond the registered gate: non-unit acceleration gains on a tilted plane,
-// and the 3-D declaration.
-TEST_F(ContactConstraintsTest, EqualityJacobiansMatchCentralDifferencesNonUnitGainsTilted) {
-  RunEqualityFdGate(rig6_, NonUnitAccelerationGains(), kTiltedNormal, "6D_nonunit_tilted");
-}
-
-TEST_F(ContactConstraintsTest, EqualityJacobiansMatchCentralDifferences3D) {
-  RunEqualityFdGate(rig3_, RegisteredGains(), Eigen::Vector3d::UnitZ(), "3D_registered");
-}
-
 // ── Binding contracts ───────────────────────────────────────────────────────
 
 TEST_F(ContactConstraintsTest, UnboundAndForeignOdes) {
   Rig& rig = rig6_;
   const Ode ode = rig.dyn.MakeOde(rig.full_stance()).value();
-  ContactConstraintResidual eq(ode, RegisteredGains());
   ContactWrenchConeResidual ineq(ode, RegisteredFriction(), RegisteredRectangle());
-  EXPECT_EQ(eq.bound_ode(), nullptr);
   EXPECT_EQ(ineq.bound_ode(), nullptr);
-  EXPECT_THROW((void)eq.createData(), std::logic_error);
   EXPECT_THROW((void)ineq.createData(), std::logic_error);
   // The 3-D declaration is another structure.
   const Ode ode3 = rig3_.dyn.MakeOde(rig3_.full_stance()).value();
-  EXPECT_FALSE(eq.Bind(&ode3));
   EXPECT_FALSE(ineq.Bind(&ode3));
-  ASSERT_TRUE(eq.Bind(&ode));
   ASSERT_TRUE(ineq.Bind(&ode));
-  auto de = eq.createData();
   auto di = ineq.createData();
-  ASSERT_TRUE(eq.Bind(nullptr));
   ASSERT_TRUE(ineq.Bind(nullptr));
   const KinoSample& s = rig.samples[0];
-  eq.evaluate(s.x, s.u, *de);
-  eq.computeJacobians(s.x, s.u, *de);
   ineq.evaluate(s.x, s.u, *di);
   ineq.computeJacobians(s.x, s.u, *di);
-  EXPECT_TRUE(de->value_.array().isNaN().all());
-  EXPECT_TRUE(de->Jx_.array().isNaN().all());
-  EXPECT_TRUE(de->Ju_.array().isNaN().all());
   EXPECT_TRUE(di->value_.array().isNaN().all());
   EXPECT_TRUE(di->Jx_.array().isNaN().all());
   EXPECT_TRUE(di->Ju_.array().isNaN().all());

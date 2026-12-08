@@ -1,16 +1,17 @@
 /// @file test_contact_tracking_residual.cpp
 /// @brief The contact tracking residual on the public G1 (two 6-D soles) and
 ///        on a synthetic one-contact floating body: dimensions and block
-///        order, the value against independent kinematics, the acceleration
-///        against the stage's own ODE, the tilt term, the scale, the 1/2
-///        convention of the quadratic cost over it, and the analytic Jacobians
-///        against central finite differences.
+///        order, the value against independent kinematics (swing and stance row
+///        gains), the acceleration against the stage's own ODE, the tilt term,
+///        the swing scale and the stance phase, the 1/2 convention of the
+///        quadratic cost over it, and the analytic Jacobians against central
+///        finite differences.
 ///
 /// Pre-registered: the G1 gate set (seed 20261114, 250 samples, mode i mod 4
-/// for the dynamics), every contact tracked with scale 1, step h = 1e-6 on
-/// the state tangent (`space.integrate`) and the input, finite differences on
-/// a data object of their own. Tolerance, element-wise:
-/// `|J − J_fd| ≤ 1e-6 + 1e-5·|J_fd|`.
+/// for the dynamics), every contact tracked with scale 1 and the default
+/// weights unless a test says otherwise, step h = 1e-6 on the state tangent
+/// (`space.integrate`) and the input, finite differences on a data object of
+/// their own. Tolerance, element-wise: `|J − J_fd| ≤ 1e-6 + 1e-5·|J_fd|`.
 
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
@@ -43,6 +44,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -56,6 +59,7 @@ namespace tu = rtc::mpc::test_utils;
 using rtc::mpc::ContactTrackingData;
 using rtc::mpc::ContactTrackingResidual;
 using rtc::mpc::ContactTrackingTarget;
+using rtc::mpc::ContactTrackingWeights;
 using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::KinodynamicError;
 using rtc::mpc::KinodynamicIntegrator;
@@ -70,6 +74,53 @@ constexpr double kH = 1e-6;
 constexpr double kAbsTol = 1e-6;
 constexpr double kRelTol = 1e-5;
 constexpr int kRows = ContactTrackingResidual::kRowsPerContact;
+
+using Rows = ContactTrackingWeights::Rows;
+
+/// The public G1's soles declared as 3-D point contacts.
+constexpr const char* kG1PointSolesYaml = R"(
+end_effector_frame: pelvis
+base_frame: universe
+contact_frames:
+  - name: left_sole
+    dim: 3
+  - name: right_sole
+    dim: 3
+)";
+
+/// Weights that differ row by row and between the phases, so a row mixed up
+/// with another cannot match.
+ContactTrackingWeights DrawWeights(std::mt19937& rng) {
+  std::uniform_real_distribution<double> w(0.5, 3.0);
+  ContactTrackingWeights out;
+  for (int i = 0; i < kRows; ++i) {
+    out.swing[i] = w(rng);
+    out.stance[i] = w(rng);
+  }
+  return out;
+}
+
+/// The row gains of a swing contact at scale @p s, from the spec: `√w_swing`
+/// on the height rows, `s·√w_swing` on the other fifteen.
+Rows SwingGains(const ContactTrackingWeights& w, double s) {
+  Rows g = s * w.swing.cwiseSqrt();
+  for (const int row : ContactTrackingResidual::kHeightRows) {
+    g[row] = std::sqrt(w.swing[row]);
+  }
+  return g;
+}
+
+/// The row gains of a stance contact: `√w_stance` on all rows, with the
+/// rotation rows of a 3-D (point) contact 0.
+Rows StanceGains(const ContactTrackingWeights& w, bool point) {
+  Rows g = w.stance.cwiseSqrt();
+  if (point) {
+    g.segment<3>(3).setZero();
+    g.segment<3>(9).setZero();
+    g.segment<3>(15).setZero();
+  }
+  return g;
+}
 
 /// Targets that differ from anything the samples produce, so every row is
 /// non-zero.
@@ -89,11 +140,14 @@ ContactTrackingTarget DrawTarget(std::mt19937& rng) {
 
 /// The expected 18-row block of one contact from scratch: the ODE's v̇ on a
 /// data of its own, pinocchio kinematics on a data of its own, and the tilt
-/// from Eigen's shortest-arc quaternion (independent of the residual's own).
+/// from Eigen's shortest-arc quaternion (independent of the residual's own),
+/// scaled row by row by @p gains. With @p stance the velocity and acceleration
+/// targets are taken as zero.
 Eigen::Matrix<double, kRows, 1> ExpectedBlock(const Ode& ode, const Eigen::VectorXd& x,
                                               const Eigen::VectorXd& u, pinocchio::FrameIndex fid,
                                               const ContactTrackingTarget& t,
-                                              const Eigen::Vector3d& n, double s) {
+                                              const Eigen::Vector3d& n, const Rows& gains,
+                                              bool stance = false) {
   const pinocchio::Model& model = ode.pin_model_;
   auto od = ode.createData();
   ode.forward(x, u, *od);
@@ -108,11 +162,13 @@ Eigen::Matrix<double, kRows, 1> ExpectedBlock(const Ode& ode, const Eigen::Vecto
       pinocchio::getFrameClassicalAcceleration(model, data, fid, pinocchio::LOCAL_WORLD_ALIGNED);
   const Eigen::Vector3d z = m.rotation().col(2);
   const Eigen::Quaterniond arc = Eigen::Quaterniond::FromTwoVectors(z, n);
+  const ContactTrackingTarget rest;  // zero rate targets
+  const ContactTrackingTarget& rt = stance ? rest : t;
   Eigen::Matrix<double, kRows, 1> r;
-  r << m.translation() - t.position, -arc.vec(), vel.linear() - t.linear_velocity,
-      vel.angular() - t.angular_velocity, acc.linear() - t.linear_acceleration,
-      acc.angular() - t.angular_acceleration;
-  return s * r;
+  r << m.translation() - t.position, -arc.vec(), vel.linear() - rt.linear_velocity,
+      vel.angular() - rt.angular_velocity, acc.linear() - rt.linear_acceleration,
+      acc.angular() - rt.angular_acceleration;
+  return gains.cwiseProduct(r);
 }
 
 bool AllPositiveZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {
@@ -140,8 +196,9 @@ class ContactTrackingResidualTest : public ::testing::Test {
   }
 
   /// A residual bound to @p ode with every contact at @p s and seeded targets.
-  ContactTrackingResidual MakeResidual(const Ode& ode, double s, std::uint32_t target_seed = 7U) {
-    ContactTrackingResidual r(ode);
+  ContactTrackingResidual MakeResidual(const Ode& ode, double s, std::uint32_t target_seed = 7U,
+                                       const ContactTrackingWeights& weights = {}) {
+    ContactTrackingResidual r(ode, weights);
     EXPECT_TRUE(r.Bind(&ode));
     std::mt19937 rng(target_seed);
     for (int k = 0; k < r.n_contacts(); ++k) {
@@ -151,6 +208,8 @@ class ContactTrackingResidualTest : public ::testing::Test {
     return r;
   }
 
+  using ResidualMaker = std::function<ContactTrackingResidual(const Ode&, std::size_t)>;
+  void RunFdGate(const ResidualMaker& make, const std::string& tag);
   void RunFdGate(double scale0, const Eigen::Vector3d& normal, const std::string& tag);
 
   static Eigen::VectorXd Value(const ContactTrackingResidual& r, const KinoSample& s) {
@@ -179,8 +238,9 @@ TEST_F(ContactTrackingResidualTest, DimensionsFollowTheModel) {
   EXPECT_EQ(r.nu, 35);
 }
 
-// Block order [p; e_R; v; ω; a; α] per contact, the scale applied to the
-// whole block, against kinematics computed from scratch.
+// Block order [p; e_R; v; ω; a; α] per contact, the swing gains applied row by
+// row (height rows √w, the other fifteen s·√w), against kinematics computed
+// from scratch.
 TEST_F(ContactTrackingResidualTest, ValueMatchesIndependentKinematics) {
   const std::vector<KinoSample> samples = tu::G1GateSamples(*oracle_, kGateSeed);
   double worst = 0.0;
@@ -189,12 +249,13 @@ TEST_F(ContactTrackingResidualTest, ValueMatchesIndependentKinematics) {
     const Ode ode = dyn_.MakeOde(s.mode).value();
     const double scale = i % 2 == 0 ? 1.0 : 0.37;
     const ContactTrackingResidual r = MakeResidual(ode, scale);
+    const Rows gains = SwingGains(ContactTrackingWeights{}, scale);
     const Eigen::VectorXd value = Value(r, s);
     ASSERT_EQ(value.size(), r.nr);
     for (int k = 0; k < r.n_contacts(); ++k) {
       const Eigen::Matrix<double, kRows, 1> expected =
           ExpectedBlock(ode, s.x, s.u, oracle_->contacts()[static_cast<std::size_t>(k)],
-                        r.target(k), r.plane_normal(), scale);
+                        r.target(k), r.plane_normal(), gains);
       const Eigen::VectorXd got = value.segment(k * kRows, kRows);
       const double err =
           ((got - expected).array().abs() / (1.0 + expected.array().abs())).maxCoeff();
@@ -235,7 +296,7 @@ TEST_F(ContactTrackingResidualTest, AccelerationIsTheStageOdeAcceleration) {
       for (int k = 0; k < r.n_contacts(); ++k) {
         const Eigen::Matrix<double, kRows, 1> expected =
             ExpectedBlock(*in_stage, s.x, s.u, oracle_->contacts()[static_cast<std::size_t>(k)],
-                          r.target(k), r.plane_normal(), 1.0);
+                          r.target(k), r.plane_normal(), Rows::Ones());
         const Eigen::VectorXd got = value.segment(k * kRows + 12, 6);
         const Eigen::VectorXd exp = expected.tail<6>();
         const double tol = 1e-9 * std::max(1.0, exp.norm());
@@ -268,9 +329,10 @@ TEST_F(ContactTrackingResidualTest, ModeSwitchOnTheBoundOdeReachesTheResidual) {
   }
 }
 
-// cost(s) = s²·cost(1); a zero scale and a stance bit give a block whose value
-// and Jacobian rows are exactly +0.
-TEST_F(ContactTrackingResidualTest, ScaleEntersSquaredAndZeroScaleZeroesTheBlock) {
+// With the weights carried by the residual, the cost over it is
+// c_height + s²·c_other: the height rows keep their gain at every scale and
+// the other fifteen scale by s.
+TEST_F(ContactTrackingResidualTest, ScaleEntersSquaredOnTheNonHeightRows) {
   using Cost = aligator::QuadraticResidualCostTpl<double>;
   std::mt19937 rng(kGateSeed);
   const KinoSample s = oracle_->Draw(rng, 0b01);
@@ -286,11 +348,106 @@ TEST_F(ContactTrackingResidualTest, ScaleEntersSquaredAndZeroScaleZeroesTheBlock
     cost.evaluate(s.x, s.u, *d);
     return d->value_;
   };
+  const double c_height = cost_at(0.0);
   const double c1 = cost_at(1.0);
-  ASSERT_GT(c1, 0.0);
+  ASSERT_GT(c_height, 0.0);
+  ASSERT_GT(c1, c_height);
   for (const double scale : {0.005, 0.5, 1.0}) {
-    EXPECT_NEAR(cost_at(scale) / (scale * scale * c1), 1.0, 1e-12) << "s " << scale;
+    EXPECT_NEAR(cost_at(scale) / (c_height + scale * scale * (c1 - c_height)), 1.0, 1e-12)
+        << "s " << scale;
   }
+}
+
+// A swing contact keeps gain √w_swing on the height rows (p_z, v_z, a_z) at
+// every scale, including 0, and s·√w_swing on the other fifteen; the value
+// is that gain times the row from independent kinematics.
+TEST_F(ContactTrackingResidualTest, SwingHeightRowsKeepTheirGainAtEveryScale) {
+  std::mt19937 rng(kGateSeed + 2U);
+  const ContactTrackingWeights w = DrawWeights(rng);
+  const KinoSample s = oracle_->Draw(rng, 0b01);
+  const Ode ode = dyn_.MakeOde(s.mode).value();
+  for (const double scale : {0.0, 0.3, 1.0}) {
+    const ContactTrackingResidual r = MakeResidual(ode, scale, 7U, w);
+    const Eigen::VectorXd value = Value(r, s);
+    for (int k = 0; k < r.n_contacts(); ++k) {
+      EXPECT_FALSE(r.stance(k));
+      const Rows& g = r.gains(k);
+      for (int i = 0; i < kRows; ++i) {
+        const bool height = i == 2 || i == 8 || i == 14;
+        const double expected = height ? std::sqrt(w.swing[i]) : scale * std::sqrt(w.swing[i]);
+        EXPECT_EQ(g[i], expected) << "scale " << scale << " contact " << k << " row " << i;
+      }
+      const Eigen::Matrix<double, kRows, 1> expected =
+          ExpectedBlock(ode, s.x, s.u, oracle_->contacts()[static_cast<std::size_t>(k)],
+                        r.target(k), r.plane_normal(), SwingGains(w, scale));
+      const Eigen::VectorXd got = value.segment(k * kRows, kRows);
+      EXPECT_LE(((got - expected).array().abs() / (1.0 + expected.array().abs())).maxCoeff(), 1e-9)
+          << "scale " << scale << " contact " << k;
+      // The height rows do not vanish with the scale.
+      for (const int row : ContactTrackingResidual::kHeightRows) {
+        EXPECT_NE(got[row], 0.0) << "scale " << scale << " contact " << k << " row " << row;
+      }
+    }
+  }
+}
+
+// A stance contact's value is √w_stance ∘ [p − p*; e_R; v; ω; a; α] with the
+// velocity and acceleration targets taken as zero: non-zero targets there do
+// not move it.
+TEST_F(ContactTrackingResidualTest, StanceValueIsTheStanceGainsTimesTheRestError) {
+  const std::vector<KinoSample> samples = tu::G1GateSamples(*oracle_, kGateSeed);
+  std::mt19937 rng(kGateSeed + 3U);
+  const ContactTrackingWeights w = DrawWeights(rng);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < 50; ++i) {
+    const KinoSample& s = samples[i];
+    const Ode ode = dyn_.MakeOde(s.mode).value();
+    ContactTrackingResidual r = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i), w);
+    ASSERT_TRUE(r.SetPlaneNormal(Eigen::Vector3d(0.1, -0.15, 1.0).normalized()));
+    for (int k = 0; k < r.n_contacts(); ++k) {
+      ASSERT_TRUE(r.SetStance(k));
+      EXPECT_TRUE(r.stance(k));
+      // The drawn targets hold non-zero velocities and accelerations.
+      ASSERT_GT(r.target(k).linear_velocity.norm(), 0.0);
+      ASSERT_GT(r.target(k).linear_acceleration.norm(), 0.0);
+    }
+    const Eigen::VectorXd value = Value(r, s);
+    for (int k = 0; k < r.n_contacts(); ++k) {
+      const Eigen::Matrix<double, kRows, 1> expected =
+          ExpectedBlock(ode, s.x, s.u, oracle_->contacts()[static_cast<std::size_t>(k)],
+                        r.target(k), r.plane_normal(), StanceGains(w, false), true);
+      const Eigen::VectorXd got = value.segment(k * kRows, kRows);
+      const double err =
+          ((got - expected).array().abs() / (1.0 + expected.array().abs())).maxCoeff();
+      worst = std::max(worst, err);
+      EXPECT_LE(err, 1e-9) << "sample " << i << " contact " << k << "\n got " << got.transpose()
+                           << "\n exp " << expected.transpose();
+    }
+    // The same residual with zeroed velocity and acceleration targets gives
+    // the same value.
+    ContactTrackingResidual r0 = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i), w);
+    ASSERT_TRUE(r0.SetPlaneNormal(r.plane_normal()));
+    for (int k = 0; k < r0.n_contacts(); ++k) {
+      ContactTrackingTarget t = r0.target(k);
+      t.linear_velocity.setZero();
+      t.angular_velocity.setZero();
+      t.linear_acceleration.setZero();
+      t.angular_acceleration.setZero();
+      ASSERT_TRUE(r0.SetTarget(k, t));
+      ASSERT_TRUE(r0.SetStance(k));
+    }
+    EXPECT_EQ(Value(r0, s), value) << "sample " << i;
+  }
+  std::printf("stance value vs independent kinematics: worst rel err %.3e\n", worst);
+}
+
+// A block whose 18 gains are all zero has +0 value and Jacobian rows: a stance
+// contact under zero stance weights (the default), and a swing contact under
+// zero swing weights — whatever the data held before.
+TEST_F(ContactTrackingResidualTest, ZeroGainBlockIsExactlyZero) {
+  std::mt19937 rng(kGateSeed);
+  const KinoSample s = oracle_->Draw(rng, 0b01);
+  const Ode ode = dyn_.MakeOde(s.mode).value();
 
   auto expect_block_zero = [&](const ContactTrackingResidual& r, int zero_k, const char* why) {
     auto d = r.createData();
@@ -304,36 +461,95 @@ TEST_F(ContactTrackingResidualTest, ScaleEntersSquaredAndZeroScaleZeroesTheBlock
     EXPECT_FALSE(d->Jx_.middleRows(other * kRows, kRows).isZero()) << why;
   };
   for (int k = 0; k < 2; ++k) {
+    // Default weights: zero stance weights.
     ContactTrackingResidual r = MakeResidual(ode, 1.0);
-    // Leave a non-zero Jacobian on the data first: the zeroed block must not
-    // keep it.
-    ASSERT_TRUE(r.SetScale(k, 0.0));
-    expect_block_zero(r, k, "scale 0");
+    ASSERT_TRUE(r.SetStance(k));
+    EXPECT_TRUE((r.gains(k).array() == 0.0).all());
+    expect_block_zero(r, k, "stance");
 
     rtc::mpc::StageReference stage{};
     stage.mode = 1U << static_cast<unsigned>(k);
     stage.impact_proximity[0] = 0.8;
     stage.impact_proximity[1] = 0.6;
-    ASSERT_TRUE(r.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
-    EXPECT_EQ(r.scale(k), 0.0);
-    EXPECT_EQ(r.scale(1 - k), stage.impact_proximity[static_cast<std::size_t>(1 - k)]);
-    expect_block_zero(r, k, "stance bit");
+    ContactTrackingResidual r2 = MakeResidual(ode, 1.0);
+    ASSERT_TRUE(r2.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
+    EXPECT_TRUE(r2.stance(k));
+    EXPECT_EQ(r2.scale(k), 0.0);
+    EXPECT_EQ(r2.scale(1 - k), stage.impact_proximity[static_cast<std::size_t>(1 - k)]);
+    expect_block_zero(r2, k, "stance bit");
   }
 
-  // A data that once held a tracked block, then evaluated with that contact
-  // at scale 0, comes back to +0.
+  // A data that once held a tracked block, then evaluated with that contact in
+  // stance under zero stance weights, comes back to +0.
   ContactTrackingResidual r = MakeResidual(ode, 1.0);
   auto d = r.createData();
   r.evaluate(s.x, s.u, *d);
   r.computeJacobians(s.x, s.u, *d);
   ASSERT_FALSE(d->Jx_.topRows(kRows).isZero());
-  ASSERT_TRUE(r.SetScale(0, 0.0));
-  ASSERT_TRUE(r.SetScale(1, 0.0));
+  ASSERT_TRUE(r.SetStance(0));
+  ASSERT_TRUE(r.SetStance(1));
   r.evaluate(s.x, s.u, *d);
   r.computeJacobians(s.x, s.u, *d);
   EXPECT_TRUE(AllPositiveZero(d->value_));
   EXPECT_TRUE(AllPositiveZero(d->Jx_));
   EXPECT_TRUE(AllPositiveZero(d->Ju_));
+
+  // Zero swing weights: every swing block is +0.
+  ContactTrackingWeights zero_swing;
+  zero_swing.swing.setZero();
+  ContactTrackingResidual rz = MakeResidual(ode, 0.5, 7U, zero_swing);
+  auto dz = rz.createData();
+  rz.evaluate(s.x, s.u, *dz);
+  rz.computeJacobians(s.x, s.u, *dz);
+  EXPECT_TRUE(AllPositiveZero(dz->value_));
+  EXPECT_TRUE(AllPositiveZero(dz->Jx_));
+  EXPECT_TRUE(AllPositiveZero(dz->Ju_));
+}
+
+// The rotation rows (3–5, 9–11, 15–17) of a stance contact declared 3-D carry
+// gain 0: its value and Jacobian are exactly zero there, and the other rows
+// are the stance gains times the rest error.
+TEST_F(ContactTrackingResidualTest, StanceRotationRowsOfAPointContactAreZero) {
+  rtc::mpc::RobotModelHandler handler3;
+  KinodynamicDynamics dyn3;
+  ASSERT_EQ(handler3.Init(model_, YAML::Load(kG1PointSolesYaml)),
+            rtc::mpc::RobotModelInitError::kNoError);
+  ASSERT_EQ(dyn3.Init(handler3), KinodynamicError::kNoError);
+  ASSERT_EQ(dyn3.force_size(), 3);
+  tu::KinoOracle oracle3(model_, tu::G1SoleFrames(model_), 3);
+  std::mt19937 rng(kGateSeed + 4U);
+  const ContactTrackingWeights w = DrawWeights(rng);
+  for (int i = 0; i < 20; ++i) {
+    const KinoSample s = oracle3.Draw(rng, 0b11);
+    const Ode ode = dyn3.MakeOde(s.mode).value();
+    ContactTrackingResidual r = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i), w);
+    for (int k = 0; k < r.n_contacts(); ++k) {
+      ASSERT_TRUE(r.SetStance(k));
+    }
+    auto d = r.createData();
+    r.evaluate(s.x, s.u, *d);
+    r.computeJacobians(s.x, s.u, *d);
+    for (int k = 0; k < r.n_contacts(); ++k) {
+      const Rows expected_gains = StanceGains(w, true);
+      EXPECT_EQ(r.gains(k), expected_gains) << "contact " << k;
+      for (const int first : {3, 9, 15}) {
+        for (int j = 0; j < 3; ++j) {
+          const int row = k * kRows + first + j;
+          EXPECT_EQ(d->value_[row], 0.0) << "row " << row;
+          EXPECT_TRUE((d->Jx_.row(row).array() == 0.0).all()) << "row " << row;
+          EXPECT_TRUE((d->Ju_.row(row).array() == 0.0).all()) << "row " << row;
+        }
+      }
+      const Eigen::Matrix<double, kRows, 1> expected =
+          ExpectedBlock(ode, s.x, s.u, oracle3.contacts()[static_cast<std::size_t>(k)], r.target(k),
+                        r.plane_normal(), expected_gains, true);
+      const Eigen::VectorXd got = d->value_.segment(k * kRows, kRows);
+      EXPECT_LE(((got - expected).array().abs() / (1.0 + expected.array().abs())).maxCoeff(), 1e-9)
+          << "sample " << i << " contact " << k;
+      // A linear row is live.
+      EXPECT_FALSE(d->Jx_.middleRows(k * kRows, 3).isZero());
+    }
+  }
 }
 
 // The cost over the residual is 1/2 rᵀ W r with W used as given: a one-hot
@@ -362,6 +578,20 @@ TEST_F(ContactTrackingResidualTest, QuadraticCostIsHalfWeightedSquare) {
 // the plane normal @p normal; reports the column groups under @p tag.
 void ContactTrackingResidualTest::RunFdGate(double scale0, const Eigen::Vector3d& normal,
                                             const std::string& tag) {
+  RunFdGate(
+      [&](const Ode& ode, std::size_t i) {
+        ContactTrackingResidual r = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i));
+        EXPECT_TRUE(r.SetScale(0, scale0));
+        EXPECT_TRUE(r.SetPlaneNormal(normal));
+        return r;
+      },
+      tag);
+}
+
+// The gate over the G1 set on the residuals @p make builds, one per sample
+// (called with the sample's ODE and index); reports the column groups under
+// @p tag.
+void ContactTrackingResidualTest::RunFdGate(const ResidualMaker& make, const std::string& tag) {
   const Space& space = *dyn_.space();
   const int ndx = space.ndx();
   const int nu = dyn_.nu();
@@ -375,9 +605,7 @@ void ContactTrackingResidualTest::RunFdGate(double scale0, const Eigen::Vector3d
   for (std::size_t i = 0; i < samples.size(); ++i) {
     const KinoSample& s = samples[i];
     const Ode ode = dyn_.MakeOde(s.mode).value();
-    ContactTrackingResidual r = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i));
-    ASSERT_TRUE(r.SetScale(0, scale0));
-    ASSERT_TRUE(r.SetPlaneNormal(normal));
+    ContactTrackingResidual r = make(ode, i);
     auto data = r.createData();
     r.evaluate(s.x, s.u, *data);
     r.computeJacobians(s.x, s.u, *data);
@@ -446,6 +674,71 @@ TEST_F(ContactTrackingResidualTest, JacobiansMatchCentralDifferencesScaledOnATil
   RunFdGate(0.37, Eigen::Vector3d(0.15, -0.1, 1.0).normalized(), "scaled_tilted");
 }
 
+// One contact in stance and the other in swing at a partial scale, under
+// weights that differ row by row, on a tilted plane — in both assignments.
+TEST_F(ContactTrackingResidualTest, JacobiansMatchCentralDifferencesMixedStanceAndSwing) {
+  std::mt19937 wrng(kGateSeed + 5U);
+  const ContactTrackingWeights w = DrawWeights(wrng);
+  for (int stance_k = 0; stance_k < 2; ++stance_k) {
+    RunFdGate(
+        [&](const Ode& ode, std::size_t i) {
+          ContactTrackingResidual r = MakeResidual(ode, 1.0, static_cast<std::uint32_t>(i), w);
+          EXPECT_TRUE(r.SetStance(stance_k));
+          EXPECT_TRUE(r.SetScale(1 - stance_k, 0.37));
+          EXPECT_TRUE(r.SetPlaneNormal(Eigen::Vector3d(0.15, -0.1, 1.0).normalized()));
+          return r;
+        },
+        "mixed_stance" + std::to_string(stance_k));
+  }
+}
+
+// `SetFromStage` puts the contacts whose bit of `mode` is set in stance and
+// the others in swing at their `impact_proximity`; `SetStance` and `SetScale`
+// switch the phase, and `SetStance` refuses a contact out of range.
+TEST_F(ContactTrackingResidualTest, StagePhaseSetsStanceAndGains) {
+  std::mt19937 rng(kGateSeed + 6U);
+  const ContactTrackingWeights w = DrawWeights(rng);
+  const Ode ode = dyn_.MakeOde(0b00).value();
+  ContactTrackingResidual r = MakeResidual(ode, 0.0, 7U, w);
+  rtc::mpc::StageReference stage{};
+  stage.mode = 0b01;
+  stage.impact_proximity[0] = 0.9;
+  stage.impact_proximity[1] = 0.6;
+  ASSERT_TRUE(r.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
+  EXPECT_TRUE(r.stance(0));
+  EXPECT_FALSE(r.stance(1));
+  EXPECT_EQ(r.gains(0), StanceGains(w, false));
+  EXPECT_EQ(r.gains(1), SwingGains(w, 0.6));
+  EXPECT_EQ(r.weights().swing, w.swing);
+  EXPECT_EQ(r.weights().stance, w.stance);
+
+  stage.mode = 0b10;
+  ASSERT_TRUE(r.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
+  EXPECT_FALSE(r.stance(0));
+  EXPECT_TRUE(r.stance(1));
+  EXPECT_EQ(r.gains(0), SwingGains(w, 0.9));
+  EXPECT_EQ(r.gains(1), StanceGains(w, false));
+
+  // SetScale puts a stance contact back in swing; SetStance the reverse.
+  ASSERT_TRUE(r.SetScale(1, 0.25));
+  EXPECT_FALSE(r.stance(1));
+  EXPECT_EQ(r.gains(1), SwingGains(w, 0.25));
+  ASSERT_TRUE(r.SetStance(1));
+  EXPECT_TRUE(r.stance(1));
+  EXPECT_EQ(r.scale(1), 0.0);
+
+  // Out of range: refused, nothing written.
+  const Rows g0 = r.gains(0);
+  EXPECT_FALSE(r.SetStance(-1));
+  EXPECT_FALSE(r.SetStance(2));
+  EXPECT_FALSE(r.stance(-1));
+  EXPECT_FALSE(r.stance(2));
+  EXPECT_TRUE((r.gains(2).array() == 0.0).all());
+  EXPECT_EQ(r.gains(0), g0);
+  EXPECT_FALSE(r.stance(0));
+  EXPECT_TRUE(r.stance(1));
+}
+
 // Binding, setter and data-creation contracts.
 TEST_F(ContactTrackingResidualTest, BindingAndSettersRefuseWhatDoesNotFit) {
   const Ode ode = dyn_.MakeOde(0b11).value();
@@ -468,6 +761,9 @@ TEST_F(ContactTrackingResidualTest, BindingAndSettersRefuseWhatDoesNotFit) {
   EXPECT_FALSE(r.SetScale(0, -1e-12));
   EXPECT_FALSE(r.SetScale(0, std::nan("")));
   EXPECT_EQ(r.scale(0), 0.0);
+  EXPECT_FALSE(r.SetStance(-1));
+  EXPECT_FALSE(r.SetStance(2));
+  EXPECT_FALSE(r.stance(0));
   ContactTrackingTarget bad;
   bad.angular_acceleration.y() = std::numeric_limits<double>::infinity();
   EXPECT_FALSE(r.SetTarget(0, bad));
@@ -484,6 +780,7 @@ TEST_F(ContactTrackingResidualTest, BindingAndSettersRefuseWhatDoesNotFit) {
   stage.contact_pose[0] = 9.0;
   EXPECT_FALSE(r.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
   EXPECT_EQ(r.scale(0), 0.25);
+  EXPECT_FALSE(r.stance(1));
   EXPECT_EQ(r.target(0).position.x(), 0.0);
   stage.mode = 0b10;  // the out-of-range entry now belongs to a stance contact
   rtc::mpc::SurfaceFrame tilted = rtc::mpc::FlatSurface(0.0);
@@ -492,6 +789,7 @@ TEST_F(ContactTrackingResidualTest, BindingAndSettersRefuseWhatDoesNotFit) {
   EXPECT_TRUE(r.SetFromStage(stage, rtc::mpc::FlatSurface(0.0)));
   EXPECT_EQ(r.scale(0), 0.5);
   EXPECT_EQ(r.scale(1), 0.0);
+  EXPECT_TRUE(r.stance(1));
   EXPECT_EQ(r.target(0).position.x(), 9.0);
 
   // Unbound after the data exists: NaN, never a stale value.

@@ -98,18 +98,18 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
   - `test_gait_phase` — tile 위상 · swing 시작
   - `test_stage_reference` — 등록 knot · FK 둘 · tick 간 일관성
   - `test_stage_reference_alloc_gate`
-  - `test_mpc_handler_core_guards` — stub OCP 로 cold seed · 비유한 해 · 비유한 상태 거부
+  - `test_mpc_handler_core_guards` — stub OCP 로 cold seed · 비유한 해 · 비유한 상태 거부 · filter 를 solve 마다 비움
   - `test_kinodynamic_dynamics` — 공개 G1 의 RNEA · M_bb · ABA oracle · mutant · masking · stage 안 mode 전환
   - `test_kinodynamic_alloc_gate`
   - `test_kinodynamic_derivatives` — 연속 · 이산 Jacobian 중앙차분
   - `test_kinodynamic_integrator` — 차수 · 관절 블록 정확 · solver 수준 mode 전환
-  - `test_contact_tracking_residual` — 독립 기구학 · stage ODE 가속도 · 기울기 · scale · 1/2 규약 · Jacobian 중앙차분
+  - `test_contact_tracking_residual` — 독립 기구학 · stage ODE 가속도 · 기울기 · phase 별 가중치 (stance 정지 목표 · swing 높이 행 상시 · 나머지 × scale · 3D stance 회전 행 0) · 1/2 규약 · Jacobian 중앙차분 (stance / swing 혼합 포함)
   - `test_contact_tracking_alloc_gate`
-  - `test_contact_constraints` — mode 별 비활성 행 값 · 마찰 / CoP 부호 fixture · gain 조합 · Jacobian 중앙차분 (3D 포함)
+  - `test_contact_constraints` — wrench cone 의 mode 별 비활성 행 값 · 마찰 / CoP 부호 fixture · frame 기구학 · Jacobian 중앙차분 (3D 포함)
   - `test_barrier_costs` — 닫힌식 · C² · joint limit 인덱스 · 충돌 GN Hessian · relaxed log · 접촉 원뿔 barrier (독립 합 · GN Hessian) · 중앙차분
   - `test_contact_constraints_alloc_gate`
-  - `test_kinodynamic_ocp` — `mpc.kinodynamic:` 거부 · weight 행 배치 · walk 창 mode · 참조 바인딩 (비트 동일 · 거부 시 불변) · `constraints:` 거부 · stage 고정 제약 행 · 독립 cost 합 (joint barrier 포함) · 정지 / 한 발 swing (착지 속도 0 포함) / 밀린 시작 / 출하 walk 창 solve (SIE · RK2, 노드 `u_ref` seed, 등식 잔차 ≤ prim, 원뿔 안)
-  - `test_kinodynamic_ocp_alloc_gate` — `UpdateReferences` · `ReferenceControl` 할당 0 · `ConstraintResiduals` = ODE 몫 · 2차 state / input / terminal cost (structured, 구조 판정 확인) 할당 0
+  - `test_kinodynamic_ocp` — `mpc.kinodynamic:` 거부 · weight 행 배치 · walk 창 mode · 참조 바인딩 (비트 동일 · 거부 시 불변) · `contact_tracking.{swing, stance}` · `constraints:` 거부 (`foot_constraint` 포함) · stage 제약 0 개 · 독립 cost 합 (joint barrier 포함) · 정지 / 한 발 swing (착지 속도 0 포함) / 밀린 시작 / 출하 walk 창 solve (SIE · RK2, 노드 `u_ref` seed, prim ≤ tol, 원뿔 안)
+  - `test_kinodynamic_ocp_alloc_gate` — `UpdateReferences` · `ReferenceControl` · `ConstraintResiduals` 할당 0 · 2차 state / input / terminal cost (structured, 구조 판정 확인) 할당 0
   - `test_structured_quadratic_costs` — structured 2차 state · input · terminal cost 가 Aligator 의 값 · gradient · Hessian 과 1e-12 · zero pattern 일치 (seeded 1000, G1 fixture · 단위 weight) · 허용 joint 9 종 chain · 구조 없는 모델 · 비대각 weight · `gauss_newton` 해제는 Aligator 와 bit 동일 · `kDense` 빌드 대조
   - `test_mpc_factory` — kinodynamic dispatch · base 거부 · `limits.friction_mu` 거부
   - `test_aligator_api` — 값 0 / −1 · Jacobian 0 제약 행 (12 + 10 · 접촉 mask 14 + 10) 의 해 불변

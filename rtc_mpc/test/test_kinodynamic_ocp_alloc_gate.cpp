@@ -4,9 +4,9 @@
 ///        horizon makes no C++ and no C allocation, through mode changes in
 ///        both directions and a refused horizon; nor does a tick whose
 ///        horizon has another shape, through the handler core. The reference
-///        control and the constraint residuals of a trajectory allocate
-///        nothing beyond the ODE evaluations they make, nor does a running
-///        stage (evaluate, first-order derivatives) beyond its dynamics step.
+///        control and the wrench cone residuals of a trajectory allocate
+///        nothing, nor does a running stage (evaluate, first-order
+///        derivatives) beyond its dynamics step.
 ///        The quadratic state, input and terminal costs of the default build
 ///        (structured derivatives) allocate nothing through evaluate,
 ///        gradients and Hessians.
@@ -153,11 +153,9 @@ TEST_F(KinodynamicOCPAllocGate, UpdateReferencesAllocatesNothing) {
   EXPECT_EQ(mallocs, 0U);
 }
 
-// The reference control and the constraint residuals of a whole trajectory:
-// no C++ allocation; the residuals' C allocations are those of the ODE
-// `forward` each stage's equality makes (measured on the same ODE, the same
-// number of times), and two calls count the same.
-TEST_F(KinodynamicOCPAllocGate, ResidualsAndTheReferenceControlAllocateOnlyWhatTheOdeDoes) {
+// The reference control and the wrench cone residuals of a whole trajectory:
+// no C++ and no C allocation, in two calls alike.
+TEST_F(KinodynamicOCPAllocGate, ResidualsAndTheReferenceControlAllocateNothing) {
   auto h = tu::StanceHorizon(handler_, stand_);
   tu::SwingContact(handler_, *h, 1, 8, 19, 0.05, 0.5);
   KinodynamicOCP ocp(cfg_);
@@ -183,33 +181,19 @@ TEST_F(KinodynamicOCPAllocGate, ResidualsAndTheReferenceControlAllocateOnlyWhatT
   EXPECT_EQ(ref_news, 0);
   EXPECT_EQ(ref_mallocs, 0U);
 
-  // What the ODE's forward allocates by itself, over the same stages.
-  auto& stages = ocp.problem().stages_;
-  std::vector<std::shared_ptr<aligator::dynamics::ContinuousDynamicsDataTpl<double>>> ode_data;
-  for (auto& stage : stages) {
-    ode_data.push_back(rtc::mpc::KinodynamicDynamics::OdeOf(*stage)->createData());
-  }
-  const auto [ode_news, ode_mallocs] = Count([&] {
-    for (std::size_t k = 0; k < stages.size(); ++k) {
-      rtc::mpc::KinodynamicDynamics::OdeOf(*stages[k])->forward(xs[k], us[k], *ode_data[k]);
-    }
-  });
-
   rtc::mpc::ConstraintResidualReport r;
   ASSERT_TRUE(ocp.ConstraintResiduals(xs, us, r));  // warm
   bool ok1 = false;
   bool ok2 = false;
   const auto [news1, mallocs1] = Count([&] { ok1 = ocp.ConstraintResiduals(xs, us, r); });
   const auto [news2, mallocs2] = Count([&] { ok2 = ocp.ConstraintResiduals(xs, us, r); });
-  std::printf("[report] ConstraintResiduals: %zu / %zu C allocations (ODE forward alone %zu)\n",
-              mallocs1, mallocs2, ode_mallocs);
+  std::printf("[report] ConstraintResiduals: %zu / %zu C allocations\n", mallocs1, mallocs2);
   EXPECT_TRUE(ok1);
   EXPECT_TRUE(ok2);
-  EXPECT_EQ(ode_news, 0);
   EXPECT_EQ(news1, 0);
   EXPECT_EQ(news2, 0);
-  EXPECT_EQ(mallocs1, ode_mallocs);
-  EXPECT_EQ(mallocs2, mallocs1);
+  EXPECT_EQ(mallocs1, 0U);
+  EXPECT_EQ(mallocs2, 0U);
 }
 
 // A running stage with the shared stage kinematics (the default build), on a
@@ -330,21 +314,6 @@ TEST_F(KinodynamicOCPAllocGate, TheQuadraticCostsAllocateNothing) {
       EXPECT_EQ(mallocs, 0U);
     }
   }
-}
-
-// The multipliers of the rows a mode makes inactive are cleared in place.
-TEST_F(KinodynamicOCPAllocGate, ClearingInactiveMultipliersAllocatesNothing) {
-  auto right = tu::StanceHorizon(handler_, stand_);
-  tu::SwingContact(handler_, *right, 1, 8, 19, 0.05, 0.5);
-  KinodynamicOCP ocp(cfg_);
-  ASSERT_EQ(ocp.Build(Context(right.get()), handler_, {}), OCPBuildError::kNoError);
-  const int rows = handler_.n_contacts() * rtc::mpc::ContactConstraintResidual::EqualityRows(6);
-  std::vector<Eigen::VectorXd> vs(tu::kKinoNodes + 1, Eigen::VectorXd::Ones(rows));
-  std::size_t cleared = 0;
-  const auto [news, mallocs] = Count([&] { cleared = ocp.ClearInactiveMultipliers(vs); });
-  EXPECT_GT(cleared, 0U);
-  EXPECT_EQ(news, 0);
-  EXPECT_EQ(mallocs, 0U);
 }
 
 // Through the handler core: a tick whose horizon has another shape makes the

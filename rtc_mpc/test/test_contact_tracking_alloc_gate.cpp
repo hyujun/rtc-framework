@@ -132,12 +132,53 @@ TEST_F(ContactTrackingAllocGate, EvaluationAllocatesOnlyWhatTheOdeDoes) {
   }
 }
 
-// Untracked (every scale 0): neither call evaluates the ODE, so nothing at all.
+// One contact in stance (non-zero stance weights), one in swing: the same
+// guarantee as above, and the ODE is evaluated once per call.
+TEST_F(ContactTrackingAllocGate, StanceAndSwingEvaluationAllocatesOnlyWhatTheOdeDoes) {
+  std::mt19937 rng(20261114U);
+  rtc::mpc::ContactTrackingWeights w;
+  w.stance = rtc::mpc::ContactTrackingWeights::Rows::Constant(50.0);
+  for (std::uint32_t mode = 0; mode < dyn_.n_modes(); ++mode) {
+    const tu::KinoSample s = oracle_->Draw(rng, mode);
+    const Ode ode = dyn_.MakeOde(mode).value();
+    ContactTrackingResidual r(ode, w);
+    ASSERT_TRUE(r.Bind(&ode));
+    ASSERT_EQ(r.n_contacts(), 2);
+    ASSERT_TRUE(r.SetStance(0));
+    ASSERT_TRUE(r.SetScale(1, 0.5));
+    auto d = r.createData();
+    r.evaluate(s.x, s.u, *d);  // warm-up
+    r.computeJacobians(s.x, s.u, *d);
+
+    const auto e1 = Count([&] { r.evaluate(s.x, s.u, *d); });
+    const auto j1 = Count([&] {
+      r.evaluate(s.x, s.u, *d);
+      r.computeJacobians(s.x, s.u, *d);
+    });
+    auto od = ode.createData();
+    ode.forward(s.x, s.u, *od);
+    ode.dForward(s.x, s.u, *od);
+    const auto ode_f = Count([&] { ode.forward(s.x, s.u, *od); });
+    const auto ode_fd = Count([&] {
+      ode.forward(s.x, s.u, *od);
+      ode.dForward(s.x, s.u, *od);
+    });
+    EXPECT_EQ(e1.first, 0) << "mode " << mode;
+    EXPECT_EQ(j1.first, 0) << "mode " << mode;
+    EXPECT_EQ(e1.second, ode_f.second) << "mode " << mode;
+    EXPECT_EQ(j1.second, ode_fd.second) << "mode " << mode;
+  }
+}
+
+// Every row gain 0 (zero swing weights, every contact in swing): neither call
+// evaluates the ODE, so nothing at all.
 TEST_F(ContactTrackingAllocGate, UntrackedEvaluationAllocatesNothing) {
   std::mt19937 rng(7U);
   const tu::KinoSample s = oracle_->Draw(rng, 0b11);
   const Ode ode = dyn_.MakeOde(0b11).value();
-  ContactTrackingResidual r(ode);
+  rtc::mpc::ContactTrackingWeights w;
+  w.swing.setZero();
+  ContactTrackingResidual r(ode, w);
   ASSERT_TRUE(r.Bind(&ode));
   auto d = r.createData();
   const auto c = Count([&] {
@@ -160,6 +201,7 @@ TEST_F(ContactTrackingAllocGate, SettersAndBindingAllocateNothing) {
     for (int i = 0; i < 1000; ++i) {
       sink += r.Bind(&ode) ? 1 : 0;
       sink += r.SetScale(i % 2, 0.25) ? 1 : 0;
+      sink += r.SetStance((i + 1) % 2) ? 1 : 0;
       sink += r.SetTarget(i % 2, rtc::mpc::ContactTrackingTarget{}) ? 1 : 0;
       sink += r.SetPlaneNormal(Eigen::Vector3d::UnitZ()) ? 1 : 0;
       sink += r.SetFromStage(stage, flat) ? 1 : 0;
@@ -167,7 +209,7 @@ TEST_F(ContactTrackingAllocGate, SettersAndBindingAllocateNothing) {
   });
   EXPECT_EQ(c.first, 0);
   EXPECT_EQ(c.second, 0U);
-  EXPECT_EQ(sink, 5000);
+  EXPECT_EQ(sink, 6000);
 }
 
 }  // namespace

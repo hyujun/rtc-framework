@@ -4,8 +4,8 @@
 ///        (`max_iters`, `max_al_iters`; a cold start differs from a warm one
 ///        by its seed only), the receding walk window (one stride, the
 ///        state rolled out from the previous plan) against the out-of-tree
-///        probe's measurements, and the multipliers of the rows a node's mode
-///        makes inactive (every tick, +0.0 bit for bit).
+///        probe's measurements, and the contact phase every stage carries for
+///        its node's mode.
 ///
 /// The receding gates are registered on this window as the suite itself
 /// measured it once on the shipped walk (single support 0.45 s; shipped
@@ -31,11 +31,9 @@
 /// support at or after `t_r + switch_lead` (1.015 of the 1.12 s horizon) and
 /// the target enters at a full support, so the nodes past it are double
 /// support in either gait. A reset is what still changes a node already in
-/// the horizon: gait 0 re-anchored at the tick. The shift then carries
-/// multipliers into rows the node's new mode does not bind — what the OCP's
-/// ClearInactiveMultipliers clears. The reset runs request one at the
-/// first tick whose reset flips a node (ResetTick, from the schedule alone);
-/// TheRecedingWalkWindowFlipsOnlyAtAReset holds both premises.
+/// the horizon: gait 0 re-anchored at the tick. The reset runs request one at
+/// the first tick whose reset flips a node (ResetTick, from the schedule
+/// alone); TheRecedingWalkWindowFlipsOnlyAtAReset holds both premises.
 ///
 /// The shipped iteration cap is held to the stance window: through the phase
 /// manager with a zero command, every tick after the cold first one has its
@@ -44,9 +42,9 @@
 ///
 /// The same window through the locomotion phase manager (its node grid: node
 /// times from the grid index, the warm start shifted by the index difference)
-/// has no flip: a node keeps its mode from tick to tick, the hook clears
-/// nothing, every stage's dynamics and constraint data carry the node's mode
-/// through touch-downs and lift-offs, and the shift itself is checked bit for
+/// has no flip: a node keeps its mode from tick to tick, every stage's
+/// dynamics and tracking residual carry the node's mode through touch-downs
+/// and lift-offs, and the shift itself is checked bit for
 /// bit (0, 1 and 2 nodes; the nodes it appends start from the reference
 /// control). Those runs also report the online residual of the whole horizon
 /// and of the segment a consumer reads (the publish rule's input).
@@ -54,7 +52,7 @@
 #include "handler/internal/mpc_handler_core.hpp"
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
-#include "rtc_mpc/ocp/contact_constraints.hpp"
+#include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
 #include "rtc_mpc/phase/locomotion_phase_manager.hpp"
@@ -72,7 +70,10 @@
 #pragma GCC diagnostic ignored "-Wsign-conversion"
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include <aligator/core/stage-data.hpp>
+#include <aligator/core/stage-model.hpp>
 #include <aligator/core/traj-opt-data.hpp>
+#include <aligator/modelling/costs/quad-residual-cost.hpp>
+#include <aligator/modelling/costs/sum-of-costs.hpp>
 #pragma GCC diagnostic pop
 
 #include <gtest/gtest-spi.h>
@@ -126,6 +127,7 @@ MPCSolverConfig RegisteredSolver() {
   s.mu_init = 1e-2;
   s.max_iters = 50;
   s.max_al_iters = 20;
+  s.step_acceptance = rtc::mpc::MPCStepAcceptance::kFilter;  // as shipped
   return s;
 }
 
@@ -154,9 +156,7 @@ struct Tick {
   bool cold{false};  ///< the solve was cold-seeded
   double prim{0.0};
   double ms{0.0};
-  std::size_t cleared{0};   ///< multipliers the OCP cleared after the shift
-  int inactive_nonzero{0};  ///< inactive-row multipliers not +0.0 after the solve
-  int mode_flips{0};        ///< nodes whose mode differs from the shifted one
+  int mode_flips{0};  ///< nodes whose mode differs from the shifted one
   std::string modes;
 };
 
@@ -204,28 +204,6 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     s.sequence = sequence;
     s.valid = true;
     return s;
-  }
-
-  /// Inactive-row multipliers (by the stage's current mode) that are not the
-  /// +0.0 bit pattern, after the last solve.
-  [[nodiscard]] int InactiveNonZero(const Core& core, const KinodynamicOCP& ocp) const {
-    const auto& vs = core.solver()->results_.vs;
-    const int nc = handler_.n_contacts();
-    const int rows = rtc::mpc::ContactConstraintResidual::EqualityRows(6);
-    int bad = 0;
-    for (int k = 0; k < tu::kKinoNodes; ++k) {
-      const Eigen::VectorXd& v = vs[static_cast<std::size_t>(k)];
-      for (int c = 0; c < nc; ++c) {
-        const bool stance = ((ocp.StageMode(k) >> c) & 1U) != 0U;
-        for (int r = 0; r < rows; ++r) {
-          const bool swing_row = r == rows - 1;
-          if (stance == swing_row && (v[c * rows + r] != 0.0 || std::signbit(v[c * rows + r]))) {
-            ++bad;
-          }
-        }
-      }
-    }
-    return bad;
   }
 
   /// The mode flips of Run's window over ticks 1 … kTicks from the schedule
@@ -348,8 +326,6 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
       tick.converged = out->converged;
       tick.cold = out->cold_start;
       tick.prim = out->residuals.prim_inf;
-      tick.cleared = core.ClearedMultipliers();
-      tick.inactive_nonzero = InactiveNonZero(core, ocp);
       ticks.push_back(tick);
       if (captures != nullptr) {
         captures->push_back(Capture{core.solver()->results_, out->node_prim_inf});
@@ -362,10 +338,10 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     for (std::size_t n = 0; n < ticks.size(); ++n) {
       const Tick& t = ticks[n];
       std::printf(
-          "[report] %s tick %2zu: it %3d conv %d cold %d prim %.3g %.1f ms, cleared %zu, "
+          "[report] %s tick %2zu: it %3d conv %d cold %d prim %.3g %.1f ms, "
           "mode flips %d, modes %s\n",
-          name, n, t.iterations, t.converged ? 1 : 0, t.cold ? 1 : 0, t.prim, t.ms, t.cleared,
-          t.mode_flips, t.modes.c_str());
+          name, n, t.iterations, t.converged ? 1 : 0, t.cold ? 1 : 0, t.prim, t.ms, t.mode_flips,
+          t.modes.c_str());
     }
   }
 
@@ -435,27 +411,30 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     return s;
   }
 
-  /// Stages whose dynamics or constraint data do not carry the horizon's
+  /// Stages whose dynamics or tracking residual do not carry the horizon's
   /// mode of their node, after the last solve.
-  [[nodiscard]] static int ModeLeaks(const Core& core, KinodynamicOCP& ocp,
-                                     const HorizonReference& h, int n_contacts) {
+  [[nodiscard]] static int ModeLeaks(KinodynamicOCP& ocp, const HorizonReference& h,
+                                     int n_contacts) {
     int leaks = 0;
     auto& problem = ocp.problem();
-    const auto& data = core.solver()->workspace_.problem_data;
     for (std::size_t k = 0; k < problem.stages_.size(); ++k) {
       const std::uint32_t mode = h.stages[k].mode;
       const auto* ode = rtc::mpc::KinodynamicDynamics::OdeOf(*problem.stages_[k]);
-      const auto* cd = dynamic_cast<const rtc::mpc::ContactConstraintData*>(
-          data.stage_data[k]->constraint_data[0].get());
-      if (ode == nullptr || cd == nullptr ||
-          cd->stance.size() != static_cast<std::size_t>(n_contacts)) {
+      auto* stack = problem.stages_[k]->getCost<aligator::CostStackTpl<double>>();
+      const auto* track = stack == nullptr
+                              ? nullptr
+                              : stack
+                                    ->getComponent<aligator::QuadraticResidualCostTpl<double>>(
+                                        std::string(KinodynamicOCP::kContactTrackingCostKey))
+                                    ->getResidual<rtc::mpc::ContactTrackingResidual>();
+      if (ode == nullptr || track == nullptr || track->n_contacts() != n_contacts) {
         ++leaks;
         continue;
       }
       for (int c = 0; c < n_contacts; ++c) {
         const bool stance = ((mode >> c) & 1U) != 0U;
         leaks += ode->contact_states_[static_cast<std::size_t>(c)] != stance;
-        leaks += (cd->stance[static_cast<std::size_t>(c)] != 0) != stance;
+        leaks += track->stance(c) != stance;
       }
     }
     return leaks;
@@ -474,7 +453,6 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     double ms{0.0};        ///< wall time of the solve (this host — a report, never a gate)
     std::int64_t offset_ns{0};
     double expected_offset_ns{0.0};
-    std::size_t cleared{0};
     int leaks{0};
     int flips{0};
   };
@@ -576,8 +554,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
       }
       r.offset_ns = out->horizon_offset_ns;
       r.expected_offset_ns = ctx.horizon_offset * 1e9;
-      r.cleared = core.ClearedMultipliers();
-      r.leaks = ModeLeaks(core, ocp, h, handler_.n_contacts());
+      r.leaks = ModeLeaks(ocp, h, handler_.n_contacts());
       ticks.push_back(r);
       if (opts.captures != nullptr) {
         opts.captures->push_back(Capture{core.solver()->results_, out->node_prim_inf});
@@ -610,9 +587,9 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
       const GridTickReport& t = ticks[n];
       std::printf(
           "[report] %s %s tick %2zu: shift %d it %3d conv %d prim %.3g consumed %.3g "
-          "cleared %zu flips %d leaks %d\n",
-          name, what, n, t.shift, t.iterations, t.converged ? 1 : 0, t.prim, t.consumed, t.cleared,
-          t.flips, t.leaks);
+          "flips %d leaks %d\n",
+          name, what, n, t.shift, t.iterations, t.converged ? 1 : 0, t.prim, t.consumed, t.flips,
+          t.leaks);
     }
   }
 
@@ -659,7 +636,7 @@ bool AllPlusZero(const Eigen::VectorXd& v) {
 
 // From the stand pose on a stance window the first solve is cold-seeded and
 // the next is warm, both on the one budget (`max_iters`, `max_al_iters`): the
-// ceilings never change, and a stance window has no inactive multiplier.
+// ceilings never change.
 // (Replaces the standing-solve test of the two-budget contract, #1168.)
 TEST_P(KinodynamicReceding, TheFirstSolveIsColdAndTheNextIsWarmOnTheSameBudget) {
   const auto h = tu::StanceHorizon(handler_, stand_);
@@ -697,7 +674,6 @@ TEST_P(KinodynamicReceding, TheFirstSolveIsColdAndTheNextIsWarmOnTheSameBudget) 
     EXPECT_FALSE(out->cold_start) << c.name;
     EXPECT_EQ(core.solver()->max_iters, solver.max_iters) << c.name;
     EXPECT_EQ(core.solver()->max_al_iters, solver.max_al_iters) << c.name;
-    EXPECT_EQ(core.ClearedMultipliers(), 0U) << "a stance window has no inactive multiplier";
   }
 }
 
@@ -741,8 +717,7 @@ TEST_P(KinodynamicReceding, TheShippedBudgetKeepsTheStanceWindowPublishable) {
 
 // The premises, from the schedule alone: without a reset no node of the
 // receding window changes its mode, whatever the lead (the event snap); a
-// reset inside the window flips nodes (the case the inactive-multiplier hook
-// is for), and only on its tick.
+// reset inside the window flips nodes, and only on its tick.
 TEST_P(KinodynamicReceding, TheRecedingWalkWindowFlipsOnlyAtAReset) {
   for (int i = 0; i <= 7; ++i) {
     const double lead = 0.005 * i;
@@ -757,8 +732,7 @@ TEST_P(KinodynamicReceding, TheRecedingWalkWindowFlipsOnlyAtAReset) {
 
 // 50 iterations and 20 AL iterations a tick (the registered budget, so every
 // tick runs as the probe's did), on the window led by kWalkLead; every
-// tick's inactive-row multipliers are +0.0 after the solve, and no node
-// flips (no reset), so the hook clears nothing.
+// no node flips (no reset).
 TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
   const MPCSolverConfig solver = RegisteredSolver();
   const std::vector<Tick> ticks =
@@ -769,7 +743,6 @@ TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
   int conv = 0;
   int sum_it = 0;
   int flips = 0;
-  std::size_t cleared = 0;
   double worst_conv_prim = 0.0;
   std::vector<double> its;
   for (std::size_t n = 1; n < ticks.size(); ++n) {
@@ -778,20 +751,15 @@ TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
     sum_it += t.iterations;
     its.push_back(t.iterations);
     flips += t.mode_flips;
-    cleared += t.cleared;
     if (t.converged) {
       worst_conv_prim = std::max(worst_conv_prim, t.prim);
     }
   }
   std::printf(
       "[report] %s receding (50 / 20): converged %d / %d, sum %d iterations, median %.1f, "
-      "converged prim max %.3g, mode flips %d, multipliers cleared %zu\n",
-      GetParam(), conv, kTicks, sum_it, Median(its), worst_conv_prim, flips, cleared);
-  for (std::size_t n = 0; n < ticks.size(); ++n) {
-    EXPECT_EQ(ticks[n].inactive_nonzero, 0) << "tick " << n;
-  }
+      "converged prim max %.3g, mode flips %d\n",
+      GetParam(), conv, kTicks, sum_it, Median(its), worst_conv_prim, flips);
   EXPECT_EQ(flips, 0) << "a node keeps its mode without a reset";
-  EXPECT_EQ(cleared, 0U) << "nothing for the hook to clear";
   EXPECT_LE(worst_conv_prim, solver.prim_tol);
   if (std::string_view(GetParam()) == "semi_implicit_euler") {
     // 0.9 × the probe's converged ticks: 15 when registered, 13 once the shipped
@@ -803,11 +771,9 @@ TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
 }
 
 // The same window and budget with a reset at ResetTick: the reset tick flips
-// nodes already in the horizon, the hook clears the multipliers
-// the shift carried into their unbound rows, and every tick's inactive-row
-// multipliers are +0.0 after the solve; the converged ticks meet the
-// tolerance.
-TEST_P(KinodynamicReceding, AResetInTheWindowLeavesNoInactiveMultiplier) {
+// nodes already in the horizon, and only it does; the converged ticks meet
+// the tolerance.
+TEST_P(KinodynamicReceding, AResetInTheWindowFlipsOnlyItsTickAndConvergedTicksMeetTheTolerance) {
   const int reset = ResetTick();
   ASSERT_GT(reset, 0);
   const MPCSolverConfig solver = RegisteredSolver();
@@ -815,22 +781,18 @@ TEST_P(KinodynamicReceding, AResetInTheWindowLeavesNoInactiveMultiplier) {
       Run(solver, nullptr, KinodynamicOCP::QuadraticCostDerivatives::kStructured, kWalkLead, reset);
   ASSERT_EQ(ticks.size(), static_cast<std::size_t>(kTicks + 1));
   int flips = 0;
-  std::size_t cleared = 0;
   double worst_conv_prim = 0.0;
   for (std::size_t n = 0; n < ticks.size(); ++n) {
     const Tick& t = ticks[n];
     flips += t.mode_flips;
-    cleared += t.cleared;
     if (t.converged) {
       worst_conv_prim = std::max(worst_conv_prim, t.prim);
     }
-    EXPECT_EQ(t.inactive_nonzero, 0) << "tick " << n;
   }
-  std::printf("[report] %s reset at tick %d: mode flips %d (tick %d), multipliers cleared %zu\n",
-              GetParam(), reset, flips, ticks[static_cast<std::size_t>(reset)].mode_flips, cleared);
+  std::printf("[report] %s reset at tick %d: mode flips %d (tick %d)\n", GetParam(), reset, flips,
+              ticks[static_cast<std::size_t>(reset)].mode_flips);
   EXPECT_GT(ticks[static_cast<std::size_t>(reset)].mode_flips, 0) << "the reset flips nodes";
   EXPECT_EQ(flips, ticks[static_cast<std::size_t>(reset)].mode_flips) << "only the reset flips";
-  EXPECT_GT(cleared, 0U) << "the hook fired on the flipped nodes";
   EXPECT_LE(worst_conv_prim, solver.prim_tol);
 }
 
@@ -862,9 +824,6 @@ TEST_P(KinodynamicReceding, TheOnlineBudgetKeepsThePrimalResidualBounded) {
   std::printf("[report] %s online (10 / 1): tick 0 %d iterations; prim median %.3g, max %.3g\n",
               GetParam(), ticks[0].iterations, med, worst);
   EXPECT_EQ(cold, 0) << "every tick after the first is warm";
-  for (std::size_t n = 0; n < ticks.size(); ++n) {
-    EXPECT_EQ(ticks[n].inactive_nonzero, 0) << "tick " << n;
-  }
   if (std::string_view(GetParam()) == "semi_implicit_euler") {
     // Re-registered 2026-11-23 (#1168, one budget): the old bound was 2 × 0.540,
     // measured with a converged tick 0 (the standing solve). Tick 0 is now the
@@ -914,7 +873,7 @@ TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
 
   // No node: the same grid index (the OCP still holds its references).
   aligator::ResultsTpl<double> r0 = prev;
-  EXPECT_EQ(rtc::mpc::internal::ShiftWarmStart(r0, problem, x0, 0, ocp, true), 0U);
+  rtc::mpc::internal::ShiftWarmStart(r0, problem, x0, 0, ocp, true);
   EXPECT_TRUE(SameBits(r0.xs[0], x0));
   EXPECT_TRUE(SameBits(r0.xs, prev.xs, 1));
   EXPECT_TRUE(SameBits(r0.us, prev.us));
@@ -926,8 +885,7 @@ TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
 
   // One node.
   aligator::ResultsTpl<double> r1 = prev;
-  EXPECT_EQ(rtc::mpc::internal::ShiftWarmStart(r1, problem, x0, 1, ocp, true), 0U)
-      << "a grid node keeps its mode: nothing to clear";
+  rtc::mpc::internal::ShiftWarmStart(r1, problem, x0, 1, ocp, true);
   EXPECT_TRUE(SameBits(r1.xs[0], x0));
   for (std::size_t i = 1; i < N; ++i) {
     EXPECT_TRUE(SameBits(r1.xs[i], prev.xs[i + 1])) << "xs " << i;
@@ -949,7 +907,7 @@ TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
             rtc::mpc::OCPBuildError::kNoError);
   aligator::ResultsTpl<double> r2 = prev;
   aligator::ResultsTpl<double> twice = prev;
-  EXPECT_EQ(rtc::mpc::internal::ShiftWarmStart(r2, problem, x0, 2, ocp, false), 0U);
+  rtc::mpc::internal::ShiftWarmStart(r2, problem, x0, 2, ocp, false);
   twice.cycleAppend(problem, x0);
   twice.cycleAppend(problem, x0);
   EXPECT_TRUE(SameBits(r2.xs, twice.xs));
@@ -957,7 +915,7 @@ TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
   EXPECT_TRUE(SameBits(r2.vs, twice.vs));
   EXPECT_TRUE(SameBits(r2.lams, twice.lams));
   aligator::ResultsTpl<double> r2s = prev;
-  static_cast<void>(rtc::mpc::internal::ShiftWarmStart(r2s, problem, x0, 2, ocp, true));
+  rtc::mpc::internal::ShiftWarmStart(r2s, problem, x0, 2, ocp, true);
   EXPECT_TRUE(SameBits(r2s.us, twice.us, 0, N - 2));
   for (std::size_t i = N - 2; i < N; ++i) {
     ASSERT_TRUE(ocp.ReferenceControl(static_cast<int>(i), u_ref));
@@ -967,8 +925,8 @@ TEST_P(KinodynamicReceding, TheWarmStartShiftsByTheGridIndexBitForBit) {
 }
 
 // Through the phase manager with the online budget, a tick each node (the
-// rate 1/dt), as the receding run above: no mode flip, nothing cleared, no
-// stage whose dynamics or constraint data miss its node's mode; the shift,
+// rate 1/dt), as the receding run above: no mode flip, no stage whose
+// dynamics or tracking residual miss its node's mode; the shift,
 // the horizon offset and the per-node residuals as packed. Reports the tick
 // primal residual of the whole horizon and of the consumed segment.
 TEST_P(KinodynamicReceding, OnTheGridTheWalkRecedesWithoutAModeFlip) {
@@ -983,7 +941,6 @@ TEST_P(KinodynamicReceding, OnTheGridTheWalkRecedesWithoutAModeFlip) {
   std::vector<double> consumed;
   int flips = 0;
   int leaks = 0;
-  std::size_t cleared = 0;
   for (std::size_t n = 0; n < ticks.size(); ++n) {
     const GridTickReport& t = ticks[n];
     if (n > 0) {
@@ -992,18 +949,16 @@ TEST_P(KinodynamicReceding, OnTheGridTheWalkRecedesWithoutAModeFlip) {
     }
     flips += t.flips;
     leaks += t.leaks;
-    cleared += t.cleared;
     EXPECT_EQ(t.node_max, t.prim) << "tick " << n << ": the node residuals' max is prim_inf";
     EXPECT_LE(std::abs(static_cast<double>(t.offset_ns) - t.expected_offset_ns), 1.0)
         << "tick " << n;
   }
   std::printf(
       "[report] %s grid 1/dt online (10 / 1): tick 0 %d iterations; prim median %.3g max %.3g; "
-      "consumed (nodes 0-2) median %.3g max %.3g; flips %d cleared %zu leaks %d\n",
+      "consumed (nodes 0-2) median %.3g max %.3g; flips %d leaks %d\n",
       GetParam(), ticks[0].iterations, Median(prims), *std::max_element(prims.begin(), prims.end()),
-      Median(consumed), *std::max_element(consumed.begin(), consumed.end()), flips, cleared, leaks);
+      Median(consumed), *std::max_element(consumed.begin(), consumed.end()), flips, leaks);
   EXPECT_EQ(flips, 0);
-  EXPECT_EQ(cleared, 0U);
   EXPECT_EQ(leaks, 0);
 }
 
@@ -1447,7 +1402,6 @@ TEST_P(KinodynamicReceding, StageParallelSolvesReproduceTheSerialSolveBitForBit)
     ASSERT_EQ(got.size(), ser.size()) << n << " threads";
     for (std::size_t k = 0; k < got.size(); ++k) {
       ExpectSameSolve(got[k], ser[k], std::to_string(n) + " threads, tick " + std::to_string(k));
-      EXPECT_EQ(ticks[k].inactive_nonzero, 0) << n << " threads, tick " << k;
     }
   }
 }

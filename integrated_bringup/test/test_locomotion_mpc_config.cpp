@@ -131,11 +131,21 @@ TEST_F(LocomotionMpcConfig, TheInstalledWeightsFitTheModelAndAreUsable) {
   EXPECT_LE(horizon_s, 10.0);
   EXPECT_TRUE(cfg.integrator == rtc::mpc::KinodynamicIntegrator::kSemiImplicitEuler ||
               cfg.integrator == rtc::mpc::KinodynamicIntegrator::kRk2);
-  ExpectNonNegativeFinite(cfg.contact_tracking_weights, "contact_tracking_weights");
+  ExpectNonNegativeFinite(cfg.contact_tracking.swing, "contact_tracking.swing");
+  ExpectNonNegativeFinite(cfg.contact_tracking.stance, "contact_tracking.stance");
+  // Nothing but this cost holds a contact: a stance foot needs its height, its tilt and every
+  // velocity row weighted, a swing foot its height.
+  const auto& stance = cfg.contact_tracking.stance;
+  EXPECT_GT(stance[2], 0.0) << "stance height";
+  EXPECT_GT(stance.segment<2>(3).minCoeff(), 0.0) << "stance tilt";
+  EXPECT_GT(stance.segment<6>(6).minCoeff(), 0.0) << "stance linear and angular velocity";
+  for (const int row : rtc::mpc::ContactTrackingResidual::kHeightRows) {
+    EXPECT_GT(cfg.contact_tracking.swing[row], 0.0) << "swing height row " << row;
+  }
 }
 
-// The installed contact constraints are usable and fit the model: gains and
-// barrier parameters finite and positive, the friction cone and CoP rectangle
+// The installed soft limits are usable and fit the model: barrier
+// parameters finite and positive, the friction cone and CoP rectangle
 // non-degenerate, and the collision spheres rebuilt here from their definition
 // (foot centre, centre ± 0.6·x_max along the sole, ankle; the knees) — with the
 // sole frame of this model as the foot centre. Values are tuning, not pinned.
@@ -144,16 +154,7 @@ TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(root_["mpc"]["kinodynamic"], handler_, cfg),
             rtc::mpc::KinodynamicOCPConfigError::kNoError);
   const rtc::mpc::KinodynamicConstraintsConfig& c = cfg.constraints;
-  const rtc::mpc::FootConstraintGains& g = c.foot_constraint;
   const auto positive = [](double v) { return std::isfinite(v) && v > 0.0; };
-  EXPECT_TRUE(positive(g.position_z));
-  EXPECT_TRUE(positive(g.orientation));
-  EXPECT_TRUE(positive(g.linear_velocity_xy));
-  EXPECT_TRUE(positive(g.linear_velocity_z));
-  EXPECT_TRUE(positive(g.angular_velocity));
-  EXPECT_TRUE(positive(g.linear_acceleration_xy));
-  EXPECT_TRUE(positive(g.linear_acceleration_z));
-  EXPECT_TRUE(positive(g.angular_acceleration));
   EXPECT_TRUE(positive(c.friction.mu));
   EXPECT_LT(c.friction.mu, 2.0) << "a friction coefficient above 2 is not a floor contact";
   EXPECT_TRUE(std::isfinite(c.friction.grip_force));
@@ -382,6 +383,8 @@ TEST_F(LocomotionMpcConfig, TheInstalledSolverSectionIsUsable) {
       << "the copy rtc_mpc tests on";
   EXPECT_EQ(s.max_al_iters, rtc::mpc::test_utils::kShippedOnlineAlIters)
       << "the copy rtc_mpc tests on";
+  EXPECT_EQ(s.step_acceptance, rtc::mpc::MPCStepAcceptance::kFilter)
+      << "the acceptance rtc_mpc tests on";
   EXPECT_GE(s.num_threads, 1);
   EXPECT_FALSE(s.verbose) << "a shipped solve does not print per iteration";
 }
