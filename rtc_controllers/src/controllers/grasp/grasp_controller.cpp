@@ -446,7 +446,7 @@ double GraspController::ComputeAdaptivePI(int finger, double dt) noexcept {
     // The clamp bounds that failure; it does not remove it — at 500 Hz the
     // per-tick force step is 0.4-1.4 mN against ~1.4 mN of filtered ripple, so
     // the single-tick estimate is noise over noise on real hardware. See
-    // grasp_tuning_guide.md 6.6.
+    // grasp-tuning-guide.md 6.6.
     const double K_inst = delta_f / delta_s;
     fs.K_inst_raw = K_inst;
     if (K_inst > 0.0) {

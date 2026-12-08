@@ -10,7 +10,7 @@
 | `grasp_contact_threshold` / `grasp_force_threshold` / `grasp_min_fingertips` | grasp 감지 임계. 어느 키를 쓰는지는 센서 종류가 정한다 ([capability matrix](../README.md#grasp-threshold-capability-matrix)) |
 | `grasp_controller_type` | `"contact_stop"` · `"force_pi"` · `"none"` (손 무개입, GraspState 발행은 유지). 그 외 YAML 값은 `on_configure` FAILURE, 파라미터로 들어온 그 외 값은 ERROR 로그 후 기존 값 유지 |
 | `hand_finger_joint_map` · `hand_idx_*` | 손가락별 모터 index (force_pi 가 손가락 관절을 찾고, contact_stop release 게이트가 MCP_FE 를 본다) |
-| `force_pi_grasp.*` | Force-PI grasp 게인과 손가락별 `q_open`/`q_close`. `fingers.finger_names` 의 순서가 thumb 슬롯을 정한다 — 목록에 `"thumb"` 이 없으면 슬롯 0 을 쓰고 WARN. 튜닝: [grasp_tuning_guide.md](../../rtc_controllers/docs/grasp_tuning_guide.md) |
+| `force_pi_grasp.*` | Force-PI grasp 게인과 손가락별 `q_open`/`q_close`. `fingers.finger_names` 의 순서가 thumb 슬롯을 정한다 — 목록에 `"thumb"` 이 없으면 슬롯 0 을 쓰고 WARN. 튜닝: [grasp-tuning-guide.md](../../rtc_controllers/docs/grasp-tuning-guide.md) |
 | `pull_estimator.*` | in-plane pull-force 추정. 필터, plane normal source (`fixed` · `pinch_geometry`), baseline 차감, `required_roles`, `tips.<role>.*`. 키는 `rtc::grasp::PullEstimatorParams` 필드와 1:1 |
 | `momentum_observer.*` | 일반화 운동량 관측기. 블록이 없으면 비활성. `gains` 는 스칼라 또는 정확히 arm dof 길이의 리스트. 출하값은 `enabled: false` |
 | `momentum_observer.payload_estimator.*` | 관측기 잔차에서 payload 질량과 wrench 를 역산. 서브블록이 없으면 비활성, 출하값은 `enabled: false` |

@@ -1815,7 +1815,7 @@ void DemoComplianceController::FillLogOutput(const ControllerState& state, Contr
       // clamp of its own: the bound that matters is K_est_max inside the
       // estimator, and re-imposing one here would hide the estimator drifting
       // past it. Under the shipped pin this publishes the 1.0 seed, which is
-      // the runtime evidence that adaptation is off (grasp_tuning_guide.md 6.6).
+      // the runtime evidence that adaptation is off (grasp-tuning-guide.md 6.6).
       grasp_state_.finger_stiffness_est[idx] = static_cast<float>(fs[idx].K_contact_est);
     }
   }

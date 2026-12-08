@@ -45,7 +45,7 @@ constexpr const char* kGoalTypeTask = "task";
   return true;
 }
 
-// conventions.md §Logger naming: logs emitted from the RTControllerInterface
+// conventions.md §Logging: logs emitted from the RTControllerInterface
 // base ride the library-level logger (`<full_package_name>`) and name the
 // concrete controller via a message prefix instead. node_->get_logger() would
 // render as "<config_key>.<config_key>" — CM builds each controller node with

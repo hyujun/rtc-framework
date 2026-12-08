@@ -4,7 +4,7 @@
 # offsets the same numbers point elsewhere. demo_controller_gui warns, and
 # tools/demo_postures/promote.py and demo_controller_sequence (against the running
 # driver) refuse, when the driver in use differs from this record; after a recalibration, re-record the postures and update this file in the
-# same commit. Guide: integrated_bringup/docs/demo-controller-gui.md §Shipped postures.
+# same commit. Guide: integrated_bringup/docs/demo-controller-gui.md §출하 posture.
 driver_config: udp_hand_node_p2.yaml
 joint_names:
   - cmc_01_joint

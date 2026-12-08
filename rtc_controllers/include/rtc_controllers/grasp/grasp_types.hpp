@@ -60,7 +60,7 @@ struct GraspParams {
   // gain de-rating: moving it alone changes the gain of every grasp on real
   // hardware by 26% while buying nothing, since no adaptation is running.
   // The pairing that would have released both (K_est_max 400 + beta 0.03) was
-  // retired by #426; see K_est_max below and grasp_tuning_guide.md 6.9.
+  // retired by #426; see K_est_max below and grasp-tuning-guide.md 6.9.
   double beta{0.3};        // adaptive gain sensitivity
   // Upper bound on a stiffness sample and on the running estimate, and — at
   // this default — the switch that keeps adaptation OFF.
@@ -80,10 +80,10 @@ struct GraspParams {
   // 2 mN of 25 Hz-filtered ripple, K in [10, 50] went from 3.3-9.3 s to
   // 10-30 s, i.e. past the behaviour tree's 10 s budget, while pinned stayed
   // flat at 3.3-9.3 s across 0-20 mN. The estimator needs a different
-  // estimator, not a different constant: see grasp_tuning_guide.md 6.6.
+  // estimator, not a different constant: see grasp-tuning-guide.md 6.6.
   //
   // Raising this is what would turn adaptation back on. Do not. #426 retired
-  // the feature on 2026-08-14 hardware data (grasp_tuning_guide.md 6.9), on
+  // the feature on 2026-08-14 hardware data (grasp-tuning-guide.md 6.9), on
   // three grounds that do not depend on the measured stiffness: (1) at the
   // stiffest reachable contact — a metal box, i.e. a rigid body — the constant
   // 0.769 gain showed no oscillation, so the thing adaptation exists to

@@ -106,7 +106,7 @@ FSM(`GraspPhase`): `kIdle → kApproaching → kContact → kForceControl → kH
 | `delta_s_max` | 0.15 | 접촉 후 최대 변형 (이를 넘으면 closing 금지) |
 | `thumb_finger_index` | 0 | Contact 전이가 필수로 요구하는 finger 슬롯 (호출자가 지정) |
 
-적응 이득 스케줄링은 `K_est_max` 가 seed 와 같아 꺼져 있습니다. 튜닝 절차·근거는 [docs/grasp_tuning_guide.md](docs/grasp_tuning_guide.md) 입니다.
+적응 이득 스케줄링은 `K_est_max` 가 seed 와 같아 꺼져 있습니다. 튜닝 절차·근거는 [docs/grasp-tuning-guide.md](docs/grasp-tuning-guide.md) 입니다.
 
 ### 궤적 생성기
 
@@ -169,7 +169,7 @@ rtc_controllers/
 ## 더 읽기
 
 - [docs/compliance-conventions.md](docs/compliance-conventions.md) — compliance 법칙·계약·부호 규약
-- [docs/grasp_tuning_guide.md](docs/grasp_tuning_guide.md) — GraspController 튜닝
+- [docs/grasp-tuning-guide.md](docs/grasp-tuning-guide.md) — GraspController 튜닝
 - [design-principles.md](../agent_docs/design-principles.md) — 코어/바인딩 3계층 경계 · [invariants.md](../agent_docs/invariants.md) — RT/NUM 규칙
 - [controllers-rationale.md](../docs/reference/controllers-rationale.md) — 코어 추출 근거
 - 각 법칙의 수식·계약은 해당 헤더 상단 주석이 SSoT 입니다

@@ -107,7 +107,7 @@ ros2 param set /demo_task_controller/demo_task_controller grasp_controller_type 
 - `grasp_command` 는 응답의 `message` 에 사유가 온다. E-STOP 중 · 비활성 컨트롤러 · `force_pi` 가 아닌 모드 · 잘못된 `target_force` 가 대표적이다.
 - 허용 값은 `force_pi` · `contact_stop` · `none` 뿐이다. YAML 에서 틀리면 `on_configure` 가 실패하고, 파라미터로 틀리면 거부되고 기존 값이 유지된다.
 
-게인·임계 default 는 `rtc_controllers/include/rtc_controllers/grasp/grasp_types.hpp` 가 SSoT 이고 컨트롤러 YAML 로 override 한다. 튜닝: [grasp_tuning_guide.md](../rtc_controllers/docs/grasp_tuning_guide.md). 접촉 판정 임계(`grasp_contact_threshold` 등)는 손의 `sensor_layout.has_native_contact` 에 따라 갈린다 — [integrated_bringup/README.md](../integrated_bringup/README.md) "Grasp threshold capability matrix". 설계 근거: [controllers-rationale.md](reference/controllers-rationale.md).
+게인·임계 default 는 `rtc_controllers/include/rtc_controllers/grasp/grasp_types.hpp` 가 SSoT 이고 컨트롤러 YAML 로 override 한다. 튜닝: [grasp-tuning-guide.md](../rtc_controllers/docs/grasp-tuning-guide.md). 접촉 판정 임계(`grasp_contact_threshold` 등)는 손의 `sensor_layout.has_native_contact` 에 따라 갈린다 — [integrated_bringup/README.md](../integrated_bringup/README.md) "Grasp threshold capability matrix". 설계 근거: [controllers-rationale.md](reference/controllers-rationale.md).
 
 ## ROS2 Topics
 

@@ -1138,7 +1138,7 @@ TEST(DeliverTargetMessageLimitWarning, OutOfLimitJointGoalWarnsNamingTheJoint) {
   EXPECT_NE(logged.find("shoulder_lift_joint"), std::string::npos)
       << "warning must name the offending joint; got: " << logged;
   EXPECT_NE(logged.find("outside limits"), std::string::npos) << "got: " << logged;
-  // conventions.md §Logger naming: base-class logs ride the library-level
+  // conventions.md §Logging: base-class logs ride the library-level
   // logger and identify the controller via a message prefix, so an operator
   // running three controllers can tell which one rejected the goal.
   EXPECT_NE(logged.find("[rtc_controller_interface]"), std::string::npos)

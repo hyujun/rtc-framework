@@ -348,7 +348,7 @@ force_pi_grasp:
   EXPECT_EQ(cfg.force_pi_params.thumb_finger_index, 0);
   // num_grasp_fingers is deliberately NOT asserted here: it comes from
   // hand_finger_joint_map, which is parsed independently of finger_names
-  // (grasp_tuning_guide.md 1.2). Tying the two in a test would pin a coupling
+  // (grasp-tuning-guide.md 1.2). Tying the two in a test would pin a coupling
   // the loader does not have.
 }
 
@@ -894,7 +894,7 @@ TEST(DeployedForcePiTuning, MatchesTheTuningRtcControllersAssertsAgainst) {
     // without retuning beta to 0.03 puts every grasp past the behaviour tree's
     // 10 s budget; retuning beta while pinned changes every grasp's gain by 26%
     // for no adaptation. #426 retired the release these two were waiting on
-    // (grasp_tuning_guide.md 6.9), so this pair is now permanent rather than
+    // (grasp-tuning-guide.md 6.9), so this pair is now permanent rather than
     // pending — a diff that moves either value is a regression, not a rollout.
     EXPECT_DOUBLE_EQ(gp.beta, 0.3) << variant;
     EXPECT_DOUBLE_EQ(gp.K_est_max, 1.0) << variant;

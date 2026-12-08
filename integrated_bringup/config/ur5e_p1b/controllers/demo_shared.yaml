@@ -68,7 +68,7 @@ demo_shared:
     # the once-intended beta of 0.03 could only pick gain_scale in
     # [0.749, 1.000] — a band that already contains the deployed 0.769. The old
     # plan of raising K_est_max to 400 is discarded; 400 is ~36x the physical
-    # ceiling. Do not raise either key. Rationale: grasp_tuning_guide.md 6.9.
+    # ceiling. Do not raise either key. Rationale: grasp-tuning-guide.md 6.9.
     beta: 0.3                   # sole author of the constant gain de-rating while pinned
     K_est_max: 1.0              # [N/delta_s] == seed -> estimate pinned, adaptation retired
 
@@ -112,7 +112,7 @@ demo_shared:
     # the one entry whose *name* is load-bearing. Drop it and the transition
     # falls back to slot 0 with a WARN. Reordering this list does NOT re-point
     # the transition at a different pair and never did — it silently desyncs
-    # posture / sensor lane / joint map three ways (grasp_tuning_guide.md 1.2).
+    # posture / sensor lane / joint map three ways (grasp-tuning-guide.md 1.2).
     fingers:
       units: "deg"
       finger_names: ["thumb", "index", "middle", "ring"]
