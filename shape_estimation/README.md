@@ -7,7 +7,7 @@
 active 컨트롤러가 발행하는 ToF 스냅샷(핑거팁 ToF 6개 + 핑거팁 pose)을 voxel 포인트 클라우드로 누적하고, 곡률 기반 분류와 최소제곱 프리미티브 피팅으로 형상을 추정한다. `enable_exploration: true` 이면 능동 탐색 모션을 생성하는 `/shape/explore` action server 도 제공한다.
 
 - 구성: 알고리즘 코어(`shape_estimation_core`, ROS 노드 API 비의존) · ROS 변환과 RViz marker(`shape_estimation_ros`) · 실행파일(`shape_estimation_node`).
-- 알고리즘 5개(voxel · 분류기 · 피팅 · 돌출 탐지 · 탐색 FSM)의 수식과 임계는 [docs/ALGORITHMS.md](docs/ALGORITHMS.md) 가 갖는다.
+- 알고리즘 5개(voxel · 분류기 · 피팅 · 돌출 탐지 · 탐색 FSM)의 수식과 임계는 [docs/algorithms.md](docs/algorithms.md) 가 갖는다.
 - 소비자: [ur5e_bt_coordinator](../ur5e_bt_coordinator/README.md) 의 shape 노드군(`TriggerShapeEstimation` · `WaitShapeResult` · `CheckShapeType`). 메시지: [shape_estimation_msgs](../shape_estimation_msgs/README.md).
 
 ```
@@ -27,7 +27,7 @@ ros2 action send_goal /shape/explore shape_estimation_msgs/action/ExploreShape \
   "{object_position: {x: 0.4, y: 0.0, z: 0.3}, confidence_threshold: 0.8}"     # 능동 탐색
 ```
 
-노드는 launch 가 configure · activate 까지 자동으로 진행한다. 상태 제어(`start` · `stop` · `pause` · `resume` · `single`), point cloud clear, 진단 명령은 [docs/DEBUGGING.md](docs/DEBUGGING.md).
+노드는 launch 가 configure · activate 까지 자동으로 진행한다. 상태 제어(`start` · `stop` · `pause` · `resume` · `single`), point cloud clear, 진단 명령은 [docs/debugging.md](docs/debugging.md).
 
 ## 인터페이스
 
@@ -71,7 +71,7 @@ TCP pose 는 토픽이 아니라 tf2 lookup(`base` → `tool0_actual`)으로 읽
 
 ## 설정
 
-[config/shape_estimation_node.yaml](config/shape_estimation_node.yaml) — 기본값은 파일이 갖는다. 전체 파라미터, 튜닝 가이드, 시나리오별 프리셋은 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+[config/shape_estimation_node.yaml](config/shape_estimation_node.yaml) — 기본값은 파일이 갖는다. 전체 파라미터, 튜닝 가이드, 시나리오별 프리셋은 [docs/configuration.md](docs/configuration.md).
 
 | 키 | 의미 |
 |---|---|
@@ -98,9 +98,9 @@ export RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message}"   # 로�
 
 ## 더 읽기
 
-- [docs/ALGORITHMS.md](docs/ALGORITHMS.md) — voxel · 분류기 · 피팅 · 돌출 탐지 · 탐색 FSM 알고리즘
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — 전체 파라미터와 튜닝 프리셋
-- [docs/DEBUGGING.md](docs/DEBUGGING.md) — 문제 해결 · 진단 명령
+- [docs/algorithms.md](docs/algorithms.md) — voxel · 분류기 · 피팅 · 돌출 탐지 · 탐색 FSM 알고리즘
+- [docs/configuration.md](docs/configuration.md) — 전체 파라미터와 튜닝 프리셋
+- [docs/debugging.md](docs/debugging.md) — 문제 해결 · 진단 명령
 - 테스트 target: [CMakeLists.txt](CMakeLists.txt) 의 `BUILD_TESTING` 블록
 
 ## 의존성

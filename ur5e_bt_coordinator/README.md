@@ -124,7 +124,7 @@ TCP pose 는 토픽이 아니라 `tf2_ros::Buffer` lookup 으로 읽는다: `bas
 
 ### Common Motions SubTree
 
-`<include path="common_motions.xml"/>` 로 참조한다. 포트는 [docs/bt_nodes.md](docs/bt_nodes.md#common-motions-subtree-포트).
+`<include path="common_motions.xml"/>` 로 참조한다. 포트는 [docs/bt-nodes.md](docs/bt-nodes.md#common-motions-subtree-포트).
 
 | SubTree | 설명 | 사용 트리 |
 |---------|------|----------|
@@ -170,7 +170,7 @@ TCP pose 는 토픽이 아니라 `tf2_ros::Buffer` lookup 으로 읽는다: `bas
 
 ### BT 노드
 
-28개 노드가 등록된다. 포트와 기본값은 [docs/bt_nodes.md](docs/bt_nodes.md).
+28개 노드가 등록된다. 포트와 기본값은 [docs/bt-nodes.md](docs/bt-nodes.md).
 
 - Action: `MoveToPose` · `MoveToJoints` · `GraspControl` · `TrackTrajectory` · `SetGains` · `SwitchController` · `ComputeOffsetPose` · `SetPoseZ` · `ComputeSweepTrajectory` · `ComputeTiltSequence` · `GetCurrentPose` · `WaitDuration` · `MoveFinger` · `FlexExtendFinger` · `SetHandPose` · `UR5eHoldPose` · `MoveOpposition` · `TriggerShapeEstimation` · `WaitShapeResult` · `StartToFCollection` · `StopToFCollection` · `ProcessSearchData`
 - Condition: `IsForceAbove` · `IsGrasped` · `IsObjectDetected` · `IsGraspPhase` · `IsVisionTargetReady` · `CheckShapeType`
@@ -233,7 +233,7 @@ export RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message}"
 ```
 ur5e_bt_coordinator/
 ├── config/    base · variant YAML, poses YAML
-├── docs/      configuration.md, bt_nodes.md
+├── docs/      configuration.md, bt-nodes.md
 ├── include/   공개 헤더 (action_nodes, condition_nodes)
 ├── launch/    bt_coordinator.launch.py
 ├── src/       노드 구현 (nodes/)
@@ -270,7 +270,7 @@ ros2 param get /bt_coordinator tree_file
 ## 더 읽기
 
 - [docs/configuration.md](docs/configuration.md) — 실행 · 런타임 제어 · 파라미터 · `bb.*` · 포즈 · variant 계약
-- [docs/bt_nodes.md](docs/bt_nodes.md) — BT 노드 포트 · SetGains 매핑 · 손가락 이름 해석
+- [docs/bt-nodes.md](docs/bt-nodes.md) — BT 노드 포트 · SetGains 매핑 · 손가락 이름 해석
 - [conventions.md](../agent_docs/conventions.md#logging) — 로깅 공통 규칙
 
 ## 의존성

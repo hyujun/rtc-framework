@@ -10,7 +10,7 @@
 // salvageable on real hardware, and that decision needed the force noise σ of
 // the lane the estimator actually reads plus the spread of its raw samples.
 // This file supplied both, and the answer was no — adaptation is retired and
-// pinned off (grasp_tuning_guide.md 6.9). The channel stays: it is how the
+// pinned off (grasp-tuning-guide.md 6.9). The channel stays: it is how the
 // evidence for that call is still readable, and `plot_rtc_log` identifies this
 // log type by the `k_est_` column prefix. Neither quantity was obtainable from
 // what already shipped:

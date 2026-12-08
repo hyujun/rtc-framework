@@ -829,7 +829,7 @@ std::array<FingerConfig, kRigFingers> RigConfigs() {
 // K_contact_est frozen everywhere else — see grasp_types.hpp.
 //
 // Un-pinned is a characterisation rig, not a deployment target: #426 retired
-// adaptation (grasp_tuning_guide.md 6.9) and nothing is going to ship this
+// adaptation (grasp-tuning-guide.md 6.9) and nothing is going to ship this
 // configuration. The tests remain because the code they cover remains, and a
 // clamp/EMA that is never exercised is a clamp/EMA nobody can refactor safely.
 GraspParams RigParams(double beta, double alpha_ema) {
@@ -1010,7 +1010,7 @@ TEST(GraspStiffnessEstimationTest, DeployedTuningIsPinnedAndNoiseImmune) {
 // bounds the settling time no matter how stiff the object is. Pinned, that
 // schedule degenerates to the constant 1/(1 + beta) and this test measures what
 // the robots actually run — permanently, since #426 retired adaptation
-// (grasp_tuning_guide.md 6.9). The bound is why neither value may move alone:
+// (grasp-tuning-guide.md 6.9). The bound is why neither value may move alone:
 // 0.3 with a live estimator puts every grasp past the 10 s budget, and 0.03
 // while pinned changes every grasp's gain by 26% for no adaptation. Both stay.
 TEST(GraspStiffnessEstimationTest, DeployedTuningReachesHoldWithinBudget) {
@@ -1062,7 +1062,7 @@ TEST(GraspStiffnessEstimationTest, SPrevStillHoldsThePreviousTicksS) {
 TEST(GraspStiffnessEstimationTest, EstimateStaysWithinItsClamp) {
   // The regime #426 considered and discarded: adaptation on, beta retuned with
   // it. Kept as coverage because the clamp still has to bound the estimator
-  // code that remains — see RigParams and grasp_tuning_guide.md 6.9.
+  // code that remains — see RigParams and grasp-tuning-guide.md 6.9.
   GraspParams p = DeployedParams();
   p.beta = 0.03;
   p.K_est_max = 400.0;
