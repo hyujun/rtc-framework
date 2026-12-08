@@ -27,18 +27,18 @@ void ObjectWrenchTask::SetContactManager(const ContactManagerConfig* manager) no
 }
 
 void ObjectWrenchTask::UpdateResidualDim(const ContactState& contacts) noexcept {
-  current_residual_dim_ = (contacts.active_count > 0) ? 6 : 0;
+  // Unwired, the task writes no row (ComputeResidual returns first): 0 rows.
+  const bool wired = manager_ != nullptr && mgr_rt_ != nullptr && object_ != nullptr;
+  current_residual_dim_ = (wired && contacts.active_count > 0) ? 6 : 0;
 }
 
 void ObjectWrenchTask::ComputeResidual(const PinocchioCache& cache, const ControlReference& /*ref*/,
                                        const ContactState& contacts, int /*n_vars*/,
                                        Eigen::Ref<Eigen::MatrixXd> J_block,
                                        Eigen::Ref<Eigen::VectorXd> r_block) noexcept {
-  current_residual_dim_ = (contacts.active_count > 0) ? 6 : 0;
+  // Same value the formulation's UpdateResidualDim call left, for a direct caller.
+  UpdateResidualDim(contacts);
   if (current_residual_dim_ == 0) {
-    return;
-  }
-  if (!manager_ || !mgr_rt_ || !object_) {
     return;
   }
 

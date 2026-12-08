@@ -122,6 +122,9 @@ const SolveResult& WQPFormulation::Solve(const PinocchioCache& cache, const Cont
   for (const auto& task : tasks_) {
     if (!task->IsActive())
       continue;
+    // Size the task for this tick's contacts before anything reads its
+    // dimension (TaskBase::UpdateResidualDim, #1040).
+    task->UpdateResidualDim(contacts);
 
     // A task that can add its cost without the dense J does (bit-identical,
     // TaskBase::AccumulateCost); the others take the products below.

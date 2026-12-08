@@ -61,8 +61,8 @@ void InternalForceTask::ComputeResidual(const PinocchioCache& /*cache*/,
                                         const ContactState& contacts, int /*n_vars*/,
                                         Eigen::Ref<Eigen::MatrixXd> J_block,
                                         Eigen::Ref<Eigen::VectorXd> r_block) noexcept {
-  // Recompute residual_dim from the current GraspCache rank (one-tick lag
-  // pattern matching ForceTask / ContactConsistencyTask / ObjectWrenchTask).
+  // Recompute residual_dim from the current GraspCache rank — the value the
+  // formulation's UpdateResidualDim call already left, for a direct caller.
   UpdateResidualDim(contacts);
   if (current_residual_dim_ == 0) {
     return;

@@ -189,5 +189,22 @@ TEST_F(ObjectWrenchTaskTest, DimensionsActiveCount) {
   EXPECT_LT((J.block(0, nv + 3, 6, 3) - G_active).norm(), 1e-12);
 }
 
+// #1040: the formulation sizes the task through TaskBase::UpdateResidualDim
+// before it reads ResidualDim() — this override is what it reaches.
+TEST_F(ObjectWrenchTaskTest, TheFormulationsHookSizesTheTask) {
+  Configure({{"panda_link3", 3}, {"panda_link5", 3}, {"panda_link7", 3}});
+  ObjectWrenchTask task;
+  YAML::Node cfg;
+  task.Init(*model_, robot_info_, cache_, cfg);
+  task.SetContactManager(&contact_cfg_);
+  task.SetContactManagerRuntime(&mgr_);
+  ObjectFrame obj;
+  task.SetObjectFrame(&obj);
+
+  TaskBase& base = task;
+  base.UpdateResidualDim(contacts_);
+  EXPECT_EQ(task.ResidualDim(), 6);
+}
+
 }  // namespace
 }  // namespace rtc::tsid

@@ -237,5 +237,22 @@ TEST_F(InternalForceTaskTest, ReferenceIsProjected) {
   EXPECT_LT((r_double - r).norm(), 1e-5) << "P_N idempotency broken";
 }
 
+// #1040: the formulation sizes the task through TaskBase::UpdateResidualDim
+// before it reads ResidualDim() — this override is what it reaches.
+TEST_F(InternalForceTaskTest, TheFormulationsHookSizesTheTask) {
+  Configure({{"panda_link5", 3}, {"panda_link5", 3}});
+  ASSERT_EQ(grasp_cache_.Rank(), 3);
+  InternalForceTask task;
+  YAML::Node cfg;
+  task.Init(*model_, robot_info_, cache_, cfg);
+  task.SetContactManager(&contact_cfg_);
+  task.SetContactManagerRuntime(&mgr_);
+  task.SetGraspCache(&grasp_cache_);
+
+  TaskBase& base = task;
+  base.UpdateResidualDim(contacts_);
+  EXPECT_EQ(task.ResidualDim(), 6);
+}
+
 }  // namespace
 }  // namespace rtc::tsid

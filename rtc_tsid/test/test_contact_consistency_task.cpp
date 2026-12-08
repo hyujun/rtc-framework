@@ -147,5 +147,36 @@ TEST_F(ContactConsistencyTaskTest, ManagerNotSet_NoOp) {
   EXPECT_NEAR(r.norm(), 0.0, 1e-15);
 }
 
+// #1040: the formulation sizes the task through TaskBase::UpdateResidualDim
+// before it reads ResidualDim() — this override is what it reaches.
+TEST_F(ContactConsistencyTaskTest, TheFormulationsHookSizesTheTask) {
+  ContactConsistencyTask task;
+  YAML::Node cfg;
+  task.Init(*model_, robot_info_, cache_, cfg);
+  task.SetContactManager(&contact_cfg_);
+  contacts_.contacts[0].active = true;
+  contacts_.RecomputeActive(contact_cfg_);
+  ASSERT_GT(contacts_.active_contact_vars, 0);
+
+  TaskBase& base = task;
+  base.UpdateResidualDim(contacts_);
+  EXPECT_EQ(task.ResidualDim(), contacts_.active_contact_vars);
+}
+
+// Unwired (no contact manager) the task writes no row, so the hook leaves it at
+// 0 — a formulation must not stack active_contact_vars empty rows (#1040).
+TEST_F(ContactConsistencyTaskTest, AnUnwiredTaskHasNoRows) {
+  ContactConsistencyTask task;
+  YAML::Node cfg;
+  task.Init(*model_, robot_info_, cache_, cfg);
+  contacts_.contacts[0].active = true;
+  contacts_.RecomputeActive(contact_cfg_);
+  ASSERT_GT(contacts_.active_contact_vars, 0);
+
+  TaskBase& base = task;
+  base.UpdateResidualDim(contacts_);
+  EXPECT_EQ(task.ResidualDim(), 0);
+}
+
 }  // namespace
 }  // namespace rtc::tsid
