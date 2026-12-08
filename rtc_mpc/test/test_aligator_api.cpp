@@ -535,10 +535,10 @@ TEST_F(AligatorMaskRowsTest, InactiveRowsByValueLeaveTheSolutionUnchanged) {
   }
 }
 
-// The kinodynamic OCP's own mask on two 6-D contacts — 14 equality rows
-// (stance 6 + swing 1 per contact) and 10 inequality rows (friction 1 + CoP 4)
-// — from the reference with a zero input guess: the same solution and the
-// same iterations.
+// A mask of the size two 6-D contacts would make — 14 equality rows (stance 6
+// + swing 1 per contact) and 10 inequality rows (friction 1 + CoP 4) — on
+// the kinodynamic stage, from the reference with a zero input guess: the same
+// solution and the same iterations.
 TEST_F(AligatorMaskRowsTest, TheContactConstraintMaskLeavesTheSolutionUnchanged) {
   constexpr int kContactEquality = 14;
   constexpr int kContactInequality = 10;

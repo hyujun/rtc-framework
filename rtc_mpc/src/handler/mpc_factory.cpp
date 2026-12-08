@@ -26,6 +26,17 @@ namespace {
   return cfg;
 }
 
+[[nodiscard]] bool ParseStepAcceptance(const std::string& name, MPCStepAcceptance& out) noexcept {
+  if (name == "linesearch") {
+    out = MPCStepAcceptance::kLineSearch;
+  } else if (name == "filter") {
+    out = MPCStepAcceptance::kFilter;
+  } else {
+    return false;
+  }
+  return true;
+}
+
 [[nodiscard]] bool ParseRolloutType(const std::string& name, MPCRolloutType& out) noexcept {
   if (name == "linear") {
     out = MPCRolloutType::kLinear;
@@ -103,7 +114,8 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
                                           "publish_prim_tol",
                                           "require_fresh_state",
                                           "enforce_deadline_on_trigger",
-                                          "reset_line_search"};
+                                          "reset_line_search",
+                                          "step_acceptance"};
   MPCSolverConfig cfg = out;
   try {
     for (const auto& kv : solver_node) {
@@ -147,6 +159,9 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
       cfg.enforce_deadline_on_trigger = solver_node["enforce_deadline_on_trigger"].as<bool>();
     if (solver_node["reset_line_search"])
       cfg.reset_line_search = solver_node["reset_line_search"].as<bool>();
+    if (solver_node["step_acceptance"] &&
+        !ParseStepAcceptance(solver_node["step_acceptance"].as<std::string>(), cfg.step_acceptance))
+      return false;
   } catch (...) {
     return false;
   }

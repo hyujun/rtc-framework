@@ -178,22 +178,21 @@ input_weights:
     right_shoulder_yaw_joint: 5.0e-6
     right_elbow_joint: 5.0e-6
 contact_tracking:
-  position: [0.0, 0.0, 0.0]
-  orientation: [10000.0, 10000.0, 0.0]
-  linear_velocity: [5.0, 5.0, 0.0]
-  angular_velocity: [2.0, 2.0, 2.0]
-  linear_acceleration: [0.01, 0.01, 0.01]
-  angular_acceleration: [0.01, 0.01, 0.01]
+  swing:
+    position: [0.0, 0.0, 1500.0]
+    orientation: [10000.0, 10000.0, 0.0]
+    linear_velocity: [5.0, 5.0, 15.0]
+    angular_velocity: [2.0, 2.0, 2.0]
+    linear_acceleration: [0.01, 0.01, 0.15]
+    angular_acceleration: [0.01, 0.01, 0.01]
+  stance:
+    position: [0.0, 0.0, 1500.0]
+    orientation: [960.0, 960.0, 0.0]
+    linear_velocity: [60.0, 60.0, 15.0]
+    angular_velocity: [60.0, 60.0, 60.0]
+    linear_acceleration: [0.15, 0.15, 0.15]
+    angular_acceleration: [0.15, 0.15, 0.15]
 constraints:
-  foot_constraint:
-    position_z: 100.0
-    orientation: 80.0
-    linear_velocity_xy: 20.0
-    linear_velocity_z: 10.0
-    angular_velocity: 20.0
-    linear_acceleration_xy: 1.0
-    linear_acceleration_z: 1.0
-    angular_acceleration: 1.0
   friction: {mu: 0.4, grip_force: 0.0, regularization: 25.0, barrier_mu: 0.2, barrier_delta: 5.0}
   contact_rectangle: {x_min: -0.09, x_max: 0.09, y_min: -0.03, y_max: 0.03, barrier_mu: 0.6,
                       barrier_delta: 0.03}

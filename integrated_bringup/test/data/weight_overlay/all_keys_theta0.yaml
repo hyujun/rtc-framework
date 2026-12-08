@@ -167,27 +167,53 @@ integrated_rt_controller:
               right_shoulder_yaw_joint: 5.0e-05
               right_elbow_joint: 5.0e-05
           contact_tracking:
-            position:
-            - 0.0
-            - 0.0
-            - 0.0
-            orientation:
-            - 5000.0
-            - 5000.0
-            - 0.0
-            linear_velocity:
-            - 0.0035
-            - 0.0035
-            - 0.0
-            angular_velocity:
-            - 4.0
-            - 4.0
-            - 4.0
-            linear_acceleration:
-            - 0.0015
-            - 0.0015
-            - 0.0015
-            angular_acceleration:
-            - 0.001
-            - 0.001
-            - 0.001
+            swing:
+              position:
+              - 0.0
+              - 0.0
+              - 1500.0
+              orientation:
+              - 5000.0
+              - 5000.0
+              - 0.0
+              linear_velocity:
+              - 0.0035
+              - 0.0035
+              - 15.0
+              angular_velocity:
+              - 4.0
+              - 4.0
+              - 4.0
+              linear_acceleration:
+              - 0.0015
+              - 0.0015
+              - 0.15
+              angular_acceleration:
+              - 0.001
+              - 0.001
+              - 0.001
+            stance:
+              position:
+              - 0.0
+              - 0.0
+              - 1500.0
+              orientation:
+              - 960.0
+              - 960.0
+              - 0.0
+              linear_velocity:
+              - 60.0
+              - 60.0
+              - 15.0
+              angular_velocity:
+              - 60.0
+              - 60.0
+              - 60.0
+              linear_acceleration:
+              - 0.15
+              - 0.15
+              - 0.15
+              angular_acceleration:
+              - 0.15
+              - 0.15
+              - 0.15

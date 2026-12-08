@@ -72,7 +72,6 @@ namespace {
 namespace tu = rtc::mpc::test_utils;
 using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
-using rtc::mpc::ContactConstraintResidual;
 using rtc::mpc::ContactTrackingResidual;
 using rtc::mpc::ContactWrenchConeResidual;
 using rtc::mpc::HorizonReference;
@@ -92,6 +91,18 @@ using QuadResidualCost = aligator::QuadraticResidualCostTpl<double>;
 using Err = KinodynamicOCPConfigError;
 
 constexpr int kRows = ContactTrackingResidual::kRowsPerContact;
+
+/// The six blocks of one contact's tracking weights, in residual order.
+constexpr std::array<const char*, 6> kTrackingBlocks = {
+    "position",         "orientation",         "linear_velocity",
+    "angular_velocity", "linear_acceleration", "angular_acceleration"};
+
+/// The fixture node with `contact_tracking.<phase>.<key>` set to @p v.
+YAML::Node WithTracking(const char* phase, const char* key, const YAML::Node& v) {
+  YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
+  n["contact_tracking"][phase][key] = v;
+  return n;
+}
 
 /// Bitwise equality of two vectors (sizes included).
 bool BitEqual(const Eigen::VectorXd& a, const Eigen::VectorXd& b) {
@@ -191,11 +202,15 @@ TEST_F(KinodynamicOCPTest, EveryKeyIsRequired) {
     n["input_weights"].remove(k);
     EXPECT_EQ(Load(n), Err::kMissingKey) << k;
   }
-  for (const char* k : {"position", "orientation", "linear_velocity", "angular_velocity",
-                        "linear_acceleration", "angular_acceleration"}) {
-    YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
-    n["contact_tracking"].remove(k);
-    EXPECT_EQ(Load(n), Err::kMissingKey) << k;
+  for (const char* phase : {"swing", "stance"}) {
+    YAML::Node whole = YAML::Clone(tu::G1KinodynamicNode());
+    whole["contact_tracking"].remove(phase);
+    EXPECT_EQ(Load(whole), Err::kMissingKey) << phase;
+    for (const char* k : kTrackingBlocks) {
+      YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
+      n["contact_tracking"][phase].remove(k);
+      EXPECT_EQ(Load(n), Err::kMissingKey) << phase << "." << k;
+    }
   }
   YAML::Node null_dt = YAML::Clone(tu::G1KinodynamicNode());
   null_dt["dt"] = YAML::Node(YAML::NodeType::Null);
@@ -215,6 +230,33 @@ TEST_F(KinodynamicOCPTest, AnUnknownKeyIsRefusedAtEveryLevel) {
     }
     EXPECT_EQ(Load(n), Err::kUnknownKey) << map;
   }
+  for (const char* phase : {"swing", "stance"}) {
+    YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
+    n["contact_tracking"][phase]["typo"] = YAML::Load("[1, 1, 1]");
+    EXPECT_EQ(Load(n), Err::kUnknownKey) << "contact_tracking." << phase;
+  }
+}
+
+// `contact_tracking:` holds `swing:` and `stance:` and nothing else: the flat
+// per-block schema is an unknown key, with or without the two phases next to it.
+TEST_F(KinodynamicOCPTest, ContactTrackingTakesOnlyTheTwoPhases) {
+  YAML::Node flat = YAML::Clone(tu::G1KinodynamicNode());
+  flat["contact_tracking"]["position"] = YAML::Load("[0, 0, 1]");
+  EXPECT_EQ(Load(flat), Err::kUnknownKey);
+  YAML::Node only_flat = YAML::Clone(tu::G1KinodynamicNode());
+  only_flat["contact_tracking"] = YAML::Clone(tu::G1KinodynamicNode()["contact_tracking"]["swing"]);
+  EXPECT_NE(Load(only_flat), Err::kNoError);
+  // A phase that is not a map.
+  YAML::Node seq = YAML::Clone(tu::G1KinodynamicNode());
+  seq["contact_tracking"]["stance"] = YAML::Load("[1, 2]");
+  EXPECT_EQ(Load(seq), Err::kNotAMap);
+}
+
+// The hard foot constraint is not a section of `constraints:`.
+TEST_F(KinodynamicOCPTest, ThereIsNoFootConstraintSection) {
+  YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
+  n["constraints"]["foot_constraint"]["position_z"] = 100.0;
+  EXPECT_EQ(Load(n), Err::kUnknownKey);
 }
 
 TEST_F(KinodynamicOCPTest, NegativeNonFiniteAndOutOfRangeValuesAreRefused) {
@@ -233,9 +275,13 @@ TEST_F(KinodynamicOCPTest, NegativeNonFiniteAndOutOfRangeValuesAreRefused) {
             Err::kNonFinite);
   EXPECT_EQ(Load(with("input_weights", "contact_moment", YAML::Load("[0, .inf, 0]"))),
             Err::kNonFinite);
-  EXPECT_EQ(Load(with("contact_tracking", "orientation", YAML::Load("[1, 1, -1e-9]"))),
-            Err::kNegativeWeight);
-  EXPECT_EQ(Load(with("contact_tracking", "position", YAML::Load("[1, 1]"))), Err::kWrongType);
+  for (const char* phase : {"swing", "stance"}) {
+    EXPECT_EQ(Load(WithTracking(phase, "orientation", YAML::Load("[1, 1, -1e-9]"))),
+              Err::kNegativeWeight)
+        << phase;
+    EXPECT_EQ(Load(WithTracking(phase, "position", YAML::Load("[1, 1]"))), Err::kWrongType)
+        << phase;
+  }
   EXPECT_EQ(Load(with("terminal_scaling", nullptr, YAML::Node(-1.0))), Err::kNegativeWeight);
   EXPECT_EQ(Load(with("terminal_scaling", nullptr, YAML::Load(".nan"))), Err::kNonFinite);
   EXPECT_EQ(Load(with("dt", nullptr, YAML::Node(0.0))), Err::kInvalidDt);
@@ -320,9 +366,6 @@ TEST_F(KinodynamicOCPTest, AFixedBaseOrUninitialisedModelIsRefused) {
 /// The keys of each `constraints:` sub-map.
 const std::vector<std::pair<const char*, std::vector<const char*>>>& ConstraintSections() {
   static const std::vector<std::pair<const char*, std::vector<const char*>>> kSections = {
-      {"foot_constraint",
-       {"position_z", "orientation", "linear_velocity_xy", "linear_velocity_z", "angular_velocity",
-        "linear_acceleration_xy", "linear_acceleration_z", "angular_acceleration"}},
       {"friction", {"mu", "grip_force", "regularization", "barrier_mu", "barrier_delta"}},
       {"contact_rectangle", {"x_min", "x_max", "y_min", "y_max", "barrier_mu", "barrier_delta"}},
       {"joint_limits", {"mu", "delta"}},
@@ -417,17 +460,10 @@ TEST_F(KinodynamicOCPTest, ANonFiniteConstraintsValueIsRefused) {
 // refuse negatives.
 TEST_F(KinodynamicOCPTest, ConstraintsValuesHaveTheirSigns) {
   const std::vector<std::pair<const char*, const char*>> positive = {
-      {"friction", "regularization"},
-      {"friction", "mu"},
-      {"friction", "barrier_mu"},
-      {"friction", "barrier_delta"},
-      {"contact_rectangle", "barrier_mu"},
-      {"contact_rectangle", "barrier_delta"},
-      {"joint_limits", "delta"},
-      {"collision", "delta"},
-      {"foot_constraint", "linear_acceleration_xy"},
-      {"foot_constraint", "linear_acceleration_z"},
-      {"foot_constraint", "angular_acceleration"},
+      {"friction", "regularization"},      {"friction", "mu"},
+      {"friction", "barrier_mu"},          {"friction", "barrier_delta"},
+      {"contact_rectangle", "barrier_mu"}, {"contact_rectangle", "barrier_delta"},
+      {"joint_limits", "delta"},           {"collision", "delta"},
   };
   for (const auto& [section, key] : positive) {
     EXPECT_EQ(Load(WithConstraint(section, key, YAML::Node(0.0))), Err::kNonPositive)
@@ -436,11 +472,6 @@ TEST_F(KinodynamicOCPTest, ConstraintsValuesHaveTheirSigns) {
         << section << "." << key << " < 0";
   }
   const std::vector<std::pair<const char*, const char*>> non_negative = {
-      {"foot_constraint", "position_z"},
-      {"foot_constraint", "orientation"},
-      {"foot_constraint", "linear_velocity_xy"},
-      {"foot_constraint", "linear_velocity_z"},
-      {"foot_constraint", "angular_velocity"},
       {"friction", "grip_force"},
       {"joint_limits", "mu"},
       {"collision", "mu"},
@@ -508,21 +539,38 @@ TEST_F(KinodynamicOCPTest, TheLoaderLeavesItsInputUnchanged) {
   ASSERT_EQ(LoadKinodynamicOCPConfig(n, handler_, a), Err::kNoError);
   EXPECT_EQ(YAML::Dump(n), before);
   ASSERT_EQ(LoadKinodynamicOCPConfig(n, handler_, b), Err::kNoError);
-  EXPECT_EQ(a.constraints.foot_constraint.position_z, b.constraints.foot_constraint.position_z);
+  EXPECT_EQ(a.contact_tracking.swing, b.contact_tracking.swing);
+  EXPECT_EQ(a.contact_tracking.stance, b.contact_tracking.stance);
   EXPECT_EQ(a.constraints.friction.mu, b.constraints.friction.mu);
   EXPECT_EQ(a.constraints.collision_pairs.size(), b.constraints.collision_pairs.size());
 }
 
+// The six blocks of each phase land on rows 3b … 3b + 2 of the phase's
+// 18-vector, as written.
+TEST_F(KinodynamicOCPTest, LoadsTheContactTrackingWeightsAsWritten) {
+  const YAML::Node node = tu::G1KinodynamicNode();
+  for (const char* phase : {"swing", "stance"}) {
+    const auto& rows = std::string_view(phase) == "swing" ? cfg_.contact_tracking.swing
+                                                          : cfg_.contact_tracking.stance;
+    for (int b = 0; b < 6; ++b) {
+      const YAML::Node y =
+          node["contact_tracking"][phase][kTrackingBlocks[static_cast<std::size_t>(b)]];
+      ASSERT_EQ(y.size(), 3U) << phase << "." << kTrackingBlocks[static_cast<std::size_t>(b)];
+      for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(rows[3 * b + i], y[static_cast<std::size_t>(i)].as<double>())
+            << phase << " block " << b << " entry " << i;
+      }
+    }
+  }
+  // Spot values of the fixture, so a shifted block cannot match the YAML twice.
+  EXPECT_EQ(cfg_.contact_tracking.swing[2], 1500.0);
+  EXPECT_EQ(cfg_.contact_tracking.swing[3], 10000.0);
+  EXPECT_EQ(cfg_.contact_tracking.stance[3], 960.0);
+  EXPECT_EQ(cfg_.contact_tracking.stance[9], 60.0);
+}
+
 TEST_F(KinodynamicOCPTest, LoadsTheConstraintsAsWritten) {
   const rtc::mpc::KinodynamicConstraintsConfig& c = cfg_.constraints;
-  EXPECT_EQ(c.foot_constraint.position_z, 100.0);
-  EXPECT_EQ(c.foot_constraint.orientation, 80.0);
-  EXPECT_EQ(c.foot_constraint.linear_velocity_xy, 20.0);
-  EXPECT_EQ(c.foot_constraint.linear_velocity_z, 10.0);
-  EXPECT_EQ(c.foot_constraint.angular_velocity, 20.0);
-  EXPECT_EQ(c.foot_constraint.linear_acceleration_xy, 1.0);
-  EXPECT_EQ(c.foot_constraint.linear_acceleration_z, 1.0);
-  EXPECT_EQ(c.foot_constraint.angular_acceleration, 1.0);
   EXPECT_EQ(c.friction.mu, 0.4);
   EXPECT_EQ(c.friction.grip_force, 0.0);
   EXPECT_EQ(c.friction.regularization, 25.0);
@@ -586,10 +634,11 @@ TEST_F(KinodynamicOCPTest, EveryWeightLandsOnItsOwnRow) {
   set3(n["state_weights"]["base_angular_velocity"], 4.0);
   set3(n["input_weights"]["contact_force"], 5.0);
   set3(n["input_weights"]["contact_moment"], 6.0);
-  const char* blocks[] = {"position",         "orientation",         "linear_velocity",
-                          "angular_velocity", "linear_acceleration", "angular_acceleration"};
   for (int b = 0; b < 6; ++b) {
-    set3(n["contact_tracking"][blocks[b]], 10.0 * (b + 1));
+    set3(n["contact_tracking"]["swing"][kTrackingBlocks[static_cast<std::size_t>(b)]],
+         10.0 * (b + 1));
+    set3(n["contact_tracking"]["stance"][kTrackingBlocks[static_cast<std::size_t>(b)]],
+         1000.0 + 10.0 * (b + 1));
   }
   for (pinocchio::JointIndex j = 2; j < static_cast<pinocchio::JointIndex>(model_.njoints); ++j) {
     const std::string& name = model_.names[j];
@@ -623,8 +672,9 @@ TEST_F(KinodynamicOCPTest, EveryWeightLandsOnItsOwnRow) {
   EXPECT_TRUE(BitEqual(cfg.state_weights, q_expect));
   EXPECT_TRUE(BitEqual(cfg.input_weights, u_expect));
 
-  // The residual's weight matrix in a built stage: diagonal, each contact's
-  // six blocks in residual order.
+  // The weights in a built stage: carried by the tracking residual, each
+  // contact's six blocks in residual order, one set per phase; the cost over
+  // the residual has the identity.
   KinodynamicOCP ocp(cfg);
   ASSERT_EQ(ocp.Build(Context(), handler_, {}), OCPBuildError::kNoError);
   auto* stack = ocp.problem().stages_[0]->getCost<CostStack>();
@@ -632,19 +682,22 @@ TEST_F(KinodynamicOCPTest, EveryWeightLandsOnItsOwnRow) {
   const auto* track =
       stack->getComponent<QuadResidualCost>(std::string(KinodynamicOCP::kContactTrackingCostKey));
   ASSERT_NE(track, nullptr);
-  const Eigen::MatrixXd& w = track->weights_;
+  const auto* residual = track->getResidual<ContactTrackingResidual>();
+  ASSERT_NE(residual, nullptr);
   const int nr = kRows * handler_.n_contacts();
-  ASSERT_EQ(w.rows(), nr);
-  ASSERT_EQ(w.cols(), nr);
-  for (int c = 0; c < handler_.n_contacts(); ++c) {
-    for (int b = 0; b < 6; ++b) {
-      for (int i = 0; i < 3; ++i) {
-        const int row = kRows * c + 3 * b + i;
-        EXPECT_EQ(w(row, row), 10.0 * (b + 1) + 0.1 * i) << "contact " << c << " block " << b;
-      }
+  ASSERT_EQ(track->weights_.rows(), nr);
+  ASSERT_EQ(track->weights_.cols(), nr);
+  EXPECT_EQ(track->weights_, Eigen::MatrixXd::Identity(nr, nr));
+  for (int b = 0; b < 6; ++b) {
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_EQ(residual->weights().swing[3 * b + i], 10.0 * (b + 1) + 0.1 * i) << "block " << b;
+      EXPECT_EQ(residual->weights().stance[3 * b + i], 1000.0 + 10.0 * (b + 1) + 0.1 * i)
+          << "block " << b;
+      EXPECT_EQ(cfg.contact_tracking.swing[3 * b + i], 10.0 * (b + 1) + 0.1 * i) << "block " << b;
+      EXPECT_EQ(cfg.contact_tracking.stance[3 * b + i], 1000.0 + 10.0 * (b + 1) + 0.1 * i)
+          << "block " << b;
     }
   }
-  EXPECT_EQ((w - Eigen::MatrixXd(w.diagonal().asDiagonal())).cwiseAbs().maxCoeff(), 0.0);
   // The state and input costs carry the loaded diagonals; the terminal the
   // scaled terminal weights.
   const auto* xc = stack->getComponent<KinodynamicOCP::QuadStateCost>(
@@ -683,10 +736,9 @@ TEST_F(KinodynamicOCPTest, BuildChecksTheCostConfigAndShapesTheProblem) {
   for (auto& stage : p.stages_) {
     EXPECT_EQ(stage->ndx1(), 58);
     EXPECT_EQ(stage->nu(), 35);
-    // The contact equality, every contact's rows of both phases whatever the
-    // mode (the wrench cone is a cost).
-    EXPECT_EQ(stage->numConstraints(), 1U);
-    EXPECT_EQ(stage->nc(), 2 * rtc::mpc::ContactConstraintResidual::EqualityRows(6));
+    // No constraint: contacts and the wrench cone are costs.
+    EXPECT_EQ(stage->numConstraints(), 0U);
+    EXPECT_EQ(stage->nc(), 0);
     // Full stance until a horizon arrives.
     const auto* ode = KinodynamicDynamics::OdeOf(*stage);
     ASSERT_NE(ode, nullptr);
@@ -738,13 +790,14 @@ using tu::ShippedWalkWindow;
 struct Written {
   std::vector<std::vector<bool>> modes;
   std::vector<std::vector<double>> scales;
+  std::vector<std::vector<bool>> stances;
   std::vector<Eigen::VectorXd> x_ref;
   std::vector<Eigen::VectorXd> u_ref;
   Eigen::VectorXd x_term;
 
   bool operator==(const Written& o) const {
-    if (modes != o.modes || scales.size() != o.scales.size() || x_ref.size() != o.x_ref.size() ||
-        !BitEqual(x_term, o.x_term)) {
+    if (modes != o.modes || stances != o.stances || scales.size() != o.scales.size() ||
+        x_ref.size() != o.x_ref.size() || !BitEqual(x_term, o.x_term)) {
       return false;
     }
     for (std::size_t k = 0; k < x_ref.size(); ++k) {
@@ -768,10 +821,13 @@ Written ReadBack(KinodynamicOCP& ocp) {
         stack->getComponent<QuadResidualCost>(std::string(KinodynamicOCP::kContactTrackingCostKey))
             ->getResidual<ContactTrackingResidual>();
     std::vector<double> s;
+    std::vector<bool> st;
     for (int c = 0; c < track->n_contacts(); ++c) {
       s.push_back(track->scale(c));
+      st.push_back(track->stance(c));
     }
     w.scales.push_back(s);
+    w.stances.push_back(st);
     w.x_ref.push_back(stack
                           ->getComponent<KinodynamicOCP::QuadStateCost>(
                               std::string(KinodynamicOCP::kStateCostKey))
@@ -816,6 +872,8 @@ TEST_F(KinodynamicOCPTest, UpdateReferencesBindsModesAndTargetsWithoutRebuilding
       EXPECT_EQ(w.modes[k][c], bit) << "stage " << k;
       const double expect = bit ? 0.0 : s.impact_proximity[static_cast<std::size_t>(c)];
       EXPECT_EQ(std::memcmp(&w.scales[k][c], &expect, sizeof(double)), 0) << "stage " << k;
+      // A mode bit puts the contact in stance, its absence in swing.
+      EXPECT_EQ(w.stances[k][c], bit) << "stage " << k << " contact " << c;
     }
     Eigen::VectorXd x(nq + nv);
     x << Eigen::Map<const Eigen::VectorXd>(s.q.data(), nq),
@@ -930,78 +988,6 @@ TEST_F(KinodynamicOCPTest, BuildWithAHorizonAppliesItAndARefusedBuildChangesNoth
   EXPECT_TRUE(ReadBack(built_with) == before);
 }
 
-// The multipliers of a stage's inactive rows — a swing contact's stance
-// block, a stance contact's swing row — become +0.0 (a −0.0 too), every
-// other entry keeps its bits; a second pass changes nothing; an entry of
-// another size and the terminal one are left alone.
-TEST_F(KinodynamicOCPTest, ClearInactiveMultipliersZeroesExactlyTheInactiveRows) {
-  const WalkWindow walk(model_, handler_, stand_, 20.0);
-  const HorizonReference& h = walk.horizon();
-  KinodynamicOCP ocp(cfg_);
-  ASSERT_EQ(ocp.Build(Context(&h), handler_, {}), OCPBuildError::kNoError);
-  const int nc = handler_.n_contacts();
-  const int rows = rtc::mpc::ContactConstraintResidual::EqualityRows(6);
-  std::vector<Eigen::VectorXd> vs(tu::kKinoNodes + 1);
-  for (std::size_t k = 0; k < vs.size(); ++k) {
-    vs[k] = Eigen::VectorXd::LinSpaced(nc * rows, 1.0 + static_cast<double>(k), 2.0 + k);
-  }
-  vs[5][rows - 1] = -0.0;  // contact 0's swing row
-  vs[7].resize(3);         // another size: skipped
-  vs[7].setConstant(4.0);
-  const std::vector<Eigen::VectorXd> before = vs;
-
-  std::size_t expected = 0;
-  bool modes_mixed = false;
-  for (int k = 0; k < tu::kKinoNodes; ++k) {
-    ASSERT_EQ(ocp.StageMode(k), h.stages[static_cast<std::size_t>(k)].mode) << "stage " << k;
-    modes_mixed = modes_mixed || ocp.StageMode(k) != ocp.StageMode(0);
-  }
-  ASSERT_TRUE(modes_mixed) << "the walk window must hold more than one mode";
-  for (int k = 0; k < tu::kKinoNodes; ++k) {
-    if (k == 7) {
-      continue;
-    }
-    for (int c = 0; c < nc; ++c) {
-      const bool stance = ((ocp.StageMode(k) >> c) & 1U) != 0U;
-      // Entries that are already the +0.0 bit pattern are not counted.
-      for (int r = 0; r < rows; ++r) {
-        const bool swing_row = r == rows - 1;
-        const double b = before[static_cast<std::size_t>(k)][c * rows + r];
-        if (stance == swing_row && (b != 0.0 || std::signbit(b))) {
-          ++expected;
-        }
-      }
-    }
-  }
-  EXPECT_EQ(ocp.ClearInactiveMultipliers(vs), expected);
-  for (int k = 0; k <= tu::kKinoNodes; ++k) {
-    const auto i = static_cast<std::size_t>(k);
-    if (k == 7 || k == tu::kKinoNodes) {
-      EXPECT_TRUE(BitEqual(vs[i], before[i])) << "stage " << k;
-      continue;
-    }
-    for (int c = 0; c < nc; ++c) {
-      const bool stance = ((ocp.StageMode(k) >> c) & 1U) != 0U;
-      for (int r = 0; r < rows; ++r) {
-        const bool swing_row = r == rows - 1;
-        const double got = vs[i][c * rows + r];
-        if (stance == swing_row) {
-          EXPECT_EQ(got, 0.0) << "stage " << k << " contact " << c << " row " << r;
-          EXPECT_FALSE(std::signbit(got)) << "stage " << k << " contact " << c << " row " << r;
-        } else {
-          EXPECT_EQ(std::memcmp(&got, &before[i][c * rows + r], sizeof(double)), 0)
-              << "stage " << k << " contact " << c << " row " << r;
-        }
-      }
-    }
-  }
-  EXPECT_EQ(ocp.ClearInactiveMultipliers(vs), 0U);
-
-  KinodynamicOCP unbuilt(cfg_);
-  EXPECT_EQ(unbuilt.ClearInactiveMultipliers(vs), 0U);
-  EXPECT_EQ(unbuilt.StageMode(0), 0U);
-}
-
 // ── Constraint and soft-limit layout ────────────────────────────────────────
 
 /// A full-stance horizon at @p q whose stage k is in mode (k + shift) mod 2^nc.
@@ -1015,15 +1001,11 @@ std::unique_ptr<HorizonReference> EveryModeHorizon(const rtc::mpc::RobotModelHan
   return h;
 }
 
-// Every stage, in every mode: both constraints with the model's row count,
-// bound to the stage's own ODE; the joint-limit barrier (and the collision
+// Every stage, in every mode: no constraint; the tracking residual with the
+// config's weights, bound to the stage's own ODE, its contacts in the phase
+// the mode names; the wrench cone, the joint-limit barrier (and the collision
 // barrier when enabled) in the cost stack at weight dt; nothing terminal.
-TEST_F(KinodynamicOCPTest, EveryStageCarriesTheFixedConstraintRowsAndTheSoftLimits) {
-  int expect_nc = 0;
-  for (const auto& f : handler_.contact_frames()) {
-    expect_nc += ContactConstraintResidual::EqualityRows(f.dim);
-  }
-  EXPECT_EQ(expect_nc, 14);
+TEST_F(KinodynamicOCPTest, EveryStageHasNoConstraintAndCarriesTheSoftLimits) {
   const int n_limited = JointLimitBarrierCost::CountLimitedJoints(model_);
   EXPECT_EQ(n_limited, 23);
 
@@ -1051,15 +1033,23 @@ TEST_F(KinodynamicOCPTest, EveryStageCarriesTheFixedConstraintRowsAndTheSoftLimi
           EXPECT_EQ(ode->contact_states_[static_cast<std::size_t>(c)], ((mode >> c) & 1U) != 0U)
               << what;
         }
-        EXPECT_EQ(stage.numConstraints(), 1U) << what;
-        EXPECT_EQ(stage.nc(), expect_nc) << what;
-        const auto* eq = stage.constraints_.getConstraint<ContactConstraintResidual>(
-            KinodynamicOCP::kEqualityConstraint);
-        ASSERT_NE(eq, nullptr) << what;
-        EXPECT_EQ(eq->bound_ode(), ode) << what;
+        EXPECT_EQ(stage.numConstraints(), 0U) << what;
+        EXPECT_EQ(stage.nc(), 0) << what;
 
         auto* stack = stage.getCost<CostStack>();
         ASSERT_NE(stack, nullptr) << what;
+        const auto* track = stack->getComponent<QuadResidualCost>(
+            std::string(KinodynamicOCP::kContactTrackingCostKey));
+        ASSERT_NE(track, nullptr) << what;
+        const auto* residual = track->getResidual<ContactTrackingResidual>();
+        ASSERT_NE(residual, nullptr) << what;
+        EXPECT_EQ(residual->bound_ode(), ode) << what;
+        EXPECT_EQ(residual->weights().swing, cfg.contact_tracking.swing) << what;
+        EXPECT_EQ(residual->weights().stance, cfg.contact_tracking.stance) << what;
+        EXPECT_EQ(track->weights_, Eigen::MatrixXd::Identity(residual->nr, residual->nr)) << what;
+        for (int c = 0; c < handler_.n_contacts(); ++c) {
+          EXPECT_EQ(residual->stance(c), ((mode >> c) & 1U) != 0U) << what << " contact " << c;
+        }
         const std::string cone_key(KinodynamicOCP::kContactConeCostKey);
         const auto* cone = stack->getComponent<ContactConeBarrierCost>(cone_key);
         ASSERT_NE(cone, nullptr) << what;
@@ -1091,23 +1081,37 @@ TEST_F(KinodynamicOCPTest, EveryStageCarriesTheFixedConstraintRowsAndTheSoftLimi
   }
 }
 
-/// Every stage's contact equality targets, read back out of the problem.
-std::vector<std::vector<rtc::mpc::ContactHeightTarget>> ReadTargets(KinodynamicOCP& ocp) {
-  std::vector<std::vector<rtc::mpc::ContactHeightTarget>> out;
-  for (auto& stage : ocp.problem().stages_) {
-    const auto* eq = stage->constraints_.getConstraint<ContactConstraintResidual>(
-        KinodynamicOCP::kEqualityConstraint);
-    std::vector<rtc::mpc::ContactHeightTarget> t;
-    for (int c = 0; c < eq->n_contacts(); ++c) {
-      t.push_back(eq->target(c));
+/// The height entries of a contact's tracking target.
+struct HeightTarget {
+  double z{0.0};
+  double vz{0.0};
+  double az{0.0};
+};
+
+/// The tracking residual of stage @p k.
+const ContactTrackingResidual* TrackingOf(KinodynamicOCP& ocp, std::size_t k) {
+  auto* stack = ocp.problem().stages_[k]->getCost<CostStack>();
+  return stack->getComponent<QuadResidualCost>(std::string(KinodynamicOCP::kContactTrackingCostKey))
+      ->getResidual<ContactTrackingResidual>();
+}
+
+/// Every stage's contact tracking height targets, read back out of the problem.
+std::vector<std::vector<HeightTarget>> ReadTargets(KinodynamicOCP& ocp) {
+  std::vector<std::vector<HeightTarget>> out;
+  for (std::size_t k = 0; k < ocp.problem().stages_.size(); ++k) {
+    const ContactTrackingResidual* track = TrackingOf(ocp, k);
+    std::vector<HeightTarget> t;
+    for (int c = 0; c < track->n_contacts(); ++c) {
+      t.push_back({track->target(c).position.z(), track->target(c).linear_velocity.z(),
+                   track->target(c).linear_acceleration.z()});
     }
     out.push_back(t);
   }
   return out;
 }
 
-bool SameTargets(const std::vector<std::vector<rtc::mpc::ContactHeightTarget>>& a,
-                 const std::vector<std::vector<rtc::mpc::ContactHeightTarget>>& b) {
+bool SameTargets(const std::vector<std::vector<HeightTarget>>& a,
+                 const std::vector<std::vector<HeightTarget>>& b) {
   if (a.size() != b.size()) {
     return false;
   }
@@ -1142,10 +1146,10 @@ TEST_F(KinodynamicOCPTest, ConstraintResidualsRefuseANonFiniteTrajectory) {
   }
   rtc::mpc::ConstraintResidualReport r;
   ASSERT_TRUE(ocp.ConstraintResiduals(xs, us, r));
-  r.stance_equality_max = -1.0;
+  r.inequality_violation_max = -1.0;
   us[7][2] = std::numeric_limits<double>::quiet_NaN();
   EXPECT_FALSE(ocp.ConstraintResiduals(xs, us, r));
-  EXPECT_EQ(r.stance_equality_max, -1.0);  // written nothing
+  EXPECT_EQ(r.inequality_violation_max, -1.0);  // written nothing
   us[7][2] = 0.0;
   xs[3][model_.nq + 2] = std::numeric_limits<double>::infinity();
   EXPECT_FALSE(ocp.ConstraintResiduals(xs, us, r));
@@ -1158,7 +1162,7 @@ TEST_F(KinodynamicOCPTest, ConstraintResidualsRefuseANonFiniteTrajectory) {
   EXPECT_FALSE(ocp.ConstraintResiduals(xs, us, r));
 }
 
-TEST_F(KinodynamicOCPTest, UpdateReferencesWritesTheContactEqualityTargets) {
+TEST_F(KinodynamicOCPTest, UpdateReferencesWritesTheContactTrackingTargets) {
   auto h = tu::StanceHorizon(handler_, stand_);
   tu::SwingContact(handler_, *h, 1, 8, 19, 0.05, 0.5);
   SwingContactCos(handler_, *h, 0, 22, 29, 0.04, 1.0);
@@ -1171,7 +1175,7 @@ TEST_F(KinodynamicOCPTest, UpdateReferencesWritesTheContactEqualityTargets) {
     const auto& s = h->stages[static_cast<std::size_t>(k)];
     for (int c = 0; c < handler_.n_contacts(); ++c) {
       const auto i = static_cast<std::size_t>(c);
-      const rtc::mpc::ContactHeightTarget& t = written[static_cast<std::size_t>(k)][i];
+      const HeightTarget& t = written[static_cast<std::size_t>(k)][i];
       EXPECT_EQ(std::memcmp(&t.z, &s.contact_pose[7 * i + 2], sizeof(double)), 0)
           << "stage " << k << " contact " << c;
       EXPECT_EQ(std::memcmp(&t.vz, &s.contact_twist[6 * i + 2], sizeof(double)), 0)
@@ -1179,11 +1183,7 @@ TEST_F(KinodynamicOCPTest, UpdateReferencesWritesTheContactEqualityTargets) {
       EXPECT_EQ(std::memcmp(&t.az, &s.contact_acceleration[6 * i + 2], sizeof(double)), 0)
           << "stage " << k << " contact " << c;
     }
-    const auto* eq = ocp.problem()
-                         .stages_[static_cast<std::size_t>(k)]
-                         ->constraints_.getConstraint<ContactConstraintResidual>(
-                             KinodynamicOCP::kEqualityConstraint);
-    EXPECT_EQ(eq->plane_normal(),
+    EXPECT_EQ(TrackingOf(ocp, static_cast<std::size_t>(k))->plane_normal(),
               Eigen::Vector3d(h->terrain.normal[0], h->terrain.normal[1], h->terrain.normal[2]))
         << "stage " << k;
   }
@@ -1223,7 +1223,7 @@ TEST_F(KinodynamicOCPTest, UpdateReferencesWritesTheContactEqualityTargets) {
 
 // ── Cost values ─────────────────────────────────────────────────────────────
 
-// Stage cost == dt · (½‖x ⊖ x_ref‖²_Q + ½‖u − u_ref‖²_R + ½ Σ w r² + J(q)),
+// Stage cost == dt · (½‖x ⊖ x_ref‖²_Q + ½‖u − u_ref‖²_R + ½‖r‖² + J(q)),
 // the difference from pinocchio, the residual from a separate instance on a
 // separate ODE of the stage's mode, and J the joint-limit barrier written out
 // here from the model's limits; terminal == ½‖x ⊖ x_ref‖² over 4·Q_f.
@@ -1239,7 +1239,6 @@ TEST_F(KinodynamicOCPTest, StageAndTerminalCostsAreTheIndependentSums) {
   const int nq = model_.nq;
   const int nv = model_.nv;
   const int ncv = handler_.layout().n_contact_vars;
-  const Eigen::VectorXd w_track = cfg_.contact_tracking_weights.replicate(2, 1);
   // The piecewise-polynomial barrier on both sides of every limited
   // one-entry joint (the fixture's mu 1200, delta 0.1).
   const double bmu = cfg_.constraints.joint_limits.mu;
@@ -1309,16 +1308,16 @@ TEST_F(KinodynamicOCPTest, StageAndTerminalCostsAreTheIndependentSums) {
     Eigen::VectorXd du = smp.u;
     du.head(ncv) -= Eigen::Map<const Eigen::VectorXd>(s.wrench.data(), ncv);
     const KinodynamicDynamics::Ode ode = dyn.MakeOde(s.mode).value();
-    ContactTrackingResidual r(ode);
+    ContactTrackingResidual r(ode, cfg_.contact_tracking);
     ASSERT_TRUE(r.Bind(&ode));
     ASSERT_TRUE(r.SetFromStage(s, h.terrain));
     auto rd = r.createData();
     r.evaluate(smp.x, smp.u, *rd);
     const double expect =
-        tu::kKinoDt * (0.5 * dx.dot(cfg_.state_weights.cwiseProduct(dx)) +
-                       0.5 * du.dot(cfg_.input_weights.cwiseProduct(du)) +
-                       0.5 * rd->value_.dot(w_track.cwiseProduct(rd->value_)) +
-                       cone_barrier(ode, s.mode, smp.x, smp.u) + joint_barrier(smp.x.head(nq)));
+        tu::kKinoDt *
+        (0.5 * dx.dot(cfg_.state_weights.cwiseProduct(dx)) +
+         0.5 * du.dot(cfg_.input_weights.cwiseProduct(du)) + 0.5 * rd->value_.squaredNorm() +
+         cone_barrier(ode, s.mode, smp.x, smp.u) + joint_barrier(smp.x.head(nq)));
     auto& stage = *p.stages_[static_cast<std::size_t>(k)];
     auto cd = stage.cost_->createData();
     stage.cost_->evaluate(smp.x, smp.u, *cd);
@@ -1384,12 +1383,6 @@ void ExpectSameStageData(aligator::StageDataTpl<double>& a, aligator::StageDataT
   EXPECT_TRUE(BitEqualM(da.continuous_data->Jx_, db.continuous_data->Jx_)) << where << ": ODE Jx";
   EXPECT_TRUE(BitEqualM(da.continuous_data->Ju_, db.continuous_data->Ju_)) << where << ": ODE Ju";
 
-  const auto& ea = *a.constraint_data[KinodynamicOCP::kEqualityConstraint];
-  const auto& eb = *b.constraint_data[KinodynamicOCP::kEqualityConstraint];
-  EXPECT_TRUE(ea.value_.allFinite() && ea.jac_buffer_.allFinite()) << where << ": equality";
-  EXPECT_TRUE(BitEqual(ea.value_, eb.value_)) << where << ": equality value";
-  EXPECT_TRUE(BitEqualM(ea.jac_buffer_, eb.jac_buffer_)) << where << ": equality Jacobian";
-
   const auto* ta = TrackingData(a);
   const auto* tb = TrackingData(b);
   ASSERT_TRUE(ta != nullptr && tb != nullptr) << where;
@@ -1407,10 +1400,10 @@ void ExpectSameStageData(aligator::StageDataTpl<double>& a, aligator::StageDataT
 
 // One running stage, built with the shared stage kinematics (the stage
 // evaluates the ODE once in its integrator and the frame kinematics once)
-// and per residual (each residual evaluates both on its own data): on stance,
+// and per residual (the residual evaluates both on its own data): on stance,
 // one-foot and both-feet-swinging stages, 200 random states and inputs each
-// (seed 20261117), the dynamics, the ODE, both residuals' values and
-// Jacobians and the cost's value, gradient and Hessian are the same bits.
+// (seed 20261117), the dynamics, the ODE, the tracking residual's value and
+// Jacobian and the cost's value, gradient and Hessian are the same bits.
 // Each stage's data is reused across the draws, as a solver reuses it.
 TEST_F(KinodynamicOCPTest, SharedStageKinematicsGiveThePerResidualBits) {
   auto h = tu::StanceHorizon(handler_, stand_);
@@ -1443,16 +1436,10 @@ TEST_F(KinodynamicOCPTest, SharedStageKinematicsGiveThePerResidualBits) {
       const auto ds = ss.createData();
       const auto dq = so.createData();
       // The control is the per-residual path, the subject the shared one.
-      const auto* es = dynamic_cast<const rtc::mpc::ContactConstraintData*>(
-          ds->constraint_data[KinodynamicOCP::kEqualityConstraint].get());
-      const auto* eo = dynamic_cast<const rtc::mpc::ContactConstraintData*>(
-          dq->constraint_data[KinodynamicOCP::kEqualityConstraint].get());
       const auto* ts = dynamic_cast<const rtc::mpc::ContactTrackingData*>(TrackingData(*ds));
       const auto* to = dynamic_cast<const rtc::mpc::ContactTrackingData*>(TrackingData(*dq));
-      ASSERT_TRUE(es != nullptr && eo != nullptr && ts != nullptr && to != nullptr);
-      ASSERT_NE(es->shared_kin, nullptr);
-      ASSERT_EQ(es->shared_kin, ts->shared_kin);
-      ASSERT_EQ(eo->shared_kin, nullptr);
+      ASSERT_TRUE(ts != nullptr && to != nullptr);
+      ASSERT_NE(ts->shared_kin, nullptr);
       ASSERT_EQ(to->shared_kin, nullptr);
       for (int i = 0; i < 200; ++i) {
         const tu::KinoSample smp = oracle.Draw(rng, modes[k]);
@@ -1540,6 +1527,7 @@ class KinodynamicSolve : public KinodynamicOCPTest,
     s.mu_init = 1e-2;
     s.max_iters = 300;
     s.max_al_iters = 20;
+    s.step_acceptance = rtc::mpc::MPCStepAcceptance::kFilter;  // as shipped
     return s;
   }
 
@@ -1610,10 +1598,10 @@ class KinodynamicSolve : public KinodynamicOCPTest,
     }
   }
 
-  /// The pass criterion of a converged solve: every constraint residual, as
-  /// the OCP evaluates it on the solution, is within the solver's primal
-  /// infeasibility, which is within its tolerance. Reports the residuals,
-  /// the physical margins and the smallest joint margin to its limits.
+  /// The pass criterion of a converged solve: the solver's primal
+  /// infeasibility is within its tolerance and the solution is inside the
+  /// wrench cone as the OCP evaluates it. Reports the residuals, the physical
+  /// margins and the smallest joint margin to its limits.
   void ExpectResidualsWithinTolerance(const rtc::mpc::MPCSolution& out, const char* name,
                                       rtc::mpc::ConstraintResidualReport* report = nullptr) {
     std::vector<Eigen::VectorXd> xs;
@@ -1623,16 +1611,10 @@ class KinodynamicSolve : public KinodynamicOCPTest,
     ASSERT_TRUE(mpc_->ocp().ConstraintResiduals(xs, us, r));
     const double prim = out.residuals.prim_inf;
     std::printf(
-        "[report] %s %s: prim %.3g, stance eq %.3g, swing eq %.3g, ineq violation %.3g; "
+        "[report] %s %s: prim %.3g, ineq violation %.3g; "
         "friction margin [N] %.1f / %.1f, CoP margin [m] %.4f / %.4f\n",
-        GetParam(), name, prim, r.stance_equality_max, r.swing_equality_max,
-        r.inequality_violation_max, r.min_friction_margin[0], r.min_friction_margin[1],
-        r.min_cop_margin[0], r.min_cop_margin[1]);
-    // The same values the solver measured, recomputed in another order: equal
-    // to within rounding (relative 1e-12), not bit for bit.
-    const double bound = prim * (1.0 + 1e-12);
-    EXPECT_LE(r.stance_equality_max, bound) << name;
-    EXPECT_LE(r.swing_equality_max, bound) << name;
+        GetParam(), name, prim, r.inequality_violation_max, r.min_friction_margin[0],
+        r.min_friction_margin[1], r.min_cop_margin[0], r.min_cop_margin[1]);
     // The wrench cone is a barrier, not a row of prim: the solution stays
     // inside it.
     EXPECT_EQ(r.inequality_violation_max, 0.0) << name;
@@ -1737,7 +1719,7 @@ TEST_P(KinodynamicSolve, OneFootSwingingConvergesAndItsWrenchStaysAtTheReference
   // Under the soft wrench cone the semi-implicit Euler solve converges in 100
   // iterations; RK2 stops at the cap with the primal residual inside the
   // tolerance and the dual at 4e-4 — this half-sine reference lands at
-  // −0.3 m/s below the ground, against the swing equality (the zero
+  // −0.3 m/s below the ground, against the swing height plan (the zero
   // touchdown-velocity window below is the consistent one).
   if (std::string_view(GetParam()) == "semi_implicit_euler") {
     EXPECT_TRUE(out->converged);
@@ -1759,8 +1741,7 @@ TEST_P(KinodynamicSolve, OneFootSwingingConvergesAndItsWrenchStaysAtTheReference
               worst_slot);
   EXPECT_LE(worst_slot, 1e-9);
 
-  // Report: the swing foot's height against its reference (the position
-  // weight is 0, so nothing makes it follow yet).
+  // Report: the swing foot's height against its reference.
   pinocchio::Data data(model_);
   const auto foot = static_cast<pinocchio::FrameIndex>(handler_.contact_frames()[1].frame_id);
   double worst_z = 0.0;
@@ -1834,20 +1815,6 @@ TEST_P(KinodynamicSolve, StandingConvergesFromAMovingBase) {
   EXPECT_LE(out->iterations, 10);
   ASSERT_TRUE(Finite(*out));
   ExpectResidualsWithinTolerance(*out, "moving base");
-
-  // The initial node's stance rows: the node the solver cannot move.
-  std::vector<Eigen::VectorXd> xs;
-  std::vector<Eigen::VectorXd> us;
-  Trajectory(*out, xs, us);
-  auto& stage0 = *mpc_->ocp().problem().stages_[0];
-  const auto* eq = stage0.constraints_.getConstraint<rtc::mpc::ContactConstraintResidual>(
-      KinodynamicOCP::kEqualityConstraint);
-  ASSERT_NE(eq, nullptr);
-  auto d = eq->createData();
-  eq->evaluate(xs[0], us[0], *d);
-  const double stage0_eq = d->value_.cwiseAbs().maxCoeff();
-  std::printf("[report] %s moving base: stage-0 stance equality %.3g\n", GetParam(), stage0_eq);
-  EXPECT_LE(stage0_eq, 1e-4);
 }
 
 // The shipped walk's window from cold: as hard rows the friction and CoP
@@ -1858,15 +1825,13 @@ TEST_P(KinodynamicSolve, StandingConvergesFromAMovingBase) {
 // measurement by the first registration's rule (twice the probe's
 // iterations): semi-implicit Euler / RK2 19 / 115 iterations (v_x 0: RK2
 // 127), double-support normal forces ≥ 189 N. Semi-implicit Euler at v_x 0
-// stalls in the line search (#1249: α at its floor from iteration 10, dual
-// 1.6e-3, primal within tolerance; the model's derivatives match finite
-// differences): its plan is held to what the publish rules read — the
-// residuals and the loads, its dual residual to twice the stall's — and its
-// convergence is reported. The shipped elbows then moved from 1.28 to 0.9
-// (#1244: the simulator's servos cannot hold straight arms standing before
-// the switch); there the window measures 26 / 115 iterations (v_x 0: RK2
-// 108), loads ≥ 190 N, the stall's dual 2.0e-3 — within the bounds above,
-// which stand.
+// stalled in the line search (#1249: α at its floor from iteration 10, dual
+// 1.6e-3) and was held to its residuals only; under the filter (#1255) it
+// converges like the others and is asserted so again. The shipped elbows
+// then moved from 1.28 to 0.9 (#1244: the simulator's servos cannot hold
+// straight arms standing before the switch); there the window measures
+// 26 / 115 iterations (v_x 0: RK2 108), loads ≥ 190 N — within the bounds
+// above, which stand.
 TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded) {
   const bool sie = std::string_view(GetParam()) == "semi_implicit_euler";
   const Eigen::VectorXd shipped = tu::ShippedStand(model_);
@@ -1903,14 +1868,7 @@ TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded
         "%.1f ms per iteration; double support %d nodes, smallest normal force %.1f N\n",
         GetParam(), v_x, out->iterations, out->converged ? 1 : 0, out->residuals.prim_inf,
         out->residuals.dual_inf, ms / std::max(1, out->iterations), ds_nodes, fz_min);
-    const bool stalls = sie && v_x == 0.0;  // #1249
-    if (stalls) {
-      // Twice the registered stall (dual 1.56e-3), so a worse stall still fails;
-      // an unconverged cold plan is withheld at publish (kColdWithheld).
-      EXPECT_LE(out->residuals.dual_inf, 2 * 1.56e-3) << "v_x " << v_x;
-    } else {
-      EXPECT_TRUE(out->converged) << "v_x " << v_x;
-    }
+    EXPECT_TRUE(out->converged) << "v_x " << v_x;
     if (sie && v_x > 0.0) {
       EXPECT_LE(out->iterations, 2 * 19) << "v_x " << v_x;
     }

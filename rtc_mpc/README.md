@@ -35,8 +35,8 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `phase/` | `phase_cost_config.hpp` | cost POD + no-throw YAML factory |
 | `phase/` | `phase_context.hpp` | manager → OCP builder 묶음 (dispatch key `ocp_type` · `horizon`) |
 | `ocp/` | `ocp_handler_base.hpp` | 추상 OCP builder (`Build` / `UpdateReferences`) · `control_model()` (joint torque / kinodynamic wrench — handler 가 이 값으로 base 를 거부 · `u` 를 pack) · `cold_seed()` |
-| `ocp/` | `contact_{kinematics,tracking_residual}.hpp` | 접촉 frame 기구학 · 추종 residual (가속도는 stage ODE) |
-| `ocp/` | `contact_constraints.hpp` · `barrier_costs.hpp` | mode 무관 고정 행 접촉 등식 (stance · swing) · 마찰 · CoP · joint limit · 구 쌍 충돌 barrier |
+| `ocp/` | `contact_{kinematics,tracking_residual}.hpp` | 접촉 frame 기구학 · 추종 residual (가속도는 stage ODE, phase 별 가중치) |
+| `ocp/` | `contact_constraints.hpp` · `barrier_costs.hpp` | mode 무관 고정 행 마찰 · CoP · joint limit · 구 쌍 충돌 barrier |
 | `ocp/` | `kinodynamic_ocp{,_config}.hpp` | kinodynamic OCP · `mpc.kinodynamic:` 로더 (`horizon` 의 mode · 참조를 할당 없이, cold seed 는 노드 `u_ref`) |
 | `ocp/` | `cost_factory.hpp` | stage 별 `aligator::CostStack` 생성 (weight-gated, no-throw) |
 | `ocp/` | `contact_light_ocp.hpp` | `OCPHandlerBase` 구현, dispatch key `"contact_light"` |
@@ -82,7 +82,7 @@ CSV 는 MPC tick 마다 한 행이고 CM RT loop 와 같은 8열 스키마다: `
 
 [config/mpc_default.yaml](config/mpc_default.yaml) 은 robot-agnostic 참조 템플릿이다. `<...>` placeholder 는 로봇별 설정에서 덮어쓰며, 값은 `PhaseCostConfig::LoadFromYaml` 과 `RobotModelHandler::Init` 이 읽는다. 기본값은 파일이 갖는다. 로봇별 실제 설정은 `integrated_bringup/config/<robot>/controllers/mpc/` 에 있다. `reference/` 로더의 템플릿은 [config/reference_default.yaml](config/reference_default.yaml) 이다 (모든 키 필수).
 
-`mpc.solver:` 키 (iteration 예산 — 모든 solve 에 하나, rollout, LQ backend, thread 수, publish 규칙 `publish_deadline_ms` · `publish_prim_tol` — 0 이면 끔, 관측마다 한 번 푸는 `require_fresh_state`; 모르는 키는 거부) 의 스키마는 `mpc_factory.hpp` 가, 소비자 키 (`max_policy_age_s` · `riccati.*`) 는 `mpc_solution_manager.hpp` 가 갖는다. line search · Gauss-Newton Hessian 은 Aligator 기본값이다 (키는 평가 스위치만).
+`mpc.solver:` 키 (iteration 예산 — 모든 solve 에 하나, rollout, LQ backend, thread 수, publish 규칙 `publish_deadline_ms` · `publish_prim_tol` — 0 이면 끔, `require_fresh_state`, step 수락 `step_acceptance`; 모르는 키는 거부) 의 스키마는 `mpc_factory.hpp` 가, 소비자 키 (`max_policy_age_s` · `riccati.*`) 는 `mpc_solution_manager.hpp` 가 갖는다. Gauss-Newton Hessian 은 Aligator 기본값이다.
 
 **병렬 solve** (`num_threads` > 1): stage 병렬만 (serial 과 bit 동일), `linear_solver: parallel` 은 거부. 수락 조건 · pool 고정 · 거부는 `mpc_handler_base.hpp` · `mpc_thread.hpp` 가 갖는다.
 

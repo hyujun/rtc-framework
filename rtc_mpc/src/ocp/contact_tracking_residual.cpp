@@ -25,8 +25,9 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-/// What `target` returns for a contact that does not exist.
+/// What `target` and `gains` return for a contact that does not exist.
 const ContactTrackingTarget kNoTarget{};
+const ContactTrackingWeights::Rows kNoGains = ContactTrackingWeights::Rows::Zero();
 
 bool AllFinite(const ContactTrackingTarget& t) noexcept {
   return t.position.allFinite() && t.linear_velocity.allFinite() &&
@@ -46,16 +47,46 @@ bool ValidScale(double s) noexcept {
 
 ContactTrackingData::ContactTrackingData(int ndx, int nu, int nr,
                                          const KinodynamicDynamics::Ode& ode)
-    : Base(ndx, nu, nr), kin(ode), scale_used(ode.contact_ids_.size(), 0.0) {}
+    : Base(ndx, nu, nr),
+      kin(ode),
+      gain_used(ode.contact_ids_.size(), ContactTrackingWeights::Rows::Zero()) {}
 
-ContactTrackingResidual::ContactTrackingResidual(const Ode& ode)
+ContactTrackingResidual::ContactTrackingResidual(const Ode& ode,
+                                                 const ContactTrackingWeights& weights)
     : Base(ode.ndx(), ode.nu(), kRowsPerContact * static_cast<int>(ode.contact_ids_.size())),
       contact_ids_(ode.contact_ids_),
       nq_(ode.pin_model_.nq),
       njoints_(ode.pin_model_.njoints),
       nframes_(ode.pin_model_.nframes),
       targets_(ode.contact_ids_.size()),
-      scales_(ode.contact_ids_.size(), 0.0) {}
+      scales_(ode.contact_ids_.size(), 0.0),
+      stance_(ode.contact_ids_.size(), 0),
+      gains_(ode.contact_ids_.size(), ContactTrackingWeights::Rows::Zero()),
+      weights_(weights),
+      sqrt_swing_(weights.swing.cwiseSqrt()),
+      sqrt_stance_(weights.stance.cwiseSqrt()) {
+  if (ode.force_size_ != 6) {
+    // A point contact does not hold its frame's rotation.
+    sqrt_stance_.segment<3>(3).setZero();
+    sqrt_stance_.segment<3>(9).setZero();
+    sqrt_stance_.segment<3>(15).setZero();
+  }
+  for (std::size_t k = 0; k < gains_.size(); ++k) {
+    WriteGains(k);
+  }
+}
+
+void ContactTrackingResidual::WriteGains(std::size_t contact) noexcept {
+  ContactTrackingWeights::Rows& g = gains_[contact];
+  if (stance_[contact] != 0) {
+    g = sqrt_stance_;
+    return;
+  }
+  g = scales_[contact] * sqrt_swing_;
+  for (const int row : kHeightRows) {
+    g[row] = sqrt_swing_[row];
+  }
+}
 
 bool ContactTrackingResidual::Bind(const Ode* ode) noexcept {
   if (ode != nullptr &&
@@ -80,7 +111,21 @@ bool ContactTrackingResidual::SetScale(int contact, double scale) noexcept {
   if (contact < 0 || contact >= n_contacts() || !ValidScale(scale)) {
     return false;
   }
-  scales_[static_cast<std::size_t>(contact)] = scale;
+  const auto i = static_cast<std::size_t>(contact);
+  scales_[i] = scale;
+  stance_[i] = 0;
+  WriteGains(i);
+  return true;
+}
+
+bool ContactTrackingResidual::SetStance(int contact) noexcept {
+  if (contact < 0 || contact >= n_contacts()) {
+    return false;
+  }
+  const auto i = static_cast<std::size_t>(contact);
+  scales_[i] = 0.0;
+  stance_[i] = 1;
+  WriteGains(i);
   return true;
 }
 
@@ -140,6 +185,8 @@ bool ContactTrackingResidual::SetFromStage(const StageReference& stage,
         Eigen::Map<const Eigen::Vector3d>(&stage.contact_acceleration[6 * i + 3]);
     const bool stance = ((stage.mode >> static_cast<unsigned>(k)) & 1U) != 0U;
     scales_[i] = stance ? 0.0 : stage.impact_proximity[i];
+    stance_[i] = stance ? 1 : 0;
+    WriteGains(i);
   }
   normal_ = Eigen::Vector3d(terrain.normal[0], terrain.normal[1], terrain.normal[2]).normalized();
   return true;
@@ -147,6 +194,15 @@ bool ContactTrackingResidual::SetFromStage(const StageReference& stage,
 
 double ContactTrackingResidual::scale(int contact) const noexcept {
   return contact >= 0 && contact < n_contacts() ? scales_[static_cast<std::size_t>(contact)] : kNaN;
+}
+
+bool ContactTrackingResidual::stance(int contact) const noexcept {
+  return contact >= 0 && contact < n_contacts() && stance_[static_cast<std::size_t>(contact)] != 0;
+}
+
+const ContactTrackingWeights::Rows& ContactTrackingResidual::gains(int contact) const noexcept {
+  return contact >= 0 && contact < n_contacts() ? gains_[static_cast<std::size_t>(contact)]
+                                                : kNoGains;
 }
 
 const ContactTrackingTarget& ContactTrackingResidual::target(int contact) const noexcept {
@@ -164,8 +220,8 @@ void ContactTrackingResidual::evaluate(const ConstVectorRef& x, const ConstVecto
   }
   bool any = false;
   for (std::size_t k = 0; k < contact_ids_.size(); ++k) {
-    d.scale_used[k] = scales_[k];
-    any = any || scales_[k] != 0.0;
+    d.gain_used[k] = gains_[k];
+    any = any || (gains_[k].array() != 0.0).any();
   }
   d.value_.setZero();
   if (!any) {
@@ -181,22 +237,30 @@ void ContactTrackingResidual::evaluate(const ConstVectorRef& x, const ConstVecto
 
   FrameMotion f;
   for (std::size_t k = 0; k < contact_ids_.size(); ++k) {
-    const double s = d.scale_used[k];
-    if (s == 0.0) {
+    const ContactTrackingWeights::Rows& g = d.gain_used[k];
+    if ((g.array() == 0.0).all()) {
       continue;
     }
     const ContactTrackingTarget& t = targets_[k];
+    const bool rest = stance_[k] != 0;  // a stance contact: zero rate targets
     kin.FrameMotionOf(model, contact_ids_[k], f);
     Eigen::Vector3d tilt;
     FrameTilt(f.rotation.col(2), normal_, kMinArcNorm, tilt, nullptr);
 
     VectorRef r = d.value_.segment<kRowsPerContact>(static_cast<Eigen::Index>(k) * kRowsPerContact);
-    r.segment<3>(0) = s * (f.position - t.position);
-    r.segment<3>(3) = s * tilt;
-    r.segment<3>(6) = s * (f.linear_velocity - t.linear_velocity);
-    r.segment<3>(9) = s * (f.angular_velocity - t.angular_velocity);
-    r.segment<3>(12) = s * (f.linear_acceleration - t.linear_acceleration);
-    r.segment<3>(15) = s * (f.angular_acceleration - t.angular_acceleration);
+    r.segment<3>(0) = f.position - t.position;
+    r.segment<3>(3) = tilt;
+    r.segment<3>(6) = f.linear_velocity;
+    r.segment<3>(9) = f.angular_velocity;
+    r.segment<3>(12) = f.linear_acceleration;
+    r.segment<3>(15) = f.angular_acceleration;
+    if (!rest) {
+      r.segment<3>(6) -= t.linear_velocity;
+      r.segment<3>(9) -= t.angular_velocity;
+      r.segment<3>(12) -= t.linear_acceleration;
+      r.segment<3>(15) -= t.angular_acceleration;
+    }
+    r.array() *= g.array();
   }
 }
 
@@ -222,8 +286,8 @@ void ContactTrackingResidual::computeJacobians(const ConstVectorRef& x, const Co
   ContactKinematics& kin = d.Kinematics();
 
   for (std::size_t k = 0; k < contact_ids_.size(); ++k) {
-    const double s = d.scale_used[k];
-    if (s == 0.0) {
+    const ContactTrackingWeights::Rows& g = d.gain_used[k];
+    if ((g.array() == 0.0).all()) {
       continue;
     }
     const pinocchio::FrameIndex fid = contact_ids_[k];
@@ -240,9 +304,9 @@ void ContactTrackingResidual::computeJacobians(const ConstVectorRef& x, const Co
     kin.lin = d.Jx_.block(o + 3, 0, 3, nv);  // J_ω
     d.Jx_.block(o + 3, 0, 3, nv).noalias() = de_dtheta.lazyProduct(kin.lin);
 
-    if (s != 1.0) {
-      d.Jx_.middleRows<kRowsPerContact>(o) *= s;
-      d.Ju_.middleRows<kRowsPerContact>(o) *= s;
+    for (Eigen::Index i = 0; i < kRowsPerContact; ++i) {
+      d.Jx_.row(o + i) *= g[i];
+      d.Ju_.row(o + i) *= g[i];
     }
   }
 }

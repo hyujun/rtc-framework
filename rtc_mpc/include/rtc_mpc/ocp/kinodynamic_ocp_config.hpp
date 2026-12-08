@@ -26,23 +26,16 @@
 ///     contact_force: [wx, wy, wz]          # every contact (world axes)
 ///     contact_moment: [wx, wy, wz]         # every 6-D contact (world axes)
 ///     joint_accelerations: {<joint>: w}
-///   contact_tracking:        # every contact's 18 rows (ContactTrackingResidual)
-///     position: [wx, wy, wz]
-///     orientation: [wx, wy, wz]
-///     linear_velocity: [wx, wy, wz]
-///     angular_velocity: [wx, wy, wz]
-///     linear_acceleration: [wx, wy, wz]
-///     angular_acceleration: [wx, wy, wz]
-///   constraints:             # the contact constraints and soft limits
-///     foot_constraint:       # ContactConstraintResidual gains (stance and
-///       position_z: 100.0    # swing share them; swing uses the three z ones)
-///       orientation: 80.0
-///       linear_velocity_xy: 20.0
-///       linear_velocity_z: 10.0
-///       angular_velocity: 20.0
-///       linear_acceleration_xy: 1.0     # > 0
-///       linear_acceleration_z: 1.0      # > 0
-///       angular_acceleration: 1.0       # > 0
+///   contact_tracking:        # every contact's 18 rows, by its phase
+///     swing:                 # (ContactTrackingResidual: the z entries of position,
+///       position: [wx, wy, wz]            # linear_velocity and linear_acceleration
+///       orientation: [wx, wy, wz]         # act through the whole swing, the rest
+///       linear_velocity: [wx, wy, wz]     # × the node's impact_proximity)
+///       angular_velocity: [wx, wy, wz]
+///       linear_acceleration: [wx, wy, wz]
+///       angular_acceleration: [wx, wy, wz]
+///     stance: {...}          # the swing schema; velocity and acceleration to zero
+///   constraints:             # the soft limits (barrier costs; no hard constraint)
 ///     friction:              # every contact, world axes (ContactWrenchConeResidual)
 ///       mu: 0.4              # > 0
 ///       grip_force: 0.0      # [N] ≥ 0
@@ -74,8 +67,7 @@
 ///
 /// Every value of `constraints:` is finite; the ones marked `> 0` refuse 0
 /// (a zero regularisation has no cone derivative at the apex, a zero `δ`
-/// divides, a zero acceleration gain turns the equality into one the
-/// initial node cannot meet); the rest refuse negatives. The model's joint
+/// divides); the rest refuse negatives. The model's joint
 /// limits are checked too: a limited one-entry joint with `lower ≥ upper` is
 /// refused. Collision frames are model frame names; one the model lacks is
 /// refused, whether or not `enabled`.
@@ -86,6 +78,7 @@
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
+#include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -123,12 +116,8 @@ enum class KinodynamicOCPConfigError {
   kInvalidJointLimit,    ///< a limited one-entry model joint with lower ≥ upper
 };
 
-/// @brief Rows of one contact's tracking weight (`ContactTrackingResidual`).
-inline constexpr int kContactTrackingRows = 18;
-
 /// @brief The `constraints:` section, laid onto one model.
 struct KinodynamicConstraintsConfig {
-  FootConstraintGains foot_constraint{};
   FrictionCone friction{};
   RelaxedLogBarrier friction_barrier{};
   ContactRectangle contact_rectangle{};
@@ -148,9 +137,10 @@ struct KinodynamicOCPConfig {
   Eigen::VectorXd state_weights{};     ///< `2·nv` — the tangent `[δq; δv]`
   Eigen::VectorXd terminal_weights{};  ///< `2·nv` — before `terminal_scaling`
   Eigen::VectorXd input_weights{};     ///< `nu` — the `WbLayout` input
-  /// One contact's rows `[p; e_R; v; ω; a; α]`, the same for every contact.
-  Eigen::Matrix<double, kContactTrackingRows, 1> contact_tracking_weights{
-      Eigen::Matrix<double, kContactTrackingRows, 1>::Zero()};
+  /// One contact's rows `[p; e_R; v; ω; a; α]` by phase, the same for every
+  /// contact.
+  ContactTrackingWeights contact_tracking{ContactTrackingWeights::Rows::Zero(),
+                                          ContactTrackingWeights::Rows::Zero()};
   KinodynamicConstraintsConfig constraints{};
 };
 

@@ -2,11 +2,7 @@
 /// @brief Heap allocations of the contact constraints and the barrier costs
 ///        on the public G1: the wrench cone residual, its barrier cost (every
 ///        mode), the joint-limit and the sphere-pair barriers (active)
-///        allocate nothing at all; the
-///        contact equality makes no C++ allocation and its C allocations are
-///        exactly those of the ODE calls it makes (`forward`, `dForward` —
-///        the library's own, measured on the same ODE and steady call to
-///        call); `SetFromStage` allocates nothing.
+///        allocate nothing at all.
 ///
 /// Both counters are armed: the operator-new counter (C++ allocations) and
 /// the C-level malloc gate (any library). malloc_gate.hpp may be included in
@@ -17,8 +13,6 @@
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
-#include "rtc_mpc/reference/stage_reference.hpp"
-#include "rtc_mpc/reference/surface_frame.hpp"
 #include "test_utils/alloc_counter.hpp"
 #include "test_utils/alloc_counter_overrides.hpp"
 #include "test_utils/g1_fixture.hpp"
@@ -52,10 +46,8 @@ namespace {
 namespace tu = rtc::mpc::test_utils;
 using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
-using rtc::mpc::ContactConstraintResidual;
 using rtc::mpc::ContactRectangle;
 using rtc::mpc::ContactWrenchConeResidual;
-using rtc::mpc::FootConstraintGains;
 using rtc::mpc::FrictionCone;
 using rtc::mpc::JointLimitBarrierCost;
 using rtc::mpc::KinodynamicDynamics;
@@ -77,16 +69,6 @@ std::pair<std::int64_t, std::size_t> Count(Fn&& fn) {
   }
   AllocCounter::Disarm();
   return {AllocCounter::AllocCount(), c};
-}
-
-FootConstraintGains Gains() {
-  FootConstraintGains g;
-  g.position_z = 100.0;
-  g.orientation = 80.0;
-  g.linear_velocity_xy = 20.0;
-  g.linear_velocity_z = 10.0;
-  g.angular_velocity = 20.0;
-  return g;
 }
 
 FrictionCone Friction() {
@@ -133,22 +115,16 @@ TEST_F(ContactConstraintsAllocGate, PositiveControlsAreCounted) {
   EXPECT_GT(m, 0U) << "the malloc gate missed createData";
 }
 
-// For each mode: the inequality allocates nothing; the equality no C++
-// memory, and C memory call for call with the bound ODE.
-TEST_F(ContactConstraintsAllocGate, ConstraintEvaluationAllocatesOnlyWhatTheOdeDoes) {
+// For each mode: the wrench cone residual allocates nothing.
+TEST_F(ContactConstraintsAllocGate, ConstraintEvaluationAllocatesNothing) {
   std::mt19937 rng(20261114U);
   for (std::uint32_t mode = 0; mode < dyn_.n_modes(); ++mode) {
     const tu::KinoSample s = oracle_->Draw(rng, mode);
     const Ode ode = dyn_.MakeOde(mode).value();
-    ContactConstraintResidual eq(ode, Gains());
     ContactWrenchConeResidual ineq(ode, Friction(), Rectangle());
-    ASSERT_TRUE(eq.Bind(&ode));
     ASSERT_TRUE(ineq.Bind(&ode));
-    auto de = eq.createData();
     auto di = ineq.createData();
-    eq.evaluate(s.x, s.u, *de);  // warm-up
-    eq.computeJacobians(s.x, s.u, *de);
-    ineq.evaluate(s.x, s.u, *di);
+    ineq.evaluate(s.x, s.u, *di);  // warm-up
     ineq.computeJacobians(s.x, s.u, *di);
 
     const auto i1 = Count([&] { ineq.evaluate(s.x, s.u, *di); });
@@ -160,60 +136,9 @@ TEST_F(ContactConstraintsAllocGate, ConstraintEvaluationAllocatesOnlyWhatTheOdeD
     EXPECT_EQ(i1.second, 0U) << "mode " << mode;
     EXPECT_EQ(ij.first, 0) << "mode " << mode;
     EXPECT_EQ(ij.second, 0U) << "mode " << mode;
-
-    const auto e1 = Count([&] { eq.evaluate(s.x, s.u, *de); });
-    const auto e2 = Count([&] { eq.evaluate(s.x, s.u, *de); });
-    const auto j1 = Count([&] {
-      eq.evaluate(s.x, s.u, *de);
-      eq.computeJacobians(s.x, s.u, *de);
-    });
-    const auto j2 = Count([&] {
-      eq.evaluate(s.x, s.u, *de);
-      eq.computeJacobians(s.x, s.u, *de);
-    });
-    // Baseline: the same ODE calls on a data of their own.
-    auto od = ode.createData();
-    ode.forward(s.x, s.u, *od);
-    ode.dForward(s.x, s.u, *od);
-    const auto ode_f = Count([&] { ode.forward(s.x, s.u, *od); });
-    const auto ode_fd = Count([&] {
-      ode.forward(s.x, s.u, *od);
-      ode.dForward(s.x, s.u, *od);
-    });
-    EXPECT_EQ(e1.first, 0) << "mode " << mode;
-    EXPECT_EQ(j1.first, 0) << "mode " << mode;
-    EXPECT_EQ(e1.second, ode_f.second) << "mode " << mode;
-    EXPECT_EQ(j1.second, ode_fd.second) << "mode " << mode;
-    EXPECT_EQ(e1, e2) << "mode " << mode;
-    EXPECT_EQ(j1, j2) << "mode " << mode;
-    const std::string tag = "_mode" + std::to_string(mode);
-    RecordProperty("equality_evaluate_malloc" + tag, std::to_string(e1.second));
-    RecordProperty("equality_evaluate_jacobians_malloc" + tag, std::to_string(j1.second));
-    std::printf(
-        "mode %u per call: equality evaluate malloc %zu (ODE forward %zu), evaluate + "
-        "computeJacobians malloc %zu (ODE forward + dForward %zu); inequality %zu / %zu\n",
-        mode, e1.second, ode_f.second, j1.second, ode_fd.second, i1.second, ij.second);
+    std::printf("mode %u per call: inequality evaluate malloc %zu, with jacobians %zu\n", mode,
+                i1.second, ij.second);
   }
-}
-
-TEST_F(ContactConstraintsAllocGate, SetFromStageAllocatesNothing) {
-  const Ode ode = dyn_.MakeOde(0b01).value();
-  ContactConstraintResidual eq(ode, Gains());
-  rtc::mpc::StageReference stage{};
-  stage.contact_pose[2] = 0.1;
-  stage.contact_twist[6 + 2] = -0.2;
-  const rtc::mpc::SurfaceFrame flat = rtc::mpc::FlatSurface(0.0);
-  int sink = 0;
-  const auto c = Count([&] {
-    for (int i = 0; i < 1000; ++i) {
-      sink += eq.Bind(&ode) ? 1 : 0;
-      sink += eq.SetFromStage(stage, flat) ? 1 : 0;
-      sink += ContactConstraintResidual::AcceptsStage(stage, flat, eq.n_contacts()) ? 1 : 0;
-    }
-  });
-  EXPECT_EQ(c.first, 0);
-  EXPECT_EQ(c.second, 0U);
-  EXPECT_EQ(sink, 3000);
 }
 
 TEST_F(ContactConstraintsAllocGate, BarrierCostsAllocateNothing) {

@@ -7,7 +7,6 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -167,9 +166,10 @@ using Error = KinodynamicOCPConfigError;
   return Error::kNoError;
 }
 
-[[nodiscard]] Error ReadContactTracking(const YAML::Node& node,
-                                        Eigen::Matrix<double, kContactTrackingRows, 1>& out) {
-  const YAML::Node map = Child(node, "contact_tracking");
+/// One phase's block of `contact_tracking:`.
+[[nodiscard]] Error ReadTrackingRows(const YAML::Node& tracking, const char* phase,
+                                     ContactTrackingWeights::Rows& out) {
+  const YAML::Node map = Child(tracking, phase);
   if (!Present(map)) {
     return Error::kMissingKey;
   }
@@ -183,7 +183,7 @@ using Error = KinodynamicOCPConfigError;
   if (!HasOnlyKeys(map, {kBlocks[0], kBlocks[1], kBlocks[2], kBlocks[3], kBlocks[4], kBlocks[5]})) {
     return Error::kUnknownKey;
   }
-  Eigen::Matrix<double, kContactTrackingRows, 1> w;
+  ContactTrackingWeights::Rows w;
   for (std::size_t b = 0; b < kBlocks.size(); ++b) {
     std::array<double, 3> v{};
     const Error e = ReadWeight3(map, kBlocks[b], v);
@@ -191,6 +191,29 @@ using Error = KinodynamicOCPConfigError;
       return e;
     }
     w.segment<3>(static_cast<Eigen::Index>(3 * b)) = Eigen::Map<const Eigen::Vector3d>(v.data());
+  }
+  out = w;
+  return Error::kNoError;
+}
+
+[[nodiscard]] Error ReadContactTracking(const YAML::Node& node, ContactTrackingWeights& out) {
+  const YAML::Node map = Child(node, "contact_tracking");
+  if (!Present(map)) {
+    return Error::kMissingKey;
+  }
+  if (!map.IsMap()) {
+    return Error::kNotAMap;
+  }
+  if (!HasOnlyKeys(map, {"swing", "stance"})) {
+    return Error::kUnknownKey;
+  }
+  ContactTrackingWeights w;
+  Error e = ReadTrackingRows(map, "swing", w.swing);
+  if (e == Error::kNoError) {
+    e = ReadTrackingRows(map, "stance", w.stance);
+  }
+  if (e != Error::kNoError) {
+    return e;
   }
   out = w;
   return Error::kNoError;
@@ -314,37 +337,11 @@ using Error = KinodynamicOCPConfigError;
 [[nodiscard]] Error ReadConstraints(const YAML::Node& node, const RobotModelHandler& model,
                                     KinodynamicConstraintsConfig& out) {
   const YAML::Node map = Child(node, "constraints");
-  Error e = CheckSection(
-      map, {"foot_constraint", "friction", "contact_rectangle", "joint_limits", "collision"});
+  Error e = CheckSection(map, {"friction", "contact_rectangle", "joint_limits", "collision"});
   if (e != Error::kNoError) {
     return e;
   }
   KinodynamicConstraintsConfig c;
-
-  const YAML::Node foot = Child(map, "foot_constraint");
-  e = CheckSection(foot, {"position_z", "orientation", "linear_velocity_xy", "linear_velocity_z",
-                          "angular_velocity", "linear_acceleration_xy", "linear_acceleration_z",
-                          "angular_acceleration"});
-  if (e != Error::kNoError) {
-    return e;
-  }
-  FootConstraintGains& g = c.foot_constraint;
-  const std::array<std::tuple<const char*, bool, double*>, 8> gains = {{
-      {"position_z", false, &g.position_z},
-      {"orientation", false, &g.orientation},
-      {"linear_velocity_xy", false, &g.linear_velocity_xy},
-      {"linear_velocity_z", false, &g.linear_velocity_z},
-      {"angular_velocity", false, &g.angular_velocity},
-      {"linear_acceleration_xy", true, &g.linear_acceleration_xy},
-      {"linear_acceleration_z", true, &g.linear_acceleration_z},
-      {"angular_acceleration", true, &g.angular_acceleration},
-  }};
-  for (const auto& [key, positive, dst] : gains) {
-    e = ReadValue(foot, key, positive, *dst);
-    if (e != Error::kNoError) {
-      return e;
-    }
-  }
 
   const YAML::Node friction = Child(map, "friction");
   e = CheckSection(friction, {"mu", "grip_force", "regularization", "barrier_mu", "barrier_delta"});
@@ -505,7 +502,7 @@ using Error = KinodynamicOCPConfigError;
   if (e != Error::kNoError) {
     return e;
   }
-  e = ReadContactTracking(node, cfg.contact_tracking_weights);
+  e = ReadContactTracking(node, cfg.contact_tracking);
   if (e != Error::kNoError) {
     return e;
   }

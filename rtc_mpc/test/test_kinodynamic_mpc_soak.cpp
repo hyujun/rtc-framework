@@ -890,6 +890,7 @@ TEST_P(KinodynamicMpcSoak, RunsWithoutFailureAllocationDriftOrHeapGrowth) {
   solver.max_iters = set.max_iters;
   solver.max_al_iters = set.al_iters;
   solver.reset_line_search = set.reset_line_search;
+  solver.step_acceptance = rtc::mpc::MPCStepAcceptance::kFilter;  // as shipped
   solver.publish_deadline_ms = set.deadline_ms;
   solver.publish_prim_tol = set.prim_tol;
   solver.num_threads = set.threads;

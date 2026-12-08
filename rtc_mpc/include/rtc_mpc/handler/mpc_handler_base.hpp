@@ -31,9 +31,7 @@
 ///   measured state, nothing else moves), two or more after an overrun, a
 ///   cold seed when it went back or by the horizon or more (such a plan is
 ///   marked `MPCSolution::cold_start`, and the MPC thread publishes it only
-///   once converged). After the shift
-///   the OCP clears the multipliers of the rows its current modes make
-///   inactive (`OCPHandlerBase::ClearInactiveMultipliers`), and an OCP whose
+///   once converged). After the shift an OCP whose
 ///   cold seed is its reference control seeds the controls of the nodes the
 ///   shift appended with it (the states stay the last node's, the
 ///   multipliers 0).
@@ -67,6 +65,20 @@
 #include <string_view>
 
 namespace rtc::mpc {
+
+/// @brief How ProxDDP accepts a step.
+///
+/// The line search's slope leaves out the merit's dependence on the dynamics
+/// multipliers, which step with the iterate. Where that term outweighs the
+/// primal slope every step length raises the merit: the search ends at its
+/// smallest step and the solve stalls short of the dual tolerance, from a
+/// cold seed and from a converged warm start alike. The filter judges a step
+/// by the merit and the primal infeasibility themselves and has no slope to
+/// get wrong; the handler empties it before each solve.
+enum class MPCStepAcceptance {
+  kLineSearch,  ///< Aligator's nonmonotone merit line search
+  kFilter,      ///< Aligator's filter on (merit, primal infeasibility)
+};
 
 /// @brief How the solver rolls a step out along the horizon (Aligator's
 ///        `RolloutType`).
@@ -125,6 +137,9 @@ enum class MPCLinearSolver {
 /// counted; `enforce_deadline_on_trigger` (default false, an evaluation
 /// switch) withholds it there too, as a free-running thread would.
 ///
+/// `step_acceptance` (default the line search) chooses how every solve
+/// accepts its steps (`MPCStepAcceptance`).
+///
 /// `require_fresh_state` (default false) makes the MPC thread solve each
 /// state snapshot once: a tick whose snapshot carries the `sequence` of the
 /// last attempted one is skipped (`HandlerMPCThread::RepeatedObservationSkips`).
@@ -157,6 +172,7 @@ struct MPCSolverConfig {
   bool require_fresh_state{false};          ///< skip a snapshot already attempted
   bool enforce_deadline_on_trigger{false};  ///< withhold a late solve under a waiting trigger
   bool reset_line_search{false};            ///< clear the line search before each solve
+  MPCStepAcceptance step_acceptance{MPCStepAcceptance::kLineSearch};
 };
 
 /// @brief Failure modes for @ref MPCHandlerBase::Init. Allocation is

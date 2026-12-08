@@ -11,10 +11,12 @@
 /// `horizon_nodes` stages at spacing `dt`; stage k is
 ///
 /// - dynamics: `KinodynamicDynamics::MakeStageDynamics(mode_k, dt, integrator)`;
-/// - cost: `dt · ( ½‖x ⊖ x_ref,k‖²_Q + ½‖u − u_ref,k‖²_R + ½‖r_k(x, u)‖²_W )`,
-///   with `r_k` the contact tracking residual (`ContactTrackingResidual`, `W`
-///   = `contact_tracking_weights` on every contact block) — the running cost
-///   integrated over the node interval, as the reference formulation does;
+/// - cost: `dt · ( ½‖x ⊖ x_ref,k‖²_Q + ½‖u − u_ref,k‖²_R + ½‖r_k(x, u)‖² )`,
+///   with `r_k` the contact tracking residual (`ContactTrackingResidual`,
+///   which carries the `contact_tracking` weights of each contact's phase:
+///   a stance contact held at rest on the plane, a swing contact on its
+///   plan) — the running cost integrated over the node interval, as the
+///   reference formulation does;
 ///
 ///   plus the soft terms, also `× dt`: the contact wrench cone barrier
 ///   (`ContactConeBarrierCost` — friction and centre of pressure of the
@@ -22,13 +24,12 @@
 ///   joint position barrier (`JointLimitBarrierCost`) and, when
 ///   `constraints.collision.enabled`, the sphere-pair barrier
 ///   (`CollisionBarrierCost`);
-/// - one constraint, `ContactConstraintResidual` as an equality: every
-///   contact's rows of both phases, active by the stage's mode — the row
-///   count is the same for every mode. Friction and centre of pressure are
-///   not hard rows: as hard rows they stall a walking window (the solver
-///   drives the rear foot's normal force of a double-support node to zero,
-///   where the CoP rows hold trivially and the friction row stays violated by
-///   `√ε`), as the barrier they do not;
+/// - no constraint: the dynamics are the problem's only equality. Contacts
+///   are held by the tracking cost, and friction and centre of pressure are
+///   not hard rows either: as hard rows they stall a walking window (the
+///   solver drives the rear foot's normal force of a double-support node to
+///   zero, where the CoP rows hold trivially and the friction row stays
+///   violated by `√ε`), as the barrier they do not;
 ///
 /// and the terminal cost is `½‖x ⊖ x_ref,H‖²` weighted by
 /// `terminal_scaling · terminal_weights` (not multiplied by `dt`; no soft
@@ -39,9 +40,8 @@
 /// `UpdateReferences` reads `PhaseContext::horizon` (a `HorizonReference`,
 /// one `StageReference` per node) and writes, per stage: the ODE's contact
 /// mode (`SetMode` on the stage's own copy), `x_ref = [q; v]`, `u_ref =
-/// [wrench; 0]`, the tracking residual's targets, scales and plane normal
-/// and the contact equality's height targets and plane normal
-/// (`SetFromStage`); the terminal node's `x_ref`. The constraints and the
+/// [wrench; 0]`, the tracking residual's targets, phases, scales and plane
+/// normal (`SetFromStage`); the terminal node's `x_ref`. The cone and the
 /// collision barrier read the mode from the same ODE. A mode change is not a
 /// topology change: the row and column counts of every stage are the same
 /// for every mode, so nothing is rebuilt and nothing allocates.
@@ -59,7 +59,7 @@
 ///
 /// `Build` with a horizon applies it the same way (and fails as above); a
 /// `Build` without one leaves every stage in full stance, `x_ref` the model's
-/// neutral state, `u_ref = 0` and every contact scale 0. A `Build` refused by
+/// neutral state, `u_ref = 0` and every contact in swing at scale 0. A `Build` refused by
 /// any check — those above, a cost config of another horizon, a model of
 /// another size, a control box (`OCPLimits::u_min` / `u_max`: this
 /// formulation has no input box — hard joint and torque limits belong to the
@@ -78,17 +78,18 @@
 ///
 /// ## One stage, one evaluation of the ODE and the frame kinematics
 ///
-/// The contact equality and the tracking residual both need the stage's ODE
-/// (for `v̇`) and the contact-frame kinematics of `(q, v, v̇)`. Built with
-/// `StageKinematics::kShared` (the default), the residuals read the ODE at
-/// `(x, u)` that the stage's integrator has just evaluated (RK2 evaluates it
-/// a second time at its midpoint, which the residuals do not use) and frame
-/// kinematics evaluated once per stage; with `kPerResidual` each residual
+/// The tracking residual needs the stage's ODE (for `v̇`) and the
+/// contact-frame kinematics of `(q, v, v̇)`. Built with
+/// `StageKinematics::kShared` (the default), it reads the ODE at `(x, u)`
+/// that the stage's integrator has just evaluated (RK2 evaluates it a second
+/// time at its midpoint, which the residual does not use) and frame
+/// kinematics the stage evaluates on that; with `kPerResidual` the residual
 /// evaluates both on its own data. Either way the contact cone barrier keeps
-/// its own frame placements. A residual must be bound before the stage's
-/// data is created: the sharing is wired at `createData`. The two give the same bits (the same
-/// operations on the same values); `kPerResidual` is the reference the shared stage is tested
-/// against. `ConstraintResiduals` evaluates on data of its own either way.
+/// its own frame placements. The residual must be bound before the stage's
+/// data is created: the sharing is wired at `createData`. The two give the
+/// same bits (the same operations on the same values); `kPerResidual` is the
+/// reference the shared stage is tested against. `ConstraintResiduals`
+/// evaluates on data of its own either way.
 ///
 /// ## Derivatives of the quadratic state and input costs
 ///
@@ -140,14 +141,9 @@
 
 namespace rtc::mpc {
 
-/// @brief The constraint residuals of one trajectory, stage by stage, as the
-///        solver sees them (`KinodynamicOCP::ConstraintResiduals`).
+/// @brief The wrench cone residuals of one trajectory, stage by stage
+///        (`KinodynamicOCP::ConstraintResiduals`).
 struct ConstraintResidualReport {
-  /// Largest `|c|` over the rows of the stance contacts (gain-weighted, the
-  /// solver's own units).
-  double stance_equality_max{0.0};
-  /// Largest `|c|` over the swing rows.
-  double swing_equality_max{0.0};
   /// Largest `max(0, c)` over the wrench cone rows of the stance contacts
   /// (the barrier penalises, it does not forbid, an iterate outside).
   double inequality_violation_max{0.0};
@@ -172,17 +168,14 @@ class KinodynamicOCP final : public OCPHandlerBase {
   static constexpr std::string_view kJointLimitCostKey{"joint_limits"};
   static constexpr std::string_view kCollisionCostKey{"collision"};
 
-  /// Index of the one constraint of every stage.
-  static constexpr std::size_t kEqualityConstraint = 0;
-
   using QuadStateCost = aligator::QuadraticStateCostTpl<double>;
   using QuadControlCost = aligator::QuadraticControlCostTpl<double>;
 
   /// @brief Who evaluates a running stage's ODE and contact-frame kinematics
   ///        for its contact residuals (a build option, not a config key).
   enum class StageKinematics : std::uint8_t {
-    kShared,       ///< the stage, once; both residuals read the result
-    kPerResidual,  ///< each residual, on its own data
+    kShared,       ///< the stage, once; the residual reads the result
+    kPerResidual,  ///< the residual, on its own data
   };
 
   /// @brief How the quadratic state, input and terminal costs compute their
@@ -226,13 +219,6 @@ class KinodynamicOCP final : public OCPHandlerBase {
 
   [[nodiscard]] ColdSeed cold_seed() const noexcept override { return ColdSeed::kReferenceControl; }
 
-  /// @brief Each stage's contact equality rows of the phase its contact is
-  ///        not in, as of the last `Build` / `UpdateReferences`: the stance
-  ///        block of a swing contact, the swing row of a stance contact. An
-  ///        entry of another size than the stage's row count is skipped.
-  [[nodiscard]] std::size_t ClearInactiveMultipliers(
-      std::vector<Eigen::VectorXd>& stage_multipliers) const noexcept override;
-
   /// @return the contact mode of stage @p k as of the last `Build` /
   ///         `UpdateReferences` (0 for a stage out of range).
   [[nodiscard]] std::uint32_t StageMode(int k) const noexcept;
@@ -243,8 +229,8 @@ class KinodynamicOCP final : public OCPHandlerBase {
   /// @brief Stage @p k's `u_ref = [wrench; 0]`.
   [[nodiscard]] bool ReferenceControl(int k, Eigen::Ref<Eigen::VectorXd> u) const noexcept override;
 
-  /// @brief Evaluate every stage's constraints at `(xs[k], us[k])` with the
-  ///        stage's current mode and targets, into @p out.
+  /// @brief Evaluate every stage's wrench cone at `(xs[k], us[k])` with the
+  ///        stage's current mode, into @p out.
   /// @return false, writing nothing, before a `Build`, for `xs` / `us` of
   ///         another length or entry size, for a non-finite entry or
   ///         residual, or if an evaluation threw.
@@ -268,7 +254,6 @@ class KinodynamicOCP final : public OCPHandlerBase {
     QuadStateCost* state{nullptr};
     QuadControlCost* input{nullptr};
     ContactTrackingResidual* tracking{nullptr};
-    ContactConstraintResidual* equality{nullptr};
     ContactConeBarrierCost* cone{nullptr};
     CollisionBarrierCost* collision{nullptr};  ///< null when collision is disabled
     std::uint32_t mode{0};                     ///< the mode last written to `ode`
@@ -294,8 +279,7 @@ class KinodynamicOCP final : public OCPHandlerBase {
   int n_contact_vars_{0};
   Eigen::VectorXd x_buf_{};  ///< nq + nv — one node's x_ref
   Eigen::VectorXd u_buf_{};  ///< nu — one stage's u_ref (joint accelerations stay 0)
-  /// `ConstraintResiduals` evaluation buffers (one of each, reused per stage).
-  std::shared_ptr<aligator::StageFunctionDataTpl<double>> eq_data_{};
+  /// `ConstraintResiduals` evaluation buffer (reused per stage).
   std::shared_ptr<aligator::StageFunctionDataTpl<double>> ineq_data_{};
 };
 

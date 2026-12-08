@@ -34,10 +34,17 @@ groups:
     - input_weights.contact_moment
   joint_acceleration:
     - {map: input_weights.joint_accelerations, keys: all}
-  contact_tracking:
-    - contact_tracking.position
-    - contact_tracking.orientation
-    - contact_tracking.linear_velocity
-    - contact_tracking.angular_velocity
-    - contact_tracking.linear_acceleration
-    - contact_tracking.angular_acceleration
+  contact_swing:
+    - contact_tracking.swing.position
+    - contact_tracking.swing.orientation
+    - contact_tracking.swing.linear_velocity
+    - contact_tracking.swing.angular_velocity
+    - contact_tracking.swing.linear_acceleration
+    - contact_tracking.swing.angular_acceleration
+  contact_stance:
+    - contact_tracking.stance.position
+    - contact_tracking.stance.orientation
+    - contact_tracking.stance.linear_velocity
+    - contact_tracking.stance.angular_velocity
+    - contact_tracking.stance.linear_acceleration
+    - contact_tracking.stance.angular_acceleration

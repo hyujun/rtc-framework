@@ -1,10 +1,10 @@
 /// @file kinodynamic_stage_model.cpp
-/// @brief The kinodynamic running stage whose contact residuals share one
-///        evaluation of the ODE and the frame kinematics (see the header).
+/// @brief The kinodynamic running stage whose contact tracking residual
+///        reads the stage's evaluation of the ODE and the frame kinematics
+///        (see the header).
 
 #include "ocp/internal/kinodynamic_stage_model.hpp"
 
-#include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 
 #pragma GCC diagnostic push
@@ -55,16 +55,6 @@ std::shared_ptr<IntegratorData::ODEData> ContinuousDataOrThrow(
 
 KinodynamicStageData::KinodynamicStageData(const KinodynamicStageModel& stage)
     : Base(stage), ode(&StageOdeOrThrow(stage)), kin(*ode, ContinuousDataOrThrow(dynamics_data)) {
-  // The equality constraint.
-  const std::size_t eq = stage.equality_index();
-  if (eq < constraint_data.size() && eq < stage.numConstraints()) {
-    const auto* f = dynamic_cast<const ContactConstraintResidual*>(&*stage.constraints_.funcs[eq]);
-    auto* fd = dynamic_cast<ContactConstraintData*>(constraint_data[eq].get());
-    if (f != nullptr && fd != nullptr && f->bound_ode() == ode) {
-      fd->shared_kin = &kin;
-      shared = true;
-    }
-  }
   // The tracking cost's residual.
   const auto* stack = stage.getCost<CostStack>();
   auto* stack_data = dynamic_cast<CostStackData*>(cost_data.get());
@@ -88,8 +78,8 @@ KinodynamicStageData::KinodynamicStageData(const KinodynamicStageModel& stage)
 }
 
 KinodynamicStageModel::KinodynamicStageModel(const PolyCost& cost, const PolyDynamics& dynamics,
-                                             std::size_t equality, std::string tracking_key)
-    : Base(cost, dynamics), equality_(equality), tracking_key_(std::move(tracking_key)) {
+                                             std::string tracking_key)
+    : Base(cost, dynamics), tracking_key_(std::move(tracking_key)) {
   if (KinodynamicDynamics::OdeOf(static_cast<const Base&>(*this)) == nullptr) {
     throw std::invalid_argument(
         "KinodynamicStageModel: the dynamics is not an integrator of the kinodynamic ODE");
