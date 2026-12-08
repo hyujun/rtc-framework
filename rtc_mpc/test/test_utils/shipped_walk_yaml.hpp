@@ -12,29 +12,29 @@
 namespace rtc::mpc::test_utils {
 
 /// The g1_loco profile's walk gait and reference, as shipped (copies — this
-/// package reads no profile file): walk single support 0.45 s, double support
-/// 0.1 s; q_default knees 0.6, hip and ankle pitch −0.3, shoulder rolls ±0.15
-/// (left +, right −), arm swing on.
+/// package reads no profile file): walk single support 0.455 s, double support
+/// 0.105 s (every event a whole number of 0.035 s nodes); q_default knees 0.6, hip and ankle pitch
+/// −0.3, shoulder rolls ±0.15 (left +, right −), arm swing on.
 inline constexpr const char* kShippedGaitYaml = R"(
 sequence: [stance, slow_walk, walk]
 min_dwell: 0.2
-switch_lead: 1.0
+switch_lead: 1.015
 gaits:
   stance:
     modes: [[left_foot, right_foot]]
-    switching_times: [0.0, 0.5]
+    switching_times: [0.0, 0.525]
     faster_above: [0.1, 0.1]
     slower_below: [0.0, 0.0]
     measured_tolerance: [10.0, 10.0]
   slow_walk:
     modes: [[left_foot], [left_foot, right_foot], [right_foot], [left_foot, right_foot]]
-    switching_times: [0.0, 0.45, 0.65, 1.1, 1.3]
+    switching_times: [0.0, 0.455, 0.665, 1.12, 1.33]
     faster_above: [0.3, 0.2]
     slower_below: [0.05, 0.05]
     measured_tolerance: [0.05, 0.05]
   walk:
     modes: [[left_foot], [left_foot, right_foot], [right_foot], [left_foot, right_foot]]
-    switching_times: [0.0, 0.45, 0.55, 1.0, 1.1]
+    switching_times: [0.0, 0.455, 0.56, 1.015, 1.12]
     faster_above: [0.5, 0.35]
     slower_below: [0.25, 0.15]
     measured_tolerance: [0.05, 0.05]

@@ -184,6 +184,14 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
 
   [[nodiscard]] double dt() const noexcept { return dt_; }
 
+  /// @return whether the loaded gait puts every contact event on a node
+  ///        (@ref EventsOnNodeGrid with the loaded `dt`); false before `Load`.
+  ///        When false the plan's contact mode reaches a touch-down up to one
+  ///        `dt` late — a configuration to report, not an error.
+  [[nodiscard]] bool events_on_node_grid() const noexcept {
+    return initialised_ && EventsOnNodeGrid(scheduler_.table(), dt_);
+  }
+
   /// @return the node grid (its anchor valid once an `Update` ran after `Load`).
   [[nodiscard]] const NodeGrid& grid() const noexcept { return grid_; }
 

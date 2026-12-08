@@ -100,8 +100,10 @@ class LocomotionPhaseManagerTest : public ::testing::Test {
 
 TEST_F(LocomotionPhaseManagerTest, LoadsTheShippedSections) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  EXPECT_FALSE(m.events_on_node_grid()) << "before Load";
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
   EXPECT_TRUE(m.Initialised());
+  EXPECT_TRUE(m.events_on_node_grid()) << "the shipped gait's events are whole nodes";
   EXPECT_EQ(m.horizon_nodes(), tu::kKinoNodes);
   EXPECT_EQ(m.dt(), tu::kKinoDt);
   EXPECT_EQ(m.builder().n_nodes(), tu::kKinoNodes + 1);

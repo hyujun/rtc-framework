@@ -937,6 +937,66 @@ TEST(ContactSchedule, NextEventAndSampleNodesFollowModeAt) {
   EXPECT_EQ(keep[3], 7U);
 }
 
+// An event a few ulp after a node is on that node (kEventSnap): the gait's
+// events and the grid's nodes are computed apart and round to either side.
+// Past the snap the event belongs to the next node, as before.
+TEST(ContactSchedule, AnEventWithinTheSnapAfterANodeIsOnThatNode) {
+  const rtc::mpc::NodeGrid grid{1234.5678, 0.035};
+  const double node = grid.Time(13);
+  const auto window = [&](double event) {
+    ContactSchedule w{};
+    w.t0 = grid.Time(0);
+    w.t_end = grid.Time(40);
+    w.n_contacts = 2;
+    w.n_events = 1;
+    w.event_time[0] = event;
+    w.mode[0] = 0b01U;
+    w.mode[1] = 0b11U;
+    return w;
+  };
+  const double inf = std::numeric_limits<double>::infinity();
+  std::array<std::uint32_t, 21> modes{};
+  for (const double event : {std::nextafter(node, -inf), node, std::nextafter(node, inf),
+                             node + 1e-12, node + 0.9 * rtc::mpc::kEventSnap}) {
+    ASSERT_TRUE(rtc::mpc::SampleGridNodes(window(event), grid, 0, 20, modes));
+    EXPECT_EQ(modes[12], 0b01U) << event - node;
+    EXPECT_EQ(modes[13], 0b11U) << event - node;
+  }
+  ASSERT_TRUE(
+      rtc::mpc::SampleGridNodes(window(node + 2.0 * rtc::mpc::kEventSnap), grid, 0, 20, modes));
+  EXPECT_EQ(modes[13], 0b01U) << "beyond the snap: the next node's event";
+  EXPECT_EQ(modes[14], 0b11U);
+  // SampleNodes reads the same way.
+  ASSERT_TRUE(
+      rtc::mpc::SampleNodes(window(std::nextafter(node, inf)), grid.Time(0), 0.035, 20, modes));
+  EXPECT_EQ(modes[13], 0b11U);
+}
+
+TEST(GaitTable, EventsOnNodeGridChecksEveryPhaseStartAndTheLead) {
+  const std::vector<std::string> contacts = {"left_foot", "right_foot"};
+  rtc::mpc::GaitTable shipped;
+  ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(rtc::mpc::test_utils::kShippedGaitYaml), contacts,
+                                    shipped),
+            GaitTableError::kNoError);
+  EXPECT_TRUE(rtc::mpc::EventsOnNodeGrid(shipped, 0.035));
+  EXPECT_TRUE(rtc::mpc::EventsOnNodeGrid(shipped, 0.0175));  // a finer grid holds them too
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(shipped, 0.05));
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(shipped, 0.0));
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(shipped, std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(rtc::mpc::GaitTable{}, 0.035));
+
+  rtc::mpc::GaitTable t = shipped;
+  t.switch_lead = 1.0;  // 28.57 nodes
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(t, 0.035));
+  t = shipped;
+  t.gaits[2].switching_time[1] = 0.45;  // one phase start off the grid
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(t, 0.035));
+  t = shipped;
+  t.gaits[0].switching_time[1] = 0.5;  // a single-mode gait's period counts too
+  t.gaits[0].period = 0.5;
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(t, 0.035));
+}
+
 TEST(ContactSchedule, ToContactPlanMapsBitsToTheModelContactFrames) {
   if (!std::filesystem::exists(rtc::mpc::test_utils::kPandaUrdf)) {
     GTEST_SKIP() << "Panda URDF not installed";
@@ -1077,3 +1137,97 @@ gaits:
 }
 
 }  // namespace
+
+// The shipped gait's events are whole nodes: on any grid anchor, through
+// stance → slow_walk → walk, every event of the window sits on a node (within
+// the snap) and that node samples the event's new mode — the plan's contact
+// mode switches at the touch-down, not up to a node later. The control, the
+// pre-2026-12-06 times (single support 0.45 s, lead 1.0 s), puts events off
+// the grid on the same anchors.
+namespace {
+
+struct GridEventCount {
+  int on_node{0};
+  int off_node{0};
+  int sampled_late{0};
+};
+
+GridEventCount CountGridEvents(const rtc::mpc::GaitTable& table, std::uint64_t seed) {
+  constexpr double kDt = 0.035;
+  constexpr std::size_t kNodes = 32;
+  GridEventCount count;
+  std::mt19937_64 rng(seed);
+  std::uniform_real_distribution<double> anchor(0.0, 400.0);
+  std::uniform_int_distribution<int> request(1, 40);
+  std::set<std::pair<std::uint64_t, double>> seen;  // (epoch, event) once each
+  for (int n = 0; n < 200; ++n) {
+    const rtc::mpc::NodeGrid grid{anchor(rng), kDt};
+    const int r1 = request(rng);
+    const int r2 = r1 + 80 + request(rng);
+    GaitScheduler s;
+    EXPECT_EQ(s.Init(table, kNodes * kDt), GaitSchedulerError::kNoError);
+    s.SetPolicyEnabled(false);
+    std::array<std::uint32_t, kNodes + 1> modes{};
+    seen.clear();
+    for (int i = 0; i <= r2 + 200; ++i) {
+      if (i == r1) {
+        s.RequestGait(1);
+      }
+      if (i == r2) {
+        s.RequestGait(2);
+      }
+      EXPECT_EQ(s.Advance(grid.Time(i), FilteredCommand{}, PlanarVelocity{}),
+                GaitSchedulerError::kNoError);
+      const ContactSchedule& w = s.schedule();
+      if (!rtc::mpc::SampleGridNodes(w, grid, i, kNodes, modes)) {
+        ADD_FAILURE() << "sample at " << i;
+        return count;
+      }
+      for (std::uint32_t e = 0; e < w.n_events; ++e) {
+        const double t = w.event_time[e];
+        const auto node = static_cast<std::int64_t>(std::llround((t - grid.anchor) / kDt));
+        const std::int64_t k = node - i;
+        if (k < 1 || k > static_cast<std::int64_t>(kNodes) || !seen.insert({w.epoch, t}).second) {
+          continue;  // past the horizon, or already counted
+        }
+        if (std::fabs(t - grid.Time(node)) <= rtc::mpc::kEventSnap) {
+          ++count.on_node;
+          count.sampled_late += modes[static_cast<std::size_t>(k)] != w.mode[e + 1];
+        } else {
+          ++count.off_node;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
+TEST(GaitSchedulerSwitch, TheShippedGaitPutsEveryEventOnANode) {
+  rtc::mpc::GaitTable shipped;
+  const std::vector<std::string> contacts = {"left_foot", "right_foot"};
+  ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(rtc::mpc::test_utils::kShippedGaitYaml), contacts,
+                                    shipped),
+            GaitTableError::kNoError);
+  ASSERT_TRUE(rtc::mpc::EventsOnNodeGrid(shipped, 0.035));
+  const GridEventCount on = CountGridEvents(shipped, 20261206);
+  EXPECT_GT(on.on_node, 2000);
+  EXPECT_EQ(on.off_node, 0);
+  EXPECT_EQ(on.sampled_late, 0);
+
+  rtc::mpc::GaitTable old = shipped;  // the control
+  old.switch_lead = 1.0;
+  old.gaits[0].switching_time[1] = 0.5;
+  old.gaits[0].period = 0.5;
+  const std::array<double, 5> slow = {0.0, 0.45, 0.65, 1.1, 1.3};
+  const std::array<double, 5> walk = {0.0, 0.45, 0.55, 1.0, 1.1};
+  std::copy(slow.begin(), slow.end(), old.gaits[1].switching_time.begin());
+  std::copy(walk.begin(), walk.end(), old.gaits[2].switching_time.begin());
+  old.gaits[1].period = slow.back();
+  old.gaits[2].period = walk.back();
+  ASSERT_EQ(rtc::mpc::ValidateGaitTable(old), GaitTableError::kNoError);
+  EXPECT_FALSE(rtc::mpc::EventsOnNodeGrid(old, 0.035));
+  const GridEventCount off = CountGridEvents(old, 20261206);
+  EXPECT_GT(off.off_node, on.on_node / 2) << "the control must leave events off the grid";
+}

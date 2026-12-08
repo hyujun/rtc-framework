@@ -128,6 +128,22 @@ enum class GaitTableError {
 /// @brief Shortest phase over every gait [s] (0 for an empty table).
 [[nodiscard]] double MinPhase(const GaitTable& table) noexcept;
 
+/// @brief Relative tolerance of @ref EventsOnNodeGrid: a time is a whole number
+///        of node steps when `|t/dt − round(t/dt)| ≤` this.
+inline constexpr double kNodeStepTolerance = 1e-6;
+
+/// @brief Whether every contact event lands on a node of a grid of spacing `dt`
+///        whose node the gait is first anchored at: every gait's
+///        `switching_times` (the period included) and `switch_lead` are whole
+///        numbers of `dt` (within @ref kNodeStepTolerance). The scheduler
+///        anchors gait 0 at a node time and every later anchor at an event or at
+///        `switch_lead` (plus a whole horizon) after a node, so this condition
+///        keeps all of them on nodes. When it fails, a node takes the mode at its
+///        start time and a touch-down between two nodes reaches the plan's
+///        contact mode up to one `dt` late. false for an empty table or a
+///        non-finite / non-positive `dt`.
+[[nodiscard]] bool EventsOnNodeGrid(const GaitTable& table, double dt) noexcept;
+
 }  // namespace rtc::mpc
 
 #endif  // RTC_MPC_REFERENCE_GAIT_TABLE_HPP_

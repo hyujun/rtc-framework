@@ -19,15 +19,23 @@
 /// tick 0, and 0.424 / 1.83 re-measured 2026-11-23 on one budget (#1168). Gates: converged
 /// ticks ≥ 0.9 × 15, Σ iterations ≤ 2 × 1675, median ≤ 2 × 50, converged
 /// ticks' prim ≤ the tolerance; online prim median ≤ 2 × 0.424 (the maximum
-/// is reported — see that test). RK2 is reported (no control).
+/// is reported — see that test). RK2 is reported (no control). Re-measured
+/// 2026-12-07 on the shipped walk of single support 0.455 s (every event a
+/// whole node): 35 of 40 converged in 1056 iterations (median 21) — the
+/// gates stand.
 ///
-/// On the led window the double-support → single-support switches fall on
-/// the node grid: the same instant is `t0 + k·dt` one tick and
-/// `t0' + (k − 1)·dt` the next, rounded to either side of the event, so the
-/// half-open mode lookup gives a node already in the horizon another mode.
-/// The shift then carries multipliers into rows the node's new mode does not
-/// bind — what the OCP's ClearInactiveMultipliers clears. The report prints
-/// the flips; TheRecedingWalkWindowsScheduleFlips holds the premise.
+/// A node keeps its mode from tick to tick: an event within the snap after a
+/// node is on it (`kEventSnap`), so `t0 + k·dt` one tick and
+/// `t0' + (k − 1)·dt` the next, rounded apart, sample the same mode. A gait
+/// commit does not change one either: the switch waits for the walk's full
+/// support at or after `t_r + switch_lead` (1.015 of the 1.12 s horizon) and
+/// the target enters at a full support, so the nodes past it are double
+/// support in either gait. A reset is what still changes a node already in
+/// the horizon: gait 0 re-anchored at the tick. The shift then carries
+/// multipliers into rows the node's new mode does not bind — what the OCP's
+/// ClearInactiveMultipliers clears. The reset runs request one at the
+/// first tick whose reset flips a node (ResetTick, from the schedule alone);
+/// TheRecedingWalkWindowFlipsOnlyAtAReset holds both premises.
 ///
 /// The shipped iteration cap is held to the stance window: through the phase
 /// manager with a zero command, every tick after the cold first one has its
@@ -103,10 +111,10 @@ using Core = rtc::mpc::internal::MPCHandlerCore;
 
 constexpr int kTicks = 40;
 constexpr double kT0 = 20.0;
-// The walk window's warm-up lead [s] (ShippedWalkWindow): the smallest of
-// 0, 0.005, … whose 40 ticks' mode grid flips, chosen from the schedule alone
-// before any gate below was measured on it. Without it the shipped walk's
-// switches (every 0.55 s) miss the node grid in this window and nothing flips.
+// The walk window's warm-up lead [s] (ShippedWalkWindow), the window the
+// 50 / 20 gates were registered on. It was chosen as the smallest of 0,
+// 0.005, … whose mode grid flipped by rounding — a flip the event snap has
+// since removed (2026-12-07); the flips now come from a reset.
 constexpr double kWalkLead = 0.010;
 
 /// The tolerances and the one budget these gates were registered with (the
@@ -222,13 +230,22 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
   /// The mode flips of Run's window over ticks 1 … kTicks from the schedule
   /// alone: the scheduler and the reference builder, no solve, the stand pose
   /// as every tick's state (a node's mode is the schedule's, not the state's).
-  [[nodiscard]] int ScheduleFlips(double lead) const {
+  /// With @p reset_tick ≥ 1 that tick requests a reset (Run's reset);
+  /// @p off_reset, if given, gets the flips of every other tick.
+  [[nodiscard]] int ScheduleFlips(double lead, int reset_tick = -1,
+                                  int* off_reset = nullptr) const {
     tu::ShippedWalkWindow walk(model_, handler_, stand_, kT0, 0.5, lead);
     const MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
     std::vector<std::uint32_t> prev(static_cast<std::size_t>(tu::kKinoNodes + 1), 0U);
     int flips = 0;
+    if (off_reset != nullptr) {
+      *off_reset = 0;
+    }
     for (int n = 0; n <= kTicks; ++n) {
       if (n > 0) {
+        if (n == reset_tick) {
+          walk.scheduler.RequestReset();
+        }
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
                   rtc::mpc::GaitSchedulerError::kNoError);
@@ -237,11 +254,26 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
       }
       const HorizonReference& h = walk.horizon();
       if (n > 0) {
-        flips += ModeFlips(prev, h);
+        const int f = ModeFlips(prev, h);
+        flips += f;
+        if (off_reset != nullptr && n != reset_tick) {
+          *off_reset += f;
+        }
       }
       KeepModes(h, prev);
     }
     return flips;
+  }
+
+  /// The first tick of the led window (1 … kTicks − 1) whose reset flips a
+  /// node already in the horizon, from the schedule alone; 0 if none.
+  [[nodiscard]] int ResetTick() const {
+    for (int n = 1; n < kTicks; ++n) {
+      if (ScheduleFlips(kWalkLead, n) > 0) {
+        return n;
+      }
+    }
+    return 0;
   }
 
   /// The nodes of @p h whose mode differs from the next node's mode in
@@ -266,11 +298,12 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
   /// Ticks 0 … kTicks of the shipped walk from the stand pose, each tick's
   /// state the previous solution's node 1. Tick 0 is the cold start;
   /// `solver` is the one budget; `lead` is the window's
-  /// warm-up lead (ShippedWalkWindow).
+  /// warm-up lead (ShippedWalkWindow); tick @p reset_tick (≥ 1) requests a
+  /// reset before its Advance.
   std::vector<Tick> Run(const MPCSolverConfig& solver, std::vector<Capture>* captures = nullptr,
                         KinodynamicOCP::QuadraticCostDerivatives derivatives =
                             KinodynamicOCP::QuadraticCostDerivatives::kStructured,
-                        double lead = 0.0) {
+                        double lead = 0.0, int reset_tick = -1) {
     tu::ShippedWalkWindow walk(model_, handler_, stand_, kT0, 0.5, lead);
     KinodynamicOCP ocp(cfg_, KinodynamicOCP::StageKinematics::kShared, derivatives);
     Core core;
@@ -283,6 +316,9 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     for (int n = 0; n <= kTicks; ++n) {
       if (n > 0) {
         snap = NodeOne(*out, static_cast<std::uint64_t>(n));
+        if (n == reset_tick) {
+          walk.scheduler.RequestReset();
+        }
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
                   rtc::mpc::GaitSchedulerError::kNoError);
@@ -699,16 +735,26 @@ TEST_P(KinodynamicReceding, TheShippedBudgetKeepsTheStanceWindowPublishable) {
 
 // ── Receding walk window ────────────────────────────────────────────────────
 
-// The 50 / 20 window's premise, from the schedule alone: its mode grid flips
-// (the case the inactive-multiplier hook is for). A gait change that moves
-// every switch off the node grid fails here, not as a silent zero below.
-TEST_P(KinodynamicReceding, TheRecedingWalkWindowsScheduleFlips) {
-  EXPECT_GT(ScheduleFlips(kWalkLead), 0) << "lead " << kWalkLead;
+// The premises, from the schedule alone: without a reset no node of the
+// receding window changes its mode, whatever the lead (the event snap); a
+// reset inside the window flips nodes (the case the inactive-multiplier hook
+// is for), and only on its tick.
+TEST_P(KinodynamicReceding, TheRecedingWalkWindowFlipsOnlyAtAReset) {
+  for (int i = 0; i <= 7; ++i) {
+    const double lead = 0.005 * i;
+    EXPECT_EQ(ScheduleFlips(lead), 0) << "lead " << lead;
+  }
+  const int reset = ResetTick();
+  ASSERT_GT(reset, 0) << "no reset tick of the window flips a node";
+  int off = -1;
+  EXPECT_GT(ScheduleFlips(kWalkLead, reset, &off), 0);
+  EXPECT_EQ(off, 0) << "flips away from the reset tick " << reset;
 }
 
 // 50 iterations and 20 AL iterations a tick (the registered budget, so every
 // tick runs as the probe's did), on the window led by kWalkLead; every
-// tick's inactive-row multipliers are +0.0 after the solve.
+// tick's inactive-row multipliers are +0.0 after the solve, and no node
+// flips (no reset), so the hook clears nothing.
 TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
   const MPCSolverConfig solver = RegisteredSolver();
   const std::vector<Tick> ticks =
@@ -740,8 +786,8 @@ TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
   for (std::size_t n = 0; n < ticks.size(); ++n) {
     EXPECT_EQ(ticks[n].inactive_nonzero, 0) << "tick " << n;
   }
-  EXPECT_GT(flips, 0) << "the window's mode grid flips (the case the hook is for)";
-  EXPECT_GT(cleared, 0U) << "the hook fired on the flipped nodes";
+  EXPECT_EQ(flips, 0) << "a node keeps its mode without a reset";
+  EXPECT_EQ(cleared, 0U) << "nothing for the hook to clear";
   EXPECT_LE(worst_conv_prim, solver.prim_tol);
   if (std::string_view(GetParam()) == "semi_implicit_euler") {
     // 0.9 × the probe's converged ticks: 15 when registered, 13 once the shipped
@@ -750,6 +796,38 @@ TEST_P(KinodynamicReceding, TheWalkWindowRecedesWithinThePreregisteredBounds) {
     EXPECT_LE(sum_it, 2 * 1675);
     EXPECT_LE(Median(its), 2 * 50.0);
   }
+}
+
+// The same window and budget with a reset at ResetTick: the reset tick flips
+// nodes already in the horizon, the hook clears the multipliers
+// the shift carried into their unbound rows, and every tick's inactive-row
+// multipliers are +0.0 after the solve; the converged ticks meet the
+// tolerance.
+TEST_P(KinodynamicReceding, AResetInTheWindowLeavesNoInactiveMultiplier) {
+  const int reset = ResetTick();
+  ASSERT_GT(reset, 0);
+  const MPCSolverConfig solver = RegisteredSolver();
+  const std::vector<Tick> ticks =
+      Run(solver, nullptr, KinodynamicOCP::QuadraticCostDerivatives::kStructured, kWalkLead, reset);
+  ASSERT_EQ(ticks.size(), static_cast<std::size_t>(kTicks + 1));
+  int flips = 0;
+  std::size_t cleared = 0;
+  double worst_conv_prim = 0.0;
+  for (std::size_t n = 0; n < ticks.size(); ++n) {
+    const Tick& t = ticks[n];
+    flips += t.mode_flips;
+    cleared += t.cleared;
+    if (t.converged) {
+      worst_conv_prim = std::max(worst_conv_prim, t.prim);
+    }
+    EXPECT_EQ(t.inactive_nonzero, 0) << "tick " << n;
+  }
+  std::printf("[report] %s reset at tick %d: mode flips %d (tick %d), multipliers cleared %zu\n",
+              GetParam(), reset, flips, ticks[static_cast<std::size_t>(reset)].mode_flips, cleared);
+  EXPECT_GT(ticks[static_cast<std::size_t>(reset)].mode_flips, 0) << "the reset flips nodes";
+  EXPECT_EQ(flips, ticks[static_cast<std::size_t>(reset)].mode_flips) << "only the reset flips";
+  EXPECT_GT(cleared, 0U) << "the hook fired on the flipped nodes";
+  EXPECT_LE(worst_conv_prim, solver.prim_tol);
 }
 
 // The 10 iterations / 1 AL iteration budget on every tick, the cold first
@@ -1337,15 +1415,17 @@ TEST(StageParallelComparison, TwoNonFiniteSolvesAreNotTheSameSolve) {
 // Riccati recursion stays serial. Every tick of the walk window — the cold
 // first solve, the warm ticks, and the mode changes the window crosses — must
 // reproduce the serial solve exactly, for every thread count the layout can
-// give the solver. The window is the one led by kWalkLead, so it crosses mode
-// flips. The threads here are unpinned: equivalence does not depend on
-// placement, and a host with fewer cores still runs every count.
+// give the solver. The window is the one led by kWalkLead with a reset at
+// ResetTick, so it crosses mode flips. The threads here are unpinned: equivalence does not
+// depend on placement, and a host with fewer cores still runs every count.
 TEST_P(KinodynamicReceding, StageParallelSolvesReproduceTheSerialSolveBitForBit) {
   const SolverThreadIcvs icvs;
   const MPCSolverConfig serial = MeasuredOnlineBudget();
   constexpr auto kDerivatives = KinodynamicOCP::QuadraticCostDerivatives::kStructured;
+  const int reset = ResetTick();
+  ASSERT_GT(reset, 0);
   std::vector<Capture> ser;
-  const std::vector<Tick> ser_ticks = Run(serial, &ser, kDerivatives, kWalkLead);
+  const std::vector<Tick> ser_ticks = Run(serial, &ser, kDerivatives, kWalkLead, reset);
   ASSERT_EQ(ser.size(), static_cast<std::size_t>(kTicks + 1));
   int flips = 0;
   for (const Tick& t : ser_ticks) {
@@ -1359,7 +1439,7 @@ TEST_P(KinodynamicReceding, StageParallelSolvesReproduceTheSerialSolveBitForBit)
     par.num_threads = n;
     par.worker_capacity = n - 1;
     std::vector<Capture> got;
-    const std::vector<Tick> ticks = Run(par, &got, kDerivatives, kWalkLead);
+    const std::vector<Tick> ticks = Run(par, &got, kDerivatives, kWalkLead, reset);
     ASSERT_EQ(got.size(), ser.size()) << n << " threads";
     for (std::size_t k = 0; k < got.size(); ++k) {
       ExpectSameSolve(got[k], ser[k], std::to_string(n) + " threads, tick " + std::to_string(k));
