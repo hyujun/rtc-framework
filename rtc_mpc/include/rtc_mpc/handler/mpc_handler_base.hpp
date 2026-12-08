@@ -31,9 +31,7 @@
 ///   measured state, nothing else moves), two or more after an overrun, a
 ///   cold seed when it went back or by the horizon or more (such a plan is
 ///   marked `MPCSolution::cold_start`, and the MPC thread publishes it only
-///   once converged). After the shift
-///   the OCP clears the multipliers of the rows its current modes make
-///   inactive (`OCPHandlerBase::ClearInactiveMultipliers`), and an OCP whose
+///   once converged). After the shift an OCP whose
 ///   cold seed is its reference control seeds the controls of the nodes the
 ///   shift appended with it (the states stay the last node's, the
 ///   multipliers 0).

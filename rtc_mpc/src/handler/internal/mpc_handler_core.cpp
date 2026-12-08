@@ -110,17 +110,15 @@ class OmpIcvGuard {
 
 }  // namespace
 
-std::size_t ShiftWarmStart(aligator::ResultsTpl<double>& results,
-                           const aligator::TrajOptProblemTpl<double>& problem,
-                           const Eigen::VectorXd& x0, int shift, const OCPHandlerBase& ocp,
-                           bool reference_seed) {
+void ShiftWarmStart(aligator::ResultsTpl<double>& results,
+                    const aligator::TrajOptProblemTpl<double>& problem, const Eigen::VectorXd& x0,
+                    int shift, const OCPHandlerBase& ocp, bool reference_seed) {
   if (shift == 0) {
     results.xs.front() = x0;
   }
   for (int i = 0; i < shift; ++i) {
     results.cycleAppend(problem, x0);
   }
-  const std::size_t cleared = ocp.ClearInactiveMultipliers(results.vs);
   if (reference_seed) {
     const auto n = static_cast<int>(results.us.size());
     for (int k = std::max(0, n - shift); k < n; ++k) {
@@ -128,7 +126,6 @@ std::size_t ShiftWarmStart(aligator::ResultsTpl<double>& results,
       static_cast<void>(ocp.ReferenceControl(k, results.us[static_cast<std::size_t>(k)]));
     }
   }
-  return cleared;
 }
 
 void MPCHandlerCore::RecomputeContactVarDim(const RobotModelHandler& model) noexcept {
@@ -410,7 +407,6 @@ MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateS
       shift = static_cast<int>(d);
     }
   }
-  cleared_multipliers_ = 0;
   last_node_shift_ = 0;
   if (cold_seeded) {
     ColdSeedGuess(ocp, q_current_, x_current_);
@@ -418,12 +414,11 @@ MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateS
   } else {
     // Aligator's canonical shift-warm-start, `shift` times: rotates
     // xs/us/vs/lams/gains left by one node in-place (no alloc), re-seeds
-    // xs.front() = x0. A node whose mode changed since its multipliers were
-    // solved must not carry them into rows its new mode does not bind; the
-    // nodes appended at the end start from the reference control.
+    // xs.front() = x0. The nodes appended at the end start from the
+    // reference control.
     try {
-      cleared_multipliers_ = ShiftWarmStart(solver_->results_, ocp.problem(), x_current_, shift,
-                                            ocp, use_reference_control_seed_);
+      ShiftWarmStart(solver_->results_, ocp.problem(), x_current_, shift, ocp,
+                     use_reference_control_seed_);
     } catch (...) {
       DiscardIterates();  // the rotation may have stopped partway
       return MPCSolveError::kSolverException;

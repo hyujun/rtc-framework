@@ -80,7 +80,7 @@
 # a factor 10 lower never produced a publishable plan.
 #   - hip_yaw (running and terminal) is ten times the other leg joints'. In
 #     single support the stance foot's yaw rate is held by the contact
-#     equality, so the plan turns the body through the stance hip yaw; at the
+#     tracking cost, so the plan turns the body through the stance hip yaw; at the
 #     common weight a yaw-rate command wound the hips, and the stop that
 #     followed unwound them, turning the body on the fixed feet. At ten times
 #     the drift at the stop stays small, for a yaw-rate tracking about 0.02
@@ -102,8 +102,25 @@
 #   - state / terminal: the base orientation is in this OCP's tangent order
 #     (roll, pitch, yaw); the base angular entries weigh the LOCAL angular
 #     velocity. terminal_scaling 1: the terminal weights are written out.
-#   - contact_tracking: per foot; the CoP rectangle is 0.07 × 0.02 (inside the
-#     whole-body QP's 0.08 × 0.025). The acceleration rows (0.0015 linear,
+#   - contact_tracking: per foot, by its phase — the only thing that holds a
+#     foot (this OCP has no contact constraint). stance: the foot at rest on
+#     the plane (height, tilt, and every velocity and acceleration to zero;
+#     no weight on x · y position or yaw angle). swing: the height rows
+#     (z of position, linear_velocity, linear_acceleration) follow the swing
+#     curve through the whole swing, the other rows only near lift-off and
+#     touch-down (× impact_proximity). The stance block and the swing height
+#     rows are 0.15 × the squares of the gains of the hard contact rows they
+#     replace (position z 100, tilt 80, linear velocity x · y 20 and z 10,
+#     angular velocity 20, accelerations 1). The factor is the one measured
+#     point that walks: at 0.05 the plan was lost in the stop, at 0.5 solves
+#     were withheld and the feet closed. Against the hard rows (sim walk
+#     evaluation, lock-step, 2026-12-08): walking forward the sole lands
+#     slower (0.26 → 0.05, 0.28 → 0.09, 0.37 → 0.14 m/s at three speeds);
+#     walking backward the feet step closer (0.132 → 0.089 m) and land
+#     faster (0.18 → 0.50 m/s), turning in place 0.17 → 0.39 m/s; the foot
+#     touches 3 – 6 ticks after the planned touch-down.
+#     The CoP rectangle is 0.07 × 0.02 (inside the
+#     whole-body QP's 0.08 × 0.025). The swing x · y acceleration rows (0.0015 linear,
 #     0.001 angular) are half the earlier 0.003 · 0.002, set with the
 #     foothold on (reference.yaml): the landing curve's acceleration
 #     reference is what loads the swing foot before the planned touch-down,
@@ -120,9 +137,9 @@
 # in the reference).
 #
 #
-# constraints: the reference task's contact constraints — as hard rows the
-# stance foot's stabilised acceleration and the swing foot's vertical motion
-# (its foot_constraint gains); as soft barriers, as in the reference, the
+# constraints: soft barriers only — this OCP has no hard constraint (the
+# stance foot and the swing foot's height are contact_tracking rows). As in
+# the reference, the
 # friction cone (mu, grip, its regularisation) and the CoP rectangle, each
 # with its relaxed log barrier (barrier_mu, barrier_delta: the reference's
 # values; the friction margin in N, the CoP margins in N·m). As hard rows
@@ -178,6 +195,7 @@ locomotion_controller:
       publish_deadline_ms: 70.0       # [ms] one period
       publish_prim_tol: 0.05
       require_fresh_state: true       # one solve per state snapshot
+      step_acceptance: "filter"       # the line search stalls on this problem (MPCStepAcceptance)
       num_threads: 1                  # > 1 needs a worker layout profile (launch mpc_threads)
     kinodynamic:
       horizon_nodes: 32
@@ -317,23 +335,22 @@ locomotion_controller:
           right_shoulder_roll_joint: 5.0e-5
           right_shoulder_yaw_joint: 5.0e-5
           right_elbow_joint: 5.0e-5
-      contact_tracking:              # per contact; zero rows are not tracked
-        position: [0.0, 0.0, 0.0]
-        orientation: [5000.0, 5000.0, 0.0]
-        linear_velocity: [0.0035, 0.0035, 0.0]
-        angular_velocity: [4.0, 4.0, 4.0]
-        linear_acceleration: [0.0015, 0.0015, 0.0015]
-        angular_acceleration: [0.001, 0.001, 0.001]
+      contact_tracking:              # per contact, by its phase; zero rows are not tracked
+        swing:                       # z of position · linear_velocity · linear_acceleration:
+          position: [0.0, 0.0, 1500.0]            # the whole swing; the rest × impact_proximity
+          orientation: [5000.0, 5000.0, 0.0]
+          linear_velocity: [0.0035, 0.0035, 15.0]
+          angular_velocity: [4.0, 4.0, 4.0]
+          linear_acceleration: [0.0015, 0.0015, 0.15]
+          angular_acceleration: [0.001, 0.001, 0.001]
+        stance:                      # held at rest: velocity and acceleration to zero
+          position: [0.0, 0.0, 1500.0]
+          orientation: [960.0, 960.0, 0.0]
+          linear_velocity: [60.0, 60.0, 15.0]
+          angular_velocity: [60.0, 60.0, 60.0]
+          linear_acceleration: [0.15, 0.15, 0.15]
+          angular_acceleration: [0.15, 0.15, 0.15]
       constraints:
-        foot_constraint:
-          position_z: 100.0
-          orientation: 80.0
-          linear_velocity_xy: 20.0
-          linear_velocity_z: 10.0
-          angular_velocity: 20.0
-          linear_acceleration_xy: 1.0
-          linear_acceleration_z: 1.0
-          angular_acceleration: 1.0
         friction:
           mu: 0.4                    # [-]
           grip_force: 0.0            # [N]

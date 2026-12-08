@@ -2,15 +2,18 @@
 #define RTC_MPC_OCP_CONTACT_TRACKING_RESIDUAL_HPP_
 
 /// @file contact_tracking_residual.hpp
-/// @brief The contact (foot) tracking residual of the kinodynamic OCP: for
-///        every contact frame, its position, its tilt against the support
-///        plane, and its velocity and acceleration, against per-node targets.
+/// @brief The contact tracking residual of the kinodynamic OCP: for every
+///        contact frame, its position, its tilt against the support plane,
+///        and its velocity and acceleration, against per-node targets —
+///        weighted by the contact's phase. It is what holds a stance contact
+///        still and a swing contact on its plan: the OCP has no contact
+///        constraint.
 ///
 /// ## Rows
 ///
 /// `nr = 18·n_contacts`. Contact k owns rows `18k … 18k + 17`:
 ///
-///   r_k = s_k · [ p − p*;  e_R;  v − v*;  ω − ω*;  a − a*;  α − α* ]
+///   r_k = g_k ∘ [ p − p*;  e_R;  v − v*;  ω − ω*;  a − a*;  α − α* ]
 ///
 /// - `p` the frame origin in world; `v, ω` its velocity and `a, α` its
 ///   **classical** acceleration, all on world axes at the frame origin
@@ -19,12 +22,26 @@
 ///   takes the frame's z axis `R·e_z` onto the plane normal `n` (world). It is
 ///   zero when the frame's z axis is along `n`, its norm is `sin(θ/2)` for a
 ///   tilt `θ`, and a rotation about `n` (yaw) does not change it.
-/// - `s_k ∈ [0, 1]` the contact's scale. With `s_k = 0` the block's value
-///   and Jacobian rows are exactly zero (a stance contact, or one not
-///   tracked at this node), so the row count never depends on the mode.
+/// - `g_k` the contact's 18 row gains, set by its phase from
+///   `ContactTrackingWeights` (`w`, one weight per row):
 ///
-/// The residual carries no weight: a `QuadraticResidualCost` with diagonal
-/// `W` over it gives `1/2 rᵀ W r = 1/2 s_k² Σ w_i e_i²`.
+///   | phase  | rows                                   | gain               |
+///   |--------|----------------------------------------|--------------------|
+///   | swing  | height (`kHeightRows`: p_z, v_z, a_z)  | `√w_swing`         |
+///   | swing  | the other 15                           | `s_k · √w_swing`   |
+///   | stance | all 18 (a 3-D contact: the 9 linear)   | `√w_stance`        |
+///
+///   with `s_k ∈ [0, 1]` the swing contact's scale (`impact_proximity`). A
+///   swing contact follows its height plan through the whole swing and the
+///   rest of its plan only near lift-off and touch-down. A **stance** contact
+///   is driven to rest: its velocity and acceleration targets are zero
+///   whatever `SetTarget` holds (position and tilt are tracked as given), and
+///   a 3-D (point) contact's rotation rows have gain 0.
+///
+/// The gains carry the weights, so a `QuadraticResidualCost` with the
+/// identity over the residual gives `1/2 Σ w_i (scale_i · e_i)²`. A contact
+/// whose 18 gains are all zero has exactly zero value and Jacobian rows, so
+/// the row count never depends on the mode.
 ///
 /// ## Acceleration and the dynamics
 ///
@@ -52,7 +69,7 @@
 ///
 /// ## Real-time
 ///
-/// `SetTarget`, `SetScale`, `SetPlaneNormal`, `SetFromStage`, `AcceptsStage`,
+/// `SetTarget`, `SetScale`, `SetStance`, `SetPlaneNormal`, `SetFromStage`, `AcceptsStage`,
 /// `Bind` and the accessors are noexcept and do not allocate. `evaluate` and
 /// `computeJacobians` allocate nothing of their own; the ODE's `dForward`
 /// allocates inside the library (counted by the allocation gate). The
@@ -74,10 +91,20 @@
 #include <aligator/core/function-abstract.hpp>
 #pragma GCC diagnostic pop
 
+#include <array>
 #include <memory>
 #include <vector>
 
 namespace rtc::mpc {
+
+/// @brief One weight per row of a contact's `[p; e_R; v; ω; a; α]`, by the
+///        contact's phase. Finite and ≥ 0 (the config loader checks them; the
+///        residual takes them as given).
+struct ContactTrackingWeights {
+  using Rows = Eigen::Matrix<double, 18, 1>;
+  Rows swing{Rows::Ones()};   ///< a swing contact (see the file comment for its scale)
+  Rows stance{Rows::Zero()};  ///< a stance contact
+};
 
 /// @brief What contact k is driven toward at one node (world axes, SI). The
 ///        velocity and acceleration are at the frame origin, the acceleration
@@ -103,14 +130,18 @@ struct ContactTrackingData : aligator::StageFunctionDataTpl<double> {
   }
 
   ContactKinematics kin;  ///< the frame kinematics through the stage ODE (own)
-  /// Non-owning; null by default. As `ContactConstraintData::shared_kin`:
-  /// kinematics the stage that owns this data has evaluated at the same
-  /// `(x, u)` before each call, read instead of `kin`.
+  /// Non-owning; null by default. When set (by the stage that owns this
+  /// data — see `ContactKinematics`), its owner has run `ForwardKinematics`
+  /// before each `evaluate` and `KinematicsDerivatives` with the ODE
+  /// derivatives before each `computeJacobians`, at the same `(x, u)` and
+  /// through the bound ODE: the residual reads it and evaluates neither the
+  /// ODE nor the kinematics itself.
   ContactKinematics* shared_kin{nullptr};
-  /// The scale each contact was evaluated with (0 = block skipped): the
-  /// Jacobian uses the same, so value and Jacobian always belong together.
-  std::vector<double> scale_used;
-  bool evaluated{false};  ///< an `evaluate` with a non-zero scale ran on this data
+  /// The row gains each contact was evaluated with (all zero = block
+  /// skipped): the Jacobian uses the same, so value and Jacobian always
+  /// belong together.
+  std::vector<ContactTrackingWeights::Rows> gain_used;
+  bool evaluated{false};  ///< an `evaluate` with a non-zero gain ran on this data
 };
 
 /// @brief The `18·n_contacts` contact tracking residual over the kinodynamic
@@ -131,10 +162,16 @@ class ContactTrackingResidual final : public aligator::StageFunctionTpl<double> 
   ///        `1/kMinArcNorm` (value and Jacobian of the same held function).
   static constexpr double kMinArcNorm = 1e-3;
 
+  /// @brief The rows of a swing contact that its scale does not multiply:
+  ///        world z of the position, the linear velocity and the linear
+  ///        acceleration.
+  static constexpr std::array<int, 3> kHeightRows{2, 8, 14};
+
   /// @brief A residual over @p ode's state, input and contact frames, with
-  ///        every scale 0, zero targets and the plane normal `+z`. Unbound —
-  ///        `Bind` before `createData`. Allocates (configure time).
-  explicit ContactTrackingResidual(const Ode& ode);
+  ///        every contact in swing at scale 0, zero targets and the plane
+  ///        normal `+z`. Unbound — `Bind` before `createData`. Allocates
+  ///        (configure time).
+  explicit ContactTrackingResidual(const Ode& ode, const ContactTrackingWeights& weights = {});
 
   /// @brief Evaluate @p ode (the stage's own copy) for the acceleration; null
   ///        unbinds. Does not allocate.
@@ -149,9 +186,14 @@ class ContactTrackingResidual final : public aligator::StageFunctionTpl<double> 
   ///         non-finite target.
   [[nodiscard]] bool SetTarget(int contact, const ContactTrackingTarget& target) noexcept;
 
+  /// @brief Put @p contact in swing at @p scale.
   /// @return false, writing nothing, for a contact out of range or a scale
   ///         outside `[0, 1]` (NaN included).
   [[nodiscard]] bool SetScale(int contact, double scale) noexcept;
+
+  /// @brief Put @p contact in stance.
+  /// @return false, writing nothing, for a contact out of range.
+  [[nodiscard]] bool SetStance(int contact) noexcept;
 
   /// @return false, writing nothing, for a normal that is not finite and unit
   ///         (`|‖n‖² − 1| ≤ kSurfaceNormalTolerance`). Stored normalised.
@@ -159,7 +201,7 @@ class ContactTrackingResidual final : public aligator::StageFunctionTpl<double> 
 
   /// @brief All of one node at once: each contact's target from @p stage
   ///        (`contact_pose` position, `contact_twist`, `contact_acceleration`),
-  ///        its scale `0` when its bit of `stage.mode` is set (stance) and
+  ///        stance when its bit of `stage.mode` is set and swing at scale
   ///        `impact_proximity[k]` otherwise, and the plane normal from
   ///        @p terrain.
   /// @return false, writing nothing, when any of those would be refused by
@@ -175,7 +217,17 @@ class ContactTrackingResidual final : public aligator::StageFunctionTpl<double> 
 
   [[nodiscard]] int n_contacts() const noexcept { return static_cast<int>(contact_ids_.size()); }
 
+  /// @return the swing scale last set (0 for a stance contact); NaN for a
+  ///         contact out of range.
   [[nodiscard]] double scale(int contact) const noexcept;
+
+  /// @return whether @p contact is in stance (false out of range).
+  [[nodiscard]] bool stance(int contact) const noexcept;
+
+  /// @return @p contact's row gains (zero out of range).
+  [[nodiscard]] const ContactTrackingWeights::Rows& gains(int contact) const noexcept;
+
+  [[nodiscard]] const ContactTrackingWeights& weights() const noexcept { return weights_; }
 
   [[nodiscard]] const ContactTrackingTarget& target(int contact) const noexcept;
 
@@ -193,12 +245,19 @@ class ContactTrackingResidual final : public aligator::StageFunctionTpl<double> 
   [[nodiscard]] std::shared_ptr<BaseData> createData() const override;
 
  private:
+  void WriteGains(std::size_t contact) noexcept;
+
   std::vector<pinocchio::FrameIndex> contact_ids_;
   int nq_{0};
   int njoints_{0};
   int nframes_{0};
   std::vector<ContactTrackingTarget> targets_;
   std::vector<double> scales_;
+  std::vector<char> stance_;
+  std::vector<ContactTrackingWeights::Rows> gains_;  ///< from the phase, scale and weights
+  ContactTrackingWeights weights_;
+  ContactTrackingWeights::Rows sqrt_swing_;
+  ContactTrackingWeights::Rows sqrt_stance_;  ///< rotation rows 0 for a 3-D contact
   Eigen::Vector3d normal_{0.0, 0.0, 1.0};
   const Ode* ode_{nullptr};  // non-owning; the stage's ODE
 };

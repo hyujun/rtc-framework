@@ -38,18 +38,15 @@ namespace rtc::mpc::internal {
 
 /// @brief Move @p results on by @p shift nodes for the next solve's warm
 ///        start: `shift` times `cycleAppend(problem, x0)` (0: node 0's state
-///        becomes @p x0, nothing else moves), then the OCP clears the
-///        multipliers of the rows its current modes make inactive, then —
+///        becomes @p x0, nothing else moves), then —
 ///        with @p reference_seed — the controls of the `shift` nodes appended
 ///        at the end are the OCP's reference control of those nodes (where it
 ///        has one); their states stay the last node's and their multipliers 0.
 ///        Does not allocate. May throw (Aligator's `cycleAppend`).
 /// @pre `0 ≤ shift < ` the problem's stage count.
-/// @return the multiplier entries the OCP cleared.
-std::size_t ShiftWarmStart(aligator::ResultsTpl<double>& results,
-                           const aligator::TrajOptProblemTpl<double>& problem,
-                           const Eigen::VectorXd& x0, int shift, const OCPHandlerBase& ocp,
-                           bool reference_seed);
+void ShiftWarmStart(aligator::ResultsTpl<double>& results,
+                    const aligator::TrajOptProblemTpl<double>& problem, const Eigen::VectorXd& x0,
+                    int shift, const OCPHandlerBase& ocp, bool reference_seed);
 
 /// @brief Non-owning, non-copyable helper holding the solver and warm-start
 ///        workspace used by the concrete `MPCHandlerBase` subclasses.
@@ -96,11 +93,6 @@ class MPCHandlerCore {
   [[nodiscard]] int nu() const noexcept { return nu_; }
 
   [[nodiscard]] int n_contact_vars() const noexcept { return n_contact_vars_; }
-
-  /// @return how many multiplier entries the OCP cleared after the last
-  ///         shift (`OCPHandlerBase::ClearInactiveMultipliers`; 0 on a cold
-  ///         tick).
-  [[nodiscard]] std::size_t ClearedMultipliers() const noexcept { return cleared_multipliers_; }
 
   /// @return the nodes the last solve shifted its warm start by (0 on a
   ///         cold-seeded solve — after a build, a rejection, or a node-grid
@@ -177,9 +169,8 @@ class MPCHandlerCore {
   // ── State ────────────────────────────────────────────────────────────
   bool initialised_{false};
   bool first_solve_after_build_{true};
-  std::size_t cleared_multipliers_{0};  // by the OCP after the last shift
-  int last_node_shift_{0};              // nodes the last solve's warm start moved by
-  bool have_node_index_{false};         // last_node_index_ names the iterates' node grid index
+  int last_node_shift_{0};       // nodes the last solve's warm start moved by
+  bool have_node_index_{false};  // last_node_index_ names the iterates' node grid index
   std::int64_t last_node_index_{0};
   bool have_state_epoch_{false};  // last_state_epoch_ names the iterates' state stream
   std::uint32_t last_state_epoch_{0};
