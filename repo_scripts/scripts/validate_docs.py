@@ -67,7 +67,12 @@ D12 the two constitutions (``CLAUDE.md`` / ``AGENTS.md``) stay inside a size
     is, not what shape it has: one cell of controllers.md had grown past 4,000
     characters, holding a dozen rules nobody could find or cite, while its row
     count stayed flat.  Fenced blocks are exempt; ``allow D12`` covers a line.
-D13 every ``CLAUDE.md §N[.M]`` / ``AGENTS.md §N[.M]`` reference -- plain or in
+    The cell cap (not the prose-line cap) also covers the constitution's
+    companion documents (CONSTITUTION_COMPANION_DOCS): the constitution sends
+    its reader there, and the 4,000-character cell that started the cap was in
+    a document that later moved out of ``agent_docs/`` -- the move took the cap
+    off while ``docs/testing.md`` kept cells of 3,600 characters (#849).
+D13 every numbered ref into ``CLAUDE.md`` / ``AGENTS.md`` (``§6`` / ``§6.5``) -- plain or in
     link form, in the docs and in the comments of every tracked source / config
     file (see :func:`is_section_ref_source`) -- names a numbered heading the
     target file actually has, and a bare ``§N`` inside a constitution resolves
@@ -113,7 +118,7 @@ D14 every git-tracked ``README.md`` has a byte budget in
     issue number (``#123``) in the body outside ``## 더 읽기`` and headings (a
     heading may keep one because anchors cite it).  Honours ``allow D14`` for a
     single line.
-D15 a README section cited BY NAME resolves.  ``repo_scripts/README.md "빌드
+D15 a section cited BY NAME resolves.  ``repo_scripts/README.md "빌드
     병렬도와 메모리"``, ``README §흔한 실패와 감별``, ``integrated_bringup README
     §Scene overlay``, ``[x](../rtc_tools/README.md) §포구 평가 도구`` and
     ``se3/README "Limits"`` name a section by its title; D2 only follows ``#anchor``
@@ -125,12 +130,28 @@ D15 a README section cited BY NAME resolves.  ``repo_scripts/README.md "빌드
     that starts with a digit is a numbered ref (D10 / D13).  The cited README is
     found relative to the citing file, then the repo root, then by unique suffix
     among tracked READMEs; a bare ``README`` means the nearest ancestor README;
-    what cannot be resolved is D1's business and is skipped.  Scanned: tracked
-    markdown (outside fences) and the same non-markdown files as D13, whole text.
-    Only README targets are in scope (README_REF_TARGET_RE, the one place to widen
-    it -- issue #849).  Honours ``allow D15``.  ``--files`` checks the refs FROM
-    the given files; a heading rename that breaks refs in files nobody touched is
+    what cannot be resolved is D1's business and is skipped.  Any other markdown
+    document is cited the same way -- ``docs/tracing.md §Kernel timeline 가용성``
+    in a script's message, ``[x](../docs/testing.md) §Test 측정`` in a README --
+    and resolves the same way: relative to the citing file, the repo root, then a
+    unique path suffix among tracked documents (an ambiguous bare name such as
+    ``controllers.md`` is skipped).  A ref that cites only the start of a heading
+    (``§Clock`` for "Clock 시간축 규칙") does not resolve: the prefix test cannot
+    tell an abbreviation from prose, so a ref names the whole heading.  The
+    prefix may not cut an ASCII word (``§RT-99`` is not ``RT-9``; a Korean
+    particle after a name is fine), a numbered heading ("4. Workflow Loop")
+    is cited by its title too, and a cited text that starts with a format
+    placeholder (``%s``, ``{name}``) is a ref built at run time and skipped.  Scanned:
+    tracked markdown (outside fences) and the same non-markdown files as D13,
+    whole text.  Honours ``allow D15``.  ``--files`` checks the refs FROM the
+    given files; a heading rename that breaks refs in files nobody touched is
     caught by the full scan in CI.
+D16 a markdown file name is kebab-case lower case (``rt-setup-rationale.md``);
+    ``README.md`` / ``AGENTS.md`` / ``CLAUDE.md`` / ``SKILL.md`` are the
+    exceptions.  ``agent_docs/conventions.md`` has asked for it since #848 and
+    nothing checked it.  MD_NAME_EXEMPT lists the files that keep another name
+    for a reason of their own (a test golden named after its test) -- not a
+    backlog: the existing names were renamed in the same change (#849).
 
 Both a static lint *and* a probe are required, and neither subsumes the other.
 A doubled backslash (``\\\\b``) makes grep exit 2 -- loud.  But ``\\|`` inside
@@ -455,10 +476,9 @@ TREE_MARKER_RE = re.compile(r"[├└]──")
 README_ISSUE_NUMBER_RE = re.compile(r"(?<![\w&/#])#\d{2,5}\b")
 MD_LINK_DEST_RE = re.compile(r"(?<=\]\()[^)\s]*")
 
-# D15: a README section cited by name.  README_REF_TARGET_RE is the one place that
-# says which files a named-section ref may point at -- widen it (to docs/*.md, ...)
-# when issue #849 extends this beyond READMEs.
-README_REF_TARGET_RE = re.compile(r"(?:^|/)README\.md$")
+# D15: a section cited by name.  READMEs have forms of their own (extension-less,
+# bare, quoted); any other markdown document is cited as `<path>.md §<text>` or
+# `[label](<path>.md) §<text>`.
 # `<path>README(.md)?` (path optional, optional closing backtick) then `§<text>`,
 # a straight-quoted "<text>" or a curly-quoted “<text>”.  A straight quote must be
 # separated from README by whitespace: `"README.md"` closing a string literal is
@@ -467,8 +487,13 @@ README_NAMED_REF_RE = re.compile(
     r"(?<![\w.-])(?P<path>(?:[\w.-]+/)*)README(?P<ext>\.md)?`?"
     r"(?:(?=\s*§\s*(?P<sec>[^\n]*))\s*§|\s+\"(?P<q1>[^\"\s][^\"]*)\"|\s*“(?P<q2>[^”]+)”)"
 )
-README_LINK_REF_RE = re.compile(
-    r"\[(?:[^\]\\]|\\.)*\]\((?P<path>[^)\s#]*README\.md)\)\s*§\s*(?P<sec>[^\n]*)"
+DOC_LINK_REF_RE = re.compile(
+    r"\[(?:[^\]\\]|\\.)*\]\((?P<path>[^)\s#]*\.md)\)\s*§\s*(?P<sec>[^\n]*)"
+)
+# `<path>.md §<text>`, the path optionally in backticks.  A README path matches too
+# and is left to README_NAMED_REF_RE, which already took it.
+DOC_NAMED_REF_RE = re.compile(
+    r"(?<![\w.-])(?P<path>(?:[\w.-]+/)*[\w.-]+\.md)`?\s*§\s*(?P<sec>[^\n]*)"
 )
 README_WORD_BEFORE_RE = re.compile(r"`?([\w.-]+)`?\s+$")
 
@@ -499,6 +524,17 @@ SECTION_REF_EXTRA_EXTS = (
     ".xml",
 )
 SECTION_REF_EXTRA_NAMES = frozenset({".clang-tidy", ".clang-format", "CMakeLists.txt"})
+
+# D16: markdown file names.
+MD_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+MD_NAME_EXCEPTIONS = frozenset({"README.md", "AGENTS.md", "CLAUDE.md", "SKILL.md"})
+# Files that keep another name for a reason of their own.  Not a backlog.
+MD_NAME_EXEMPT = frozenset(
+    {
+        # Golden render of test_hand_canfd_gate.py, named after the module it pins.
+        "rtc_tools/test/data/hand_canfd_gate_echo_render.md",
+    }
+)
 
 
 def is_section_ref_source(rel: str) -> bool:
@@ -874,7 +910,7 @@ class Repo:
         self._budgets: dict[str, tuple[int, int]] | None = None
         # D14: (budgets, strict paths) of README_BUDGET_FILE, loaded on first use.
         self._readme: tuple[dict[str, tuple[int, int]], set[str]] | None = None
-        # D15: normalised section names per README, keyed by repo-relative path.
+        # D15: normalised section names per document, keyed by repo-relative path.
         self._names_cache: dict[str, set[str]] = {}
 
     def readme_budgets(self) -> tuple[dict[str, tuple[int, int]], set[str]]:
@@ -891,8 +927,8 @@ class Repo:
         """Same guard as :meth:`has_budget_file`, for the README budget file."""
         return (self.root / README_BUDGET_FILE).is_file()
 
-    def readme_section_names(self, rel: str) -> set[str]:
-        """D15: the names a ref to README ``rel`` may use (cached)."""
+    def names_of(self, rel: str) -> set[str]:
+        """D15: the names a ref to document ``rel`` may use (cached)."""
         if rel not in self._names_cache:
             try:
                 text = (self.root / rel).read_text(encoding="utf-8")
@@ -994,7 +1030,7 @@ def check_file(repo: Repo, rel: str) -> list[Finding]:
     # Sources / scripts / configs: only the section refs (D13, D15).
     return [
         *check_section_resolution(repo, rel, text, markdown=False),
-        *check_readme_section_refs(repo, rel, text, markdown=False),
+        *check_named_section_refs(repo, rel, text, markdown=False),
     ]
 
 
@@ -1105,7 +1141,8 @@ def check_markdown(repo: Repo, rel: str, text: str) -> list[Finding]:
     findings.extend(check_line_shape(rel, text))
     findings.extend(check_size_budget(rel, text, repo.budgets()))
     findings.extend(check_readme(repo, rel, text))
-    findings.extend(check_readme_section_refs(repo, rel, text))
+    findings.extend(check_named_section_refs(repo, rel, text))
+    findings.extend(check_md_name(rel))
     if rel in COUNT_SCOPED_DOCS:
         findings.extend(check_package_count(rel, text, repo.package_count(), allowed))
     return findings
@@ -1163,14 +1200,17 @@ def check_constitution_size(rel: str, text: str) -> list[Finding]:
 def check_line_shape(rel: str, text: str) -> list[Finding]:
     """D12 -- a rule document's prose lines and table cells stay citeable.
 
-    One loop for both scopes, which differ only on tables: a constitution's
-    table rows are exempt outright, while under LINE_CAP_DIRS the row is free
-    and each cell is capped -- the failure that cap exists for is one cell
-    swallowing a section.
+    One loop for three scopes.  A constitution's prose lines are capped and its
+    table rows exempt outright; under LINE_CAP_DIRS prose lines are capped too,
+    the row is free and each cell is capped -- the failure that cap exists for
+    is one cell swallowing a section; a companion document
+    (CONSTITUTION_COMPANION_DOCS) gets the cell cap alone.
     """
     findings: list[Finding] = []
-    cap_cells = rel.endswith(".md") and rel.startswith(LINE_CAP_DIRS)
-    if not (cap_cells or rel in CONSTITUTION_DOCS):
+    is_md = rel.endswith(".md")
+    cap_lines = rel in CONSTITUTION_DOCS or (is_md and rel.startswith(LINE_CAP_DIRS))
+    cap_cells = is_md and rel.startswith((*LINE_CAP_DIRS, *CONSTITUTION_COMPANION_DOCS))
+    if not (cap_cells or cap_lines):
         return findings
     allowed = suppressions(text)
     for lineno, (raw, in_fence) in enumerate(iter_lines_with_fence_state(text), 1):
@@ -1190,7 +1230,7 @@ def check_line_shape(rel: str, text: str) -> list[Finding]:
                         "rule; lift the rest into bullets under the table",
                     )
                 )
-        elif len(raw) > CONSTITUTION_MAX_LINE_CHARS:
+        elif cap_lines and len(raw) > CONSTITUTION_MAX_LINE_CHARS:
             findings.append(
                 Finding(
                     rel,
@@ -1201,6 +1241,22 @@ def check_line_shape(rel: str, text: str) -> list[Finding]:
                 )
             )
     return findings
+
+
+def check_md_name(rel: str) -> list[Finding]:
+    """D16 -- a markdown file is named in kebab-case lower case."""
+    name = Path(rel).name
+    if MD_NAME_RE.match(name) or name in MD_NAME_EXCEPTIONS or rel in MD_NAME_EXEMPT:
+        return []
+    return [
+        Finding(
+            rel,
+            1,
+            "D16",
+            f"'{name}' is not a kebab-case lower-case name (agent_docs/conventions.md) -- "
+            "rename it and every reference to it in the same change",
+        )
+    ]
 
 
 def is_budgeted(rel: str) -> bool:
@@ -1535,22 +1591,45 @@ def section_names(text: str) -> set[str]:
     # cwd · ...)", "Scene overlay (`sim_overlay:=`) -- ...") and a ref cites the
     # title alone, so the title before the first " (" / dash is a name as well.
     names.update(HEADING_GLOSS_RE.split(n, maxsplit=1)[0] for n in list(names))
+    # A numbered heading ("4. Workflow Loop", "6.9 Slip") is cited by its title too.
+    names.update(HEADING_NUMBER_RE.sub("", n) for n in list(names))
     names.discard("")
     return names
 
 
 HEADING_GLOSS_RE = re.compile(r"\s+(?:\(|[\u2014\u2013])")
+HEADING_NUMBER_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s+")
+# A cited text that starts with a format placeholder is a ref built at run time.
+FORMAT_PLACEHOLDER_STARTS = ("%", "{", "$", "<")
+
+
+def cites_name(wanted: str, name: str) -> bool:
+    """Does the cited text ``wanted`` start with section name ``name``, at a word end?
+
+    The name's extent in the cited text is unknown (prose follows it), so a prefix
+    is enough -- but not one that cuts an ASCII word: ``§RT-99`` is not ``RT-9``.
+    A Korean particle attaches to the name with no space (``§ARCH-6 세부 스펙이``),
+    so a following Hangul letter does not cut it.
+    """
+    if not wanted.startswith(name):
+        return False
+    rest = wanted[len(name) :]
+    return not (rest and _ascii_word(rest[0]) and _ascii_word(name[-1]))
+
+
+def _ascii_word(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
 
 
 BOLD_SPAN_RE = re.compile(r"\*\*(.+?)\*\*")
 
 
-def _resolve_readme(repo: Repo, rel: str, path: str) -> str | None:
-    """The tracked README that a ref in ``rel`` means by ``path`` (``""`` = bare README).
+def _resolve_doc(repo: Repo, rel: str, path: str) -> str | None:
+    """The tracked document that a ref in ``rel`` means by ``path`` (``""`` = bare README).
 
-    Relative to the citing file, then the repo root, then a unique suffix among the
-    tracked READMEs; a bare README is the nearest ancestor.  ``None`` = unresolvable
-    (D1's business, not D15's).
+    Relative to the citing file, then the repo root, then a unique path suffix among
+    the tracked documents; a bare README is the nearest ancestor.  ``None`` =
+    unresolvable or ambiguous (D1's business, not D15's).
     """
     if path in ("", README_NAME):
         d = Path(rel).parent
@@ -1565,23 +1644,30 @@ def _resolve_readme(repo: Repo, rel: str, path: str) -> str | None:
         path += ".md"
     for cand in ((Path(rel).parent / path).as_posix(), path):
         norm = normalise(cand)
-        if norm and norm in repo.fileset and README_REF_TARGET_RE.search(norm):
+        if norm and norm in repo.fileset:
             return norm
-    hits = [f for f in repo.files if (f == path or f.endswith("/" + path)) and is_readme(f)]
+    hits = [f for f in repo.files if f == path or f.endswith("/" + path)]
     return hits[0] if len(hits) == 1 else None
 
 
-def check_readme_section_refs(
+def _cell_cut(cited: str) -> str:
+    """The cited text up to the first unescaped ``|`` (a table cell's end)."""
+    return TABLE_CELL_SPLIT_RE.split(cited, maxsplit=1)[0]
+
+
+def check_named_section_refs(
     repo: Repo, rel: str, text: str, *, markdown: bool = True
 ) -> list[Finding]:
-    """D15 -- a README section cited by name names a heading or bold span that exists."""
+    """D15 -- a section cited by name names a heading or bold span that exists."""
     findings: list[Finding] = []
     allowed = suppressions(text)
     lines = (
         iter_lines_with_fence_state(text) if markdown else ((r, False) for r in text.splitlines())
     )
     for lineno, (raw, in_fence) in enumerate(lines, 1):
-        if in_fence or "D15" in allowed.get(lineno, frozenset()) or "README" not in raw:
+        if in_fence or "D15" in allowed.get(lineno, frozenset()):
+            continue
+        if "README" not in raw and "§" not in raw:
             continue
         # (readme path as cited, cited text) per ref on the line
         refs: list[tuple[str, str]] = []
@@ -1596,7 +1682,7 @@ def check_readme_section_refs(
                 (
                     t
                     for a, b, t in links
-                    if a < m.start() < b and README_REF_TARGET_RE.search(t) and not m.group("path")
+                    if a < m.start() < b and is_readme(t) and not m.group("path")
                 ),
                 None,
             )
@@ -1606,23 +1692,31 @@ def check_readme_section_refs(
                 # A bare README preceded by a directory name (a package, say) is
                 # that directory's README.
                 w = README_WORD_BEFORE_RE.search(raw[: m.start()])
-                if w and _resolve_readme(repo, rel, f"{w.group(1)}/README.md"):
+                if w and _resolve_doc(repo, rel, f"{w.group(1)}/README.md"):
                     path = f"{w.group(1)}/README.md"
             cited = (
                 m.group("sec") if m.group("sec") is not None else m.group("q1") or m.group("q2")
             )
-            refs.append((path, cited.split("|")[0] if m.group("sec") is not None else cited))
-        for m in README_LINK_REF_RE.finditer(raw):
-            refs.append((m.group("path"), m.group("sec").split("|")[0]))
+            refs.append((path, _cell_cut(cited) if m.group("sec") is not None else cited))
+        for m in DOC_NAMED_REF_RE.finditer(raw):
+            if Path(m.group("path")).name != README_NAME:
+                refs.append((m.group("path"), _cell_cut(m.group("sec"))))
+        for m in DOC_LINK_REF_RE.finditer(raw):
+            refs.append((m.group("path"), _cell_cut(m.group("sec"))))
         for path, cited in refs:
-            target = _resolve_readme(repo, rel, path)
+            target = _resolve_doc(repo, rel, path)
             wanted = norm_section_name(cited)
-            if target is None or not wanted or wanted[0].isdigit():
+            if (
+                target is None
+                or not wanted
+                or wanted[0].isdigit()
+                or wanted.startswith(FORMAT_PLACEHOLDER_STARTS)
+            ):
                 continue
             # `§` form: some name is a prefix of the rest of the line (the name's
             # extent is unknown).  Quoted form: equals a name or extends one.  Both
-            # reduce to the same prefix test.
-            if not any(wanted.startswith(n) for n in repo.readme_section_names(target)):
+            # reduce to the same prefix test, cut at a word end.
+            if not any(cites_name(wanted, n) for n in repo.names_of(target)):
                 shown = " ".join(cited.split())[:60]
                 findings.append(
                     Finding(
@@ -2295,6 +2389,26 @@ DOC_FIXTURES: list[tuple[str, str, str, list[str]]] = [
         "<!-- validate-docs: allow D12 -->\n" + "a" * 501 + "\n",
         [],
     ),
+    (
+        "D12 cell cap covers a companion document",
+        "docs/testing.md",
+        "| a | " + "b" * 501 + " |\n",
+        ["D12"],
+    ),
+    (
+        "D12 cell cap covers docs/reference",
+        "docs/reference/f.md",
+        "| a | " + "b" * 501 + " |\n",
+        ["D12"],
+    ),
+    ("D12 a companion's prose line is not capped", "docs/testing.md", "a" * 501 + "\n", []),
+    ("D12 cell cap stops at the companions", "docs/f.md", "| a | " + "b" * 501 + " |\n", []),
+    ("D16 snake_case file name", "docs/new_page.md", "# x\n", ["D16"]),
+    ("D16 upper-case file name", "pkg/docs/GUIDE.md", "# x\n", ["D16"]),
+    ("D16 kebab-case with digits", "docs/l8-bringup-2.md", "# x\n", []),
+    ("D16 README / SKILL keep their names", ".claude/skills/x/SKILL.md", "# x\n", []),
+    ("D16 a nested README", "pkg/sub/README.md", "# x\n", []),
+    ("D16 an exempt golden", "rtc_tools/test/data/hand_canfd_gate_echo_render.md", "# x\n", []),
     ("D13 dangling section ref", "agent_docs/f.md", "see CLAUDE.md \u00a799.9\n", ["D13"]),
     (
         "D13 dangling ref in link form",
@@ -2814,15 +2928,21 @@ README_FIXTURES: list[tuple[str, str, str, str, list[str]]] = [
         [],
     ),
 ]
-# D15 over a hermetic corpus: README texts that are added to a scratch Repo, then
-# (name, citing file, body, codes) through check_readme_section_refs.
-SECTION_NAME_READMES = {
+# D15 over a hermetic corpus: document texts that are added to a scratch Repo, then
+# (name, citing file, body, codes) through check_named_section_refs.
+SECTION_NAME_DOCS = {
     "fx/README.md": (
         "# Pkg\n\n## 흔한 실패와 감별 (colcon · venv)\n\n**Limits and units**\n\n"
         "### Scene overlay (`sim_overlay:=`) — gloss\n\n```\n## Fenced heading\n```\n"
     ),
     "fx/sub/README.md": "# Sub\n\n## Inner topic\n",
     "other/lib/qq/README.md": "# QQ\n\n### Limits\n",
+    "fx/docs/guide.md": (
+        "# Guide\n\n## Clock 시간축 규칙\n\n**Shipped postures**\n\n## 4. Workflow Loop\n\n"
+        "**RT-9**\n\n## Ack \\| Nack\n"
+    ),
+    "fa/notes/dup.md": "# Dup A\n",
+    "fb/notes/dup.md": "# Dup B\n",
 }
 SECTION_NAME_CASES: list[tuple[str, str, str, list[str]]] = [
     ("resolves to a heading", "docs/a.md", "see fx/README.md §Scene overlay\n", []),
@@ -2886,11 +3006,43 @@ SECTION_NAME_CASES: list[tuple[str, str, str, list[str]]] = [
         [],
     ),
     ("fenced block is skipped", "docs/a.md", "```\nfx/README.md §Nope\n```\n", []),
+    # Any markdown document, not only a README (#849).
+    ("doc ref resolves", "docs/a.md", "fx/docs/guide.md §Clock 시간축 규칙 이 갖는다\n", []),
+    ("doc ref to a bold span", "docs/a.md", "`fx/docs/guide.md` §Shipped postures.\n", []),
+    ("doc ref unresolved", "docs/a.md", "fx/docs/guide.md §Nope\n", ["D15"]),
+    ("doc ref citing a heading's start only", "docs/a.md", "fx/docs/guide.md §Clock.\n", ["D15"]),
+    ("doc ref relative to the citing file", "fx/docs/b.md", "guide.md §Guide\n", []),
+    ("doc ref, unique suffix", "docs/a.md", "docs/guide.md §Nope\n", ["D15"]),
+    ("doc ref, ambiguous name is skipped", "docs/a.md", "dup.md §Nope\n", []),
+    ("doc ref, numbered is skipped", "docs/a.md", "fx/docs/guide.md §3.2\n", []),
+    ("doc link form", "docs/a.md", "[g](../fx/docs/guide.md) §Guide\n", []),
+    ("doc link form unresolved", "docs/a.md", "[guide.md](../fx/docs/guide.md) §Nope\n", ["D15"]),
+    ("doc ref in a table cell", "docs/a.md", "| fx/docs/guide.md §Guide | Nope |\n", []),
+    (
+        "an escaped pipe does not end the cell",
+        "docs/a.md",
+        "| fx/docs/guide.md §Ack \\| Nack | x |\n",
+        [],
+    ),
+    ("numbered heading cited by its title", "docs/a.md", "fx/docs/guide.md §Workflow Loop\n", []),
+    ("numbered heading cited in full", "docs/a.md", "fx/docs/guide.md §4. Workflow Loop\n", []),
+    ("a name ends at a word end", "docs/a.md", "fx/docs/guide.md §RT-9 이 막는다\n", []),
+    (
+        "a particle may follow a name",
+        "docs/a.md",
+        "fx/docs/guide.md §Clock 시간축 규칙이 갖는다\n",
+        [],
+    ),
+    ("a longer ID is not a shorter name", "docs/a.md", "fx/docs/guide.md §RT-99\n", ["D15"]),
+    ("a format placeholder is skipped", "docs/a.md", "fx/docs/guide.md §{name}\n", []),
 ]
 SECTION_NAME_SOURCE_CASES: list[tuple[str, str, str, list[str]]] = [
     ("source comment unresolved", "fx/src/x.cpp", "// see README \u00a7Nope\n", ["D15"]),
     ("source comment resolved", "fx/src/x.cpp", "// see README \u00a7Pkg\n", []),
     ("source: fence markers mean nothing", "fx/x.py", "```\n# fx/README.md §Nope\n", ["D15"]),
+    ("source string names a doc", "fx/x.sh", 'echo "see fx/docs/guide.md §Guide"\n', []),
+    ("source string, unresolved", "fx/x.sh", 'echo "see fx/docs/guide.md §Nope"\n', ["D15"]),
+    ("source format string", "fx/x.cpp", 'printf("see fx/docs/guide.md §%s", n);\n', []),
 ]
 # (name, readme_budget.yaml text, base text, want codes) through check_budget_raises
 # with the D14 arguments; and the parse of the `strict` flag.
@@ -3096,17 +3248,17 @@ def self_test() -> int:
 
     # D15: a scratch Repo whose tracked set gains the fixture READMEs.
     repo_names = Repo(repo_root())
-    for rel, readme_text in SECTION_NAME_READMES.items():
+    for rel, doc_text in SECTION_NAME_DOCS.items():
         repo_names.files.append(rel)
         repo_names.fileset.add(rel)
-        repo_names._names_cache[rel] = section_names(readme_text)
+        repo_names._names_cache[rel] = section_names(doc_text)
     for name, rel, body, want in SECTION_NAME_CASES:
-        got_codes = sorted(f.code for f in check_readme_section_refs(repo_names, rel, body))
+        got_codes = sorted(f.code for f in check_named_section_refs(repo_names, rel, body))
         if got_codes != sorted(want):
             failures.append(f"README ref {name!r}: codes={got_codes}, want {sorted(want)}")
     for name, rel, body, want in SECTION_NAME_SOURCE_CASES:
         got_codes = sorted(
-            f.code for f in check_readme_section_refs(repo_names, rel, body, markdown=False)
+            f.code for f in check_named_section_refs(repo_names, rel, body, markdown=False)
         )
         if got_codes != sorted(want):
             failures.append(f"README ref source {name!r}: codes={got_codes}, want {sorted(want)}")
@@ -3117,6 +3269,11 @@ def self_test() -> int:
     )
     if wired_codes != ["D15"]:
         failures.append(f"check_markdown does not apply D15: codes={wired_codes}")
+    wired_codes = sorted(
+        f.code for f in check_markdown(repo_names, "docs/a.md", "fx/docs/guide.md \u00a7Nope\n")
+    )
+    if wired_codes != ["D15"]:
+        failures.append(f"check_markdown does not apply D15 to documents: codes={wired_codes}")
     failures.extend(scanned_files_failures())
 
     if failures:
@@ -3146,7 +3303,7 @@ def self_test() -> int:
         + 3  # README wiring, coverage, is_readme
         + len(SECTION_NAME_CASES)
         + len(SECTION_NAME_SOURCE_CASES)
-        + 1  # D15 wiring
+        + 2  # D15 wiring (README, document)
         + 1  # scanned_files
     )
     print(f"self-test: {total} fixtures passed")
