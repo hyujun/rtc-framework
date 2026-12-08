@@ -15,7 +15,7 @@ The GUI runs on its working copy in the logging root
 seeds it from the shipped copy (``choose``); ``promote`` writes a working copy
 back into the source tree, so a change becomes a commit. demo_controller_sequence
 plays the shipped copy itself, and both name it by ``posture_code``. Operator
-guides: docs/demo-controller-gui.md §Shipped postures,
+guides: docs/demo-controller-gui.md §출하 posture,
 docs/demo-controller-sequence.md.
 """
 

@@ -696,8 +696,9 @@ if(BUILD_TESTING)
   # The MPC segment core. Its Solve() calls
   # into pinocchio (RNEA derivatives, frame Jacobian) and ProxQP — library code
   # whose Eigen/C allocations neither the operator-new gate nor rtc_base's Eigen
-  # tripwire can see (testing-debug.md §RT-1). So the RT gate here is THREE
-  # sensors: operator new (${rtc_controllers_test_include}/alloc_gate.hpp),
+  # tripwire can see (testing-debug.md §RT-1 zero-allocation 게이트). So the RT
+  # gate here is THREE sensors: operator new
+  # (${rtc_controllers_test_include}/alloc_gate.hpp),
   # and from ${rtc_base_test_include} the Eigen tripwire and the C-level
   # malloc_gate.hpp, which defines malloc in this executable and so counts
   # allocations made inside the shared libraries too. Real arm URDFs come from

@@ -4,7 +4,8 @@
 // inlined into the TU that defines the scope. Neither sees a C `malloc` made
 // inside a library that was compiled elsewhere — a shared object with explicit
 // template instantiations (pinocchio), a QP solver wrapped in another package,
-// or the package's own static library TUs (agent_docs/testing-debug.md §RT-1).
+// or the package's own static library TUs
+// (agent_docs/testing-debug.md §RT-1 zero-allocation 게이트).
 // A core whose RT path calls into those libraries therefore needs THIS gate for
 // an "allocates nothing" claim to mean anything.
 //

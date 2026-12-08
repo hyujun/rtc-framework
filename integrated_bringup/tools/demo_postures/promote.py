@@ -7,7 +7,7 @@
 Writes config/<robot>/demo_gui/ of the checkout this file is in (not the
 installed share), from the GUI's working copy in the logging root. Needs the
 workspace sourced. The logic is integrated_bringup.demo_gui.promote; the
-operator guide is docs/demo-controller-gui.md §Shipped postures.
+operator guide is docs/demo-controller-gui.md §출하 posture.
 """
 
 import sys

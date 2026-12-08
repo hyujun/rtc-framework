@@ -184,7 +184,7 @@ static_assert(std::is_trivially_copyable_v<NowLead>);
 //   t_ref_steady = recv_steady − (recv_wall − stamp)
 //
 // This is the only use of a header stamp in the catching core, and it is the
-// recorded exception in agent_docs/invariants.md §Clock.
+// recorded exception in agent_docs/invariants.md §Clock 시간축 규칙.
 // Its conditions: (1) freshness / stale / watchdog use AgeNs() only, never this
 // value; (2) a stamp more than `future_tol` in the future is rejected and
 // counted — the conversion cannot be trusted; (3) sender and receiver share the

@@ -11,7 +11,7 @@
 //
 //   NowReal  — the steady receive axis. Staleness, ages and watchdogs are
 //              judged on it and ONLY on it. `header.stamp` never reaches a
-//              freshness decision (agent_docs/invariants.md §Clock).
+//              freshness decision (agent_docs/invariants.md §Clock 시간축 규칙).
 //   NowLead  — now + T_arm. Sampling and horizon exhaustion are judged on it,
 //              because the arm command being built this tick is realised
 //              T_arm later; a horizon that ends before then is exhausted for
