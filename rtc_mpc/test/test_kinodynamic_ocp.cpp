@@ -1862,7 +1862,11 @@ TEST_P(KinodynamicSolve, StandingConvergesFromAMovingBase) {
 // 1.6e-3, primal within tolerance; the model's derivatives match finite
 // differences): its plan is held to what the publish rules read — the
 // residuals and the loads, its dual residual to twice the stall's — and its
-// convergence is reported.
+// convergence is reported. The shipped elbows then moved from 1.28 to 0.9
+// (#1244: the simulator's servos cannot hold straight arms standing before
+// the switch); there the window measures 26 / 115 iterations (v_x 0: RK2
+// 108), loads ≥ 190 N, the stall's dual 2.0e-3 — within the bounds above,
+// which stand.
 TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded) {
   const bool sie = std::string_view(GetParam()) == "semi_implicit_euler";
   const Eigen::VectorXd shipped = tu::ShippedStand(model_);
@@ -1901,7 +1905,7 @@ TEST_P(KinodynamicSolve, TheShippedWalkWindowConvergesFromColdWithBothFeetLoaded
         out->residuals.dual_inf, ms / std::max(1, out->iterations), ds_nodes, fz_min);
     const bool stalls = sie && v_x == 0.0;  // #1249
     if (stalls) {
-      // Twice the measured stall (dual 1.56e-3), so a worse stall still fails;
+      // Twice the registered stall (dual 1.56e-3), so a worse stall still fails;
       // an unconverged cold plan is withheld at publish (kColdWithheld).
       EXPECT_LE(out->residuals.dual_inf, 2 * 1.56e-3) << "v_x " << v_x;
     } else {

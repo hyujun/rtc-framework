@@ -56,11 +56,11 @@ demo_joint_controller:
       - 0.0   # left_shoulder_pitch
       - 0.2   # left_shoulder_roll
       - 0.0   # left_shoulder_yaw
-      - 1.28  # left_elbow
+      - 0.9   # left_elbow
       - 0.0   # right_shoulder_pitch
       - -0.2  # right_shoulder_roll
       - 0.0   # right_shoulder_yaw
-      - 1.28  # right_elbow
+      - 0.9   # right_elbow
 
   # PD position target + per-joint feedforward torque (zero from this
   # controller). The simulator switches the body group to its PD-feedforward
