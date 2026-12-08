@@ -1,4 +1,4 @@
-# MuJoCo Simulator — Unitree G1 whole body, floating base (+ fake hand)
+# MuJoCo Simulator — Unitree G1 whole body, floating base, proto1b hand
 # ──────────────────────────────────────────────────────────────────────────
 # Robot-specific overrides for the agnostic mujoco_simulator_node.
 # Loaded by integrated_bringup/launch/sim_g1_loco.launch.py.
@@ -14,11 +14,18 @@
 mujoco_simulator:
   ros__parameters:
     # ── Model ────────────────────────────────────────────────────────────────
-    # The public floating-base plant (robot_descriptions): freejoint on the
-    # pelvis, floor, 23 <position> servos, keyframe "stand", pelvis ground-truth
-    # sensors + 2 IMU sites + one contact sensor and one framepos per sole. No
-    # hand in the scene — the hand group is a fake_response below.
-    model_path: "package://robot_descriptions/robots/g1/mjcf/g1_29dof_floating.xml"
+    # The walking plant with the real proto1b hand on the right wrist
+    # (hand_description): the public floating-base G1 (freejoint on the pelvis,
+    # floor, 23 <position> servos, armature, pelvis ground-truth sensors + 2 IMU
+    # sites + one contact sensor and one framepos per sole) without its right
+    # rubber hand, plus the hand's tree, its loop closures and 10 position
+    # servos. It is the same model as _base.yaml's control URDF (mass, CoM,
+    # inertia — a hand on both or on neither). Keyframe "stand" holds the
+    # shipped arm pose (elbows 1.28, shoulder rolls ±0.20).
+    # Without hand_description, `model_path:=` the public hand-less pair's
+    # MJCF (robot_descriptions/robots/g1/mjcf/g1_29dof_floating.xml) only
+    # together with its URDF — never one of the two alone.
+    model_path: "package://hand_description/robots/unitree_g1_p1b/mjcf/g1_29dof_floating_with_proto_1b.xml"
 
     # ── Sync timeout ─────────────────────────────────────────────────────────
     # ms. Max time to wait for a controller command per step.
@@ -62,7 +69,7 @@ mujoco_simulator:
     # state_joint_names:   published joints — spelled out so the freejoint
     #   (not a command joint) never lands on the topic.
     robot_response:
-      groups: ["g1"]
+      groups: ["g1", "p1b"]
       g1:
         command_joint_names:
           - left_hip_pitch_joint
@@ -116,9 +123,10 @@ mujoco_simulator:
         state_topic: "/g1/joint_states"
         # Startup + reset pose of the command joints (rad, command_joint_names
         # order) = the `stand` keyframe (hips −0.3, knees 0.6, ankles −0.3,
-        # everything else 0). The keyframe wins for the freejoint; these must
-        # agree with it or the YAML silently overrides the keyframe edit.
-        initial_qpos: [-0.3, 0.0, 0.0, 0.6, -0.3, 0.0, -0.3, 0.0, 0.0, 0.6, -0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        # shoulder rolls ±0.20, elbows 1.28 = arms straight, everything else
+        # 0). The keyframe wins for the freejoint; these must agree with it or
+        # the YAML silently overrides the keyframe edit.
+        initial_qpos: [-0.3, 0.0, 0.0, 0.6, -0.3, 0.0, -0.3, 0.0, 0.0, 0.6, -0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 1.28, 0.0, -0.2, 0.0, 1.28]
         # ── Sensors ──────────────────────────────────────────────────────────
         # Every sensor of the MJCF, by name (not "auto", so a sensor added to
         # the scene later does not silently widen the topic): the pelvis ground
@@ -190,13 +198,9 @@ mujoco_simulator:
         # apply as before. Default "sample" = MuJoCo's value. Kept identical
         # in g1_loco and b7_loco (installed-config test).
         imu_rate_export: "tick_mean"
-
-    # ── Fake Response (LPF echo, no physics) ─────────────────────────────────
-    # The public scene has no hand; the hand group echoes its command through a
-    # first-order LPF so the controller sees a live device. Excluded from the
-    # controller manager's sim_sync_tick_devices (sim.yaml).
-    fake_response:
-      groups: ["p1b"]
+      # The hand: the scene's 10 proto1b position servos (gains from the MJCF —
+      # use_yaml_servo_gains is false). Its loop-passive joints follow the
+      # closures. No fingertip sensors in this scene.
       p1b:
         command_joint_names:
           - thumb_cmc_aa_joint
@@ -209,7 +213,17 @@ mujoco_simulator:
           - middle_mcp_fe_joint
           - middle_dip_fe_joint
           - ring_mcp_fe_joint
-        # state_joint_names: left empty = command_joint_names
+        state_joint_names:
+          - thumb_cmc_aa_joint
+          - thumb_cmc_fe_joint
+          - thumb_mcp_joint
+          - thumb_dip_fe_joint
+          - index_mcp_aa_joint
+          - index_mcp_fe_joint
+          - index_dip_fe_joint
+          - middle_mcp_fe_joint
+          - middle_dip_fe_joint
+          - ring_mcp_fe_joint
         command_topic: "/p1b/joint_command"
         state_topic: "/p1b/joint_states"
-        filter_alpha: 0.1
+        initial_qpos: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

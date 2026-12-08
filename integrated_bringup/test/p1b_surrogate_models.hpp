@@ -1,6 +1,6 @@
 // ── Test models of the profiles whose shipped model is not in this repo ──────
 //
-// `ur5e_p1b` and `g1_p1b` load their model from `hand_description`, a separate
+// `ur5e_p1b`, `g1_p1b` and `g1_loco` load their model from `hand_description`, a separate
 // project this workspace does not depend on, whose files are not public. Their
 // tests load these instead, `robot_descriptions` share-relative: the same arm or
 // G1 body with `robots/p1b_surrogate/`, a SYNTHETIC hand that has the real hand's
@@ -29,6 +29,11 @@ inline constexpr const char* kG1P1bUrdfRel =
 inline constexpr const char* kG1P1bClosureRel =
     "robots/g1/urdf/g1_with_p1b_surrogate_fixed_base.closure.yaml";
 
+inline constexpr const char* kG1LocoUrdfRel =
+    "robots/g1/urdf/g1_29dof_floating_with_p1b_surrogate.urdf.xacro";
+inline constexpr const char* kG1LocoClosureRel =
+    "robots/g1/urdf/g1_29dof_floating_with_p1b_surrogate.closure.yaml";
+
 /// One profile whose shipped model a test model stands in for.
 struct TestModel {
   const char* profile;
@@ -38,12 +43,15 @@ struct TestModel {
   const char* closure_rel;
 };
 
-inline constexpr std::array<TestModel, 2> kTestModels = {{
+inline constexpr std::array<TestModel, 3> kTestModels = {{
     {"ur5e_p1b", "hand_description", "robots/ur5e_p1b/urdf/ur5e_with_proto_1b.urdf.xacro",
      kUr5eP1bUrdfRel, kUr5eP1bClosureRel},
     {"g1_p1b", "hand_description",
      "robots/unitree_g1_p1b/urdf/g1_with_proto_1b_fixed_base.urdf.xacro", kG1P1bUrdfRel,
      kG1P1bClosureRel},
+    {"g1_loco", "hand_description",
+     "robots/unitree_g1_p1b/urdf/g1_29dof_floating_with_proto_1b.urdf.xacro", kG1LocoUrdfRel,
+     kG1LocoClosureRel},
 }};
 
 /// The files a test opens, `robot_descriptions` share-relative.

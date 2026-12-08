@@ -10,7 +10,7 @@
 # q_default: the legs are the stand pose demo_joint_controller holds before the
 # switch to this controller (its estop.arm_safe_position: hip pitch −0.2528,
 # knee 0.6, ankle pitch −0.3472), so the plan does not move the legs after the
-# switch. The shoulder rolls are opened 0.15 rad (left +, right −) as g1_loco's.
+# switch. The shoulder rolls are opened 0.15 rad (left +, right −).
 # The elbows are bent 0.3 rad: a straight arm is 0.087 rad from the elbow's
 # upper limit, and the arm swing is clamped to the limits — at zero the back
 # half of the swing would be cut off. Everything else 0. Both hands' joints are

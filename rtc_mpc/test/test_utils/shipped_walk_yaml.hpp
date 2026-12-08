@@ -14,7 +14,7 @@ namespace rtc::mpc::test_utils {
 /// The g1_loco profile's walk gait and reference, as shipped (copies — this
 /// package reads no profile file): walk single support 0.455 s, double support
 /// 0.105 s (every event a whole number of 0.035 s nodes); q_default knees 0.6, hip and ankle pitch
-/// −0.3, shoulder rolls ±0.15 (left +, right −), arm swing on.
+/// −0.3, shoulder rolls ±0.20 (left +, right −), elbows 1.28 (arms straight), arm swing on.
 inline constexpr const char* kShippedGaitYaml = R"(
 sequence: [stance, slow_walk, walk]
 min_dwell: 0.2
@@ -59,13 +59,13 @@ q_default:
   waist_roll_joint: 0.0
   waist_pitch_joint: 0.0
   left_shoulder_pitch_joint: 0.0
-  left_shoulder_roll_joint: 0.15
+  left_shoulder_roll_joint: 0.2
   left_shoulder_yaw_joint: 0.0
-  left_elbow_joint: 0.0
+  left_elbow_joint: 1.28
   right_shoulder_pitch_joint: 0.0
-  right_shoulder_roll_joint: -0.15
+  right_shoulder_roll_joint: -0.2
   right_shoulder_yaw_joint: 0.0
-  right_elbow_joint: 0.0
+  right_elbow_joint: 1.28
 arm_swing:
   enabled: true
   gain: 0.15

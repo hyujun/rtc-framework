@@ -23,9 +23,8 @@
     # ── Simulation sync ──────────────────────────────────────────────────────
     use_sim_time_sync: true       # CV-based wakeup (sim); false = clock_nanosleep (real)
     sim_sync_timeout_sec: 5.0     # s. Shut down if no state arrives within this
-    # The hand is a fake_response (LPF) group in this sim: it completes no
-    # physics step, so the tick waits for the body alone.
-    sim_sync_tick_devices: ["g1"]
+    # `sim_sync_tick_devices` is left unset = every group: the body and the
+    # hand are both physics groups of one scene and complete each step together.
 
     # ── E-STOP configuration (relaxed for simulation) ────────────────────────
     enable_estop: false # Disabled for simulation
@@ -33,7 +32,7 @@
 
     # ── Device backends (MuJoCo bridge) ───────────────────────────────────────
     # Both groups must be claimed by the active controller: the sim waits for a
-    # command from the body every step, and the fake hand echoes its command.
+    # command from each group every step.
     devices:
       g1:
         backend:
@@ -96,7 +95,7 @@
           has_native_moment: true
       p1b:
         backend:
-          type: "mujoco_native"            # the sim's fake_response group — same topics, LPF echo
+          type: "mujoco_native"            # the scene's hand servos (no fingertip sensors)
           state_topic: "/p1b/joint_states"
           command_topic: "/p1b/joint_command"
         sensor_layout:

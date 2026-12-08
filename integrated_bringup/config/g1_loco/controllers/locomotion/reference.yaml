@@ -11,10 +11,13 @@
 # 0.6, ankle pitch −0.3), so the plan does not straighten the legs after the
 # switch — with the reference's near-straight legs (−0.05 / 0.1 / −0.05) the
 # pelvis rose 30 mm in the first seconds whatever the commanded height, and the
-# wbc servo target fell on the first step in place. Everything else 0 (the hand
-# held at 0), with the shoulder rolls opened 0.15 rad (left +, right −) so the
-# swinging hand clears the hip in the control model's collision geometry up
-# to gain 0.45, and intermediate_fraction its 70 % averaged-velocity knot. Arm
+# wbc servo target fell on the first step in place. The arms hang straight
+# (elbows 1.28 rad: forearm in line with the upper arm — at 0 the G1 forearm
+# points forward, a 90° bend that puts the hand's mass ahead of the feet), with
+# the shoulder rolls opened 0.20 rad (left +, right −) so the straight arm and
+# the hand clear the hip links through the arm swing's extremes (at 0.15 the
+# hand touches the hip). Everything else 0 (the hand held at 0), and
+# intermediate_fraction its 70 % averaged-velocity knot. Arm
 # swing is on (the original swings shoulder pitch and elbow with its left /
 # right phase; here the phase is the gait's): its gain was tuned in W8-F05
 # (#1155) and the shipped 0.15 kept. The foothold is on: each swing foot's
@@ -43,13 +46,13 @@ locomotion_controller:
       waist_roll_joint: 0.0
       waist_pitch_joint: 0.0
       left_shoulder_pitch_joint: 0.0
-      left_shoulder_roll_joint: 0.15
+      left_shoulder_roll_joint: 0.2
       left_shoulder_yaw_joint: 0.0
-      left_elbow_joint: 0.0
+      left_elbow_joint: 1.28
       right_shoulder_pitch_joint: 0.0
-      right_shoulder_roll_joint: -0.15
+      right_shoulder_roll_joint: -0.2
       right_shoulder_yaw_joint: 0.0
-      right_elbow_joint: 0.0
+      right_elbow_joint: 1.28
       thumb_cmc_aa_joint: 0.0
       thumb_cmc_fe_joint: 0.0
       thumb_mcp_joint: 0.0

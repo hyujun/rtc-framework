@@ -5,7 +5,7 @@
 # integrated_bringup controllers/locomotion/humanoid_model_config.hpp — every key
 # is required, an unknown key is refused.
 #
-# Frames are of the CM model (_base.yaml urdf: the G1 + the p1b surrogate hand on
+# Frames are of the CM model (_base.yaml urdf: the G1 + the proto1b hand on
 # the right wrist). Three roles, kept apart (WD-35):
 #   contacts       carry the load — the soles, at the sole bottom face (URDF
 #                  left_sole / right_sole = MJCF *_sole_ft_site)

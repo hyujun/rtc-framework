@@ -1,6 +1,6 @@
 """
 sim_g1_loco.launch.py — MuJoCo simulation launch file for the Unitree G1 whole
-body (floating base) + synthetic p1b_surrogate right hand
+body (floating base) + proto1b right hand
 ======================================================
 
 Usage:
@@ -42,7 +42,7 @@ Nodes launched:
   2. integrated_rt_controller  — 500Hz controller (CV-based wakeup in sim mode)
 
 Two device groups: `g1` (legs 12 + waist 3 + arms 4 + 4 = 23, the whole body
-on a free-floating pelvis) and `p1b` (hand 10, an LPF echo in this sim). The
+on a free-floating pelvis) and `p1b` (hand 10, the scene's servos). The
 initial controller is demo_joint_controller, sending `pd_feedforward`: the
 simulator's position servos hold the `stand` keyframe, the controller's
 feedforward torque is zero. The operator switches to locomotion_controller.
@@ -60,8 +60,10 @@ twist without. `teleop` (none, the default | virtual | pad) adds
 rtc_teleop_input with `config/g1_loco/teleop_input.yaml` and the sim_recover
 node (integrated_bringup.teleop_launch).
 
-The robot model (URDF + MJCF) is `robot_descriptions`' public G1 with the
-synthetic hand of `robots/p1b_surrogate` — no private package is needed.
+The robot model (URDF + MJCF) is the G1 with the real proto1b hand of the
+private `hand_description` package — one model on both sides. Without it,
+pass the public hand-less pair of `robot_descriptions` (`model_path:=` and the
+controller's `urdf`) together, never one of the two alone.
 """
 
 import os
