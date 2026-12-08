@@ -960,6 +960,17 @@ def find_urdf(node) -> dict | None:
     return None
 
 
+def plant_path(loaded: str) -> Path:
+    """The file the simulator's plant line names: a package:// URI resolved to its share directory
+    (Path would collapse the scheme's "//"), anything else as it is."""
+    if loaded.startswith("package://"):
+        from ament_index_python.packages import get_package_share_directory
+
+        package, _, rel = loaded[len("package://") :].partition("/")
+        return Path(get_package_share_directory(package)) / rel
+    return Path(loaded)
+
+
 def model_record(base_yaml: Path, launch_log: str) -> dict:
     """The controller's URDF against the plant the simulator loaded (model_match)."""
     from ament_index_python.packages import get_package_share_directory
@@ -969,8 +980,9 @@ def model_record(base_yaml: Path, launch_log: str) -> dict:
     if loaded is None or urdf is None:
         return {"error": "no plant line in the launch log" if loaded is None else "no urdf"}
     urdf_path = Path(get_package_share_directory(urdf["package"])) / urdf["path"]
-    plant = Path(loaded.group(1))
+    plant = loaded.group(1)
     try:
+        plant = plant_path(plant)
         match = model_match(urdf_path, plant, urdf.get("root_joint_type") == "floating")
     except Exception as exc:  # an unverified model is recorded as such, never as a match
         return {

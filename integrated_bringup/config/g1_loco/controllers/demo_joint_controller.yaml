@@ -1,5 +1,5 @@
 # DemoJointController — g1_loco (Unitree G1 whole body, floating base in sim,
-# + synthetic p1b_surrogate right hand)
+# + proto1b right hand)
 #
 # Per-device joint-space quintic trajectories with hand fingertip FK. On this
 # robot the primary group `g1` is the whole body (legs 12 + waist 3 + arms
@@ -54,13 +54,13 @@ demo_joint_controller:
       - 0.0   # waist_roll
       - 0.0   # waist_pitch
       - 0.0   # left_shoulder_pitch
-      - 0.0   # left_shoulder_roll
+      - 0.2   # left_shoulder_roll
       - 0.0   # left_shoulder_yaw
-      - 0.0   # left_elbow
+      - 0.9   # left_elbow
       - 0.0   # right_shoulder_pitch
-      - 0.0   # right_shoulder_roll
+      - -0.2  # right_shoulder_roll
       - 0.0   # right_shoulder_yaw
-      - 0.0   # right_elbow
+      - 0.9   # right_elbow
 
   # PD position target + per-joint feedforward torque (zero from this
   # controller). The simulator switches the body group to its PD-feedforward
@@ -81,7 +81,7 @@ demo_joint_controller:
 
   # ── Topics ────────────────────────────────────────────────────────────────
   # Both groups are claimed (each has a target subscription): the sim waits
-  # for a command from the body every step and the fake hand echoes its own.
+  # for a command from each group every step.
   topics:
     g1:
       subscribe:
@@ -101,7 +101,7 @@ demo_joint_controller:
 
   # ── Controller-owned CSV logs ─────────────────────────────────────────────
   # Instance = <device group>_state; the files land in the session directory.
-  # g1_state carries all 23 joints. No p1b_sensor: the fake hand has no lane.
+  # g1_state carries all 23 joints. No p1b_sensor: the sim hand has no fingertip sensors.
   logs:
     - msg_type: rtc_msgs/DeviceStateLog
       instance: g1_state
