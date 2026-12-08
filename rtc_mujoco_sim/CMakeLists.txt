@@ -293,6 +293,16 @@ if(mujoco_FOUND)
         FLOATING_KEYFRAME_MJCF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/floating_keyframe_scene.xml")
     endif()
 
+    # settle_steps (#991): a closed-loop scene started or reset off its qpos0
+    # assembly closes the loop before the first publish. Needs a scene with an
+    # equality/connect loop and an assembled-pose keyframe.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_reset_settle.cpp")
+      ament_add_gtest(test_reset_settle test/test_reset_settle.cpp)
+      target_link_libraries(test_reset_settle mujoco_simulator_lib)
+      target_compile_definitions(test_reset_settle PRIVATE
+        CLOSURE_MJCF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/closure_scene.xml")
+    endif()
+
     # Per-body gravcomp regression: needs a scene with both a robot and a
     # free body.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/test_gravcomp_scene.cpp")

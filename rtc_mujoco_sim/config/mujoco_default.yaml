@@ -54,6 +54,15 @@ mujoco_simulator:
     # stance lives in a keyframe. An unknown name fails configure.
     reset_keyframe: ""
 
+    # ── Settle after start / reset ───────────────────────────────────────────
+    # MuJoCo steps (substeps: physics_timestep / n_substeps each) run before
+    # the first published state — which waits for them — actuators held at
+    # initial_qpos, then every qvel zeroed and the clock back at 0. For a
+    # closed-loop scene (MJCF equality/connect) whose initial_qpos is not the
+    # qpos0 assembly: without it the loop snaps shut in the first steps.
+    # Position mode only (skipped with a warning otherwise). 0 = no settle.
+    settle_steps: 0
+
     # ── Position servo gains (override per robot) ────────────────────────────
     use_yaml_servo_gains: false
     # servo_kp: [...]   # set per robot in robot-specific YAML
