@@ -193,6 +193,12 @@ MPCInitError MPCHandlerCore::Init(const MPCSolverConfig& solver_cfg, const Robot
     solver_->linear_solver_choice = aligator::LQSolverChoice::SERIAL;
     solver_->force_initial_condition_ = true;
     solver_->setup(ocp.problem());
+    if (solver_cfg.step_acceptance == MPCStepAcceptance::kFilter) {
+      solver_->sa_strategy_ = aligator::StepAcceptanceStrategy::FILTER;
+      // The filter keeps at most one pair an accepted step: sized here so a
+      // solve does not grow it.
+      solver_->filter_.filter_pairs_.reserve(static_cast<std::size_t>(solver_cfg.max_iters) + 1U);
+    }
   } catch (...) {
     solver_.reset();
     return MPCInitError::kSolverSetupFailed;
@@ -454,6 +460,12 @@ MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateS
   // inner loop returns early; the switch starts every solve from a clear one.
   if (solver_cfg_.reset_line_search) {
     solver_->linesearch_.reset();  // no allocation: two scalars
+  }
+  // Aligator never empties the filter, and its pairs belong to the last
+  // solve's problem.
+  if (solver_cfg_.step_acceptance == MPCStepAcceptance::kFilter) {
+    solver_->filter_.resetFilter(0.0, solver_->ls_params.alpha_min,
+                                 solver_->ls_params.max_num_steps);  // clear(): no allocation
   }
   const auto t0 = std::chrono::steady_clock::now();
   bool converged = false;

@@ -208,6 +208,7 @@ TEST(MPCSolverConfigKeys, AnAbsentSectionKeepsTheDefaults) {
   EXPECT_EQ(cfg.linear_solver, rtc::mpc::MPCLinearSolver::kSerial);
   EXPECT_EQ(cfg.num_threads, 1);
   EXPECT_TRUE(cfg.force_initial_condition);
+  EXPECT_EQ(cfg.step_acceptance, rtc::mpc::MPCStepAcceptance::kLineSearch);
 }
 
 TEST(MPCSolverConfigKeys, EveryKnownKeyIsRead) {
@@ -228,6 +229,7 @@ publish_prim_tol: 0.05
 require_fresh_state: true
 enforce_deadline_on_trigger: true
 reset_line_search: true
+step_acceptance: filter
 )"),
                                                      cfg));
   EXPECT_EQ(cfg.prim_tol, 1e-4);
@@ -240,8 +242,13 @@ reset_line_search: true
   EXPECT_TRUE(cfg.require_fresh_state);
   EXPECT_TRUE(cfg.enforce_deadline_on_trigger);
   EXPECT_TRUE(cfg.reset_line_search);
+  EXPECT_EQ(cfg.step_acceptance, rtc::mpc::MPCStepAcceptance::kFilter);
   EXPECT_EQ(cfg.rollout_type, rtc::mpc::MPCRolloutType::kNonlinear);
   EXPECT_EQ(cfg.linear_solver, rtc::mpc::MPCLinearSolver::kSerial);
+
+  ASSERT_TRUE(
+      rtc::mpc::MPCFactory::LoadSolverConfig(YAML::Load("step_acceptance: linesearch"), cfg));
+  EXPECT_EQ(cfg.step_acceptance, rtc::mpc::MPCStepAcceptance::kLineSearch);
 
   ASSERT_TRUE(rtc::mpc::MPCFactory::LoadSolverConfig(YAML::Load("linear_solver: parallel"), cfg));
   EXPECT_EQ(cfg.linear_solver, rtc::mpc::MPCLinearSolver::kParallel);  // refused at Init
@@ -264,6 +271,7 @@ TEST(MPCSolverConfigKeys, AnUnknownKeyFailsTheParseAndChangesNothing) {
 
 TEST(MPCSolverConfigKeys, AnUnknownNameOrAWrongKindFailsTheParseAndChangesNothing) {
   for (const char* yaml : {"rollout_type: euler", "linear_solver: dense", "num_threads: two",
+                           "step_acceptance: armijo", "step_acceptance: true",
                            "force_initial_condition: maybe", "prim_tol: [1]"}) {
     rtc::mpc::MPCSolverConfig cfg;
     cfg.max_iters = 41;
@@ -272,6 +280,7 @@ TEST(MPCSolverConfigKeys, AnUnknownNameOrAWrongKindFailsTheParseAndChangesNothin
         << yaml;
     EXPECT_EQ(cfg.max_iters, 41) << yaml;
     EXPECT_EQ(cfg.rollout_type, rtc::mpc::MPCRolloutType::kLinear) << yaml;
+    EXPECT_EQ(cfg.step_acceptance, rtc::mpc::MPCStepAcceptance::kLineSearch) << yaml;
   }
 }
 

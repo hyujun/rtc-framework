@@ -329,6 +329,7 @@ TEST_F(MPCHandlerCoreGuardTest, SetupAppliesTheSolverSettings) {
   EXPECT_EQ(solver->linear_solver_choice, aligator::LQSolverChoice::SERIAL);
   EXPECT_TRUE(solver->force_initial_condition_);
   EXPECT_EQ(solver->getNumThreads(), 1U);
+  EXPECT_EQ(solver->sa_strategy_, aligator::StepAcceptanceStrategy::LINESEARCH_NONMONOTONE);
 
   rtc::mpc::MPCSolverConfig nonlinear = solver_cfg_;
   nonlinear.rollout_type = rtc::mpc::MPCRolloutType::kNonlinear;
@@ -338,6 +339,37 @@ TEST_F(MPCHandlerCoreGuardTest, SetupAppliesTheSolverSettings) {
   EXPECT_EQ(core.solver()->rollout_type_, aligator::RolloutType::NONLINEAR);
   MPCSolution out{};
   EXPECT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+}
+
+// The filter is the solver's acceptance for every solve, sized at setup and
+// emptied before each solve: Aligator keeps the last solve's pairs otherwise.
+TEST_F(MPCHandlerCoreGuardTest, TheFilterIsSizedAtSetupAndEmptiedBeforeEachSolve) {
+  rtc::mpc::MPCSolverConfig filtered = solver_cfg_;
+  filtered.step_acceptance = rtc::mpc::MPCStepAcceptance::kFilter;
+  InertOCP ocp;
+  rtc::mpc::internal::MPCHandlerCore core;
+  ASSERT_EQ(core.Init(filtered, handler_, limits_, ctx_, ocp), rtc::mpc::MPCInitError::kNoError);
+  // The test owns the solver it reads; the pairs are the handler's to write.
+  auto* solver = const_cast<aligator::SolverProxDDPTpl<double>*>(core.solver());
+  ASSERT_NE(solver, nullptr);
+  EXPECT_EQ(solver->sa_strategy_, aligator::StepAcceptanceStrategy::FILTER);
+  const std::size_t capacity = solver->filter_.filter_pairs_.capacity();
+  EXPECT_GE(capacity, static_cast<std::size_t>(filtered.max_iters) + 1U);
+  // A pair no step of this problem can dominate: left in place it would
+  // refuse every step of the next solve.
+  solver->filter_.filter_pairs_.emplace_back(-1e300, -1e300);
+  const auto* stale = solver->filter_.filter_pairs_.data();
+  MPCSolution out{};
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError) << i;
+    EXPECT_LE(solver->filter_.filter_pairs_.size(), static_cast<std::size_t>(out.iterations)) << i;
+    for (const auto& pair : solver->filter_.filter_pairs_) {
+      EXPECT_GT(pair.first, -1e300) << i;
+    }
+    EXPECT_EQ(solver->filter_.filter_pairs_.capacity(), capacity) << i;
+    EXPECT_EQ(solver->filter_.filter_pairs_.data(), stale) << i;
+    EXPECT_EQ(solver->sa_strategy_, aligator::StepAcceptanceStrategy::FILTER) << i;
+  }
 }
 
 TEST_F(MPCHandlerCoreGuardTest, FirstSolveStartsFromTheColdSeed) {
