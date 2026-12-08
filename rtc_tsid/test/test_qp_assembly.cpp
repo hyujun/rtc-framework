@@ -329,6 +329,54 @@ TEST(QpAssemblyTest, AStaleForceDimensionIsBroughtUpToDateBeforeTheSolve) {
   EXPECT_GT(qp.H(nv + 11, nv + 11), 1e-8) << "the touchdown foot's last λ row is not in the cost";
 }
 
+// A caller that drives ForceTask::AccumulateCost itself, without calling
+// UpdateResidualDim first, gets the rows of the dimension the task held — the
+// rows the dense product over that stale view adds (TaskBase::AccumulateCost).
+TEST(QpAssemblyTest, ADirectCallerWithAStaleForceDimensionGetsTheStaleViewsRows) {
+  test::LocoRig rig;
+  rig.Set(test::QStand(*rig.model), Eigen::VectorXd::Zero(rig.info.nv));
+  rig.Release(1);
+  rig.WeightOn({0});
+  rig.Solve();  // the force task now holds 6
+  const ContactState one_foot = rig.contacts;
+
+  auto& c = rig.contacts.contacts[1];
+  c.active = true;
+  c.activation = 1.0;
+  c.activation_target = 1.0;
+  rig.contacts.RecomputeActive(rig.b.Contacts());
+  rig.WeightOn({0, 1});
+  ASSERT_EQ(rig.contacts.active_contact_vars, 12);
+  WQPFormulation& wqp = Wqp(rig);
+  TaskBase& force = *wqp.GetTask("force");
+  ASSERT_EQ(force.ResidualDim(), 6);
+  const int n_vars = wqp.LastQpForTesting().n_vars;
+  const double w = force.Weight();
+
+  // The dense path over a 6-row view of a workspace that holds every row the
+  // task may write (as the formulation's does).
+  Eigen::MatrixXd J_workspace = Eigen::MatrixXd::Zero(n_vars, n_vars);
+  Eigen::VectorXd r_workspace = Eigen::VectorXd::Zero(n_vars);
+  auto J_view = J_workspace.topRows(6);
+  auto r_view = r_workspace.head(6);
+  force.ComputeResidual(rig.cache, rig.ref, rig.contacts, n_vars, J_view, r_view);
+  Eigen::MatrixXd H_dense = Eigen::MatrixXd::Zero(n_vars, n_vars);
+  Eigen::VectorXd g_dense = Eigen::VectorXd::Zero(n_vars);
+  H_dense.noalias() += w * J_view.transpose() * J_view;
+  g_dense.noalias() -= w * J_view.transpose() * r_view;
+
+  force.UpdateResidualDim(one_foot);  // stale again
+  ASSERT_EQ(force.ResidualDim(), 6);
+  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(n_vars, n_vars);
+  Eigen::VectorXd g = Eigen::VectorXd::Zero(n_vars);
+  ASSERT_TRUE(force.AccumulateCost(rig.cache, rig.ref, rig.contacts, n_vars, w, H, g));
+  ExpectSameBits(H, H_dense, "direct stale: H");
+  ExpectSameBits(g, g_dense, "direct stale: g");
+  const int nv = rig.info.nv;
+  EXPECT_GT(H(nv + 5, nv + 5), 0.0);
+  EXPECT_EQ(H(nv + 6, nv + 6), 0.0) << "a row past the stale dimension was added";
+}
+
 // A force reference shorter than a contact's slice: the dense path leaves that
 // contact's residual at the caller's 0 (the rows still cost w·λ²).
 TEST(QpAssemblyTest, AShortForceReferenceLeavesAZeroResidual) {
