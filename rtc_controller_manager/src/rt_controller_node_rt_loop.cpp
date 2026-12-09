@@ -898,6 +898,7 @@ void RtControllerNode::ControlLoop() {
         if (dout.has_pd_gains) {
           std::copy_n(dout.pd_kp.data(), onc, gc.pd_kp.data());
           std::copy_n(dout.pd_kd.data(), onc, gc.pd_kd.data());
+          std::copy_n(dout.pd_velocities.data(), onc, gc.pd_velocities.data());
         }
         // Resolve per-device command type: nullopt inherits the global default,
         // so single-mode controllers keep their existing behaviour while mixed

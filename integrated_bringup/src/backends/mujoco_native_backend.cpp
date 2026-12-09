@@ -28,7 +28,7 @@ void MujocoNativeBackend::Configure(rclcpp_lifecycle::LifecycleNode* node,
   }
 
   // joint_command_names → command publisher layout (when provided). Pre-size
-  // values/feedforward (and kp/kd on the gains message) once here so
+  // values/feedforward (and kp/kd/velocities on the gains message) once here so
   // WriteCommand (RT thread) only fills them in place — no allocation on the
   // actuator-publish path.
   if (!config_.joint_command_names.empty()) {
@@ -40,6 +40,7 @@ void MujocoNativeBackend::Configure(rclcpp_lifecycle::LifecycleNode* node,
   cmd_msg_gains_ = cmd_msg_;
   cmd_msg_gains_.kp.assign(cmd_msg_.values.size(), 0.0);
   cmd_msg_gains_.kd.assign(cmd_msg_.values.size(), 0.0);
+  cmd_msg_gains_.velocities.assign(cmd_msg_.values.size(), 0.0);
   last_published_ = nullptr;
 
   rclcpp::QoS qos{1};
@@ -735,6 +736,7 @@ void MujocoNativeBackend::WriteCommand(const PublishSnapshot::GroupCommandSlot& 
   if (send_gains) {
     std::copy_n(slot.pd_kp.data(), n, msg.kp.data());
     std::copy_n(slot.pd_kd.data(), n, msg.kd.data());
+    std::copy_n(slot.pd_velocities.data(), n, msg.velocities.data());
   }
   cmd_pub_->publish(msg);
   last_published_ = &msg;

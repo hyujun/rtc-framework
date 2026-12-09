@@ -407,6 +407,7 @@ void LocomotionController::FillOutput(const ControllerState& state,
   for (std::size_t i = 0; i < nb_; ++i) {
     body.pd_kp[i] = kp_[i];
     body.pd_kd[i] = kd_[i];
+    body.pd_velocities[i] = 0.0;  // only a commanding tick sets one (header)
   }
 
   const bool commanding = mode_ == Mode::kNominal || mode_ == Mode::kDegraded;
@@ -419,13 +420,16 @@ void LocomotionController::FillOutput(const ControllerState& state,
     for (std::size_t i = 0; i < nb_; ++i) {
       const double q_cmd =
           target_wbc_ ? target_q_[i] : ref_.q_des(static_cast<Eigen::Index>(7 + i));
+      const double v_cmd = velocity_target_wbc_ ? target_v_[i] : 0.0;
       body.commands[i] = q_cmd;
       body.feedforward[i] = tau_[i];
-      finite = finite && std::isfinite(q_cmd) && std::isfinite(tau_[i]);
+      body.pd_velocities[i] = v_cmd;
+      finite = finite && std::isfinite(q_cmd) && std::isfinite(tau_[i]) && std::isfinite(v_cmd);
     }
     if (!finite) {
       Latch(FaultCause::kNonFinite);
       target_seeded_ = false;
+      body.pd_velocities.fill(0.0);
       FillDamping(state, body);
     }
   } else {
@@ -685,14 +689,15 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     const double v = dev.velocities[i];
     const double cmd = body.num_channels > 0 ? body.commands[i] : q;
     const double ff = body.num_channels > 0 ? body.feedforward[i] : 0.0;
-    // The gains this tick put on the wire (the start hold sends its own).
+    // The servo law this tick put on the wire: its gains and velocity target.
     const double kp = body.has_pd_gains ? body.pd_kp[i] : kp_[i];
     const double kd = body.has_pd_gains ? body.pd_kd[i] : kd_[i];
-    const double servo = kp * (cmd - q) - kd * v;
+    const double v_cmd = body.has_pd_gains && body.num_channels > 0 ? body.pd_velocities[i] : 0.0;
+    const double servo = kp * (cmd - q) + kd * (v_cmd - v);
     d.v[i] = v;
     d.tau_servo[i] = servo;
     d.servo_kp[i] = kp * (cmd - q);
-    d.servo_kd[i] = -kd * v;
+    d.servo_kd[i] = kd * (v_cmd - v);
     servo2 += servo * servo;
     ff2 += ff * ff;
   }

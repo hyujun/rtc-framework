@@ -27,6 +27,11 @@ string command_type       # "position" | "torque" | "pd_feedforward"
 #   발행: integrated_bringup mujoco_native backend 가 pd_feedforward 이고 컨트롤러가
 #   DeviceOutput::has_pd_gains 로 게인을 선언했을 때만 채운다 (그 외에는 비움).
 #   소비: mujoco_sim 만 (udp_hand_driver 는 무시).
+# velocities: PD servo 의 속도 목표 (rad/s) — servo 는 kp (values - q) + kd (velocities - dq)
+#   + feedforward 를 낸다. kp/kd 와 같은 메시지에만 실리고 크기도 같아야 한다 (아니면
+#   무시). sticky 아님 — 비면 0 (kp (values - q) - kd dq). 발행: mujoco_native backend 가
+#   게인과 함께 (DeviceOutput::pd_velocities). 소비: mujoco_sim 만.
 float64[] feedforward
 float64[] kp
 float64[] kd
+float64[] velocities

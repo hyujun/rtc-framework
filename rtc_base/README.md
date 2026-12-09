@@ -96,7 +96,7 @@ auto snapshot = state_lock.Load();            // 다른 스레드, lock-free
 | 구조체 | 역할 |
 |--------|------|
 | `DeviceState` / `ControllerState` | 가변 채널 디바이스 상태 (position·velocity·effort, motor, sensor, inference, 부동 베이스 `base_*`, site 별 IMU `imu*` (raw · producer orientation), joint 수신 시각·순번) / `devices[8]` + `dt`, `iteration`, `t_relative_s` |
-| `DeviceOutput` / `ControllerOutput` | 디바이스별 command·goal·target·trajectory·feedforward, 선택 PD 게인 (`pd_kp`·`pd_kd`·`has_pd_gains`) / `devices[8]` + task-space 값 + TF 발행용 SE3 |
+| `DeviceOutput` / `ControllerOutput` | 디바이스별 command·goal·target·trajectory·feedforward, 선택 PD 게인 (`pd_kp`·`pd_kd`·`pd_velocities`·`has_pd_gains`) / `devices[8]` + task-space 값 + TF 발행용 SE3 |
 | `Pose` | RT-safe SE3 (`position[3]`, Hamilton quaternion w,x,y,z) |
 | `DeviceNameConfig` | 디바이스 이름·joint/sensor 이름·`DeviceUrdfConfig`·`DeviceJointLimits`·`DeviceSensorLayout`·`safe_position` |
 | `TopicConfig` | 디바이스 그룹별 구독/퍼블리시 토픽 (YAML 삽입 순서 보존). `GetFirstSubscribeTopic()` 은 `std::string` 반환이라 초기화 시에만 |

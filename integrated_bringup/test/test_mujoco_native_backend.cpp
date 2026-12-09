@@ -537,6 +537,7 @@ rtc::PublishSnapshot::GroupCommandSlot MakeGainSlot() {
     slot.feedforward[i] = -1.0 - static_cast<double>(i);
     slot.pd_kp[i] = 20.0 + static_cast<double>(i);
     slot.pd_kd[i] = 0.5 + static_cast<double>(i);
+    slot.pd_velocities[i] = (i % 2 == 0 ? 1.0 : -1.0) * (0.25 + static_cast<double>(i));
   }
   slot.has_pd_gains = true;
   return slot;
@@ -549,9 +550,11 @@ TEST_F(MujocoBackendWriteCommandTest, ClaimedPdGainsAreCarriedForPdFeedforward) 
 
   ASSERT_EQ(msg.kp.size(), kCmdNames.size());
   ASSERT_EQ(msg.kd.size(), kCmdNames.size());
+  ASSERT_EQ(msg.velocities.size(), kCmdNames.size());
   for (std::size_t i = 0; i < kCmdNames.size(); ++i) {
     EXPECT_DOUBLE_EQ(msg.kp[i], slot.pd_kp[i]) << "i=" << i;
     EXPECT_DOUBLE_EQ(msg.kd[i], slot.pd_kd[i]) << "i=" << i;
+    EXPECT_DOUBLE_EQ(msg.velocities[i], slot.pd_velocities[i]) << "i=" << i;
     EXPECT_DOUBLE_EQ(msg.values[i], slot.commands[i]) << "i=" << i;
     EXPECT_DOUBLE_EQ(msg.feedforward[i], slot.feedforward[i]) << "i=" << i;
   }
@@ -578,6 +581,7 @@ TEST_F(MujocoBackendWriteCommandTest, PdGainsAreWithheldUnlessTheReceiverWouldAp
 
     EXPECT_TRUE(msg.kp.empty()) << c.what;
     EXPECT_TRUE(msg.kd.empty()) << c.what;
+    EXPECT_TRUE(msg.velocities.empty()) << c.what;
     ASSERT_EQ(msg.values.size(), kCmdNames.size()) << c.what;
     EXPECT_DOUBLE_EQ(msg.values[0], slot.commands[0]) << c.what;
   }
@@ -599,6 +603,7 @@ TEST_F(MujocoBackendWriteCommandTest, DroppingTheClaimSendsNoGainsAndKeepsTheTai
 
   EXPECT_TRUE(msg.kp.empty());
   EXPECT_TRUE(msg.kd.empty());
+  EXPECT_TRUE(msg.velocities.empty());  // the receiver's target is 0 again
   const std::size_t last = kCmdNames.size() - 1;
   EXPECT_DOUBLE_EQ(msg.values[0], next.commands[0]);
   EXPECT_DOUBLE_EQ(msg.values[last], slot.commands[last]);
@@ -620,6 +625,9 @@ TEST_F(MujocoBackendWriteCommandTest, SafeCommandRepublishesTheLastMessageWithIt
   ASSERT_EQ(msg.kp.size(), kCmdNames.size());
   EXPECT_DOUBLE_EQ(msg.kp[0], slot.pd_kp[0]);
   EXPECT_DOUBLE_EQ(msg.values[0], slot.commands[0]);
+  // The message as it went out, its velocity target with its feedforward.
+  ASSERT_EQ(msg.velocities.size(), kCmdNames.size());
+  EXPECT_DOUBLE_EQ(msg.velocities[1], slot.pd_velocities[1]);
 }
 
 // 13. Header stamp: WriteCommand propagates slot.stamp_ns (wall-clock ns) into

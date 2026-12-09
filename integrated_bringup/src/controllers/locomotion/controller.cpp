@@ -98,6 +98,7 @@ void LocomotionController::LoadConfig(const YAML::Node& cfg) {
     Fail("the control rate gives no tick period");
   }
   target_wbc_ = cfg_.pd_target_wbc;
+  velocity_target_wbc_ = cfg_.pd_velocity_target_wbc;
   const double tc = cfg_.pd_target_time_constant_s;
   target_keep_ = tc > 0.0 ? std::exp(-target_dt_ / tc) : 0.0;
   // The pose guard's constants, once: the tilt limit as a cosine and the

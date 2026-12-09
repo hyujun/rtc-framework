@@ -480,6 +480,9 @@ struct JointGroup {
   std::vector<double> staged_kp;            // runtime PD gain, empty = keep current
   std::vector<double> staged_kd;
   bool staged_has_gains{false};
+  // The servo's velocity target [rad/s], sized num_command_joints; zeros unless
+  // the command carried one (not sticky).
+  std::vector<double> pending_velocities;
   JointControlMode staged_mode{JointControlMode::kPosition};
 
   // ── State 버퍼 (state_joint_names 기준) ───────────────────────────
@@ -504,6 +507,10 @@ struct JointGroup {
   // callback thread (avoids a data race with PreparePhysicsStep reads).
   std::vector<double> gainprm_yaml;
   std::vector<double> biasprm2_yaml;
+  // The applied command's velocity target (ApplyCommand) and the mode the
+  // actuators were last switched to (PreparePhysicsStep). SimLoop-only.
+  std::vector<double> servo_velocities;
+  JointControlMode applied_mode{JointControlMode::kPosition};
   // Once a runtime SetGains/StageCommand override lands, the PD dispatch uses
   // gainprm_yaml regardless of cfg_.use_yaml_servo_gains. SimLoop-only.
   bool gains_overridden{false};
@@ -987,9 +994,14 @@ class MuJoCoSimulator {
   // never observes a half-updated tuple. feedforward/kp/kd may be empty.
   //   - feedforward: per-command-joint tau_ff (Nm); empty → all zeros.
   //   - kp/kd: runtime PD gains (>=0), sticky; both empty → keep current gains.
+  //   - velocities: the servo's velocity target [rad/s] — the kPdFeedforward
+  //     servo becomes kp (cmd - q) + kd (velocities - dq). Taken only with
+  //     gains in the same call and one value per command joint; otherwise, and
+  //     on every command without one, 0 (not sticky).
   void StageCommand(std::size_t group_idx, JointControlMode mode, const std::vector<double>& cmd,
                     const std::vector<double>& feedforward, const std::vector<double>& kp,
-                    const std::vector<double>& kd) noexcept;
+                    const std::vector<double>& kd,
+                    const std::vector<double>& velocities = {}) noexcept;
 
   // ── Test-only synchronous step + observers ────────────────────────────────
   // The SimLoop thread normally owns all mjData mutation; these run one full

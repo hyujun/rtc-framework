@@ -1130,7 +1130,9 @@ TEST_F(OutputValidationTest, ClaimedPdGainsReachTheBackendUnchanged) {
   ASSERT_TRUE(WaitFor(
       [&] {
         return backend->LastCommands()[0] == PipelineTestController::kCmd0 &&
-               backend->LastHasPdGains() && backend->LastPdKd()[1] == PipelineTestController::kKd1;
+               backend->LastHasPdGains() &&
+               backend->LastPdKd()[1] == PipelineTestController::kKd1 &&
+               backend->LastPdVelocities()[1] == PipelineTestController::kDq1;
       },
       2000ms));
 
@@ -1138,6 +1140,8 @@ TEST_F(OutputValidationTest, ClaimedPdGainsReachTheBackendUnchanged) {
   EXPECT_DOUBLE_EQ(PipelineTestController::kKp1, backend->LastPdKp()[1]);
   EXPECT_DOUBLE_EQ(PipelineTestController::kKd0, backend->LastPdKd()[0]);
   EXPECT_DOUBLE_EQ(PipelineTestController::kKd1, backend->LastPdKd()[1]);
+  EXPECT_DOUBLE_EQ(PipelineTestController::kDq0, backend->LastPdVelocities()[0]);
+  EXPECT_DOUBLE_EQ(PipelineTestController::kDq1, backend->LastPdVelocities()[1]);
   EXPECT_EQ(0U, ControllerLifecycleTestAccess::GetRejectedOutputCount(*node));
 
   EXPECT_EQ(CallbackReturn::SUCCESS, node->on_deactivate(StateActive()));

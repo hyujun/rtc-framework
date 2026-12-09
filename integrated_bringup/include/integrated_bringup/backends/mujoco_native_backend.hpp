@@ -46,6 +46,11 @@ namespace rtc {
 //     — the receiver ignores a partial set (and, with a warning, a set that
 //     misses any joint of its own group, which this side cannot see). A message without them leaves
 //     the receiver on the gains it last applied (sticky).
+//   - The servo's velocity target (`pd_velocities`) rides in the same message
+//     as the gains, and only there: a message without gains carries none, and
+//     the receiver's velocity target is then 0 (not sticky).
+//     WriteSafeCommand re-publishes the last message as it went out, its
+//     velocity target with its feedforward.
 //
 // Floating-base lane — optional, YAML-enabled:
 //   - `devices.<group>.backend.base_state.sensor_topic` names the group's

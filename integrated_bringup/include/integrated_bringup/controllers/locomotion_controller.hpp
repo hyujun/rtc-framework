@@ -81,8 +81,15 @@
 // prediction from the measurement; a longer τ lets an acceleration the plant
 // falls short of build into a position error the servo corrects. The target
 // starts from the measurement at every latch of the reference and after any
-// tick that did not command; a tick without a valid state holds it. The wire
-// carries no velocity target: the servo's kd acts on −v.
+// tick that did not command; a tick without a valid state holds it.
+//
+// The servo's velocity target, pd_feedforward.velocity_target — the servo runs
+// kp (q_cmd − q) + kd (v_cmd − v) + feedforward:
+//   zero  v_cmd = 0: kd resists every joint motion, the QP's own included, and
+//         a joint the QP moves at v trails its target by about (kd / kp) v
+//   wbc   v_cmd = v_t of the wbc target above (target: wbc only), so kd resists
+//         only the motion the QP did not ask for
+// Only a commanding tick sends one; damping and a non-finite tick send 0.
 //
 // Modes (LocomotionDiagLogPod::Mode):
 //   waiting   no latched reference — before the first valid state, under the
@@ -373,6 +380,9 @@ struct LocomotionControllerConfig {
   double pd_target_time_constant_s{0.0};
   /// `pd_feedforward.target`: true = wbc (the QP's integrated state), false = plan.
   bool pd_target_wbc{false};
+  /// `pd_feedforward.velocity_target`: true = wbc (the wbc target's velocity),
+  /// false = zero (header, "The servo target"). wbc needs `target: wbc`.
+  bool pd_velocity_target_wbc{false};
   int max_source_bad_ticks{1};
   std::vector<double> damping_kd;
   double pose_guard_base_tilt_rad{0.0};  ///< `fault.pose_guard.base_tilt_rad`, (0, π/2]
@@ -718,7 +728,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   // state, propagated a tick at a time and pulled toward the measurement.
   std::array<double, kLocomotionMaxBodyJoints> target_q_{};
   std::array<double, kLocomotionMaxBodyJoints> target_v_{};
-  bool target_wbc_{false};  ///< pd_feedforward.target == wbc
+  bool target_wbc_{false};           ///< pd_feedforward.target == wbc
+  bool velocity_target_wbc_{false};  ///< pd_feedforward.velocity_target == wbc
   bool target_seeded_{false};
   double target_keep_{0.0};  ///< exp(−dt / τ), 0 for τ = 0 — once at LoadConfig
   double target_dt_{0.0};    ///< the control period [s]

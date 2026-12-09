@@ -52,6 +52,15 @@ void MuJoCoSimulator::ApplyCommand() noexcept {
               : 0.0;
     }
 
+    // The servo's velocity target, for PreparePhysicsStep to install. A command
+    // without one (or in another mode) leaves 0.
+    for (std::size_t i = 0; i < ncj && i < g->servo_velocities.size(); ++i) {
+      g->servo_velocities[i] =
+          (mode == JointControlMode::kPdFeedforward && i < g->pending_velocities.size())
+              ? g->pending_velocities[i]
+              : 0.0;
+    }
+
     // Runtime PD gains: stage→gainprm_yaml here (SimLoop-only) and flag a
     // re-apply so this same tick's PreparePhysicsStep pushes them into mjModel.
     if (g->staged_has_gains) {
@@ -615,6 +624,7 @@ void MuJoCoSimulator::PreparePhysicsStep() noexcept {
 
     const JointControlMode mode = g->control_mode.load(std::memory_order_relaxed);
     const bool torque = (mode == JointControlMode::kTorque);
+    g->applied_mode = mode;
 
     // Per-body gravity compensation toggle (same gate as actuator mode flip,
     // so all mjModel mutations stay on the SimLoop thread). Only kPosition lets
@@ -713,6 +723,28 @@ void MuJoCoSimulator::PreparePhysicsStep() noexcept {
   if (gravcomp_dirty) {
     // Re-count nonzero entries so mj_passive() doesn't early-out on ngravcomp==0.
     RefreshNgravcomp();
+  }
+
+  // 0b. The servo's velocity target. The affine servo's constant term
+  // biasprm[0] = kd * v_t turns kp (ctrl - q) - kd dq into
+  // kp (ctrl - q) + kd (v_t - dq), inside the actuator — so the actuator's
+  // force limits bound the whole servo, the target's share included. In the
+  // actuator's units, as the gains are: its velocity is gear * dq, and so is
+  // its target. Only the gain lane of kPdFeedforward takes it; on every other
+  // lane the mode switch above left biasprm[0] as that lane needs it.
+  for (auto& g : groups_) {
+    if (!g->is_robot || g->applied_mode != JointControlMode::kPdFeedforward ||
+        !(g->gains_overridden || cfg_.use_yaml_servo_gains)) {
+      continue;
+    }
+    const auto ncj = static_cast<std::size_t>(g->num_command_joints);
+    for (std::size_t i = 0; i < ncj && i < g->servo_velocities.size(); ++i) {
+      const int act = g->actuator_indices[i];
+      const double kd = -g->biasprm2_yaml[i];
+      const double gear = model_->actuator_gear[act * 6];
+      model_->actuator_biasprm[act * mjNBIAS + 0] =
+          static_cast<mjtNum>(kd * gear * g->servo_velocities[i]);
+    }
   }
 
   // 1. Physics solver parameters
@@ -906,6 +938,8 @@ void MuJoCoSimulator::HandleReset() noexcept {
     // waiting on every robot group (issue #566), the first post-reset step
     // then needed only the OTHER groups to arrive before applying it.
     g->cmd_pending.store(false, std::memory_order_release);
+    // ...and the velocity target that came with it would push the reset pose.
+    std::fill(g->servo_velocities.begin(), g->servo_velocities.end(), 0.0);
   }
 
   model_->opt.gravity[2] = world_gravity_enabled_.load(std::memory_order_relaxed)
