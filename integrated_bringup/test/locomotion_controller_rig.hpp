@@ -301,6 +301,7 @@ class LocomotionControllerTest : public ::testing::Test {
       EXPECT_EQ(body.commands[i], dev.positions[i]) << i;
       EXPECT_EQ(std::bit_cast<std::uint64_t>(body.feedforward[i]), std::bit_cast<std::uint64_t>(ff))
           << i << ": " << body.feedforward[i] << " vs " << ff;
+      EXPECT_EQ(body.pd_velocities[i], 0.0) << i << ": damping gives the servo no velocity target";
     }
     ExpectShippedGains(out);
   }
@@ -340,6 +341,14 @@ class LocomotionControllerTest : public ::testing::Test {
       const double want = std::clamp(q_now + v_now * dt + 0.5 * a * dt * dt,
                                      red.lowerPositionLimit(7 + i), red.upperPositionLimit(7 + i));
       EXPECT_NEAR(body.commands[ui], want, 1e-12) << i;
+      // The wire's velocity target: the target's velocity after this step when
+      // the config asks for it, none otherwise.
+      const bool wbc_velocity =
+          cfg_["pd_feedforward"]["velocity_target"].as<std::string>() == "wbc";
+      const double v_want = wbc_velocity ? ctrl_->ServoTargetVelocity()[ui] : 0.0;
+      EXPECT_EQ(std::bit_cast<std::uint64_t>(body.pd_velocities[ui]),
+                std::bit_cast<std::uint64_t>(v_want))
+          << i << ": " << body.pd_velocities[ui] << " vs " << v_want;
     }
   }
 

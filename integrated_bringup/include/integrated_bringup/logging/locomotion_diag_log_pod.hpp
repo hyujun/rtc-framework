@@ -146,7 +146,7 @@ struct LocomotionDiagLogPod {
 
   std::uint8_t num_joints{0};
   std::array<double, kMaxJoints> v{};          ///< measured joint velocity [rad/s]
-  std::array<double, kMaxJoints> tau_servo{};  ///< kp(q_cmd − q) − kd v [N·m]
+  std::array<double, kMaxJoints> tau_servo{};  ///< kp(q_cmd − q) + kd(v_cmd − v) [N·m]
 
   // What walking is judged against. The command is the filter's output as the
   // command timer last handed it over — what the planner was given, not what
@@ -186,7 +186,7 @@ struct LocomotionDiagLogPod {
   /// failed, which logs the target it had); τ NaN for a point (dim 3) contact.
   std::array<double, kMaxContacts * 6> wrench_des{};
   /// tau_servo's two terms, the same tick reconstruction: kp (q_cmd − q) and
-  /// −kd q̇ [N·m] (their sum is tau_servo up to rounding).
+  /// kd (v_cmd − q̇) [N·m] (their sum is tau_servo up to rounding).
   std::array<double, kMaxJoints> servo_kp{};
   std::array<double, kMaxJoints> servo_kd{};
   /// The MPC thread's last finished solve attempt (rtc_mpc

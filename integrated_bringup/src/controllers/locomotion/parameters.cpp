@@ -202,12 +202,22 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
   out.estimator = locomotion::ParseEstimatorConfig(cfg["estimator"], root + ".estimator");
 
   const std::string pd = root + ".pd_feedforward";
-  CheckKeys(cfg["pd_feedforward"], pd, {"kp", "kd", "target", "target_time_constant_s"});
+  CheckKeys(cfg["pd_feedforward"], pd,
+            {"kp", "kd", "target", "target_time_constant_s", "velocity_target"});
   const YAML::Node target = cfg["pd_feedforward"]["target"];
   if (!target.IsScalar() || (target.Scalar() != "plan" && target.Scalar() != "wbc")) {
     Refuse(pd + ".target", "expected \"plan\" or \"wbc\", got " + Spelling(target));
   }
   out.pd_target_wbc = target.Scalar() == "wbc";
+  const YAML::Node velocity = cfg["pd_feedforward"]["velocity_target"];
+  if (!velocity.IsScalar() || (velocity.Scalar() != "zero" && velocity.Scalar() != "wbc")) {
+    Refuse(pd + ".velocity_target", "expected \"zero\" or \"wbc\", got " + Spelling(velocity));
+  }
+  out.pd_velocity_target_wbc = velocity.Scalar() == "wbc";
+  if (out.pd_velocity_target_wbc && !out.pd_target_wbc) {
+    Refuse(pd + ".velocity_target",
+           "\"wbc\" is the velocity of the wbc target — it needs target: wbc, got target: plan");
+  }
   out.pd_kp = ReadGains(cfg["pd_feedforward"], "kp", pd);
   out.pd_kd = ReadGains(cfg["pd_feedforward"], "kd", pd);
   out.pd_target_time_constant_s =

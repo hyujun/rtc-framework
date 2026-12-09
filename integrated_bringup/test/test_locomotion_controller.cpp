@@ -210,6 +210,33 @@ TEST_F(LocomotionControllerTest, ALongerWbcTargetTimeConstantKeepsPartOfTheGap) 
   EXPECT_LT(out.devices[kBody].commands[3], q0 + 0.05 - 1e-3);
 }
 
+// velocity_target — zero (shipped) sends the servo no velocity target; wbc sends
+// the wbc target's velocity, so the servo's kd term is kd (v_t − v). A moving
+// joint tells the two apart.
+class LocomotionVelocityTargetTest : public LocomotionControllerTest {
+ protected:
+  double KneeVelocityTargetOnTheWire(const char* velocity_target) {
+    YAML::Node cfg = WbcTargetConfig(0.05);
+    cfg["pd_feedforward"]["velocity_target"] = velocity_target;
+    BringUp(cfg);
+    Tick();
+    state_.devices[kBody].velocities[3] = 0.4;  // the knee moves
+    const auto before = SnapshotServoTarget();
+    const rtc::ControllerOutput out = Tick();
+    EXPECT_EQ(LastMode(), Mode::kNominal);
+    ExpectServoTargetStep(before, out);  // the wire's velocity, bit for bit
+    return out.devices[kBody].pd_velocities[3];
+  }
+};
+
+TEST_F(LocomotionVelocityTargetTest, ZeroSendsNone) {
+  EXPECT_EQ(KneeVelocityTargetOnTheWire("zero"), 0.0);
+}
+
+TEST_F(LocomotionVelocityTargetTest, WbcSendsTheTargetsVelocity) {
+  EXPECT_GT(std::abs(KneeVelocityTargetOnTheWire("wbc")), 1e-3);
+}
+
 // The target never leaves the joint's range; where it is clamped its velocity
 // stops, so it does not keep pushing past the limit.
 TEST_F(LocomotionControllerTest, TheWbcTargetIsClampedToTheJointRange) {
@@ -356,6 +383,16 @@ TEST(LocomotionControllerConfig, RefusesEachMalformedRuntimeSection) {
   refused([](YAML::Node& c) { c["pd_feedforward"]["extra"] = 1; }, "unknown key");
   refused([](YAML::Node& c) { c["pd_feedforward"].remove("target"); }, "missing target");
   refused([](YAML::Node& c) { c["pd_feedforward"]["target"] = "measured"; }, "unknown target");
+  refused([](YAML::Node& c) { c["pd_feedforward"].remove("velocity_target"); },
+          "missing velocity_target");
+  refused([](YAML::Node& c) { c["pd_feedforward"]["velocity_target"] = "plan"; },
+          "unknown velocity_target");
+  refused(
+      [](YAML::Node& c) {
+        c["pd_feedforward"]["target"] = "plan";
+        c["pd_feedforward"]["velocity_target"] = "wbc";
+      },
+      "the wbc velocity target without the wbc target");
   refused([](YAML::Node& c) { c["pd_feedforward"].remove("target_time_constant_s"); },
           "missing target_time_constant_s");
   refused([](YAML::Node& c) { c["pd_feedforward"]["target_time_constant_s"] = -0.01; },
