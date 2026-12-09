@@ -36,6 +36,20 @@
 /// Trigger (`MpcThreadLaunchConfig::trigger`):
 /// - `kPeriodic` (default): the base's clock_nanosleep schedule at
 ///   `target_frequency_hz`, overruns counted by the base.
+///   With `poll_frequency_hz` > 0 the schedule runs at that (short) period
+///   instead and a tick solves only a state it has not solved: the writer
+///   sets the solve cadence by when it stores a state, the poll period only
+///   bounds how late the loop notices one. A tick that finds no new state
+///   does nothing — no solve, no publish, no record, no timing sample. A
+///   solve outlasts many poll periods, so the base's overrun count (one per
+///   solve, the schedule moved past the ticks it covered) says nothing about
+///   lateness there; what the loop missed is @ref MPCThread::MissedStates —
+///   the states overwritten before it solved them. `target_frequency_hz`
+///   stays the nominal solve period (`SolvePeriodNs`), jitter not meaningful.
+///   The state store outlives a pause and a thread: what it holds when the
+///   consumer starts or resumes the loop is an earlier run's, and the consumer
+///   says so with @ref MPCThread::DiscardStoredState — a polling loop would
+///   otherwise solve it as new.
 /// - `kExternal`: the loop sleeps on a @ref SolveTriggerChannel and runs one
 ///   tick per request (several requests behind one wake collapse into one
 ///   solve of the latest id), answering each with the channel's completion
@@ -48,7 +62,7 @@
 ///   consumer's: a request that arrives while one is outstanding is the
 ///   channel's @ref SolveTriggerChannel::CoalescedRequests), jitter not
 ///   meaningful. `target_frequency_hz` still names the nominal period the
-///   publish rules read (`PeriodNs`). The consumer disarms the channel
+///   publish rules read (`SolvePeriodNs`). The consumer disarms the channel
 ///   before it pauses or stops this thread and arms it after a resume (the
 ///   channel's file comment): a parked loop answers nothing. Whatever is
 ///   outstanding when the loop stops or aborts is answered without a solve.
@@ -89,6 +103,11 @@ struct MpcThreadLaunchConfig {
   /// nominal period under `kExternal`.
   double target_frequency_hz{20.0};
   SolveTrigger trigger{SolveTrigger::kPeriodic};
+  /// Under `kPeriodic`: > 0 runs the schedule at this frequency and solves
+  /// each stored state once (polling — the file comment); 0 (default) runs
+  /// it at `target_frequency_hz` and solves every tick. Ignored under
+  /// `kExternal`.
+  double poll_frequency_hz{0.0};
   /// Under `kExternal`: whether the consumer waits for each solve it
   /// requests (the lock-step). The publish rules read it
   /// (`HandlerMPCThread`: a waiting consumer's late solve is counted, not
@@ -167,7 +186,26 @@ class MPCThread : public rtc::PeriodicRtThread {
 
   // Overruns: the base's one count (PeriodicRtThread::OverrunCount — the
   // wait found the deadline missed by more than one period, after the tick
-  // that caused it). Any thread.
+  // that caused it). Any thread. Under polling that count is one per solve;
+  // MissedStates is the loop's lateness there.
+
+  /// @brief Polling only: the states the writer stored and overwrote before
+  ///        this loop solved them (sequence gaps between the states it
+  ///        solved), since @ref Start. 0 without polling. Any thread.
+  [[nodiscard]] std::uint64_t MissedStates() const noexcept {
+    return missed_states_.load(std::memory_order_relaxed);
+  }
+
+  /// @brief Polling only: the state stored now is not this run's — the loop
+  ///        does not solve it and starts with the first one stored after
+  ///        (its sequence differs), counting no miss across the call. For the
+  ///        consumer, with the loop not started or paused and the writer
+  ///        quiet (before it resumes either). Needs @ref Init. Not RT-bound.
+  void DiscardStoredState() noexcept;
+
+  /// @brief The nominal solve period [ns] — `1 / target_frequency_hz`,
+  ///        whatever period the schedule runs at. Valid after @ref Init.
+  [[nodiscard]] std::uint64_t SolvePeriodNs() const noexcept { return solve_period_ns_; }
 
  protected:
   /// @brief Perform one MPC solve.
@@ -180,7 +218,8 @@ class MPCThread : public rtc::PeriodicRtThread {
 
   // PeriodicRtThread hook: drives one ReadState → Solve → PublishSolution
   // iteration on the base's thread. A tick that reads a snapshot the RT
-  // side has never stored (`valid == false`) skips the solve.
+  // side has never stored (`valid == false`) skips the solve; a polling
+  // tick that reads no new state ends there (the file comment).
   void OnTick() noexcept override;
 
   /// @brief Last step of every tick, after the publish: @p published says
@@ -208,6 +247,12 @@ class MPCThread : public rtc::PeriodicRtThread {
     return launch_config_.trigger == SolveTrigger::kExternal;
   }
 
+  /// @brief Whether the loop polls: a periodic schedule at
+  ///        `poll_frequency_hz` that solves each stored state once.
+  [[nodiscard]] bool Polling() const noexcept {
+    return !ExternalTrigger() && launch_config_.poll_frequency_hz > 0.0;
+  }
+
   /// @brief Whether the consumer waits for each solve (an external trigger
   ///        with `consumer_waits`).
   [[nodiscard]] bool ConsumerWaits() const noexcept {
@@ -221,7 +266,9 @@ class MPCThread : public rtc::PeriodicRtThread {
   void OnRequestStop() noexcept override;
   void OnLoopAborted() noexcept override;
 
-  [[nodiscard]] bool JitterMeaningful() const noexcept override { return !ExternalTrigger(); }
+  [[nodiscard]] bool JitterMeaningful() const noexcept override {
+    return !ExternalTrigger() && !Polling();
+  }
 
   /// @brief Write this thread's OpenMP ICVs (dynamic off, default team size
   ///        1). Loop thread only; no allocation. For a code path that may
@@ -239,6 +286,17 @@ class MPCThread : public rtc::PeriodicRtThread {
   // id the current tick answers (loop thread only).
   std::atomic<bool> stop_nudged_{false};
   std::uint64_t in_flight_id_{0};
+
+  // Polling: the sequence of the last state handed to Solve (loop thread
+  // only; reset by Start) and the count of the states skipped between two.
+  std::uint64_t solve_period_ns_{0};
+  bool have_polled_{false};
+  std::uint64_t last_polled_sequence_{0};
+  std::atomic<std::uint64_t> missed_states_{0};
+  // DiscardStoredState: the sequence not to solve (0 = the store was empty)
+  // and whether the loop has yet to see a state past it.
+  std::atomic<std::uint64_t> discard_sequence_{0};
+  std::atomic<bool> discard_armed_{false};
 
   // Scratch solution buffer reused across ticks (trivially copyable POD).
   MPCSolution scratch_{};

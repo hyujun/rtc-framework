@@ -1,9 +1,10 @@
 """``mpc_sync:=`` of a locomotion sim launch: the MPC thread's clocking.
 
-Either mode has the RT tick trigger each solve on its grid. ``lockstep`` (the
-sims' default) also has it wait for the solve; the simulator waits for the
-tick, so the real-time factor follows the solve. ``free_run`` does not wait,
-as on the robot — the shipped YAML's value. Lock-step needs the simulator's armed command wait to outlast the
+Either mode has the RT tick write each solve's state on its grid. ``lockstep``
+(the sims' default) has it request the solve and wait for it; the simulator
+waits for the tick, so the real-time factor follows the solve. Under
+``free_run`` the MPC thread polls for that state on its own timer and the tick
+does not wait, as on the robot — the shipped YAML's value. Lock-step needs the simulator's armed command wait to outlast the
 controller's solve wait, else the sim steps on without the command the tick is
 still computing. The mode in force is the argument, or the shipped YAML's when
 the argument is empty; an overlay may not move the mode or either timeout (the
@@ -137,11 +138,12 @@ def apply_mpc_sync(
 def mpc_sync_argument_description() -> str:
     """The ``DeclareLaunchArgument`` description, so the launches say the same."""
     return (
-        "How the MPC thread is clocked — either way the RT tick triggers each solve "
-        "every period_nodes * dt / tick ticks (whole, else the controller's configure "
-        "fails): lockstep (the tick waits for each solve; the simulator waits for the "
-        "tick, so the real-time factor follows the solve) or free_run (the tick does "
-        "not wait, as on the robot). Empty -> the YAML's mpc.sync.mode (free_run). "
+        "How the MPC thread is clocked — either way the RT tick writes each solve's "
+        "state every period_nodes * dt / tick ticks (whole, else the controller's "
+        "configure fails): lockstep (the tick requests each solve and waits for it; the "
+        "simulator waits for the tick, so the real-time factor follows the solve) or "
+        "free_run (the MPC thread polls on its own timer and the tick does not wait, as "
+        "on the robot). Empty -> the YAML's mpc.sync.mode (free_run). "
         "lockstep also sets the simulator's sync_timeout_armed_ms (4000 unless given) "
         "and refuses a wait_timeout_s at or above it; a sim_overlay may not set "
         "mpc.sync.mode. lockstep also needs control_rate / command.sample_rate_hz "

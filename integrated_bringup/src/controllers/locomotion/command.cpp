@@ -197,13 +197,18 @@ void LocomotionController::StopCommandTimer() noexcept {
 
 // On the thread that owns mpc_thread_ (the 1 Hz timer, the lifecycle calls):
 // the publish thread reads the SeqLock, so the thread can go away under it.
-// The RT tick's grid is the period: a request behind one still running is
-// the overrun (the thread's own count is the periodic loop's). The channel
-// outlives a thread, so its count is taken from the spawn on.
+// The RT tick's grid is the period. Lock-step: a request behind a solve still
+// running is the overrun (the channel outlives a thread, so its count is taken
+// from the spawn on). Free run: a grid state overwritten before the polling
+// thread solved it — its schedule's own count is one per solve there and says
+// nothing.
 std::uint64_t LocomotionController::MpcOverruns() const noexcept {
   const auto* t = mpc_thread_.get();
   if (t == nullptr) {
     return 0;
+  }
+  if (!mpc_lockstep_) {
+    return t->MissedStates();
   }
   return t->OverrunCount() + (mpc_channel_.CoalescedRequests() - mpc_coalesced_base_);
 }

@@ -50,7 +50,9 @@
 /// change it), a
 /// tick whose snapshot `sequence` is the last attempted one returns before
 /// FK and the solve (@ref RepeatedObservationSkips; not a solve, not
-/// failed).
+/// failed). A polling loop (`MpcThreadLaunchConfig::poll_frequency_hz`)
+/// filters a repeated state before `Solve` is called at all, so the rule
+/// never fires there and that count stays 0.
 ///
 /// Ownership — `HandlerMPCThread` takes unique-ownership of both the handler
 /// and the phase manager via `Configure`. The `RobotModelHandler` reference
