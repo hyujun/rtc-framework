@@ -274,6 +274,18 @@ if(BUILD_TESTING)
       rtc_controller_manager_lib)
   endif()
 
+  ament_add_gtest(test_standby_observation
+    test/test_standby_observation.cpp
+    ENV ROS_DOMAIN_ID=44)
+  if(TARGET test_standby_observation)
+    target_include_directories(test_standby_observation PRIVATE include test)
+    ament_target_dependencies(test_standby_observation
+      rclcpp rclcpp_lifecycle std_msgs std_srvs sensor_msgs
+      rtc_controller_interface rtc_base rtc_msgs)
+    target_link_libraries(test_standby_observation
+      rtc_controller_manager_lib)
+  endif()
+
   ament_add_gtest(test_clear_estop_service
     test/test_clear_estop_service.cpp
     ENV ROS_DOMAIN_ID=44)

@@ -1,5 +1,6 @@
 // locomotion_controller with `estimator.source: inekf` on the installed g1_loco
-// profile: the start on the activation tick, the start timeout, a restart of
+// profile: the start on the activation tick, the start timeout, the standby
+// observation and the takeover of its estimate, a restart of
 // the estimate (a new state epoch) before and after the latch, the same q / v
 // to the WBC and the MPC, the planned mask handed to the source, and the
 // estimator's columns under the E-STOP and the fault.
@@ -128,181 +129,24 @@ TEST_F(LocomotionEstimatorTest, TheStartTimeoutDoesNotRunUnderTheEstopAndRestart
   EXPECT_EQ(Cause::kSource, LastCause());
 }
 
-// ── the start hold ──────────────────────────────────────────────────────────
+// ── before the start, and the standby ───────────────────────────────────────
 
-class LocomotionStartHoldTest : public LocomotionEstimatorTest {
- protected:
-  // The torque each body joint carries, as the previous controller left it.
-  void SetEfforts(double base) {
-    auto& dev = state_.devices[kBody];
-    for (int i = 0; i < dev.num_channels; ++i) {
-      dev.efforts[static_cast<std::size_t>(i)] = base + 0.25 * i;
-    }
-  }
-
-  // What the hold should carry from the body lane as it is now.
-  struct Capture {
-    std::vector<double> q;
-    std::vector<double> tau;
-  };
-
-  Capture CaptureNow() const {
-    const auto& dev = state_.devices[kBody];
-    const int n = static_cast<int>(cfg_["fault"]["damping_kd"].size());
-    const bool effort_ok = rtc::IsLaneReadable(dev, rtc::StateLane::kEffort, n);
-    Capture c;
-    for (int i = 0; i < n; ++i) {
-      const auto ui = static_cast<std::size_t>(i);
-      c.q.push_back(dev.positions[ui]);
-      c.tau.push_back(effort_ok && std::isfinite(dev.efforts[ui]) ? dev.efforts[ui] : 0.0);
-    }
-    return c;
-  }
-
-  // The body output of a hold tick: the captured pose, the captured torque
-  // clamped to the joint limit, the start_hold gains on the wire.
-  void ExpectStartHold(const rtc::ControllerOutput& out, const Capture& c) const {
-    const auto& body = out.devices[kBody];
-    const auto kp = cfg_["pd_feedforward"]["start_hold"]["kp"].as<std::vector<double>>();
-    const auto kd = cfg_["pd_feedforward"]["start_hold"]["kd"].as<std::vector<double>>();
-    const auto run_kp = cfg_["pd_feedforward"]["kp"].as<std::vector<double>>();
-    const auto& limits = devices_.at("g1").joint_limits;
-    const int n = static_cast<int>(kd.size());
-    ASSERT_EQ(body.num_channels, n);
-    ASSERT_TRUE(body.has_pd_gains);
-    for (std::size_t i = 0; i < kd.size(); ++i) {
-      const double lim = limits && !limits->max_torque.empty()
-                             ? limits->max_torque[i]
-                             : std::numeric_limits<double>::infinity();
-      const double ff = std::clamp(c.tau[i], -lim, lim);
-      EXPECT_TRUE(BitsEqual(body.commands[i], c.q[i])) << i;
-      EXPECT_TRUE(BitsEqual(body.feedforward[i], ff))
-          << i << ": " << body.feedforward[i] << " vs " << ff;
-      EXPECT_EQ(body.pd_kp[i], kp[i]) << i;
-      EXPECT_EQ(body.pd_kd[i], kd[i]) << i;
-      ASSERT_NE(kp[i], run_kp[i]) << i << ": the shipped hold gains are not the run gains";
-    }
-  }
-
-  // The body moves on: the pose sags, the lane's torque and speed change.
-  void Drift(double dq) {
-    auto& dev = state_.devices[kBody];
-    for (int i = 0; i < dev.num_channels; ++i) {
-      const auto ui = static_cast<std::size_t>(i);
-      dev.positions[ui] += dq;
-      dev.velocities[ui] = 0.3;
-      dev.efforts[ui] -= 1.0;
-    }
-  }
-};
-
-TEST_F(LocomotionStartHoldTest, AnUnstartedEstimateHoldsTheFirstPoseWithItsTorqueUntilTheTimeout) {
+TEST_F(LocomotionEstimatorTest, AnUnstartedEstimateWaitsInDampingOnTheRunGains) {
   BringUp(InekfConfig(false));
-  const int timeout = InitTimeoutTicks();
-  Shake(0.1);
-  SetEfforts(-11.0);
-  auto& dev = state_.devices[kBody];
-  dev.efforts[2] = std::nan("");  // one joint without a finite torque holds its pose only
-  const auto& limits = devices_.at("g1").joint_limits;
-  ASSERT_TRUE(limits && !limits->max_torque.empty());
-  dev.efforts[4] = 10.0 * limits->max_torque[4];  // beyond the joint's limit: the sum clamps
-  const Capture c = CaptureNow();
-  ASSERT_EQ(0.0, c.tau[2]);
-  last_out_ = Tick();
-  ASSERT_EQ(Mode::kWaiting, LastMode());
-  ExpectStartHold(last_out_, c);
-  EXPECT_EQ(limits->max_torque[4], last_out_.devices[kBody].feedforward[4]);
-  for (int t = 2; t < timeout; ++t) {
-    Drift(1e-3);
+  Shake(0.025);  // above core.stationary_gyro_tolerance
+  for (int t = 0; t < 3; ++t) {
     last_out_ = Tick();
     ASSERT_EQ(Mode::kWaiting, LastMode()) << t;
-    ASSERT_FALSE(ctrl_->HasLatchedFault()) << t;
-    ExpectStartHold(last_out_, c);
+    ExpectDamping(last_out_);  // the one gain set on the wire, no hold of its own
   }
-  last_out_ = Tick();
-  EXPECT_EQ(Mode::kFault, LastMode()) << "the timeout is the same tick";
-  EXPECT_EQ(Cause::kSource, LastCause());
-  ExpectDamping(last_out_);
-}
-
-TEST_F(LocomotionStartHoldTest, WithoutAReadableEffortLaneTheHoldKeepsThePoseOnly) {
-  BringUp(InekfConfig(false));
-  Shake(0.1);
-  SetEfforts(-5.0);
-  state_.devices[kBody].effort_hole_mask = ~std::uint64_t{0};
-  const Capture c = CaptureNow();
-  for (const double tau : c.tau) {
-    ASSERT_EQ(0.0, tau);
-  }
-  last_out_ = Tick();
-  ExpectStartHold(last_out_, c);
-}
-
-TEST_F(LocomotionStartHoldTest, TheEstopDampsAndEveryNewEpisodeCapturesAfresh) {
-  BringUp(InekfConfig(false));
-  const int timeout = InitTimeoutTicks();
-  Shake(0.1);
-  SetEfforts(-11.0);
-  const Capture first = CaptureNow();
-  last_out_ = Tick();
-  ExpectStartHold(last_out_, first);
-
-  // The E-STOP: damping (the CM holds the robot anyway), the capture dropped.
-  ctrl_->TriggerEstop();
-  Drift(2e-3);
-  last_out_ = Tick();
-  EXPECT_EQ(Mode::kWaiting, LastMode());
-  ExpectDamping(last_out_);
-  ctrl_->ClearEstop();
-  Drift(2e-3);
-  const Capture after_clear = CaptureNow();
-  last_out_ = Tick();
-  ExpectStartHold(last_out_, after_clear);
-  ASSERT_NE(first.q[0], after_clear.q[0]);
-
-  // The timeout's fault: damping; a reset holds again from where the body is.
-  for (int t = 2; t <= timeout; ++t) {
-    last_out_ = Tick();
-  }
-  ASSERT_EQ(Mode::kFault, LastMode());
-  ExpectDamping(last_out_);
-  Drift(2e-3);
-  ctrl_->ResetFault();
-  const Capture after_reset = CaptureNow();
-  last_out_ = Tick();
-  EXPECT_EQ(Mode::kWaiting, LastMode());
-  ExpectStartHold(last_out_, after_reset);
-  ASSERT_NE(after_clear.q[0], after_reset.q[0]);
-
-  // A deactivation in the middle of a hold: the next activation captures afresh.
-  Drift(2e-3);
-  last_out_ = Tick();
-  ExpectStartHold(last_out_, after_reset);
-  Deactivate();
-  Drift(2e-3);
-  Activate();
-  const Capture after_activation = CaptureNow();
-  last_out_ = Tick();
-  ExpectStartHold(last_out_, after_activation);
-}
-
-TEST_F(LocomotionStartHoldTest, AFirstSampleThatSwaysStartsOnTheNextStillOneUnderTheHold) {
-  BringUp(InekfConfig(false));
-  SetEfforts(-11.0);
-  const Capture c = CaptureNow();
-  Shake(0.025);  // above core.stationary_gyro_tolerance
-  last_out_ = Tick();
-  ASSERT_EQ(Mode::kWaiting, LastMode());
-  ExpectStartHold(last_out_, c);
   Shake(0.0);
   last_out_ = Tick();
   EXPECT_TRUE(Measured().estimator.initialized);
   EXPECT_EQ(Mode::kNominal, LastMode());
 }
 
-TEST_F(LocomotionStartHoldTest, AStartedEstimateWhosePoseTheGuardRefusesWaitsInDamping) {
+TEST_F(LocomotionEstimatorTest, AStartedEstimateWhosePoseTheGuardRefusesWaitsInDamping) {
   BringUp(InekfConfig(false));
-  SetEfforts(-11.0);
   // A still IMU tilted past the guard's limit: the estimate starts tilted.
   const double tilt = cfg_["fault"]["pose_guard"]["base_tilt_rad"].as<double>() + 0.1;
   auto& imu = state_.devices[kBody].imu[0];
@@ -313,6 +157,99 @@ TEST_F(LocomotionStartHoldTest, AStartedEstimateWhosePoseTheGuardRefusesWaitsInD
   EXPECT_EQ(Mode::kWaiting, LastMode());
   EXPECT_NE(0U, ctrl_->LastDiag().pose_guard_mask);
   ExpectDamping(last_out_);
+}
+
+class LocomotionStandbyTest : public LocomotionEstimatorTest {
+ protected:
+  // One tick on which another controller is the active one: the same samples
+  // a commanding tick would read, handed to the observation instead.
+  void StandbyTick() {
+    const int64_t now = NowNs();
+    state_.iteration += 1;
+    state_.devices[kBody].joint_recv_steady_ns = now;
+    state_.devices[kBody].base_recv_steady_ns = now;
+    state_.devices[kHand].joint_recv_steady_ns = now;
+    StampImu(now);
+    ctrl_->ObserveStandby(state_);
+  }
+};
+
+TEST_F(LocomotionStandbyTest, AMeasurementSourceAsksForNoObservationAndIsAlwaysReady) {
+  Configure(YAML::Clone(ShippedConfig()));
+  ASSERT_EQ("truth", cfg_["estimator"]["source"].as<std::string>());
+  EXPECT_FALSE(ctrl_->WantsStandbyObservation());
+  EXPECT_TRUE(ctrl_->ReadyForTakeover());
+  StandbyTick();  // a manager never calls it; it is a no-op all the same
+  EXPECT_TRUE(ctrl_->ReadyForTakeover());
+}
+
+TEST_F(LocomotionStandbyTest, TheStandbyStartsTheEstimateAndTheActivationTakesItOver) {
+  Configure(InekfConfig(false));
+  MakeStanding();
+  EXPECT_TRUE(ctrl_->WantsStandbyObservation());
+  EXPECT_FALSE(ctrl_->ReadyForTakeover()) << "nothing observed yet";
+  for (int t = 0; t < 5; ++t) {
+    StandbyTick();
+  }
+  ASSERT_TRUE(Measured().estimator.initialized) << loco::ToString(Measured().status);
+  EXPECT_TRUE(ctrl_->ReadyForTakeover());
+  const std::uint32_t epoch = Measured().state_epoch;
+
+  Activate();
+  last_out_ = Tick();
+  EXPECT_EQ(epoch, Measured().state_epoch) << "the activation restarted the standby's estimate";
+  EXPECT_TRUE(Measured().valid) << loco::ToString(Measured().status);
+  EXPECT_EQ(Mode::kNominal, LastMode()) << "the first tick commands";
+  EXPECT_FALSE(ctrl_->ReadyForTakeover()) << "a commanding tick ends the standby episode";
+  TickFor(20);
+  EXPECT_EQ(epoch, Measured().state_epoch);
+  EXPECT_EQ(Mode::kNominal, LastMode());
+}
+
+TEST_F(LocomotionStandbyTest, AStandbyThatIsNotStillIsNotReadyUntilAStillSample) {
+  Configure(InekfConfig(false));
+  MakeStanding();
+  Shake(0.025);
+  for (int t = 0; t < 2 * InitTimeoutTicks(); ++t) {
+    StandbyTick();
+    ASSERT_FALSE(ctrl_->ReadyForTakeover()) << t;
+  }
+  EXPECT_FALSE(ctrl_->HasLatchedFault()) << "the start timeout is the active controller's";
+  Shake(0.0);
+  StandbyTick();
+  EXPECT_TRUE(ctrl_->ReadyForTakeover());
+}
+
+TEST_F(LocomotionStandbyTest, AStandbyAfterACommandingTickStartsTheEstimateAfresh) {
+  BringUp(InekfConfig(false));
+  TickFor(5);
+  ASSERT_EQ(Mode::kNominal, LastMode());
+  const std::uint32_t commanded = Measured().state_epoch;
+  StandbyTick();
+  const std::uint32_t standby = Measured().state_epoch;
+  EXPECT_NE(commanded, standby) << "the standby kept the estimate of the session that commanded";
+  EXPECT_TRUE(ctrl_->ReadyForTakeover()) << "a still sample starts it on the same tick";
+  StandbyTick();
+  EXPECT_EQ(standby, Measured().state_epoch) << "one restart per standby episode";
+}
+
+TEST_F(LocomotionStandbyTest, AnActivationThatFollowsNoObservedTickStartsTheEstimateAfresh) {
+  Configure(InekfConfig(false));
+  MakeStanding();
+  for (int t = 0; t < 3; ++t) {
+    StandbyTick();
+  }
+  ASSERT_TRUE(ctrl_->ReadyForTakeover());
+  Activate();
+  last_out_ = Tick();
+  ASSERT_EQ(Mode::kNominal, LastMode());
+  const std::uint32_t taken_over = Measured().state_epoch;
+  // Re-activated with no standby tick in between (a controller driven without
+  // a manager's observation): the old session's estimate is not carried in.
+  Deactivate();
+  Activate();
+  last_out_ = Tick();
+  EXPECT_NE(taken_over, Measured().state_epoch);
 }
 
 // ── a restart of the estimate ───────────────────────────────────────────────

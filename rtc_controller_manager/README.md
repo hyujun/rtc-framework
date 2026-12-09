@@ -144,7 +144,8 @@ ros2 lifecycle set /integrated_rt_controller activate     # 재개
 2. **상태 획득** — 활성 컨트롤러의 `TopicConfig.groups` 순서로 각 backend 의 SeqLock cache 를 락-프리로 읽는다.
 3. **연산** — 활성 컨트롤러의 `Compute()` → `ControllerOutput`. CM 은 hold 타깃을 만들지 않고 컨트롤러가 첫 `Compute()` 에서 현재 state 로 자체 seed 한다.
 4. **퍼블리시** — actuator 는 RT tick 안에서 그룹별로 `WriteCommand` inline 호출, controller-owned 토픽은 SPSC (cap 16) 로 `nrt_publish` 에 넘긴다.
-5. **타이밍** — 위상별 시간 · 지터를 SPSC 로 로깅 스레드에 보낸다.
+5. **standby 관측** — 관측을 요청한 (`WantsStandbyObservation()`) 비활성 컨트롤러에 `ObserveStandby()` 로 state 를 넘긴다. state 는 2 에서 같은 표본을 그 컨트롤러의 그룹 순서로 읽어 둔 것이고, 호출은 명령이 나간 뒤다 (위상 시간에 들지 않고 tick 의 잔여로 남는다).
+6. **타이밍** — 위상별 시간 · 지터를 SPSC 로 로깅 스레드에 보낸다.
 
 **워치독 (50 Hz)** 은 설정된 모든 그룹을 감시한다. `device_timeout_names` / `device_timeout_values` 는 그룹별 timeout **값**만 주고, 목록에 없는 그룹은 `device_timeout_default_ms` 로 감시된다. 초과하면 `{group}_timeout` E-STOP 이다. 한 번도 보고 않은 그룹은 워치독이 아니라 준비 게이트 몫이다. 오버런한 tick 은 건너뛰고 주기를 재정렬하며 (burst 없음) 연속 10회면 E-STOP 이다.
 
@@ -184,7 +185,9 @@ ros2 lifecycle set /integrated_rt_controller activate     # 재개
 
 #### 런타임 전환 (`/rtc_cm/switch_controller`)
 
-요청의 `strictness` (STRICT / BEST_EFFORT) 로 activate/deactivate 목록을 단일 대상으로 정리한 뒤 sync 로 전환한다. 순서: 사전 조건 (E-STOP idle · single-active) → 이름/`config_key` 로 조회 (`Unknown` 이면 거부) → 대상 `on_activate` → 활성 index 를 atomic 으로 교체 → RT tick 1회 대기 → 이전 컨트롤러 `on_deactivate` → `/rtc_cm/active_controller_name` 발행 → `ok=true` 응답. 응답이 오면 새 컨트롤러가 이미 RT 루프에 보인다. `on_activate` 는 base 가 no-op 이며 첫 `Compute()` tick 에서 현재 device state 로 자체 seed 한다.
+요청의 `strictness` (STRICT / BEST_EFFORT) 로 activate/deactivate 목록을 단일 대상으로 정리한 뒤 sync 로 전환한다. 순서: 사전 조건 (E-STOP idle · single-active) → 이름/`config_key` 로 조회 (`Unknown` 이면 거부) → 대상의 `ReadyForTakeover()` 대기 → 대상 `on_activate` → 활성 index 를 atomic 으로 교체 → RT tick 1회 대기 → 이전 컨트롤러 `on_deactivate` → `/rtc_cm/active_controller_name` 발행 → `ok=true` 응답. 응답이 오면 새 컨트롤러가 이미 RT 루프에 보인다. `on_activate` 는 base 가 no-op 이며 첫 `Compute()` tick 에서 현재 device state 로 자체 seed 한다.
+
+**인계 준비 대기**: 대상이 준비되지 않았으면 `switch_takeover_timeout_sec` 까지 기다린 뒤 `target not ready for takeover …` 로 거부한다 — 활성화 전이라 이전 컨트롤러가 그대로 로봇을 잡고 있다. 대기 중 E-STOP 은 즉시 거부, 활성화 중 준비를 잃은 대상은 다시 내려놓고 거부한다. 기본 구현은 항상 준비됨이다.
 
 deactivate 만 담은 요청은 거부된다 (single-active) — 내리려면 교체할 컨트롤러를 activate 에 넣는다.
 
@@ -360,6 +363,7 @@ latch 가 서면 (또는 해제 검증 창 동안) 컨트롤러 output 은 `Devi
 | `max_log_sessions` | int | `10` | 로그 세션 보관 수. bringup launch 도 같은 트리를 정리하므로 launch 가 이 값을 자기 인자의 default 로 읽는다 — YAML 이 SSoT 이고 CLI `max_log_sessions:=N` 은 양쪽을 함께 움직인다 |
 | `use_sim_time_sync` | bool | `false` | MuJoCo lock-step — RT tick 을 sim step 완료로 깨운다 |
 | `sim_sync_timeout_sec` | double | `5.0` | step 이 이 시간 안에 완성되지 않으면 `sim_sync_timeout` E-STOP |
+| `switch_takeover_timeout_sec` | double | `2.0` | 전환 대상의 인계 준비를 기다리는 상한 [s], `[0, 60]` (밖이면 configure 거부) |
 | `sim_sync_tick_devices` | string[] | `[]` (= 모든 그룹) | sim step 을 완성하는 그룹. decimated 로 발행하는 그룹과 `fake_response` 그룹은 뺀다 (넣으면 step 이 느려진다). sim-sync 에서 모르는 이름은 configure 거부, `use_sim_time_sync: false` 면 키를 읽지 않는다 |
 | `config_variant` | string | `""` | 컨트롤러 YAML 탐색 디렉토리 (위) |
 | `rt_layout_profile` | string | (미선언) | launch 의 thread-layout profile id (`mpc_on` / `mpc_off`). CM 은 쓰지 않고 각 컨트롤러 노드로 전달만 한다 |

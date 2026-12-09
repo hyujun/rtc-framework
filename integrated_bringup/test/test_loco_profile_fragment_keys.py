@@ -133,8 +133,6 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
     for path in (
         "pd_feedforward.kp",
         "pd_feedforward.kd",
-        "pd_feedforward.start_hold.kp",
-        "pd_feedforward.start_hold.kd",
         "fault.damping_kd",
     ):
         assert len(_at(tree, path)) == len(body), path

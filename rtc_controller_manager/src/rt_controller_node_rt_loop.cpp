@@ -435,6 +435,142 @@ void RtControllerNode::CheckTimeouts() {
 
 // ── RT control loop (period = 1 / control_rate)
 // ───────────────────────────────────────────────────────
+void RtControllerNode::ReadControllerDevices(const urtc::TopicConfig& tc,
+                                             const ControllerSlotMapping& mapping,
+                                             urtc::ControllerState& state) noexcept {
+  std::size_t di = 0;
+  for ([[maybe_unused]] const auto& [gname, ggroup] : tc.groups) {
+    // Bound the iteration the same way the WriteCommand and snapshot-fill
+    // loops below already do. Configure refuses a controller with more
+    // groups than kMaxSlots (BuildControllerSlotMappings), so reaching this
+    // break means that guard was bypassed — but the three loops walk the
+    // same map with the same fixed arrays behind them, and this was the one
+    // without a stop.
+    if (di >= static_cast<std::size_t>(ControllerSlotMapping::kMaxSlots)) {
+      break;
+    }
+    const int raw_slot = mapping.slots[di];
+    const auto cap = mapping.capabilities[di];
+    auto& dev = state.devices[di];
+    urtc::DeviceStateCache cache{};
+    const bool slot_in_range = raw_slot >= 0 && raw_slot < kMaxDevices;
+    const auto slot = static_cast<std::size_t>(slot_in_range ? raw_slot : 0);
+    if (slot_in_range && backends_[slot]) {
+      (void)backends_[slot]->ReadState(cache);
+      if (backends_[slot]->HasMotorState())
+        backends_[slot]->ReadMotorState(cache);
+      if (backends_[slot]->HasSensorState())
+        backends_[slot]->ReadSensorState(cache);
+      // The two optional lanes are read on the capability CM derived at
+      // configure, not on a live Has*() answer: the copy blocks below are
+      // gated on the same bit, so a read and its copy cannot disagree.
+      if (urtc::HasCapability(cap, urtc::DeviceCapability::kFloatingBase))
+        backends_[slot]->ReadBaseState(cache);
+      if (urtc::HasCapability(cap, urtc::DeviceCapability::kImuState))
+        backends_[slot]->ReadImuState(cache);
+    }
+    // The bounded count is written back into DeviceState, not just used as
+    // the copy length: controllers read state.devices[i].num_channels and
+    // would otherwise index past the array we just filled.
+    const auto nc = BoundedCount(cache.num_channels, urtc::kMaxDeviceChannels);
+    dev.num_channels = static_cast<int>(nc);
+    std::copy_n(cache.positions.data(), nc, dev.positions.data());
+    std::copy_n(cache.velocities.data(), nc, dev.velocities.data());
+    std::copy_n(cache.efforts.data(), nc, dev.efforts.data());
+    // Per-slot freshness travels with the values it describes (#284). Copied
+    // whole rather than bounded by nc: the mask's own slots [nc, 64) are
+    // legitimately "not written this message", and clipping them to 0 would
+    // report the tail as hole-free precisely where the persistent cache is
+    // most likely to be holding stale values from a wider earlier message.
+    //
+    // This assignment is the mirror seam between the two PODs. Dropping it
+    // still compiles and still passes every ingress test — the controllers
+    // would just read a permanent 0, which this field's polarity spells
+    // "no holes" and hands the #284 gap straight back. The sensor for that
+    // is PerSlotFreshnessReachesTheControllerUnclipped in this package's
+    // test_rt_loop_pipeline.cpp — one of the seam tests listed in
+    // docs/reference/architecture-rationale.md, one per lane copied here.
+    dev.hole_mask = cache.hole_mask;
+    dev.velocity_hole_mask = cache.velocity_hole_mask;
+    dev.effort_hole_mask = cache.effort_hole_mask;
+    // The joint lane's receipt stamp and counter ride with the joint values,
+    // unconditionally like them. Seam test:
+    // JointLaneReceiptReachesTheController (test_rt_loop_pipeline).
+    dev.joint_recv_steady_ns = cache.joint_recv_steady_ns;
+    dev.joint_sequence = cache.joint_sequence;
+    if (urtc::HasCapability(cap, urtc::DeviceCapability::kMotorState) &&
+        cache.num_motor_channels > 0) {
+      const auto nmc = BoundedCount(cache.num_motor_channels, urtc::kMaxDeviceChannels);
+      dev.num_motor_channels = static_cast<int>(nmc);
+      std::copy_n(cache.motor_positions.data(), nmc, dev.motor_positions.data());
+      std::copy_n(cache.motor_velocities.data(), nmc, dev.motor_velocities.data());
+      std::copy_n(cache.motor_efforts.data(), nmc, dev.motor_efforts.data());
+    }
+    if (urtc::HasCapability(cap, urtc::DeviceCapability::kSensorData) &&
+        cache.num_sensor_channels > 0) {
+      const auto nsc = BoundedCount(cache.num_sensor_channels, urtc::kMaxSensorChannels);
+      dev.num_sensor_channels = static_cast<int>(nsc);
+      std::copy_n(cache.sensor_data.data(), nsc, dev.sensor_data.data());
+      std::copy_n(cache.sensor_data_raw.data(), nsc, dev.sensor_data_raw.data());
+    }
+    if (urtc::HasCapability(cap, urtc::DeviceCapability::kInference) &&
+        cache.num_inference_groups > 0 && slot < slot_to_sensor_layout_.size() &&
+        slot_to_sensor_layout_[slot].has_value()) {
+      const int infer_per_group = slot_to_sensor_layout_[slot]->inference_values_per_group;
+      // Both factors are bounded before the multiply: the product is what
+      // indexes inference_data, and a YAML-supplied per-group width times a
+      // backend-supplied group count can otherwise overflow int outright.
+      const auto ngrp = BoundedCount(cache.num_inference_groups, urtc::kMaxSensorGroups);
+      const auto per_group = BoundedCount(infer_per_group, urtc::kMaxInferenceValues);
+      const auto nif =
+          std::min(ngrp * per_group, static_cast<std::size_t>(urtc::kMaxInferenceValues));
+      dev.num_inference_groups = static_cast<int>(ngrp);
+      std::copy_n(cache.inference_data.data(), nif, dev.inference_data.data());
+      std::copy_n(cache.inference_enable.data(), ngrp, dev.inference_enable.data());
+      // Per-group receipt time and sample counter. Copied on the
+      // GROUP count like `inference_enable`, not on the value count `nif`:
+      // these are per fingertip, not per value. A backend that does not fill
+      // them leaves zeros, which the consumer side reads as "never
+      // received" and fails closed.
+      std::copy_n(cache.inference_recv_steady_ns.data(), ngrp, dev.inference_recv_steady_ns.data());
+      std::copy_n(cache.inference_sequence.data(), ngrp, dev.inference_sequence.data());
+    }
+    if (urtc::HasCapability(cap, urtc::DeviceCapability::kFloatingBase)) {
+      // Floating-base lane. Fixed-width, copied whole. `base_valid` travels
+      // WITH the values rather than gating this copy: the contract is
+      // "values held, flag down" for a stale lane, and withholding the
+      // values here would turn "stale" into "never received" one package
+      // away from the producer that knows the difference. Seam test:
+      // FloatingBaseLaneReachesTheControllerBitExact (test_rt_loop_pipeline).
+      dev.base_pose = cache.base_pose;
+      dev.base_twist = cache.base_twist;
+      dev.base_recv_steady_ns = cache.base_recv_steady_ns;
+      dev.base_sequence = cache.base_sequence;
+      dev.base_valid = cache.base_valid;
+    }
+    if (urtc::HasCapability(cap, urtc::DeviceCapability::kImuState)) {
+      // IMU lane. Every per-site array is bounded by the site count the
+      // backend reports, and that bounded count is written back for the
+      // same reason num_channels is above. The per-site flag travels with
+      // the values for the same reason `base_valid` does, and the
+      // orientation and its flag travel with the raw sample they qualify.
+      // Seam tests: ImuLaneReachesTheControllerBitExact and
+      // ImuOrientationReachesTheControllerBitExact (test_rt_loop_pipeline).
+      const auto nsites = BoundedCount(cache.num_imu_sites, urtc::kMaxImuSites);
+      dev.num_imu_sites = static_cast<int>(nsites);
+      std::copy_n(cache.imu.data(), nsites, dev.imu.data());
+      std::copy_n(cache.imu_recv_steady_ns.data(), nsites, dev.imu_recv_steady_ns.data());
+      std::copy_n(cache.imu_sequence.data(), nsites, dev.imu_sequence.data());
+      std::copy_n(cache.imu_valid.data(), nsites, dev.imu_valid.data());
+      std::copy_n(cache.imu_orientation.data(), nsites, dev.imu_orientation.data());
+      std::copy_n(cache.imu_orientation_valid.data(), nsites, dev.imu_orientation_valid.data());
+    }
+    dev.valid = cache.valid;
+    ++di;
+  }
+  state.num_devices = static_cast<int>(di);
+}
+
 void RtControllerNode::ControlLoop() {
   // Layer 0 span: the whole RT tick (raw clock_nanosleep thread — invisible to
   // ros2_tracing). All nested Compute spans stack under this. Early returns
@@ -488,138 +624,7 @@ void RtControllerNode::ControlLoop() {
   urtc::ControllerState state{};
   {
     RTC_TRACE_SCOPE("CM::ReadDeviceState");
-    std::size_t di = 0;
-    for ([[maybe_unused]] const auto& [gname, ggroup] : active_tc.groups) {
-      // Bound the iteration the same way the WriteCommand and snapshot-fill
-      // loops below already do. Configure refuses a controller with more
-      // groups than kMaxSlots (BuildControllerSlotMappings), so reaching this
-      // break means that guard was bypassed — but the three loops walk the
-      // same map with the same fixed arrays behind them, and this was the one
-      // without a stop.
-      if (di >= static_cast<std::size_t>(ControllerSlotMapping::kMaxSlots)) {
-        break;
-      }
-      const int raw_slot = slot_mapping.slots[di];
-      const auto cap = slot_mapping.capabilities[di];
-      auto& dev = state.devices[di];
-      urtc::DeviceStateCache cache{};
-      const bool slot_in_range = raw_slot >= 0 && raw_slot < kMaxDevices;
-      const auto slot = static_cast<std::size_t>(slot_in_range ? raw_slot : 0);
-      if (slot_in_range && backends_[slot]) {
-        (void)backends_[slot]->ReadState(cache);
-        if (backends_[slot]->HasMotorState())
-          backends_[slot]->ReadMotorState(cache);
-        if (backends_[slot]->HasSensorState())
-          backends_[slot]->ReadSensorState(cache);
-        // The two optional lanes are read on the capability CM derived at
-        // configure, not on a live Has*() answer: the copy blocks below are
-        // gated on the same bit, so a read and its copy cannot disagree.
-        if (urtc::HasCapability(cap, urtc::DeviceCapability::kFloatingBase))
-          backends_[slot]->ReadBaseState(cache);
-        if (urtc::HasCapability(cap, urtc::DeviceCapability::kImuState))
-          backends_[slot]->ReadImuState(cache);
-      }
-      // The bounded count is written back into DeviceState, not just used as
-      // the copy length: controllers read state.devices[i].num_channels and
-      // would otherwise index past the array we just filled.
-      const auto nc = BoundedCount(cache.num_channels, urtc::kMaxDeviceChannels);
-      dev.num_channels = static_cast<int>(nc);
-      std::copy_n(cache.positions.data(), nc, dev.positions.data());
-      std::copy_n(cache.velocities.data(), nc, dev.velocities.data());
-      std::copy_n(cache.efforts.data(), nc, dev.efforts.data());
-      // Per-slot freshness travels with the values it describes (#284). Copied
-      // whole rather than bounded by nc: the mask's own slots [nc, 64) are
-      // legitimately "not written this message", and clipping them to 0 would
-      // report the tail as hole-free precisely where the persistent cache is
-      // most likely to be holding stale values from a wider earlier message.
-      //
-      // This assignment is the mirror seam between the two PODs. Dropping it
-      // still compiles and still passes every ingress test — the controllers
-      // would just read a permanent 0, which this field's polarity spells
-      // "no holes" and hands the #284 gap straight back. The sensor for that
-      // is PerSlotFreshnessReachesTheControllerUnclipped in this package's
-      // test_rt_loop_pipeline.cpp — one of the seam tests listed in
-      // docs/reference/architecture-rationale.md, one per lane copied here.
-      dev.hole_mask = cache.hole_mask;
-      dev.velocity_hole_mask = cache.velocity_hole_mask;
-      dev.effort_hole_mask = cache.effort_hole_mask;
-      // The joint lane's receipt stamp and counter ride with the joint values,
-      // unconditionally like them. Seam test:
-      // JointLaneReceiptReachesTheController (test_rt_loop_pipeline).
-      dev.joint_recv_steady_ns = cache.joint_recv_steady_ns;
-      dev.joint_sequence = cache.joint_sequence;
-      if (urtc::HasCapability(cap, urtc::DeviceCapability::kMotorState) &&
-          cache.num_motor_channels > 0) {
-        const auto nmc = BoundedCount(cache.num_motor_channels, urtc::kMaxDeviceChannels);
-        dev.num_motor_channels = static_cast<int>(nmc);
-        std::copy_n(cache.motor_positions.data(), nmc, dev.motor_positions.data());
-        std::copy_n(cache.motor_velocities.data(), nmc, dev.motor_velocities.data());
-        std::copy_n(cache.motor_efforts.data(), nmc, dev.motor_efforts.data());
-      }
-      if (urtc::HasCapability(cap, urtc::DeviceCapability::kSensorData) &&
-          cache.num_sensor_channels > 0) {
-        const auto nsc = BoundedCount(cache.num_sensor_channels, urtc::kMaxSensorChannels);
-        dev.num_sensor_channels = static_cast<int>(nsc);
-        std::copy_n(cache.sensor_data.data(), nsc, dev.sensor_data.data());
-        std::copy_n(cache.sensor_data_raw.data(), nsc, dev.sensor_data_raw.data());
-      }
-      if (urtc::HasCapability(cap, urtc::DeviceCapability::kInference) &&
-          cache.num_inference_groups > 0 && slot < slot_to_sensor_layout_.size() &&
-          slot_to_sensor_layout_[slot].has_value()) {
-        const int infer_per_group = slot_to_sensor_layout_[slot]->inference_values_per_group;
-        // Both factors are bounded before the multiply: the product is what
-        // indexes inference_data, and a YAML-supplied per-group width times a
-        // backend-supplied group count can otherwise overflow int outright.
-        const auto ngrp = BoundedCount(cache.num_inference_groups, urtc::kMaxSensorGroups);
-        const auto per_group = BoundedCount(infer_per_group, urtc::kMaxInferenceValues);
-        const auto nif =
-            std::min(ngrp * per_group, static_cast<std::size_t>(urtc::kMaxInferenceValues));
-        dev.num_inference_groups = static_cast<int>(ngrp);
-        std::copy_n(cache.inference_data.data(), nif, dev.inference_data.data());
-        std::copy_n(cache.inference_enable.data(), ngrp, dev.inference_enable.data());
-        // Per-group receipt time and sample counter. Copied on the
-        // GROUP count like `inference_enable`, not on the value count `nif`:
-        // these are per fingertip, not per value. A backend that does not fill
-        // them leaves zeros, which the consumer side reads as "never
-        // received" and fails closed.
-        std::copy_n(cache.inference_recv_steady_ns.data(), ngrp,
-                    dev.inference_recv_steady_ns.data());
-        std::copy_n(cache.inference_sequence.data(), ngrp, dev.inference_sequence.data());
-      }
-      if (urtc::HasCapability(cap, urtc::DeviceCapability::kFloatingBase)) {
-        // Floating-base lane. Fixed-width, copied whole. `base_valid` travels
-        // WITH the values rather than gating this copy: the contract is
-        // "values held, flag down" for a stale lane, and withholding the
-        // values here would turn "stale" into "never received" one package
-        // away from the producer that knows the difference. Seam test:
-        // FloatingBaseLaneReachesTheControllerBitExact (test_rt_loop_pipeline).
-        dev.base_pose = cache.base_pose;
-        dev.base_twist = cache.base_twist;
-        dev.base_recv_steady_ns = cache.base_recv_steady_ns;
-        dev.base_sequence = cache.base_sequence;
-        dev.base_valid = cache.base_valid;
-      }
-      if (urtc::HasCapability(cap, urtc::DeviceCapability::kImuState)) {
-        // IMU lane. Every per-site array is bounded by the site count the
-        // backend reports, and that bounded count is written back for the
-        // same reason num_channels is above. The per-site flag travels with
-        // the values for the same reason `base_valid` does, and the
-        // orientation and its flag travel with the raw sample they qualify.
-        // Seam tests: ImuLaneReachesTheControllerBitExact and
-        // ImuOrientationReachesTheControllerBitExact (test_rt_loop_pipeline).
-        const auto nsites = BoundedCount(cache.num_imu_sites, urtc::kMaxImuSites);
-        dev.num_imu_sites = static_cast<int>(nsites);
-        std::copy_n(cache.imu.data(), nsites, dev.imu.data());
-        std::copy_n(cache.imu_recv_steady_ns.data(), nsites, dev.imu_recv_steady_ns.data());
-        std::copy_n(cache.imu_sequence.data(), nsites, dev.imu_sequence.data());
-        std::copy_n(cache.imu_valid.data(), nsites, dev.imu_valid.data());
-        std::copy_n(cache.imu_orientation.data(), nsites, dev.imu_orientation.data());
-        std::copy_n(cache.imu_orientation_valid.data(), nsites, dev.imu_orientation_valid.data());
-      }
-      dev.valid = cache.valid;
-      ++di;
-    }
-    state.num_devices = static_cast<int>(di);
+    ReadControllerDevices(active_tc, slot_mapping, state);
 
     // Per-controller targets are owned by the active controller (SeqLock +
     // SPSC marshal). CM no longer mirrors them — Compute() reads its own
@@ -648,6 +653,21 @@ void RtControllerNode::ControlLoop() {
     state.t_relative_s = use_sim_time_sync_
                              ? static_cast<double>(iteration) * state.dt
                              : std::chrono::duration<double>(t0 - log_start_time_).count();
+
+    // Standby observers read the same tick's samples as the active controller
+    // (a read after the command is written could already see the simulator's
+    // next step); they are handed over at the end of the tick.
+    for (auto& observer : standby_observers_) {
+      if (static_cast<int>(observer.ctrl_idx) == active_idx) {
+        continue;
+      }
+      observer.state = urtc::ControllerState{};
+      ReadControllerDevices(controller_topic_configs_[observer.ctrl_idx],
+                            controller_slot_mappings_[observer.ctrl_idx], observer.state);
+      observer.state.dt = state.dt;
+      observer.state.iteration = state.iteration;
+      observer.state.t_relative_s = state.t_relative_s;
+    }
   }
 
   // Every tick, held or not: the last reading of each channel is what an
@@ -1011,6 +1031,19 @@ void RtControllerNode::ControlLoop() {
   // thread spends descheduled. What is left over lands in the CSV's phase
   // residual — see MarkPublishDone() / issue #222.
   rt_loop_.StampPublishDone();
+
+  // ── Phase 4: standby observation ───────────────────────────────────────
+  // After the command went out and the publish phase closed: an observer adds
+  // nothing to the active controller's command latency, and its time lands in
+  // the tick's residual, not in a phase that is not its own. Skipping the
+  // active controller here is what keeps "Compute() or ObserveStandby(), never
+  // both" true on the tick a switch lands.
+  for (auto& observer : standby_observers_) {
+    if (static_cast<int>(observer.ctrl_idx) != active_idx) {
+      RTC_TRACE_SCOPE("CM::ObserveStandby");
+      controllers_[observer.ctrl_idx]->ObserveStandby(observer.state);
+    }
+  }
 
   // Per-tick timing payload (t_state/t_compute/t_publish/t_total/jitter) is
   // captured by the base PeriodicRtThread automatically via the StampStateAcquired/

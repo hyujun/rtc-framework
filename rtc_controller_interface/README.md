@@ -137,6 +137,9 @@ off-RT ingress → RT drain marshal 은 이 패키지 소유다. 큐는 depth 4 
 | `TriggerEstop()` · `ClearEstop()` · `IsEstopped()` · `SetHandEstop(bool)` | no-op / `false` | E-STOP 훅 |
 | `ResetFault()` | no-op | controller-local fault latch 해제 요청. 비-RT, wait-free. 실제 해제는 다음 `Compute()` tick. latch 가 없을 때는 상태를 바꾸지 않아야 한다 |
 | `HasLatchedFault()` | `false` | latch 가 올라가 있는가. `list_controllers` 의 `has_latched_fault` 로 노출 |
+| `WantsStandbyObservation()` | `false` | 비활성인 동안 매 tick 관측받겠다는 요청 (configure 뒤 한 번 읽힘). `true` 면 initial controller 가 될 수 없다 |
+| `ObserveStandby(state)` | no-op | 관측 tick (RT): 자기 그룹 순서의 state 를 받고 명령은 내지 않는다. 계약은 헤더 |
+| `ReadyForTakeover()` | `true` | 넘겨받을 준비가 됐는가. 비-RT 에서 불린다 (atomic 으로 답한다) |
 | `LoadConfig(const YAML::Node&)` | 토픽 파싱 | `noexcept` 아님. override 하면 base 를 **먼저** 호출한다 |
 | `GetCommandType()` | `kPosition` | `kPosition` 또는 `kTorque` |
 | `PublishNonRtSnapshot(snap)` | no-op | controller-owned non-RT 토픽 발행 훅. CM publish 스레드가 호출 |

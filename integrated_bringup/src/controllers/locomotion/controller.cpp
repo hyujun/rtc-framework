@@ -106,6 +106,7 @@ void LocomotionController::LoadConfig(const YAML::Node& cfg) {
   guard_settle_ticks_ =
       static_cast<uint32_t>(std::max<long>(1, std::lround(kPoseGuardSettleS / GetDefaultDt())));
   init_timeout_ticks_ = std::numeric_limits<std::uint32_t>::max();
+  wants_standby_ = false;
   if (cfg_.estimator.inekf) {
     const auto& inekf = *cfg_.estimator.inekf;
     // The IMU noise is stated per sample of the control tick: one IMU sample a tick.
@@ -115,6 +116,7 @@ void LocomotionController::LoadConfig(const YAML::Node& cfg) {
            " s but the control period is " + std::to_string(dt) + " s");
     }
     if (cfg_.estimator.source == "inekf") {
+      wants_standby_ = true;  // an estimating source starts while another controller holds
       init_timeout_ticks_ =
           static_cast<uint32_t>(std::max<long>(1, std::lround(inekf.init.timeout_s / dt)));
     }
@@ -246,14 +248,10 @@ std::string LocomotionController::WireDevices() {
     contact_force_stride_ =
         body->sensor_layout ? body->sensor_layout->inference_values_per_group : 0;
     contact_moment_lane_ = body->sensor_layout && body->sensor_layout->has_native_moment;
-    if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_ ||
-        cfg_.start_hold_kp.size() != nb_ || cfg_.start_hold_kd.size() != nb_) {
-      return "pd_feedforward.kp / kd, pd_feedforward.start_hold.kp / kd and fault.damping_kd "
-             "need one gain per body joint (" +
+    if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {
+      return "pd_feedforward.kp / kd and fault.damping_kd need one gain per body joint (" +
              std::to_string(nb_) + "), got " + std::to_string(cfg_.pd_kp.size()) + " / " +
-             std::to_string(cfg_.pd_kd.size()) + ", " + std::to_string(cfg_.start_hold_kp.size()) +
-             " / " + std::to_string(cfg_.start_hold_kd.size()) + " and " +
-             std::to_string(cfg_.damping_kd.size());
+             std::to_string(cfg_.pd_kd.size()) + " and " + std::to_string(cfg_.damping_kd.size());
     }
     std::vector<loco::HandRoster> hands;
     hand_joint_names_.clear();
@@ -284,8 +282,6 @@ std::string LocomotionController::WireDevices() {
       kp_[i] = cfg_.pd_kp[i];
       kd_[i] = cfg_.pd_kd[i];
       damping_kd_[i] = cfg_.damping_kd[i];
-      hold_kp_[i] = cfg_.start_hold_kp[i];
-      hold_kd_[i] = cfg_.start_hold_kd[i];
     }
     const auto body_age_ns = static_cast<int64_t>(cfg_.estimator.body_max_age_ms * 1e6);
     const auto hand_age_ns = static_cast<int64_t>(cfg_.estimator.hand_max_age_ms * 1e6);

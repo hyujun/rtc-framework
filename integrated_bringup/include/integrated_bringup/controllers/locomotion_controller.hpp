@@ -87,8 +87,7 @@
 // Modes (LocomotionDiagLogPod::Mode):
 //   waiting   no latched reference — before the first valid state, under the
 //             E-STOP, or while the pose guard refuses the pose: damping on the
-//             raw body lane, nothing solved, no state to the MPC — except the
-//             start hold below
+//             raw body lane, nothing solved, no state to the MPC
 //   nominal   the QP's torque
 //   degraded  the QP missed this tick — the last valid torque is held (zero
 //             until the first solve); the solve health classifies the run
@@ -96,24 +95,26 @@
 //             joint torque limit), position target = the measured q, the PD
 //             gains on the wire unchanged. The robot settles slowly under
 //             gravity; that is the intent (no large torque from a bad state).
-// The start hold: while an estimating source has not started (the predicate
-// of its init timeout below: not under the E-STOP, no fault, no reference), the
-// body is held instead of damped — position target = the body pose of the
-// first readable tick of this run of hold ticks, feedforward = that tick's
-// measured joint torque (the effort lane) clamped to the joint torque limit,
-// PD gains on the wire = pd_feedforward.start_hold. That torque is the last
-// one applied: the previous controller's at an activation, the CM's hold
-// after an E-STOP clear. A joint without a readable, finite effort holds its
-// pose with no torque. Damping alone would drop the support the previous
-// controller gave, so the robot would sag from the switch and never give the
-// estimator a still sample. The held torque is a constant, so the hold's
-// stiffness against a lean over the feet is the servo's alone: below the
-// standing body's toppling stiffness (gravity times its lever) the lean grows
-// and no still sample comes either. The run gains (pd_feedforward.kp) are
-// below it; start_hold.kp is set above it and start_hold.kd damps the sway the
-// body carries in. Any tick that does not hold (a restart, the E-STOP, the
-// fault, the start) drops the captured pose. Once the source has started, a
-// pose the guard refuses waits in damping, as for any source.
+// Standby (ObserveStandby, RTControllerInterface): with an estimating source
+// the controller asks the manager to be observed while another controller is
+// the active one. Each such tick steps the source on the controller's own
+// state, with every contact planned (the robot stands on what the other
+// controller holds it on) — nothing else runs, nothing is commanded, nothing
+// is logged. The first observed tick after a tick that commanded resets the
+// source (the robot may have been moved, or have fallen, since), so each
+// standby episode starts the estimator from a still sample again.
+// ReadyForTakeover() is true once the source is started and its state valid
+// on the last observed tick; the manager's switch waits for it and is refused
+// without it, so this controller takes a robot over only with a running
+// estimator and an activation that follows an observed tick does NOT reset
+// the source: the first tick commands from the state the standby estimated.
+// A measurement source (truth) asks for no observation and is always ready.
+// That is why the gains on the wire are one set (pd_feedforward.kp / kd): the
+// controller never has to stand the robot up on its servo alone while an
+// estimator starts — the previous controller does that, with its own gains.
+// A source that is not started on a tick that would command (it restarted
+// under the E-STOP, or the controller was driven without a manager) waits in
+// damping like any invalid state, and the init timeout below ends the wait.
 // Fault causes: the QP's health reached Fault; the source was not ok for more
 // than fault.max_source_bad_ticks ticks in a row while a reference was
 // latched (an unlatched controller only waits); the source restarted its
@@ -372,10 +373,6 @@ struct LocomotionControllerConfig {
   double pd_target_time_constant_s{0.0};
   /// `pd_feedforward.target`: true = wbc (the QP's integrated state), false = plan.
   bool pd_target_wbc{false};
-  /// `pd_feedforward.start_hold.kp / kd`: the servo gains of the start hold
-  /// (header, Modes), body roster order.
-  std::vector<double> start_hold_kp;
-  std::vector<double> start_hold_kd;
   int max_source_bad_ticks{1};
   std::vector<double> damping_kd;
   double pose_guard_base_tilt_rad{0.0};  ///< `fault.pose_guard.base_tilt_rad`, (0, π/2]
@@ -446,6 +443,19 @@ class LocomotionController final : public rtc::RTControllerInterface {
   ~LocomotionController() override;
 
   [[nodiscard]] rtc::ControllerOutput Compute(const rtc::ControllerState& state) noexcept override;
+
+  /// @return true with an estimating state source (header, Standby)
+  [[nodiscard]] bool WantsStandbyObservation() const noexcept override { return wants_standby_; }
+
+  /// @brief One standby tick: steps the state source, commands nothing (header, Standby).
+  /// @param state the tick's device state in this controller's group order
+  void ObserveStandby(const rtc::ControllerState& state) noexcept override;
+
+  /// @return whether the source was started and valid on the last observed
+  ///         tick; always true for a measurement source (header, Standby)
+  [[nodiscard]] bool ReadyForTakeover() const noexcept override {
+    return !wants_standby_ || takeover_ready_.load(std::memory_order_acquire);
+  }
 
   void SetDeviceTarget(int /*device_idx*/, std::span<const double> /*target*/) noexcept override {}
 
@@ -675,11 +685,6 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The servo target of this tick into target_q_ (header, "The servo target").
   void UpdateServoTarget() noexcept;
   void FillDamping(const rtc::ControllerState& state, rtc::DeviceOutput& body) noexcept;
-  /// Whether this tick's waiting output is the start hold (header, Modes).
-  [[nodiscard]] bool HoldsForTheStart() const noexcept;
-  /// The start hold: the body at its first readable pose of the episode, with
-  /// that tick's measured torque and the start_hold gains (header, Modes).
-  void FillStartHold(const rtc::ControllerState& state, rtc::DeviceOutput& body) noexcept;
   void FillHands(const rtc::ControllerState& state, rtc::ControllerOutput& out) noexcept;
   void FillLogs(const rtc::ControllerState& state, const rtc::ControllerOutput& out, int64_t now_ns,
                 double tick_us) noexcept;
@@ -709,8 +714,6 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::array<double, kLocomotionMaxBodyJoints> kp_{};
   std::array<double, kLocomotionMaxBodyJoints> kd_{};
   std::array<double, kLocomotionMaxBodyJoints> damping_kd_{};
-  std::array<double, kLocomotionMaxBodyJoints> hold_kp_{};  ///< pd_feedforward.start_hold
-  std::array<double, kLocomotionMaxBodyJoints> hold_kd_{};
   // The servo target (header, "The servo target"): the QP's intended joint
   // state, propagated a tick at a time and pulled toward the measurement.
   std::array<double, kLocomotionMaxBodyJoints> target_q_{};
@@ -765,11 +768,12 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The hand joints' hold targets, by full-model joint index; bit h = hand h is held.
   std::array<double, locomotion::kMaxStateJoints> hand_hold_{};
   uint32_t hand_hold_mask_{0};
-  /// The start hold's pose and torque, body roster order; captured on the first
-  /// readable tick of a hold episode, dropped on every tick that does not hold.
-  std::array<double, kLocomotionMaxBodyJoints> start_hold_q_{};
-  std::array<double, kLocomotionMaxBodyJoints> start_hold_tau_{};
-  bool start_hold_captured_{false};
+  /// Standby (header): whether the source asks to be observed (an estimating
+  /// source), whether the last RT tick was an observed one (RT thread only),
+  /// and the last observed tick's verdict for the manager's switch.
+  bool wants_standby_{false};
+  bool standby_observing_{false};
+  std::atomic<bool> takeover_ready_{false};
   LocomotionDiagLogPod diag_{};
   LocomotionTruthLogPod truth_log_{};
   JointFeedforwardLogPod joint_log_{};
