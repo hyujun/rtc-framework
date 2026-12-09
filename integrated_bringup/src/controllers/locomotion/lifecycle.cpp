@@ -87,8 +87,9 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_configure(
       ResetLogState();
       return CallbackReturn::FAILURE;
     }
-    // Either mode: the RT tick requests every solve on this channel.
-    if (mpc_enabled_ && !mpc_channel_.Open()) {
+    // Lock-step: the RT tick requests every solve on this channel (a free
+    // run's MPC thread polls on its own timer and has none).
+    if (mpc_enabled_ && mpc_lockstep_ && !mpc_channel_.Open()) {
       RCLCPP_ERROR(logger_, "[locomotion] configure refused: the solve trigger channel's eventfds");
       ResetLogState();
       return CallbackReturn::FAILURE;
@@ -103,8 +104,10 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_configure(
     } else {
       mpc_manager_.SetDeliveryDelayNs(0);
       if (mpc_enabled_) {
-        RCLCPP_INFO(logger_, "[locomotion] MPC free run: a solve requested every %ld ticks",
-                    static_cast<long>(mpc_grid_ticks_));
+        RCLCPP_INFO(logger_,
+                    "[locomotion] MPC free run: a state every %ld ticks, the MPC thread polls "
+                    "every %.4f s",
+                    static_cast<long>(mpc_grid_ticks_), mpc_poll_period_s_);
       }
     }
 
@@ -259,11 +262,19 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_activate(
   mpc_grid_known_ = false;
   mpc_wait_us_ = 0.0;
   mpc_wait_count_ = 0;
+  // What the state store holds is an earlier activation's (or an earlier
+  // configuration's): a free run's polling thread must not solve it as this
+  // one's first state. Before the base activates — no tick writes yet.
+  if (mpc_thread_ && !mpc_lockstep_) {
+    mpc_thread_->DiscardStoredState();
+  }
   const auto rc = rtc::RTControllerInterface::on_activate(prev);
   if (mpc_thread_) {
     if (rc == CallbackReturn::SUCCESS) {
       mpc_thread_->Resume();
-      mpc_channel_.Arm();  // resume, then arm (the channel's contract), in either mode
+      if (mpc_lockstep_) {
+        mpc_channel_.Arm();  // resume, then arm (the channel's contract)
+      }
     } else {
       PauseMpc();  // nothing will deactivate a refused activation
     }

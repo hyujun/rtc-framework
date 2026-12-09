@@ -95,10 +95,10 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("kinodynamic.horizon_nodes must be in [1, " + std::to_string(mpc::kMaxHorizon) +
          "] and dt > 0");
   }
-  // The tick counts: the RT tick requests every solve on its grid, so the MPC
-  // period in ticks must be whole (either mode); the lock-step's delivery lies
-  // within it (header). Whether this CM is a simulation's is the node's to
-  // say (on_configure).
+  // The tick counts: the RT tick writes every solve's state on its grid, so
+  // the MPC period in ticks must be whole (either mode); the lock-step's
+  // delivery lies within it (header). Whether this CM is a simulation's is the
+  // node's to say (on_configure).
   mpc_lockstep_ = cfg_.mpc.lockstep;
   mpc_delivery_ticks_ = 0;
   mpc_wait_timeout_ns_ = 0;
@@ -107,7 +107,7 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
   const double whole = std::round(period_ticks);
   if (!(whole >= 1.0) || std::abs(period_ticks - whole) > 1e-6) {
     Fail("mpc.period_nodes * dt must be a whole number of control ticks (" +
-         std::to_string(period_ticks) + "): the RT tick requests each solve on that grid");
+         std::to_string(period_ticks) + "): the RT tick writes each solve's state on that grid");
   }
   mpc_grid_ticks_ = static_cast<std::int64_t>(whole);
   if (mpc_lockstep_) {
@@ -117,6 +117,18 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
            "] (the period in ticks), got " + std::to_string(mpc_delivery_ticks_));
     }
     mpc_wait_timeout_ns_ = std::llround(cfg_.mpc.wait_timeout_s * 1e9);
+  }
+  // Free run: the MPC thread polls for the grid tick's state. A poll longer
+  // than the MPC period would find states already overwritten.
+  mpc_poll_period_s_ = 0.0;
+  if (!mpc_lockstep_) {
+    const double mpc_period_s = static_cast<double>(cfg_.mpc.period_nodes) * mpc_dt_;
+    mpc_poll_period_s_ = cfg_.mpc.poll_period_s > 0.0 ? cfg_.mpc.poll_period_s
+                                                      : static_cast<double>(tick_dt_ns_) * 1e-9;
+    if (mpc_poll_period_s_ > mpc_period_s * (1.0 + 1e-9)) {
+      Fail("sync.poll_period_s must be at most the MPC period (" + std::to_string(mpc_period_s) +
+           " s), got " + std::to_string(mpc_poll_period_s_));
+    }
   }
 
   // The MPC's model is the dynamics model (hands locked at neutral).
@@ -294,12 +306,20 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     }
     launch.solver_threads = handler->solver_config().num_threads;
     launch.workers = mpc_worker_slots_;
-    // One tick per request from the RT tick's grid (the channel is this
-    // controller's, opened at configure), in either mode; only the lock-step
-    // waits for the solve, so only its late solves are published anyway.
-    launch.trigger = mpc::SolveTrigger::kExternal;
-    launch.channel = &mpc_channel_;
-    launch.consumer_waits = mpc_lockstep_;
+    if (mpc_lockstep_) {
+      // One tick per request from the RT tick's grid (the channel is this
+      // controller's, opened at configure); the tick waits for the solve, so
+      // its late solves are published anyway.
+      launch.trigger = mpc::SolveTrigger::kExternal;
+      launch.channel = &mpc_channel_;
+      launch.consumer_waits = true;
+    } else {
+      // A timer thread of its own: it polls for the state the RT tick writes
+      // on its grid and solves each once. target_frequency_hz stays the MPC
+      // period (the publish rules' window).
+      launch.trigger = mpc::SolveTrigger::kPeriodic;
+      launch.poll_frequency_hz = 1.0 / mpc_poll_period_s_;
+    }
     auto thread = std::make_unique<mpc::HandlerMPCThread>();
     thread->Configure(*mpc_model_, std::move(handler), std::move(phase_owned_));
     if (mpc_lockstep_) {
@@ -314,6 +334,11 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     mpc_solve_record_.FinishWrite();
     thread->SetSolveRecordSink(&mpc_solve_record_);
     mpc_coalesced_base_ = mpc_channel_.CoalescedRequests();
+    if (!mpc_lockstep_) {
+      // The state store may hold an earlier thread's last state: a polling
+      // loop would solve it the moment it starts.
+      thread->DiscardStoredState();
+    }
     thread->Start();
     // One thread too: its loop entry can refuse (thread count, layout).
     if (!AwaitMpcPool(*thread)) {
@@ -326,8 +351,10 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     }
     mpc_thread_ = std::move(thread);
     RCLCPP_INFO(logger_,
-                "[locomotion] MPC thread started: core=%d prio=%d %.2f Hz, %d solver thread(s)",
+                "[locomotion] MPC thread started: core=%d prio=%d %.2f Hz (%s), %d solver "
+                "thread(s)",
                 launch.main.cpu_core, launch.main.sched_priority, launch.target_frequency_hz,
+                mpc_lockstep_ ? "on the tick's request" : "polled on its own timer",
                 launch.solver_threads);
   } catch (const std::exception& e) {
     RCLCPP_ERROR(logger_, "[locomotion] the MPC thread could not start: %s", e.what());
@@ -340,9 +367,9 @@ void LocomotionController::ReleaseTriggerTick() noexcept {
   // The channel's contract (rtc_mpc solve_trigger_channel.hpp): disarm before
   // the thread is paused or stopped. A lock-step tick waiting on the channel
   // wakes with "cancelled" at once and finishes its tick (the QP, the logs: a
-  // few ms), a free run's request after the disarm is ignored; wait for the
-  // tick to leave Compute, bounded so a stuck tick cannot hold the nrt
-  // executor for the wait timeout itself.
+  // few ms); a free run has no channel open and the disarm does nothing. Wait
+  // for the tick to leave Compute, bounded so a stuck tick cannot hold the
+  // nrt executor for the wait timeout itself.
   mpc_channel_.Disarm();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
   while (in_compute_.load(std::memory_order_acquire) &&
@@ -511,8 +538,9 @@ void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
   }
   // The grid, as the lock-step's: the stream's first latched tick is its
   // origin. The state goes out on it alone, so every solve's observation is a
-  // grid tick; the request does not wait (a solve still running coalesces it
-  // and the thread solves this state when it is done).
+  // grid tick; nothing is requested — the MPC thread's own timer finds the
+  // state (a solve still running finds the newest one when it is done, and
+  // counts the ones it never saw).
   const std::uint64_t it = state.iteration;
   if (!mpc_grid_known_) {
     mpc_grid_known_ = true;
@@ -522,7 +550,6 @@ void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
     return;
   }
   WriteMpcState();
-  mpc_channel_.RequestSolve();
   mpc_trigger_iter_ = it;
 }
 

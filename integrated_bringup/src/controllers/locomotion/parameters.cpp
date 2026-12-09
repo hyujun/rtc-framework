@@ -143,7 +143,8 @@ LocomotionMpcConfig ParseMpc(const YAML::Node& n, const std::string& where) {
   // 1..N) are checked where the control rate is known (BuildMpc).
   if (n["sync"]) {
     const std::string sy = where + ".sync";
-    CheckKeys(n["sync"], sy, {"mode", "delivery_ticks", "wait_timeout_s"}, {"mode"});
+    CheckKeys(n["sync"], sy, {"mode", "delivery_ticks", "wait_timeout_s", "poll_period_s"},
+              {"mode"});
     std::string mode;
     try {
       mode = n["sync"]["mode"].as<std::string>();
@@ -171,6 +172,10 @@ LocomotionMpcConfig ParseMpc(const YAML::Node& n, const std::string& where) {
     }
     if (n["sync"]["wait_timeout_s"]) {
       out.wait_timeout_s = ReadPositive(n["sync"], "wait_timeout_s", sy, /*zero_ok=*/false);
+    }
+    // Its upper bound (the MPC period) is checked where dt is known (BuildMpc).
+    if (n["sync"]["poll_period_s"]) {
+      out.poll_period_s = ReadPositive(n["sync"], "poll_period_s", sy, /*zero_ok=*/false);
     }
   }
   out.node = YAML::Clone(n);

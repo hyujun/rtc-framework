@@ -261,7 +261,7 @@ bool HandlerMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out) {
     return false;
   }
   if (!out.converged && cfg.publish_prim_tol > 0.0 &&
-      !(ConsumedPrimInf(out, PeriodNs(), consumed_offset_ns_) <= cfg.publish_prim_tol)) {
+      !(ConsumedPrimInf(out, SolvePeriodNs(), consumed_offset_ns_) <= cfg.publish_prim_tol)) {
     withheld_.fetch_add(1, std::memory_order_relaxed);
     StashRecord(SolveOutcome::kWithheld, 0, &out, state, entry);
     return false;
@@ -293,7 +293,7 @@ void HandlerMPCThread::StashRecord(SolveOutcome outcome, int err, const MPCSolut
     r.converged = out->converged;
     r.cold_start = out->cold_start;
     r.prim_inf = out->residuals.prim_inf;
-    r.consumed_prim = ConsumedPrimInf(*out, PeriodNs(), consumed_offset_ns_);
+    r.consumed_prim = ConsumedPrimInf(*out, SolvePeriodNs(), consumed_offset_ns_);
   } else {
     r.prim_inf = std::numeric_limits<double>::quiet_NaN();
     r.consumed_prim = std::numeric_limits<double>::quiet_NaN();

@@ -64,10 +64,23 @@ void MPCThread::Init(MPCSolutionManager& manager,
   if (launch_config_.target_frequency_hz <= 0.0) {
     launch_config_.target_frequency_hz = 20.0;
   }
+  if (!(launch_config_.poll_frequency_hz > 0.0)) {
+    launch_config_.poll_frequency_hz = 0.0;  // off: a negative or NaN is no poll
+  }
+  solve_period_ns_ = static_cast<std::uint64_t>(1.0e9 / launch_config_.target_frequency_hz + 0.5);
   // An external trigger needs its channel: a loop with nothing to sleep on
   // would never tick, so it is refused here rather than at Start.
   initialised_ = (manager_ != nullptr) && (launch_config_.trigger != SolveTrigger::kExternal ||
                                            launch_config_.channel != nullptr);
+}
+
+void MPCThread::DiscardStoredState() noexcept {
+  if (manager_ == nullptr) {
+    return;
+  }
+  const MPCStateSnapshot stored = manager_->ReadState();
+  discard_sequence_.store(stored.valid ? stored.sequence : 0, std::memory_order_release);
+  discard_armed_.store(true, std::memory_order_release);
 }
 
 void MPCThread::Start() {
@@ -76,13 +89,17 @@ void MPCThread::Start() {
   }
   pool_state_.store(SolverPoolState::kPending, std::memory_order_release);
   stop_nudged_.store(false, std::memory_order_release);
+  have_polled_ = false;
+  last_polled_sequence_ = 0;
+  missed_states_.store(0, std::memory_order_relaxed);
   // Wire the SPSC ring before the base spawns its loop thread so the very
   // first tick already pushes a sample.
   SetTimingProducer<rtc::kMpcTimingBufferCapacity>(&timing_producer_);
 
   rtc::PeriodicRtThreadConfig pcfg{};
   pcfg.thread_config = launch_config_.main;
-  pcfg.frequency_hz = launch_config_.target_frequency_hz;
+  pcfg.frequency_hz =
+      Polling() ? launch_config_.poll_frequency_hz : launch_config_.target_frequency_hz;
   PeriodicRtThread::Start(pcfg);
 }
 
@@ -284,6 +301,30 @@ void MPCThread::OnTick() noexcept {
     RTC_TRACE_SCOPE("mpc_read_state");
     state = manager_->ReadState();
     MarkStateAcquired();
+  }
+  if (Polling()) {
+    // One solve per stored state: a tick without a new one is not a tick of
+    // the MPC — nothing solved, published, recorded or timed.
+    if (state.valid && discard_armed_.load(std::memory_order_acquire)) {
+      if (state.sequence == discard_sequence_.load(std::memory_order_acquire)) {
+        SuppressTimingThisTick();  // an earlier run's state, still the newest
+        return;
+      }
+      // The first state of this run: nothing before it was this loop's to
+      // solve, so no gap is counted up to it.
+      discard_armed_.store(false, std::memory_order_release);
+      have_polled_ = false;
+    }
+    if (!state.valid || (have_polled_ && state.sequence == last_polled_sequence_)) {
+      SuppressTimingThisTick();
+      return;
+    }
+    if (have_polled_ && state.sequence > last_polled_sequence_ + 1) {
+      missed_states_.fetch_add(state.sequence - last_polled_sequence_ - 1,
+                               std::memory_order_relaxed);
+    }
+    have_polled_ = true;
+    last_polled_sequence_ = state.sequence;
   }
 
   // Phase 2: solve — only once the RT side has stored a state at all.

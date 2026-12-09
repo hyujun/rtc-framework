@@ -75,8 +75,13 @@ class StubHandler final : public rtc::mpc::MPCHandlerBase {
     return rtc::mpc::MPCInitError::kNoError;
   }
 
-  MPCSolveError Solve(const PhaseContext&, const MPCStateSnapshot&,
+  MPCSolveError Solve(const PhaseContext&, const MPCStateSnapshot& state,
                       MPCSolution& out) noexcept override {
+    last_sequence.store(state.sequence);
+    entered.fetch_add(1);
+    while (hold.load()) {
+      std::this_thread::sleep_for(200us);
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(sleep_us.load()));
     calls.fetch_add(1);
     if (error.load() != 0) {
@@ -123,6 +128,9 @@ class StubHandler final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> small_residual{0.01};
   std::atomic<std::uint64_t> calls{0};
   std::atomic<std::uint64_t> seeds{0};
+  std::atomic<bool> hold{false};                ///< a solve stays inside until cleared
+  std::atomic<std::uint64_t> entered{0};        ///< solves begun (calls counts the ended)
+  std::atomic<std::uint64_t> last_sequence{0};  ///< the state the last begun solve read
 
  private:
   int nq_;
@@ -256,6 +264,26 @@ class MpcThreadPublishTest : public ::testing::Test {
     launch.consumer_waits = consumer_waits;
     thread.Init(mgr_, launch);
     return raw;
+  }
+
+  /// Start a polling thread (@p poll_hz schedule, nominal solve period 70 ms)
+  /// over a stub handler with @p cfg; returns the stub.
+  StubHandler* StartPolling(HandlerMPCThread& thread, const MPCSolverConfig& cfg, double poll_hz) {
+    auto stub = std::make_unique<StubHandler>(model_handler_.nq(), model_handler_.nv(), cfg);
+    StubHandler* raw = stub.get();
+    thread.Configure(model_handler_, std::move(stub), std::make_unique<StubPhaseManager>());
+    rtc::mpc::MpcThreadLaunchConfig launch{};
+    launch.main.cpu_core = -1;
+    launch.main.sched_policy = 0;
+    launch.target_frequency_hz = 1.0 / 0.070;
+    launch.poll_frequency_hz = poll_hz;
+    thread.Init(mgr_, launch);
+    return raw;
+  }
+
+  /// The timing samples the thread has pushed since the last call.
+  static std::size_t DrainTiming(HandlerMPCThread& thread) {
+    return thread.TimingProducer().Drain([](const auto&) {});
   }
 
   /// Start a thread at @p hz over a stub handler and a recording phase manager.
@@ -924,6 +952,176 @@ TEST_F(MpcThreadPublishTest, AnExternalTriggerWithoutAChannelIsRefused) {
   thread.Init(mgr_, launch);
   thread.Start();
   EXPECT_FALSE(thread.Running());
+}
+
+// ── Polling (`poll_frequency_hz`) ───────────────────────────────────────────
+
+// The fresh-state rule is off in the config: the polling loop itself solves a
+// stored state once. A tick without a new state is nothing — no solve, no
+// record of a skip, no timing sample — however many of them pass.
+TEST_F(MpcThreadPublishTest, APollingLoopSolvesEachStoredStateOnce) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 1U; }));
+  const std::uint64_t ticks = thread.TickCount();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.TickCount() >= ticks + 20U; }));
+  EXPECT_EQ(stub->calls.load(), 1U) << "polled the same state again";
+  const std::uint64_t second = Write(70'000'000);
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 2U; }));
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.TickCount() >= ticks + 40U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->calls.load(), 2U);
+  EXPECT_EQ(stub->last_sequence.load(), second);
+  EXPECT_EQ(thread.TotalSolves(), 2U);
+  EXPECT_EQ(Published(), 2U);
+  EXPECT_EQ(thread.RepeatedObservationSkips(), 0U) << "an empty poll is not the handler's skip";
+  EXPECT_EQ(thread.MissedStates(), 0U);
+  EXPECT_EQ(DrainTiming(thread), 2U) << "one timing sample per solve, none per empty poll";
+}
+
+// Pass control: without polling the same loop solves the one state every tick.
+TEST_F(MpcThreadPublishTest, WithoutPollingTheSameStateIsSolvedEveryTick) {
+  HandlerMPCThread thread;
+  StubHandler* stub = Start(thread, MPCSolverConfig{}, 500.0);
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 5U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(thread.MissedStates(), 0U);
+}
+
+// A solve held while the writer stores three states: the loop then solves
+// the newest one only and counts the two it never saw.
+TEST_F(MpcThreadPublishTest, APollingLoopCountsTheStatesOverwrittenUnderASolve) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  stub->hold = true;
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->entered.load() >= 1U; }));
+  (void)Write(70'000'000);
+  (void)Write(140'000'000);
+  const std::uint64_t newest = Write(210'000'000);
+  stub->hold = false;
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 2U; }));
+  const std::uint64_t ticks = thread.TickCount();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.TickCount() >= ticks + 10U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->calls.load(), 2U) << "an overwritten state was solved after all";
+  EXPECT_EQ(stub->last_sequence.load(), newest);
+  EXPECT_EQ(thread.MissedStates(), 2U);
+}
+
+// A solve of several poll periods is no miss while every state is solved:
+// the schedule's own overrun count rises (one per solve) and is not it.
+TEST_F(MpcThreadPublishTest, ASolveLongerThanThePollPeriodIsNoMiss) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  stub->sleep_us = 12000;  // six poll periods
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 1U; }));
+  for (std::uint64_t i = 1; i <= 3; ++i) {
+    (void)Write(i * 70'000'000);
+    EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= i + 1U; }));
+  }
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.OverrunCount() >= 3U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->calls.load(), 4U);
+  EXPECT_EQ(Published(), 4U);
+  EXPECT_EQ(thread.MissedStates(), 0U);
+  EXPECT_GE(thread.OverrunCount(), 3U) << "the schedule's count, which the loop does not report";
+}
+
+// The publish rules read the solve period, not the poll period: node 3 is
+// inside the window a 70 ms period consumes (nodes 0 .. 3 at dt 35 ms) and
+// outside the one a 2 ms period would (0 .. 2).
+TEST_F(MpcThreadPublishTest, APollingLoopsPublishWindowIsTheSolvePeriod) {
+  MPCSolverConfig cfg;
+  cfg.publish_prim_tol = 1.0;
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, cfg, 500.0);
+  stub->big_from = 3;
+  thread.Start();
+  EXPECT_EQ(thread.SolvePeriodNs(), 70'000'000U);
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.WithheldCount() >= 1U; }));
+  EXPECT_EQ(Published(), 0U) << "judged on the poll period's window";
+  stub->big_from = 4;  // pass control: the residual just past the window
+  (void)Write(70'000'000);
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return Published() >= 1U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(thread.WithheldCount(), 1U);
+}
+
+// The store holds an earlier run's state when the loop starts: discarded, it
+// is not solved; the first state stored after is, and no miss is counted up
+// to it however many were stored in between runs.
+TEST_F(MpcThreadPublishTest, APollingLoopDoesNotSolveADiscardedState) {
+  (void)Write(70'000'000);
+  (void)Write(140'000'000);  // SetUp's and these: an earlier run's states
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  thread.DiscardStoredState();
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.TickCount() >= 20U; }));
+  EXPECT_EQ(stub->entered.load(), 0U) << "the earlier run's state was solved";
+  const std::uint64_t first = Write(210'000'000);
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 1U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->last_sequence.load(), first);
+  EXPECT_EQ(stub->calls.load(), 1U);
+  EXPECT_EQ(thread.MissedStates(), 0U);
+}
+
+// Pass control: without the discard the stored state is solved at the start.
+TEST_F(MpcThreadPublishTest, APollingLoopSolvesAStoredStateItWasNotToldToDiscard) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 1U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->calls.load(), 1U);
+}
+
+// A discard while paused: the state stored under the pause is not solved on
+// the resume, and the gap across the pause is no miss.
+TEST_F(MpcThreadPublishTest, APollingLoopDiscardsWhatWasStoredUnderAPause) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 1U; }));
+  thread.Pause();
+  std::this_thread::sleep_for(10ms);  // past the tick in flight
+  (void)Write(70'000'000);
+  (void)Write(140'000'000);
+  thread.DiscardStoredState();
+  thread.Resume();
+  const std::uint64_t ticks = thread.TickCount();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.TickCount() >= ticks + 20U; }));
+  EXPECT_EQ(stub->calls.load(), 1U) << "a state of the paused stretch was solved";
+  const std::uint64_t next = Write(210'000'000);
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->calls.load() >= 2U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(stub->last_sequence.load(), next);
+  EXPECT_EQ(thread.MissedStates(), 0U);
+}
+
+// A stop with a solve held ends once the solve does, and what was polled
+// before the stop is all that was solved.
+TEST_F(MpcThreadPublishTest, APollingLoopStopsBehindItsSolve) {
+  HandlerMPCThread thread;
+  StubHandler* stub = StartPolling(thread, MPCSolverConfig{}, 500.0);
+  stub->hold = true;
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return stub->entered.load() >= 1U; }));
+  (void)Write(70'000'000);
+  std::thread stopper([&] { thread.StopAndJoin(); });
+  std::this_thread::sleep_for(5ms);
+  stub->hold = false;
+  stopper.join();
+  const std::uint64_t entered = stub->entered.load();
+  const std::uint64_t published = Published();
+  std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(stub->entered.load(), entered) << "a solve began after the join";
+  EXPECT_EQ(Published(), published);
 }
 
 }  // namespace

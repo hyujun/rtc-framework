@@ -193,11 +193,14 @@
 //     activation_height: config | measured   # optional; absent = config (below)
 //     ocp_type / solver / kinodynamic / max_stale_solutions   # rtc_mpc MPCFactory · manager
 //     sync:         # optional; absent = free_run
-//       mode: free_run | lockstep   # either mode: the RT tick writes the MPC state and
-//                                   # requests a solve on its grid only (every N ticks
-//                                   # from the stream's first latched tick), so every
-//                                   # solve's observation is on a node; free_run does not
-//                                   # wait and follows whatever plan has arrived.
+//       mode: free_run | lockstep   # either mode: the RT tick writes the MPC state on
+//                                   # its grid only (every N ticks from the stream's
+//                                   # first latched tick), so every solve's observation
+//                                   # is on a node. free_run: the MPC thread is a timer
+//                                   # thread of its own — it wakes every poll_period_s
+//                                   # and solves a state it has not solved; the tick
+//                                   # requests nothing, does not wait and follows
+//                                   # whatever plan has arrived.
 //                                   # lockstep: the RT tick triggers the solve every
 //                                   # N = period_nodes·dt/tick ticks (N integer) and waits
 //                                   # for it L ticks later; the plan is taken at exactly
@@ -206,6 +209,10 @@
 //       delivery_ticks: L           # 1..N; 0 = N (one period)
 //       wait_timeout_s: s           # > 0; the tick's wait for a solve past this latches
 //                                   # the fault mpc_wait
+//       poll_period_s: s            # free_run only (lockstep does not read it, as
+//                                   # free_run does not read the two above); > 0 and at
+//                                   # most the MPC period, absent = the control tick.
+//                                   # How late the MPC thread may notice a new state.
 //                                   # Under lockstep the command filter steps on the RT
 //                                   # tick every tick_rate / command.sample_rate_hz ticks
 //                                   # (an integer, else refused) on the tick clock, and
@@ -366,6 +373,7 @@ struct LocomotionMpcConfig {
   bool lockstep{false};                    ///< `sync.mode: lockstep` (header comment)
   int delivery_ticks{0};                   ///< `sync.delivery_ticks`; 0 = one period
   double wait_timeout_s{2.0};              ///< `sync.wait_timeout_s`
+  double poll_period_s{0.0};               ///< `sync.poll_period_s`; 0 = the control tick
   YAML::Node node;                         ///< the whole section (factory and manager keys)
 };
 
@@ -545,7 +553,11 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// True when the MPC runs in lock-step with the RT tick (`mpc.sync.mode: lockstep`).
   [[nodiscard]] bool MpcLockstep() const noexcept { return mpc_lockstep_; }
 
-  /// The trigger period (either mode) and the lock-step's delivery delay, in ticks.
+  /// Free run: the MPC thread's poll period [s] (`sync.poll_period_s`, the
+  /// control tick when absent); 0 under lock-step.
+  [[nodiscard]] double MpcPollPeriodS() const noexcept { return mpc_poll_period_s_; }
+
+  /// The grid period (either mode) and the lock-step's delivery delay, in ticks.
   [[nodiscard]] std::int64_t MpcGridTicks() const noexcept { return mpc_grid_ticks_; }
 
   [[nodiscard]] std::int64_t MpcDeliveryTicks() const noexcept { return mpc_delivery_ticks_; }
@@ -832,6 +844,7 @@ class LocomotionController final : public rtc::RTControllerInterface {
   // ── The solve trigger (mpc.sync; header) ──
   bool mpc_lockstep_{false};
   std::int64_t mpc_grid_ticks_{0};             ///< N: the trigger period in ticks (either mode)
+  double mpc_poll_period_s_{0.0};              ///< free_run: the MPC thread's poll period
   std::int64_t mpc_delivery_ticks_{0};         ///< L: the delivery delay in ticks
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve
   rtc::mpc::SolveTriggerChannel mpc_channel_;  ///< owned here; the thread holds a pointer

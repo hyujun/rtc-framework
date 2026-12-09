@@ -29,11 +29,15 @@
 #                     the other riccati keys are the manager's (rtc_mpc
 #                     manager/mpc_solution_manager.hpp).
 #   sync              optional. Either mode: the RT tick writes the MPC state
-#                     and requests a solve every period_nodes · dt / tick ticks
-#                     (whole, else configure is refused), so each solve starts
-#                     from a state on a node. mode free_run: the tick does not
-#                     wait and follows the plan once it arrives — the real
-#                     robot. mode lockstep (simulation only; the controller
+#                     every period_nodes · dt / tick ticks (whole, else
+#                     configure is refused), so each solve starts from a state
+#                     on a node. mode free_run — the real robot: the MPC
+#                     thread is a timer thread of its own. It wakes every
+#                     poll_period_s (at most the MPC period; absent = the
+#                     control tick) and solves a state it has not solved; the
+#                     tick requests nothing, does not wait and follows the
+#                     plan once it arrives. The poll period only bounds how
+#                     late a new state is noticed. mode lockstep (simulation only; the controller
 #                     manager must run in sim lock-step, else configure is
 #                     refused): the RT tick waits for each solve
 #                     delivery_ticks after its request, so the plan's age at
@@ -187,6 +191,7 @@ locomotion_controller:
       mode: free_run                  # the robot's clock; sim_g1_loco defaults to lockstep (mpc_sync)
       delivery_ticks: 0               # 0 = one period (35 ticks at 500 Hz)
       wait_timeout_s: 2.0             # [s] a tick's wait for a solve past this is the fault mpc_wait
+      poll_period_s: 0.002            # [s] free_run: the MPC thread's timer (the control tick)
     riccati:
       enabled: true
       gain_scale: 0.25                # W8-F05 (#1155), see the header
