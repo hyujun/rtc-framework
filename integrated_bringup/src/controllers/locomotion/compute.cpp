@@ -115,6 +115,27 @@ ControllerOutput LocomotionController::Compute(const ControllerState& state) noe
   return out;
 }
 
+void LocomotionController::ObserveStandby(const ControllerState& state) noexcept {
+  if (!wants_standby_ || source_ == nullptr) {
+    return;
+  }
+  const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+  if (!standby_observing_) {
+    // A new standby episode (header): whatever the source knew belongs to a
+    // session that commanded since, or to none.
+    source_->Reset();
+    standby_observing_ = true;
+  }
+  loco::SourceTickInput tick;
+  tick.planned_mask = all_contacts_mask_;  // the robot stands on what holds it
+  const bool ok = source_->Update(state, indices_, tick, now_ns, measured_);
+  takeover_ready_.store(
+      ok && measured_.estimator.initialized && measured_.model_epoch == model_epoch_,
+      std::memory_order_release);
+}
+
 void LocomotionController::ServiceRequests() noexcept {
   const uint32_t generation = ActivationGeneration();
   if (!activation_seen_ || generation != serviced_generation_) {
@@ -133,14 +154,21 @@ void LocomotionController::ServiceRequests() noexcept {
     }
     height_latch_pending_ = mpc_enabled_ && cfg_.mpc.activation_height_measured;
     RestartReference();
-    if (source_) {
+    // An activation that follows an observed tick takes the standby's estimate
+    // over (header, Standby); any other starts the source afresh.
+    if (source_ && !standby_observing_) {
       source_->Reset();
     }
-    source_epoch_known_ = false;  // the activation's own restart of the source
+    source_epoch_known_ = false;  // a new session: no epoch of the last one is compared
     ClearLatch();
     serviced_reset_epoch_ = fault_reset_epoch_.load(std::memory_order_acquire);
     serviced_estop_state_ = estop_state_.load(std::memory_order_acquire);
   }
+
+  // A tick that may command ends the standby episode: the next observed tick
+  // starts a new one, and the manager's next switch waits for it.
+  standby_observing_ = false;
+  takeover_ready_.store(false, std::memory_order_release);
 
   const uint32_t reset_epoch = fault_reset_epoch_.load(std::memory_order_acquire);
   if (reset_epoch != serviced_reset_epoch_) {
@@ -165,7 +193,6 @@ void LocomotionController::ServiceRequests() noexcept {
 void LocomotionController::RestartReference() noexcept {
   reference_latched_ = false;
   hand_hold_mask_ = 0;
-  start_hold_captured_ = false;
   source_bad_ticks_ = 0;
   init_wait_ticks_ = 0;
   guard_fail_ticks_ = 0;
@@ -383,7 +410,6 @@ void LocomotionController::FillOutput(const ControllerState& state,
   }
 
   const bool commanding = mode_ == Mode::kNominal || mode_ == Mode::kDegraded;
-  const bool start_hold = !commanding && HoldsForTheStart();
   if (commanding) {
     if (target_wbc_) {
       UpdateServoTarget();
@@ -404,14 +430,7 @@ void LocomotionController::FillOutput(const ControllerState& state,
     }
   } else {
     target_seeded_ = false;  // the next commanding tick starts from the measurement
-    if (start_hold) {
-      FillStartHold(state, body);
-    } else {
-      FillDamping(state, body);
-    }
-  }
-  if (!start_hold) {
-    start_hold_captured_ = false;  // the next hold episode captures afresh
+    FillDamping(state, body);
   }
   for (int i = 0; i < body.num_channels; ++i) {
     const auto ui = static_cast<std::size_t>(i);
@@ -482,52 +501,6 @@ void LocomotionController::FillDamping(const ControllerState& state,
     tau_[i] = ff;
     body.commands[i] = dev.positions[i];
     body.feedforward[i] = ff;
-  }
-}
-
-bool LocomotionController::HoldsForTheStart() const noexcept {
-  // The init-timeout's own predicate (ReadState): an estimating source that has
-  // not started, outside the E-STOP and the fault, before any latch. A started
-  // source whose pose the guard refuses waits in damping, as a truth source does.
-  return mode_ == Mode::kWaiting && source_ != nullptr && !estop_active_ && !fault_latched_tick_ &&
-         !reference_latched_ && measured_.kind == loco::StateSourceKind::kEstimated &&
-         !measured_.estimator.initialized;
-}
-
-void LocomotionController::FillStartHold(const ControllerState& state,
-                                         rtc::DeviceOutput& body) noexcept {
-  const auto slot = static_cast<std::size_t>(indices_.body.device);
-  const int n = static_cast<int>(nb_);
-  if (state.num_devices <= static_cast<int>(slot) ||
-      !rtc::IsDeviceReadable(state.devices[slot], n)) {
-    body.num_channels = 0;  // nothing honest to command: the backend's safe output
-    return;
-  }
-  const auto& dev = state.devices[slot];
-  if (!start_hold_captured_) {
-    // The torque the joints carry on this tick — the one the robot stood on
-    // before this controller commanded anything — held with the pose, so the
-    // switch takes no support away. A joint without a readable, finite effort
-    // holds its pose only.
-    const bool effort_ok = rtc::IsLaneReadable(dev, rtc::StateLane::kEffort, n);
-    for (std::size_t i = 0; i < nb_; ++i) {
-      start_hold_q_[i] = dev.positions[i];
-      const double e = dev.efforts[i];
-      start_hold_tau_[i] = effort_ok && std::isfinite(e) ? e : 0.0;
-    }
-    start_hold_captured_ = true;
-  }
-  // The hold's own servo gains: the run gains are below the stiffness that keeps
-  // a standing body from leaning over its feet, and the torque held here is a
-  // constant that does not grow with the lean (header, Modes).
-  body.num_channels = n;
-  for (std::size_t i = 0; i < nb_; ++i) {
-    const double ff = std::clamp(start_hold_tau_[i], -tau_max_[i], tau_max_[i]);
-    tau_[i] = ff;
-    body.commands[i] = start_hold_q_[i];
-    body.feedforward[i] = ff;
-    body.pd_kp[i] = hold_kp_[i];
-    body.pd_kd[i] = hold_kd_[i];
   }
 }
 

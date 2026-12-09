@@ -28,11 +28,6 @@ locomotion_controller:
     # #1184); not measured on this profile's sim yet.
     target: wbc
     target_time_constant_s: 0.05
-    # The gains of the start hold (locomotion_controller.hpp, Modes), held only
-    # under an estimating source. Provisional, the g1_loco values per limb.
-    start_hold:
-      kp: [200, 200, 200, 200, 200, 200,  200, 200, 200, 200, 200, 200,  100, 100, 100, 100, 100, 100, 100,  100, 100, 100, 100, 100, 100, 100]
-      kd: [15, 15, 15, 15, 15, 15,  15, 15, 15, 15, 15, 15,  2, 2, 2, 2, 2, 2, 2,  2, 2, 2, 2, 2, 2, 2]
 
   # Latched fault: feedforward −damping_kd·v (clamped to max_torque), position
   # target = the measured q, the gains above unchanged — a slow settle, not a
