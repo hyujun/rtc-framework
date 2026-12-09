@@ -2,6 +2,11 @@
 //
 // Sync sequence (Phase 2 / D-A1):
 //   1. precondition: name resolves, target != current, E-STOP idle
+//   1b. target.ReadyForTakeover()                      (waited on for up to
+//                                                       switch_takeover_timeout_sec,
+//                                                       then the switch is
+//                                                       refused and nothing
+//                                                       has changed)
 //   2. target.on_activate(prev_state)                  (base SUCCESS — the
 //                                                       new controller will
 //                                                       self-init its target
@@ -21,7 +26,33 @@
 
 #include <lifecycle_msgs/msg/state.hpp>
 
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
 namespace urtc = rtc;
+
+bool RtControllerNode::WaitForTakeover(std::size_t target_idx, const std::string& name,
+                                       std::string& message) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(switch_takeover_timeout_sec_));
+  while (!controllers_[target_idx]->ReadyForTakeover()) {
+    if (IsGlobalEstopped() || IsEstopClearVerifying()) {
+      message = "E-STOP active";
+      return false;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      char seconds[32];
+      static_cast<void>(
+          std::snprintf(seconds, sizeof(seconds), "%.1f", switch_takeover_timeout_sec_));
+      message = "target not ready for takeover within " + std::string(seconds) + " s: " + name;
+      return false;
+    }
+    std::this_thread::sleep_for(ControlPeriod());
+  }
+  return true;
+}
 
 bool RtControllerNode::SwitchActiveController(const std::string& name, std::string& message) {
   // A clear still being verified is E-STOP here too (issue #588): the hold is
@@ -55,12 +86,29 @@ bool RtControllerNode::SwitchActiveController(const std::string& name, std::stri
   const rclcpp_lifecycle::State active_state(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE,
                                              "active");
 
+  // Step 1b: a target that is not ready to take the robot over is waited on,
+  // then refused — before anything is activated, so a refusal leaves the
+  // previous controller exactly as it was. Readiness is what the target's
+  // standby observation reports (ObserveStandby, every RT tick); the default
+  // is ready, and a ready target costs no wait at all.
+  const auto target_uidx_ready = static_cast<std::size_t>(target_idx);
+  if (!WaitForTakeover(target_uidx_ready, name, message)) {
+    return false;
+  }
+
   // Step 2: activate target. The base on_activate is a no-op SUCCESS — the
   // controller will seed its target slot from the current device state on
   // its first Compute() tick (controller-internal init policy).
   const auto rc = ActivateController(target_uidx, active_state);
   if (rc != CallbackReturn::SUCCESS) {
     message = "target on_activate failed";
+    return false;
+  }
+  // Activation is not instant (a controller may start threads in it). A target
+  // that lost its readiness meanwhile is put back: it has commanded nothing.
+  if (!controllers_[target_uidx]->ReadyForTakeover()) {
+    (void)DeactivateController(target_uidx, active_state);
+    message = "target lost its takeover readiness during activation: " + name;
     return false;
   }
 

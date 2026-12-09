@@ -382,6 +382,13 @@ class RtControllerNode : public rclcpp_lifecycle::LifecycleNode {
   // Returns true on success; sets `message` on failure. Aux-thread only.
   bool SwitchActiveController(const std::string& name, std::string& message);
 
+  /// Step 1b of the switch: polls the target's ReadyForTakeover() once per
+  /// control period for up to switch_takeover_timeout_sec. Aux thread.
+  /// @return false with `message` set when the target stays unready or an
+  ///         E-STOP arrives while waiting
+  [[nodiscard]] bool WaitForTakeover(std::size_t target_idx, const std::string& name,
+                                     std::string& message);
+
   /// Trigger a global E-Stop that propagates to all subsystems.
   /// Safe to call from any thread. Idempotent — second call is a no-op.
   /// Returns true when THIS call raised the latch (won the CAS), false when it
@@ -633,6 +640,36 @@ class RtControllerNode : public rclcpp_lifecycle::LifecycleNode {
   };
 
   std::vector<ControllerSlotMapping> controller_slot_mappings_;
+
+  // ── Standby observation (RTControllerInterface::ObserveStandby) ───────────
+  //
+  // One entry per configured controller that asked for it
+  // (WantsStandbyObservation()), built once at configure and never resized
+  // while the RT loop runs. Each tick the loop reads an entry's own state
+  // beside the active controller's (same samples, the entry's own group order
+  // and capabilities) and hands it over after the tick's command is written;
+  // the active controller's own entry is skipped. The state lives here, not on
+  // the RT stack: one ControllerState per observer is too large to add to the
+  // tick's frame.
+  struct StandbyObserver {
+    std::size_t ctrl_idx{0};
+    rtc::ControllerState state{};
+  };
+
+  std::vector<StandbyObserver> standby_observers_;
+
+  /// Rebuilds standby_observers_ from controllers_. Off the RT thread, with
+  /// the loop stopped (configure, or a test's controller injection).
+  void RebuildStandbyObservers();
+
+  /// How long /rtc_cm/switch_controller waits for the target's
+  /// ReadyForTakeover() before it refuses (`switch_takeover_timeout_sec`).
+  double switch_takeover_timeout_sec_{2.0};
+
+  /// Phase 1 of the tick for one controller: every device group of `tc`, in
+  /// its order, into `state.devices` and `state.num_devices`. RT tick path.
+  void ReadControllerDevices(const rtc::TopicConfig& tc, const ControllerSlotMapping& mapping,
+                             rtc::ControllerState& state) noexcept;
 
   // ── Device liveness entries (startup gate + E-STOP watchdog) ──────────────
   //

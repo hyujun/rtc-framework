@@ -453,6 +453,7 @@ void RtControllerNode::ResetControllerBringUpState() {
   controller_topic_configs_.clear();
   controller_name_to_idx_.clear();
   controller_slot_mappings_.clear();
+  standby_observers_.clear();
   active_groups_.clear();
   group_slot_map_.clear();
   active_controller_idx_.store(0);
@@ -634,6 +635,9 @@ bool RtControllerNode::DeclareAndLoadParameters() {
   }
   safe_declare("use_sim_time_sync", rclcpp::ParameterValue(false));
   safe_declare("sim_sync_timeout_sec", rclcpp::ParameterValue(5.0));
+  // How long a switch waits for a target that is not ready to take the robot
+  // over (RTControllerInterface::ReadyForTakeover) before it is refused.
+  safe_declare("switch_takeover_timeout_sec", rclcpp::ParameterValue(2.0));
   // Device groups whose state completes a simulator step (issue #566). Empty
   // = every device group. Only consulted when use_sim_time_sync is true.
   safe_declare("sim_sync_tick_devices", rclcpp::ParameterValue(std::vector<std::string>{}));
@@ -694,6 +698,14 @@ bool RtControllerNode::DeclareAndLoadParameters() {
   enable_estop_ = get_parameter("enable_estop").as_bool();
   use_sim_time_sync_ = get_parameter("use_sim_time_sync").as_bool();
   sim_sync_timeout_sec_ = get_parameter("sim_sync_timeout_sec").as_double();
+  switch_takeover_timeout_sec_ = get_parameter("switch_takeover_timeout_sec").as_double();
+  if (!std::isfinite(switch_takeover_timeout_sec_) || switch_takeover_timeout_sec_ < 0.0 ||
+      switch_takeover_timeout_sec_ > 60.0) {
+    RCLCPP_ERROR(get_logger(),
+                 "switch_takeover_timeout_sec = %g is outside [0, 60] s — refusing to configure",
+                 switch_takeover_timeout_sec_);
+    return false;
+  }
 
   // NOTE: Logging setup and device name configs are deferred until after
   // controller loading, because active_groups_ must be known first.
@@ -1481,5 +1493,32 @@ bool RtControllerNode::DeclareAndLoadParameters() {
     return false;
   }
 
+  // A controller that has to be observed before it commands needs a
+  // predecessor to hold the robot meanwhile; the initial controller has none.
+  {
+    const auto initial = static_cast<std::size_t>(initial_controller_idx_);
+    if (initial < controllers_.size() && controllers_[initial]->WantsStandbyObservation()) {
+      RCLCPP_ERROR(get_logger(),
+                   "initial_controller '%s' asks for standby observation (it becomes ready only "
+                   "while another controller holds the robot) — start another controller and "
+                   "switch to it — refusing to configure",
+                   controllers_[initial]->Name().data());
+      AbandonControllerBringUp();
+      return false;
+    }
+  }
+  RebuildStandbyObservers();
+
   return true;
+}
+
+void RtControllerNode::RebuildStandbyObservers() {
+  standby_observers_.clear();
+  for (std::size_t i = 0; i < controllers_.size(); ++i) {
+    if (controllers_[i] && controllers_[i]->WantsStandbyObservation()) {
+      standby_observers_.push_back(StandbyObserver{i, {}});
+      RCLCPP_INFO(get_logger(), "Controller '%s' is observed while in standby",
+                  controllers_[i]->Name().data());
+    }
+  }
 }

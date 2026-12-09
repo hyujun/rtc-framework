@@ -83,7 +83,7 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 
 | Execution context | Scheduler | RT? | 허용 연산 |
 |---|---|---|---|
-| `rt_control` loop (`ControlLoop`, `Compute`, mailbox drain, inline `WriteCommand`) | SCHED_FIFO | **RT** | RT-1~10 전면 구속. alloc/throw/log/lock 금지. 예외 하나: sim lock-step (`cm_sim_time_sync` CM 만) 의 `Compute` 는 eventfd `poll` 로 MPC solve 를 `wait_timeout_s` 까지 기다린다 (E-7 승인, #1168) |
+| `rt_control` loop (`ControlLoop`, `Compute`, `ObserveStandby`, mailbox drain, inline `WriteCommand`) | SCHED_FIFO | **RT** | RT-1~10 전면 구속. alloc/throw/log/lock 금지. 예외 하나: sim lock-step (`cm_sim_time_sync` CM 만) 의 `Compute` 는 eventfd `poll` 로 MPC solve 를 `wait_timeout_s` 까지 기다린다 (E-7 승인, #1168) |
 | MPC thread (`MPCThread::OnTick` → `HandlerMPCThread::Solve`), 포구 계획기 (`CatchingPlannerThread::OnTick` → `PlannerCycle::Run`, 같은 `mpc` role), `HandCommLoop::OnTick` 이하 | SCHED_FIFO, dedicated core | **RT** | 동일. 계획기의 대기와 MPC thread 의 trigger (`SolveTriggerChannel`; loco 는 두 sync 모드 모두) 대기는 eventfd `poll` |
 | MPC OpenMP worker (`mpc_worker_<i>`, worker profile) | mpc_main 상속 | **RT** | MPC thread 와 동일. 병렬 영역 안 throw 는 terminate |
 | DeviceBackend state/motor/sensor 구독 콜백 (`cb_group_rt_callback_`) | SCHED_FIFO | **RT** | **mailbox-only** — SeqLock/atomic store, memcpy, steady_clock 캡처까지 |
@@ -95,7 +95,7 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 - **controller-owned target sub 은 default group 에 붙는다** — 의도된 계약이고 테스트가 잠근다. `SubscriptionOptions.callback_group` 을 명시하면 이 lane 이 조용히 옮겨간다.
 - **DeviceBackend cb_group injection 의무**: 모든 backend 구현은 `Configure(node, cfg, state_cb_group)` 가 받은 `state_cb_group` 을 자신이 만드는 모든 state/motor/sensor subscription 에 적용한다 (default-group fallback 금지 — integration test 가 assert). Reentrant cb_group 금지 — SeqLock writer 가 단일 thread 여야 한다.
 
-**ControlLoop** (rate 는 `control_rate`): device-readiness gate → assemble `ControllerState` → `Compute()` → output validation → E-STOP substitution → inline `DeviceBackend.WriteCommand` + SPSC push (nrt-publish lane) + log.
+**ControlLoop** (rate 는 `control_rate`): device-readiness gate → assemble `ControllerState` → `Compute()` → output validation → E-STOP substitution → inline `DeviceBackend.WriteCommand` + SPSC push (nrt-publish lane) + log → standby 관측.
 
 - **E-STOP latch 가 서면 controller output 은 `BuildHoldOutput()` 으로 치환돼 backend 에 도달하지 않는다** — actuator 안전이 controller 의 E-STOP hook 구현에 의존하지 않게 하는 manager 측 방어선이다. 치환은 validation 을 우회하지 않고 그 뒤에 합성된다.
 - **CheckTimeouts** (50 Hz): per-group device timeout → `TriggerGlobalEstop("{group}_timeout")`

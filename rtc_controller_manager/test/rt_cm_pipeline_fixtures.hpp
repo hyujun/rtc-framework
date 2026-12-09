@@ -228,6 +228,7 @@ class PipelineTestController : public RTControllerInterface {
     captured_count = -1;
     captured_deep_b = -1.0;
     captured_dt_at_load_config = -1.0;
+    wants_standby.store(false, std::memory_order_relaxed);
     captured_session_logging_at_load_config = -1;
     captured_layout_profile.clear();
     captured_cm_sim_time_sync.clear();
@@ -439,6 +440,14 @@ class PipelineTestController : public RTControllerInterface {
   void SetDeviceTarget(int /*device_idx*/, std::span<const double> /*target*/) noexcept override {}
 
   std::string_view Name() const noexcept override { return "rtc_cm_cfg_test"; }
+
+  // Standby observation, asked for by a test (static for the same reason as
+  // the captures: the CM owns the instance).
+  static inline std::atomic<bool> wants_standby{false};
+
+  bool WantsStandbyObservation() const noexcept override {
+    return wants_standby.load(std::memory_order_relaxed);
+  }
 
  private:
   // Applies the per-device command_type override to `out`, honouring its own

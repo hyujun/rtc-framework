@@ -247,6 +247,49 @@ class RTControllerInterface {
   // Compute one control step. Must be noexcept for RT safety.
   [[nodiscard]] virtual ControllerOutput Compute(const ControllerState& state) noexcept = 0;
 
+  // ── Standby observation (a controller that is not the active one) ────────
+  //
+  // Some controllers carry state that takes time to become valid and can only
+  // become valid while something else keeps the robot in place — a state
+  // estimator that starts from a still sample is the case this exists for. A
+  // controller that asks for it is handed its own ControllerState on every RT
+  // tick on which another controller is the active one, after that tick's
+  // command has been written: it observes, and commands nothing. The manager
+  // then asks ReadyForTakeover() before it switches to the controller, and
+  // refuses the switch (the previous controller stays) when the answer does
+  // not turn true within its timeout.
+  //
+  // Contract:
+  //   - Observation runs for every configured controller that asks, whether it
+  //     was ever activated or not; lifecycle activation is not a precondition.
+  //     Nothing a controller only builds in on_activate may be read here.
+  //   - On one RT tick a controller sees either Compute() or ObserveStandby(),
+  //     never both; consecutive ticks may alternate at a switch.
+  //   - A controller that asks cannot be the manager's initial controller:
+  //     nothing would hold the robot while it gets ready.
+
+  /// @brief Whether the manager should call ObserveStandby() on this controller.
+  ///
+  /// Read once, after on_configure() succeeded (off the RT thread). The answer
+  /// must not change until the next configure.
+  /// @return true to be observed while another controller is active (default false)
+  [[nodiscard]] virtual bool WantsStandbyObservation() const noexcept { return false; }
+
+  /// @brief One RT tick of observation while another controller is active.
+  ///
+  /// RT tick path: no allocation, no logging, no locks. The state is this
+  /// controller's own (its topic groups, its capabilities), read on the same
+  /// tick as the active controller's.
+  /// @param state the tick's device state in this controller's group order
+  virtual void ObserveStandby(const ControllerState& state) noexcept { (void)state; }
+
+  /// @brief Whether the controller can take the robot over on the next tick.
+  ///
+  /// Called off the RT thread by the manager's switch; an implementation
+  /// answers from an atomic the RT tick writes.
+  /// @return false to make the switch wait (and be refused at the timeout); default true
+  [[nodiscard]] virtual bool ReadyForTakeover() const noexcept { return true; }
+
   virtual void SetDeviceTarget(int device_idx, std::span<const double> target) noexcept = 0;
 
   // SetDeviceTaskTarget()

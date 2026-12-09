@@ -132,6 +132,16 @@ class ControllerLifecycleTestAccess {
       }
       node.controller_types_.push_back(type);
     }
+    // What bring-up does last: the observers follow the controllers.
+    node.RebuildStandbyObservers();
+  }
+
+  static std::size_t StandbyObserverCount(const RtControllerNode& node) {
+    return node.standby_observers_.size();
+  }
+
+  static void SetTakeoverTimeout(RtControllerNode& node, double seconds) {
+    node.switch_takeover_timeout_sec_ = seconds;
   }
 
   static bool IsNrtPublishRunning(const RtControllerNode& node) {

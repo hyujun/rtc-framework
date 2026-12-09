@@ -137,6 +137,19 @@ TEST_F(RtLoopPipelineTest, TickCopiesStateAndWritesCommandInline) {
   EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
 }
 
+// A controller that has to be observed before it commands cannot be the one
+// the manager starts on: nothing would hold the robot while it gets ready.
+TEST_F(RtLoopPipelineTest, AnInitialControllerThatAsksForStandbyObservationIsRefused) {
+  PipelineTestController::wants_standby.store(true);
+  auto node = MakeNode(/*control_rate=*/250.0);
+  EXPECT_EQ(CallbackReturn::FAILURE, node->on_configure(StateUnconfigured()));
+  // The same node configures once the controller no longer asks: the refusal
+  // left nothing behind.
+  PipelineTestController::wants_standby.store(false);
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
+}
+
 // ── The tick's phase split leaves a post-publish tail (issue #222) ───────────
 //
 // cm_timing_log.csv used to report a tick that stalled ANYWHERE after Compute()
