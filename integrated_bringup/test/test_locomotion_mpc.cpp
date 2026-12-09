@@ -1216,8 +1216,10 @@ TEST_F(LocomotionMpcTest, WrenchDesIsNaNWhenTheQpDidNotRun) {
   ExpectWrenchDesNaN(*ctrl_);
 }
 
-// servo_kp / servo_kd are kp (q_cmd − q) and −kd q̇ from the tick's own inputs,
-// each one; their sum is tau_servo to rounding; under damping the kp term is 0.
+// servo_kp / servo_kd are kp (q_cmd − q) and kd (v_cmd − q̇) from the tick's own
+// inputs and the wire's two targets, each one (v_cmd is 0 under
+// velocity_target: zero and under damping); their sum is tau_servo to rounding;
+// under damping the kp term is 0.
 TEST_F(LocomotionMpcTest, TheServoSplitIsItsTwoTerms) {
   Configure(ShippedConfig(), rclcpp::NodeOptions{}, "test_locomotion_servo_split");
   Activate();
@@ -1235,12 +1237,13 @@ TEST_F(LocomotionMpcTest, TheServoSplitIsItsTwoTerms) {
       const double q = body.positions[i];
       const double v = body.velocities[i];
       EXPECT_TRUE(rtc::testing::BitsEqual(d.servo_kp[i], kp[i] * (out.commands[i] - q))) << i;
-      EXPECT_TRUE(rtc::testing::BitsEqual(d.servo_kd[i], -kd[i] * v)) << i;
+      EXPECT_TRUE(rtc::testing::BitsEqual(d.servo_kd[i], kd[i] * (out.pd_velocities[i] - v))) << i;
       const double sum = d.servo_kp[i] + d.servo_kd[i];
       EXPECT_LE(std::abs(d.tau_servo[i] - sum),
                 1e-12 * std::max(1.0, std::abs(d.servo_kp[i]) + std::abs(d.servo_kd[i])))
           << i;
       if (damping) {
+        EXPECT_EQ(out.pd_velocities[i], 0.0) << "damping sends no velocity target: " << i;
         EXPECT_EQ(d.servo_kp[i], 0.0) << "damping commands the measured q: " << i;
       }
     }
