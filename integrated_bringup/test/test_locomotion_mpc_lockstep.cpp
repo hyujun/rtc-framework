@@ -14,10 +14,11 @@
 //   * a tick whose state source failed on a grid tick skips the trigger and
 //     keeps the grid;
 //   * the control: free_run plans do not arrive at that age;
-//   * free_run triggers on the same grid without waiting: every plan's
-//     observation is a grid tick, a solve still running coalesces the next
-//     request (the overrun) and the tick goes on, the activation arms the
-//     channel and the deactivation disarms it.
+//   * free_run writes its states on the same grid and the MPC thread polls
+//     for them on its own timer (no channel): every plan's observation is a
+//     grid tick, the tick never waits, and a solve still running when the
+//     next grid states are written misses them (the overrun);
+//   * sync.poll_period_s is checked (free_run), not read under lockstep.
 
 #include "locomotion_mpc_stub.hpp"
 
@@ -153,7 +154,17 @@ TEST_F(LocomotionMpcLockstepTest, FreeRunNeedsNoSimSyncedCm) {
   cfg["mpc"]["sync"]["mode"] = "free_run";
   Configure(cfg);  // the rig's plain node
   EXPECT_FALSE(ctrl_->MpcLockstep());
-  EXPECT_TRUE(ctrl_->MpcChannel().Opened()) << "free_run triggers on the channel too";
+  EXPECT_FALSE(ctrl_->MpcChannel().Opened()) << "a free run's MPC thread polls: no channel";
+  EXPECT_EQ(ctrl_->MpcPollPeriodS(), 0.002) << "the shipped poll period";
+}
+
+// Absent, the poll period is the control tick.
+TEST_F(LocomotionMpcLockstepTest, AFreeRunWithoutAPollPeriodPollsEveryTick) {
+  YAML::Node cfg = MpcConfig();
+  cfg["mpc"]["sync"]["mode"] = "free_run";
+  cfg["mpc"]["sync"].remove("poll_period_s");
+  Configure(cfg);
+  EXPECT_DOUBLE_EQ(ctrl_->MpcPollPeriodS(), static_cast<double>(kTickUs) * 1e-6);
 }
 
 TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
@@ -176,7 +187,22 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
                 "delivery past the period (35 ticks)");
   pass1_refused([](YAML::Node& c) { c["mpc"]["period_nodes"] = 1; },
                 "a period of 17.5 ticks is not whole");
-  // free_run triggers on the same grid: the whole-tick period holds there too.
+  refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = 0.0; }, "zero poll period");
+  refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = -0.002; }, "negative poll");
+  refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = "fast"; }, "poll not a number");
+  // The poll period's bound is the MPC period (70 ms), a free run's only:
+  // lock-step does not read the key (as free_run does not read the delivery).
+  YAML::Node slow_poll = MpcConfig();
+  slow_poll["mpc"]["sync"]["mode"] = "free_run";
+  slow_poll["mpc"]["sync"]["poll_period_s"] = 0.071;
+  EXPECT_THROW(MakeController()->LoadConfig(slow_poll), std::invalid_argument)
+      << "a poll longer than the MPC period";
+  slow_poll["mpc"]["sync"]["poll_period_s"] = 0.070;
+  EXPECT_NO_THROW(MakeController()->LoadConfig(slow_poll)) << "the period itself is allowed";
+  YAML::Node lockstep_poll = LockstepConfig();
+  lockstep_poll["mpc"]["sync"]["poll_period_s"] = 0.071;
+  EXPECT_NO_THROW(MakeController()->LoadConfig(lockstep_poll)) << "not read under lockstep";
+  // free_run writes on the same grid: the whole-tick period holds there too.
   YAML::Node free_run = MpcConfig();
   free_run["mpc"]["sync"]["mode"] = "free_run";
   free_run["mpc"]["period_nodes"] = 1;
@@ -187,6 +213,7 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
   EXPECT_TRUE(parsed.mpc.lockstep);
   EXPECT_EQ(parsed.mpc.delivery_ticks, 0);
   EXPECT_EQ(parsed.mpc.wait_timeout_s, 2.0);
+  EXPECT_EQ(parsed.mpc.poll_period_s, 0.002);
   EXPECT_FALSE(ParseLocomotionControllerConfig(MpcConfig()).mpc.lockstep)
       << "the shipped mode is free_run";
 }
@@ -491,15 +518,17 @@ class LocomotionMpcFreeRunGridTest : public LocomotionMpcLockstepTest {
   }
 };
 
-// A solve that wakes at once reads the state of its own grid tick whatever
-// the ticks after it write; the slow half (solves longer than a period, so the
-// thread picks a coalesced request up mid-period) is what tells a grid-only
-// write from a write on every tick.
+// The MPC thread polls on its own timer (no channel is open, so nothing else
+// can have produced a plan). A solve that starts at once reads the state of
+// its own grid tick whatever the ticks after it write; the slow half (solves
+// longer than a period, so the thread picks the next state up mid-period) is
+// what tells a grid-only write from a write on every tick.
 TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNeverWaits) {
   BringUpFreeRun();
-  EXPECT_TRUE(ctrl_->MpcChannel().Armed()) << "the activation arms it in free_run too";
+  EXPECT_FALSE(ctrl_->MpcChannel().Opened()) << "a free run has no trigger channel";
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
-  const std::uint64_t coalesced = ctrl_->MpcChannel().CoalescedRequests();
+  ASSERT_NE(ctrl_->MpcThread(), nullptr);
+  const std::uint64_t missed = ctrl_->MpcThread()->MissedStates();
   std::uint64_t last_plan = ctrl_->LastDiag().plan_id;  // in force before the rows: not judged
   std::vector<Row> rows = PacedTicks(static_cast<int>(4 * n_));
   stub_->sleep_us = 60000;  // longer than a period of paced rows
@@ -532,30 +561,36 @@ TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNev
         << "plan " << r.plan_id << " observed at tick " << observed << ", off the grid";
   }
   EXPECT_GE(plans, 6) << "too few plans to judge";
-  EXPECT_GT(ctrl_->MpcChannel().CoalescedRequests(), coalesced) << "the slow half overran";
+  EXPECT_GT(ctrl_->MpcThread()->MissedStates(), missed) << "the slow half overran";
   EXPECT_EQ(ctrl_->LastDiag().mpc_wait_count, 0U);
-  EXPECT_EQ(ctrl_->MpcChannel().IgnoredRequests(), 0U);
   EXPECT_EQ(ctrl_->LastDiag().fault_count, 0U);
 
   Deactivate();
-  EXPECT_FALSE(ctrl_->MpcChannel().Armed()) << "the deactivation disarms it";
+  EXPECT_FALSE(ctrl_->MpcChannel().Opened());
 }
 
-TEST_F(LocomotionMpcFreeRunGridTest, ASolveLongerThanThePeriodCoalescesTheNextRequest) {
+TEST_F(LocomotionMpcFreeRunGridTest, ASolveLongerThanThePeriodMissesTheStatesBehindIt) {
   BringUpFreeRun();
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
-  const std::uint64_t coalesced = ctrl_->MpcChannel().CoalescedRequests();
+  ASSERT_NE(ctrl_->MpcThread(), nullptr);
+  const std::uint64_t missed = ctrl_->MpcThread()->MissedStates();
   stub_->sleep_us = 1000000;  // far longer than the rows below take
   const auto t0 = std::chrono::steady_clock::now();
-  const std::vector<Row> rows = Ticks(static_cast<int>(3 * n_));
-  // The rows ran three grid ticks while one solve slept: the tick did not
-  // wait for it (the 1 s would show), and the requests behind it coalesced.
+  const std::vector<Row> rows = Ticks(static_cast<int>(4 * n_));
+  // The rows ran four grid ticks while one solve slept: the tick did not wait
+  // for it (the 1 s would show).
   EXPECT_LT(std::chrono::steady_clock::now() - t0, 800ms) << "the tick waited for the solve";
-  EXPECT_GE(ctrl_->MpcChannel().CoalescedRequests(), coalesced + 1U);
   for (const Row& r : rows) {
     EXPECT_EQ(r.wait_us, 0.0) << "tick " << r.tick;
   }
   stub_->sleep_us = 0;
+  // The thread counts the states it never saw when it takes the next one.
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (ctrl_->MpcThread()->MissedStates() < missed + 1U &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(5ms);
+  }
+  EXPECT_GE(ctrl_->MpcThread()->MissedStates(), missed + 1U);
 }
 
 TEST_F(LocomotionMpcFreeRunGridTest, AStaleTickOnTheGridSkipsTheTriggerAndKeepsTheGrid) {
