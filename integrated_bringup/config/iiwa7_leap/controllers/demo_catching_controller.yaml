@@ -414,7 +414,7 @@ demo_catching_controller:
       # The re-plan interval [s]: with no new trajectory, the planner still
       # re-plans this often against the moving RT state.
       wake_timeout_s: 0.05
-      # The planner's own timer [s] (<= wake_timeout_s). A poll plans only for
+      # The planner's own timer [s] (<= wake_timeout_s, <= 0.05). A poll plans only for
       # a newly accepted trajectory or a lapsed re-plan interval; it bounds the
       # wait from acceptance to plan start.
       poll_period_s: 0.002

@@ -55,8 +55,10 @@ inline constexpr double kMinJerkPeakFactor = 1.875;
 inline constexpr double kPlannerWakeTimeoutMinS = 0.005;
 inline constexpr double kPlannerWakeTimeoutMaxS = 0.5;
 /// `planner.poll_period_s`: above zero by a margin (a FIFO thread polling
-/// faster than this is a busy loop) and never above `wake_timeout_s`.
+/// faster than this is a busy loop), never above `wake_timeout_s`, and short
+/// enough that a stop (seen between polls) does not hold the lifecycle long.
 inline constexpr double kPlannerPollPeriodMinS = 0.0005;
+inline constexpr double kPlannerPollPeriodMaxS = 0.05;
 inline constexpr double kPlannerBudgetMinS = 0.001;
 inline constexpr double kPlannerBudgetMaxS = 0.05;
 /// Upper bound on IK candidates per cycle — the pre-score filter. The value is a
@@ -385,7 +387,7 @@ struct PlannerParams {
   double wake_timeout_s{0.05};
   /// `planner.poll_period_s` [s] — the thread's own timer: it wakes this often
   /// and plans only for a new trajectory or a lapsed re-plan interval.
-  /// In [kPlannerPollPeriodMinS, wake_timeout_s].
+  /// In [kPlannerPollPeriodMinS, min(kPlannerPollPeriodMaxS, wake_timeout_s)].
   double poll_period_s{0.002};
   /// `planner.search.grid.budget_s` [s] — one cycle's compute budget.
   double budget_s{0.020};
