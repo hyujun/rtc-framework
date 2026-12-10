@@ -83,7 +83,8 @@ struct QPSolverConfig {
   // 0 bounds that time with max_iter (and max_iter_in), chosen against the
   // iterations its converging solves need.
   double eps_primal_inf{1e-4};
-  // Kept last: callers initialise this struct by designated initialisers.
+  // Callers initialise this struct by designated initialisers, which must
+  // follow declaration order: add new fields at the end, never reorder.
   WarmStartMode warm_start{WarmStartMode::kPreviousResult};
   // Before a warm-started solve, zero the previous multiplier z_i of every
   // inequality row that has slack under the NEW QP at the previous x
@@ -91,16 +92,24 @@ struct QPSolverConfig {
   // slack_dual_tol). ProxQP's stop test checks only the primal and dual
   // residuals and runs once before the first Newton step, so a stale z_i on a
   // row that has left its bound can pass it at once (0 iterations) and return
-  // a point that is not the optimum (#1271). Equality rows (l == u) and rows
-  // with an infinite / |bound| > 1e9 are not judged by slack and keep z_i.
+  // a point that is not the optimum (#1271). Equality rows (l == u) keep z_i;
+  // a row whose bound z_i pointed to is now infinite (or |bound| > 1e9, the
+  // caller's inactive padding) has no bound left and always loses z_i, as does
+  // a row past this solve's n_ineq. Only after a solve that converged: an
+  // infeasibility verdict leaves a certificate direction, not an iterate.
   // Cost: one C·x product per warm-started solve into a buffer preallocated in
   // Init() — no allocation. Does nothing on a cold / first / reset solve (no
   // previous multipliers are used there). A solve that misses (any status but
-  // SOLVED) after a clear is run once more from the start as it was — ProxQP's
-  // approximate infeasibility test can fire on the path from the cleared start
-  // on a QP that has a solution — so a clear never costs a tick the unchanged
-  // start solves; such a tick costs two solves. Default false: bit-for-bit as
-  // before.
+  // SOLVED) after a clear is run once more from the start as it was, with the
+  // outer steps max_iter has left — ProxQP's approximate infeasibility test can
+  // fire on the path from the cleared start on a QP that has a solution. Both
+  // solves together stay within max_iter outer steps (the worst tick costs one
+  // more update()); a first solve that used them all leaves its miss standing.
+  // Any miss then starts the next solve from zero (kPreviousResult; the
+  // reset-μ mode does so already) — warm-starting from it was measured to
+  // fail every later feasible QP.
+  // SolveResult::duals_cleared / retried report it. Default false:
+  // bit-for-bit as before.
   bool clear_slack_duals{false};
   // Slack threshold of clear_slack_duals, in the caller's row units; > 0.
   double slack_dual_tol{1e-4};

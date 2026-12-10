@@ -78,6 +78,12 @@ struct SolveResult {
   // WarmStartMode), not from zero or the equality-constrained solution — false
   // on the first solve after Init.
   bool warm_started{false};
+  // QPSolverConfig::clear_slack_duals: the rows whose previous multiplier was
+  // zeroed before this solve (0 when off, cold or nothing to clear), and
+  // whether the solve was run a second time from the uncleared start after a
+  // miss — iterations, outer_iterations and solve_time_us then cover both.
+  int duals_cleared{0};
+  bool retried{false};
   // ProxQP's primal residual max(‖A x − b‖∞, ‖[C x − u]₊ + [C x − l]₋‖∞) and dual
   // residual ‖H x + g + Aᵀ y + Cᵀ z‖∞ at the iterate it stopped at, in the
   // caller's units — reported whether or not it converged (a failed solve
@@ -114,6 +120,8 @@ struct SolveResult {
     iterations = 0;
     outer_iterations = 0;
     warm_started = false;
+    duals_cleared = 0;
+    retried = false;
     pri_res = std::numeric_limits<double>::quiet_NaN();
     dua_res = std::numeric_limits<double>::quiet_NaN();
     eom_residual_inf = std::numeric_limits<double>::quiet_NaN();

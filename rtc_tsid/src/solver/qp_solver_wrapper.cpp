@@ -172,6 +172,8 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
                                       ? InitialGuessStatus::EQUALITY_CONSTRAINED_INITIAL_GUESS
                                       : InitialGuessStatus::COLD_START_WITH_PREVIOUS_RESULT;
   }
+  // The previous solve's outcome, read before this one overwrites it.
+  const bool previous_converged = result_.converged;
   result_.warm_started =
       solved_once_ &&
       (qp_->settings.initial_guess == InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT ||
@@ -223,35 +225,48 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   // clear_slack_duals (#1271): drop the previous multipliers the NEW bounds
   // leave with slack, before update() — ProxQP's residual test would otherwise
   // accept them at iteration 0. Allocation-free: GEMV into cx_buf_, the start
-  // saved into preallocated buffers.
-  bool duals_cleared = false;
-  if (config_.clear_slack_duals && result_.warm_started) {
+  // saved into preallocated buffers. Only after a solve that converged: a miss
+  // leaves an iterate the slack test cannot read (an infeasibility verdict
+  // leaves the certificate direction in x, z), and the start is then the
+  // default one.
+  int duals_cleared = 0;
+  if (config_.clear_slack_duals && result_.warm_started && previous_converged) {
+    const auto clear = [&](int i) {
+      if (duals_cleared == 0) {
+        // The start as it was, for the retry below.
+        start_x_ = qp_->results.x;
+        start_y_ = qp_->results.y;
+        start_z_ = qp_->results.z;
+        start_info_ = {qp_->results.info.rho,       qp_->results.info.mu_eq,
+                       qp_->results.info.mu_eq_inv, qp_->results.info.mu_in,
+                       qp_->results.info.mu_in_inv, qp_->results.info.nu};
+      }
+      ++duals_cleared;
+      qp_->results.z(i) = 0.0;
+    };
     const int real_rows = ineq_degenerate ? 0 : std::min(qp.n_ineq, n_ineq);
     if (real_rows > 0) {
       cx_buf_.head(real_rows).noalias() =
           C_src.topLeftCorner(real_rows, n) * qp_->results.x.head(n);
-      for (int i = 0; i < real_rows; ++i) {
-        const double zi = qp_->results.z(i);
-        if (zi == 0.0 || l_src(i) == u_src(i)) {
-          continue;
-        }
-        const double bound = zi > 0.0 ? u_src(i) : l_src(i);
-        const double slack = (!std::isfinite(bound) || std::abs(bound) > 1e9)
-                                 ? std::numeric_limits<double>::infinity()
-                                 : (zi > 0.0 ? u_src(i) - cx_buf_(i) : cx_buf_(i) - l_src(i));
-        if (slack > config_.slack_dual_tol) {
-          if (!duals_cleared) {
-            // The start as it was, for the retry below.
-            start_x_ = qp_->results.x;
-            start_y_ = qp_->results.y;
-            start_z_ = qp_->results.z;
-            start_info_ = {qp_->results.info.rho,       qp_->results.info.mu_eq,
-                           qp_->results.info.mu_eq_inv, qp_->results.info.mu_in,
-                           qp_->results.info.mu_in_inv, qp_->results.info.nu};
-            duals_cleared = true;
-          }
-          qp_->results.z(i) = 0.0;
-        }
+    }
+    for (int i = 0; i < real_rows; ++i) {
+      const double zi = qp_->results.z(i);
+      if (zi == 0.0 || l_src(i) == u_src(i)) {
+        continue;
+      }
+      const double bound = zi > 0.0 ? u_src(i) : l_src(i);
+      const double slack = (!std::isfinite(bound) || std::abs(bound) > 1e9)
+                               ? std::numeric_limits<double>::infinity()
+                               : (zi > 0.0 ? u_src(i) - cx_buf_(i) : cx_buf_(i) - l_src(i));
+      if (slack > config_.slack_dual_tol) {
+        clear(i);
+      }
+    }
+    // Rows past the caller's n_ineq this tick are inactive padding (±inf
+    // bounds): a multiplier left there from a tick that used them is stale.
+    for (int i = real_rows; i < n_ineq; ++i) {
+      if (qp_->results.z(i) != 0.0) {
+        clear(i);
       }
     }
   }
@@ -260,10 +275,17 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
 
   // A start with cleared multipliers must not cost a tick the unchanged start
   // solves: ProxQP's approximate infeasibility test (eps_primal_inf) can fire
-  // on the path from the cleared start on a QP that has a solution. On any
-  // miss after a clear, solve once more from the start as it was — the result
-  // is then the one clear_slack_duals = false gives.
-  if (duals_cleared &&
+  // on the path from the cleared start on a QP that has a solution. On a miss
+  // after a clear, solve once more from the start as it was, within what is
+  // left of max_iter (the outer steps of both solves stay within the cap, so
+  // the worst tick is one more update() — not a second full budget); with
+  // none left the miss stands.
+  const int first_iter = static_cast<int>(qp_->results.info.iter);
+  const int first_outer = static_cast<int>(qp_->results.info.iter_ext);
+  const int outer_left = config_.max_iter - first_outer;
+  result_.duals_cleared = duals_cleared;
+  result_.retried = false;
+  if (duals_cleared > 0 && outer_left > 0 &&
       qp_->results.info.status != proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED) {
     qp_->results.x = start_x_;
     qp_->results.y = start_y_;
@@ -274,7 +296,10 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
     qp_->results.info.mu_in = start_info_[3];
     qp_->results.info.mu_in_inv = start_info_[4];
     qp_->results.info.nu = start_info_[5];
+    qp_->settings.max_iter = outer_left;
     update_and_solve();
+    qp_->settings.max_iter = config_.max_iter;
+    result_.retried = true;
   }
 
   // Non-finite iterates (e.g. a NaN task reference reaching g). ProxQP still
@@ -289,22 +314,28 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   // Only a settings enum changes — no allocation.
   const bool iterates_finite =
       qp_->results.x.allFinite() && qp_->results.y.allFinite() && qp_->results.z.allFinite();
-  if (!reset_mu) {
-    qp_->settings.initial_guess = iterates_finite
-                                      ? InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT
-                                      : InitialGuessStatus::NO_INITIAL_GUESS;
-  }
-
   // 결과 추출 — caller 가 알려준 active dim (qp.n_vars) 만큼만 읽음
   result_.converged = iterates_finite && (qp_->results.info.status ==
                                           proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED);
+  if (!reset_mu) {
+    // With clear_slack_duals a miss also starts the next solve from zero: the
+    // iterate a miss from a cleared start leaves (or an infeasibility
+    // certificate) is no start, and warm-starting from it was measured to make
+    // every later feasible QP fail (#1271 review).
+    const bool warm_next = iterates_finite && (result_.converged || !config_.clear_slack_duals);
+    qp_->settings.initial_guess = warm_next ? InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT
+                                            : InitialGuessStatus::NO_INITIAL_GUESS;
+  }
+
   // kPreviousResultResetMu: a miss (non-finite, MAX_ITER, an infeasibility
   // verdict) leaves no iterate worth starting from.
   cold_next_ = !result_.converged;
   result_.status = static_cast<int>(qp_->results.info.status);
   result_.non_finite = !iterates_finite;
-  result_.iterations = static_cast<int>(qp_->results.info.iter);
-  result_.outer_iterations = static_cast<int>(qp_->results.info.iter_ext);
+  result_.iterations =
+      static_cast<int>(qp_->results.info.iter) + (result_.retried ? first_iter : 0);
+  result_.outer_iterations =
+      static_cast<int>(qp_->results.info.iter_ext) + (result_.retried ? first_outer : 0);
   // An infeasibility verdict replaces x, y, z with the certificate direction
   // after the residuals were taken: they describe no returned iterate.
   const bool certificate =
