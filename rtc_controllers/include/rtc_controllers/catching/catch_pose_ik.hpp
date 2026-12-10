@@ -96,7 +96,12 @@
 //    which candidate was tried first and the offline map would stop agreeing
 //    with the runtime planner. `ResetWarmStart()` is called once per Solve();
 //    iterations WITHIN one Solve() do warm-start from each other, which is
-//    deterministic and wanted.
+//    deterministic and wanted. That warm start is
+//    `WarmStartMode::kPreviousResultResetMu`: the previous iterate with the
+//    proximal penalties reset, and the unconstrained minimiser as the first
+//    guess of a candidate. With the penalties carried over, 3 QP steps in about
+//    160,000 of the catching sim converged up to 0.30 away from the optimum;
+//    with them reset, none in 74,383, at the same iteration counts (#1080).
 //
 // 6. A SINGULAR POSE DOES NOT SHOW UP AS `DifferentialIk::Compute → ok=false`.
 //    J₅J₅ᵀ is positive semi-definite for any real J₅ and Eigen's LLT accepts a

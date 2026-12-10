@@ -101,7 +101,13 @@ void CatchPoseIk::Resize(int nv) {
   qp_data_.n_eq = 0;
   qp_data_.n_ineq = nv;
   qp_data_.C = Eigen::MatrixXd::Identity(nv, nv);
-  qp_.Init(nv, 0, nv);
+  // Note 5: between the iterations of one Solve() the QP restarts from the
+  // previous iterate with the proximal penalties reset. Carrying the penalties
+  // over (the wrapper's default) stopped a few steps at a point that passes
+  // ProxQP's residual test and is not the optimum (#1080, #1271).
+  tsid::QPSolverConfig qp_cfg;
+  qp_cfg.warm_start = tsid::WarmStartMode::kPreviousResultResetMu;
+  qp_.Init(nv, 0, nv, qp_cfg);
 }
 
 bool CatchPoseIk::StackJacobian(rtc_urdf_bridge::RtModelHandle& model,
