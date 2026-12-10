@@ -838,6 +838,10 @@ TEST_F(QPSolverWrapperTest, ClearSlackDualsRemovesTheStaleMultiplierOptimum) {
         }
       }
     }
+    // Deliberate canary, not a pin on the remedy: without the defect in the
+    // default path, worst_on below would pass without exercising anything. If
+    // a ProxSuite upgrade makes these fail, re-measure whether clear_slack_duals
+    // is still needed (#1271) before changing them.
     EXPECT_GT(worst_off, 1e-2) << "the default no longer shows the defect (mode "
                                << static_cast<int>(mode) << ")";
     EXPECT_TRUE(zero_iter_off_by_defect) << "the defect is a 0-iteration accept";
@@ -934,6 +938,121 @@ TEST_F(QPSolverWrapperTest, ClearSlackDualsRetriesAMissFromTheUnclearedStart) {
   ASSERT_TRUE(rb2.converged);
   EXPECT_NEAR(ra2.x_opt(0), 1.0, 1e-5);
   EXPECT_NEAR(rb2.x_opt(0), 1.0, 1e-5);
+}
+
+// x <= u0 (row 0) and x >= l1 (row 1) on one variable, g = -1.
+QPData TwoRowQp(double u0, double l1, int n_ineq = 2) {
+  const double inf = std::numeric_limits<double>::infinity();
+  QPData qp;
+  qp.Init(1, 0, 2);
+  qp.n_vars = 1;
+  qp.n_eq = 0;
+  qp.n_ineq = n_ineq;
+  qp.H(0, 0) = 1.0;
+  qp.g(0) = -1.0;
+  qp.C(0, 0) = 1.0;
+  qp.C(1, 0) = 1.0;
+  qp.l(0) = -inf;
+  qp.u(0) = u0;
+  qp.l(1) = n_ineq > 1 ? l1 : -inf;
+  qp.u(1) = inf;
+  return qp;
+}
+
+// A pair of QPs on which a clear misses early and the retry runs (found by a
+// seeded search): A has row 0 active; in B row 0 is released and ProxQP's
+// infeasibility test ends the solve from the cleared start after 3 outer steps.
+// B's verdict is the same from either start.
+QPData RetryPairQp(bool b) {
+  const double inf = std::numeric_limits<double>::infinity();
+  QPData qp;
+  qp.Init(2, 0, 3);
+  qp.n_vars = 2;
+  qp.n_eq = 0;
+  qp.n_ineq = 3;
+  qp.H(0, 0) = 1.0;
+  qp.H(1, 1) = 1.0;
+  qp.C.topLeftCorner(3, 2) << 0.013786254938052078, -0.85833243316702512, 0.41469366729172452,
+      0.098131351584928694, 0.91839119485958065, -0.74106790006351986;
+  if (!b) {
+    qp.g.head(2) << -0.65958554079719889, -0.38263938975638179;
+    qp.l.head(3).setConstant(-inf);
+    qp.u.head(3) << -0.21176240699724469, -0.86867092940050306, 0.42714237030403779;
+  } else {
+    qp.g.head(2) << 0.6615275622213177, 0.74740102486937099;
+    qp.l.head(3) << -inf, -inf, 1.5526366247277561;
+    qp.u.head(3) << -0.82347888403773351, -0.49429550250348764, 1.665611441921832;
+  }
+  return qp;
+}
+
+TEST_F(QPSolverWrapperTest, ClearSlackDualsReportsAndBoundsItsRetry) {
+  QPSolverConfig on;
+  on.clear_slack_duals = true;
+  // A clear that solves: no retry.
+  {
+    QPSolverWrapper a;
+    a.Init(1, 0, 2, on);
+    ASSERT_TRUE(a.Solve(TwoRowQp(0.2, -10.0)).converged);
+    const SolveResult& relaxed = a.Solve(TwoRowQp(5.0, -10.0));
+    ASSERT_TRUE(relaxed.converged);
+    EXPECT_EQ(relaxed.duals_cleared, 1);
+    EXPECT_FALSE(relaxed.retried);
+    EXPECT_NEAR(relaxed.x_opt(0), 1.0, 1e-6);
+  }
+  // A clear that misses early: retried from the start as it was, which gives
+  // the default's verdict and iterate exactly; the reported counts cover both
+  // solves and stay within max_iter outer steps.
+  const QPSolverConfig off;
+  QPSolverWrapper a;
+  QPSolverWrapper d;
+  a.Init(2, 0, 3, on);
+  d.Init(2, 0, 3, off);
+  ASSERT_TRUE(a.Solve(RetryPairQp(false)).converged);
+  ASSERT_TRUE(d.Solve(RetryPairQp(false)).converged);
+  const SolveResult ra = a.Solve(RetryPairQp(true));
+  const SolveResult rd = d.Solve(RetryPairQp(true));
+  ASSERT_FALSE(rd.converged);
+  EXPECT_FALSE(ra.converged);
+  EXPECT_GE(ra.duals_cleared, 1);
+  EXPECT_TRUE(ra.retried);
+  EXPECT_EQ(ra.status, rd.status);
+  EXPECT_GT(ra.outer_iterations, rd.outer_iterations);
+  EXPECT_LE(ra.outer_iterations, on.max_iter);
+  EXPECT_GT(ra.iterations, rd.iterations);
+  EXPECT_EQ(a.Primal().head(2), d.Primal().head(2));
+  EXPECT_EQ(a.InequalityDual().head(3), d.InequalityDual().head(3));
+  // After a miss the next solve starts from zero (nothing to clear), and solves.
+  const SolveResult& after = a.Solve(RetryPairQp(false));
+  EXPECT_FALSE(after.warm_started);
+  EXPECT_EQ(after.duals_cleared, 0);
+  EXPECT_TRUE(after.converged);
+
+  // A first solve that used every outer step leaves nothing for a retry.
+  QPSolverConfig tight = on;
+  tight.max_iter = 1;
+  QPSolverWrapper t;
+  t.Init(2, 0, 3, tight);
+  for (int k = 0; k < 8; ++k) {
+    const SolveResult& r = t.Solve(RetryPairQp(k % 2 == 1));
+    EXPECT_LE(r.outer_iterations, tight.max_iter) << k;
+    EXPECT_FALSE(r.retried) << k;
+  }
+}
+
+TEST_F(QPSolverWrapperTest, ClearSlackDualsDropsMultipliersOfRowsPastNIneq) {
+  QPSolverConfig on;
+  on.clear_slack_duals = true;
+  QPSolverWrapper a;
+  a.Init(1, 0, 2, on);
+  // Row 1 (x >= 2) active: z_1 < 0.
+  ASSERT_TRUE(a.Solve(TwoRowQp(10.0, 2.0)).converged);
+  ASSERT_LT(a.InequalityDual()(1), -0.1);
+  // The caller now uses row 0 only: row 1 is padding, its multiplier stale.
+  const SolveResult& r = a.Solve(TwoRowQp(10.0, 2.0, 1));
+  ASSERT_TRUE(r.converged);
+  EXPECT_EQ(r.duals_cleared, 1);
+  EXPECT_NEAR(r.x_opt(0), 1.0, 1e-6);
 }
 
 TEST(QPSolverConfigParseTest, SlackDualKeysAreReadAndRefused) {

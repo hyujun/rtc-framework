@@ -126,8 +126,12 @@ namespace rtc::tsid {
 // (LastSolve().accel_rows_violated, converged false) rather than return a
 // command that breaks them — there is no per-joint resolution as the box has,
 // because the rows couple joints. With rows, a failure and ResetAnchor() also
-// drop the solver's warm start. M carries no rotor inertia (a URDF has none):
-// the margin eta_tau < 1 is what covers it.
+// drop the solver's warm start. The solver runs with clear_slack_duals on
+// (QPSolverConfig, #1271): a warm start first drops the multipliers of rows the
+// new bounds leave with slack, and a solve that misses after such a clear is
+// run once more from the start as it was, within what is left of max_iter —
+// LastSolve().iterations and solve_time_us then cover both solves. M carries
+// no rotor inertia (a URDF has none): the margin eta_tau < 1 is what covers it.
 //
 // Braking-distance velocity bound (Config::brake_from_torque, kDynamic only,
 // default off). The position box looks one tick ahead: a joint may run at its
@@ -539,8 +543,9 @@ class ClikReferenceGenerator {
     bool converged{false};         ///< QP converged with finite iterates
     bool non_finite{false};        ///< QP iterates or q_ref / v_ref were non-finite
     int status{-1};                ///< proxsuite::proxqp::QPSolverOutput (0 = SOLVED), −1 = none
-    int iterations{0};             ///< ProxQP inner iterations (SolveResult::iterations)
-    double solve_time_us{0.0};     ///< wall time of the solve [µs]
+    int iterations{0};             ///< ProxQP inner iterations (SolveResult::iterations, both
+                                   ///< solves of a retried one)
+    double solve_time_us{0.0};     ///< wall time of the solve [µs], a retry included
     bool command_mismatch{false};  ///< evaluate_at_command: cache.q (arm) ≠ previous QRef()
     /// kKinematic / kDynamic: rows assembled this call, how many the solution
     /// sits on (within tolerance), and whether it broke one — then the call
