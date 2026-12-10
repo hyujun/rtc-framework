@@ -1,6 +1,7 @@
 #include "rtc_tsid/solver/qp_solver_wrapper.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -126,6 +127,9 @@ void QPSolverWrapper::Init(int max_n_vars, int max_n_eq, int max_n_ineq,
   l_inf_ = Eigen::VectorXd::Constant(max_n_ineq, -std::numeric_limits<double>::infinity());
   u_inf_ = Eigen::VectorXd::Constant(max_n_ineq, std::numeric_limits<double>::infinity());
   cx_buf_ = Eigen::VectorXd::Zero(max_n_ineq);
+  start_x_ = Eigen::VectorXd::Zero(max_n_vars);
+  start_y_ = Eigen::VectorXd::Zero(max_n_eq);
+  start_z_ = Eigen::VectorXd::Zero(max_n_ineq);
 
   // Max-dim 자명 QP 로 초기화: H=I·1e-8 (PD), g=0, A=0, b=0, C=c_seed_ (inactive).
   // 이후 Solve() 는 같은 dim 으로 update() 만 호출.
@@ -198,9 +202,29 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   const Eigen::VectorXd& l_src = ineq_degenerate ? l_inf_ : qp.l;
   const Eigen::VectorXd& u_src = ineq_degenerate ? u_inf_ : qp.u;
 
+  const auto update_and_solve = [&]() {
+    if (n_eq > 0 && n_ineq > 0) {
+      qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq),
+                  C_src.topLeftCorner(n_ineq, n), l_src.head(n_ineq), u_src.head(n_ineq),
+                  config_.update_preconditioner);
+    } else if (n_eq > 0) {
+      qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq), std::nullopt,
+                  std::nullopt, std::nullopt, config_.update_preconditioner);
+    } else if (n_ineq > 0) {
+      qp_->update(H_view, g_view, std::nullopt, std::nullopt, C_src.topLeftCorner(n_ineq, n),
+                  l_src.head(n_ineq), u_src.head(n_ineq), config_.update_preconditioner);
+    } else {
+      qp_->update(H_view, g_view, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                  std::nullopt, config_.update_preconditioner);
+    }
+    qp_->solve();
+  };
+
   // clear_slack_duals (#1271): drop the previous multipliers the NEW bounds
   // leave with slack, before update() — ProxQP's residual test would otherwise
-  // accept them at iteration 0. Allocation-free: GEMV into cx_buf_.
+  // accept them at iteration 0. Allocation-free: GEMV into cx_buf_, the start
+  // saved into preallocated buffers.
+  bool duals_cleared = false;
   if (config_.clear_slack_duals && result_.warm_started) {
     const int real_rows = ineq_degenerate ? 0 : std::min(qp.n_ineq, n_ineq);
     if (real_rows > 0) {
@@ -216,28 +240,42 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
                                  ? std::numeric_limits<double>::infinity()
                                  : (zi > 0.0 ? u_src(i) - cx_buf_(i) : cx_buf_(i) - l_src(i));
         if (slack > config_.slack_dual_tol) {
+          if (!duals_cleared) {
+            // The start as it was, for the retry below.
+            start_x_ = qp_->results.x;
+            start_y_ = qp_->results.y;
+            start_z_ = qp_->results.z;
+            start_info_ = {qp_->results.info.rho,       qp_->results.info.mu_eq,
+                           qp_->results.info.mu_eq_inv, qp_->results.info.mu_in,
+                           qp_->results.info.mu_in_inv, qp_->results.info.nu};
+            duals_cleared = true;
+          }
           qp_->results.z(i) = 0.0;
         }
       }
     }
   }
 
-  if (n_eq > 0 && n_ineq > 0) {
-    qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq),
-                C_src.topLeftCorner(n_ineq, n), l_src.head(n_ineq), u_src.head(n_ineq),
-                config_.update_preconditioner);
-  } else if (n_eq > 0) {
-    qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq), std::nullopt,
-                std::nullopt, std::nullopt, config_.update_preconditioner);
-  } else if (n_ineq > 0) {
-    qp_->update(H_view, g_view, std::nullopt, std::nullopt, C_src.topLeftCorner(n_ineq, n),
-                l_src.head(n_ineq), u_src.head(n_ineq), config_.update_preconditioner);
-  } else {
-    qp_->update(H_view, g_view, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
-                std::nullopt, config_.update_preconditioner);
-  }
+  update_and_solve();
 
-  qp_->solve();
+  // A start with cleared multipliers must not cost a tick the unchanged start
+  // solves: ProxQP's approximate infeasibility test (eps_primal_inf) can fire
+  // on the path from the cleared start on a QP that has a solution. On any
+  // miss after a clear, solve once more from the start as it was — the result
+  // is then the one clear_slack_duals = false gives.
+  if (duals_cleared &&
+      qp_->results.info.status != proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED) {
+    qp_->results.x = start_x_;
+    qp_->results.y = start_y_;
+    qp_->results.z = start_z_;
+    qp_->results.info.rho = start_info_[0];
+    qp_->results.info.mu_eq = start_info_[1];
+    qp_->results.info.mu_eq_inv = start_info_[2];
+    qp_->results.info.mu_in = start_info_[3];
+    qp_->results.info.mu_in_inv = start_info_[4];
+    qp_->results.info.nu = start_info_[5];
+    update_and_solve();
+  }
 
   // Non-finite iterates (e.g. a NaN task reference reaching g). ProxQP still
   // reports PROXQP_SOLVED in that case — every residual comparison against NaN

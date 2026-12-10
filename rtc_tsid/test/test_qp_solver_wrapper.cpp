@@ -886,6 +886,56 @@ TEST_F(QPSolverWrapperTest, ClearSlackDualsDoesNothingOnColdSolvesAndEqualityRow
   }
 }
 
+TEST_F(QPSolverWrapperTest, ClearSlackDualsRetriesAMissFromTheUnclearedStart) {
+  // Two rows on one variable: x <= u0 and x >= l1. Tick 0 leaves row 0 active
+  // (z_0 > 0); tick 1 moves u0 away (row 0 has slack at the previous x, so its
+  // multiplier is cleared) and makes the pair contradictory. The miss after the
+  // clear is retried from the start as it was: the verdict, and the solve after
+  // it, are those of clear_slack_duals = false.
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto two_rows = [&](double u0, double l1) {
+    QPData qp;
+    qp.Init(1, 0, 2);
+    qp.n_vars = 1;
+    qp.n_eq = 0;
+    qp.n_ineq = 2;
+    qp.H(0, 0) = 1.0;
+    qp.g(0) = -1.0;
+    qp.C(0, 0) = 1.0;
+    qp.C(1, 0) = 1.0;
+    qp.l(0) = -inf;
+    qp.u(0) = u0;
+    qp.l(1) = l1;
+    qp.u(1) = inf;
+    return qp;
+  };
+  QPSolverConfig on;
+  on.clear_slack_duals = true;
+  const QPSolverConfig off;
+  QPSolverWrapper a;
+  QPSolverWrapper b;
+  a.Init(1, 0, 2, on);
+  b.Init(1, 0, 2, off);
+  const QPData active = two_rows(0.2, -10.0);
+  ASSERT_TRUE(a.Solve(active).converged);
+  ASSERT_TRUE(b.Solve(active).converged);
+  ASSERT_GT(a.InequalityDual()(0), 0.1);
+  const QPData contradictory = two_rows(5.0, 6.0);
+  const SolveResult ra = a.Solve(contradictory);
+  const SolveResult rb = b.Solve(contradictory);
+  EXPECT_FALSE(ra.converged);
+  EXPECT_FALSE(rb.converged);
+  EXPECT_EQ(ra.status, rb.status);
+  EXPECT_EQ(ra.iterations, rb.iterations);
+  const QPData free_again = two_rows(5.0, -10.0);
+  const SolveResult ra2 = a.Solve(free_again);
+  const SolveResult rb2 = b.Solve(free_again);
+  ASSERT_TRUE(ra2.converged);
+  ASSERT_TRUE(rb2.converged);
+  EXPECT_NEAR(ra2.x_opt(0), 1.0, 1e-5);
+  EXPECT_NEAR(rb2.x_opt(0), 1.0, 1e-5);
+}
+
 TEST(QPSolverConfigParseTest, SlackDualKeysAreReadAndRefused) {
   const QPSolverConfig d;
   EXPECT_FALSE(d.clear_slack_duals);

@@ -2,6 +2,7 @@
 
 #include "rtc_tsid/types/qp_types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -94,7 +95,12 @@ struct QPSolverConfig {
   // with an infinite / |bound| > 1e9 are not judged by slack and keep z_i.
   // Cost: one C·x product per warm-started solve into a buffer preallocated in
   // Init() — no allocation. Does nothing on a cold / first / reset solve (no
-  // previous multipliers are used there). Default false: bit-for-bit as before.
+  // previous multipliers are used there). A solve that misses (any status but
+  // SOLVED) after a clear is run once more from the start as it was — ProxQP's
+  // approximate infeasibility test can fire on the path from the cleared start
+  // on a QP that has a solution — so a clear never costs a tick the unchanged
+  // start solves; such a tick costs two solves. Default false: bit-for-bit as
+  // before.
   bool clear_slack_duals{false};
   // Slack threshold of clear_slack_duals, in the caller's row units; > 0.
   double slack_dual_tol{1e-4};
@@ -209,6 +215,12 @@ class QPSolverWrapper {
   Eigen::VectorXd u_inf_;
   // C·x_prev scratch of clear_slack_duals (max_n_ineq, allocated in Init()).
   Eigen::VectorXd cx_buf_;
+  // The start (iterates, ρ, μ_eq, 1/μ_eq, μ_in, 1/μ_in, ν) a clear replaced —
+  // restored for the one retry after a miss (allocated in Init()).
+  Eigen::VectorXd start_x_;
+  Eigen::VectorXd start_y_;
+  Eigen::VectorXd start_z_;
+  std::array<double, 6> start_info_{};
   // What the dual accessors return before Init() (never resized).
   Eigen::VectorXd no_dual_;
 };

@@ -141,7 +141,7 @@ tsid:
       dense_backend: Automatic       # Automatic | PrimalDualLDLT | PrimalLDLT — 부등식 행 > 변수면 명시 (#627)
       eps_primal_inf: 1.0e-4         # ≥ 0; 0 = 정확한 Farkas 증명만
       warm_start: previous_result    # | previous_result_reset_mu — 접촉이 바뀌는 QP 열에서 비최적 SOLVED 방지 (헤더 주석)
-      clear_slack_duals: false       # warm start 전 여유가 생긴 행의 옛 z 를 0 으로 — 0 반복 비최적 SOLVED 방지 (#1271)
+      clear_slack_duals: false       # warm start 전 여유가 생긴 행의 옛 z 를 0 으로 — 0 반복 비최적 SOLVED 방지 ; 그 뒤 miss 는 원래 시작점으로 1회 재풀이 (#1271)
       slack_dual_tol: 1.0e-4         # > 0; 위 여유 문턱 (행 단위)
 ```
 
