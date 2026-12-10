@@ -120,6 +120,7 @@ ros2 service call /demo_wbc_controller/grasp_command \
 - **Slip**: EMA 로 거른 `|df/dt|` > `fsm.slip_rate_threshold` (5.0 N/s).
 - **Deformation**: `‖displacement‖` > `fsm.deformation_threshold` (0.015 m).
 - **QP 실패**: position 백본인 Kinematic (CLIK) QP 의 연속 실패만 critical 이다 — 연속 `fsm.max_qp_fail_before_fallback` 회 (5) 면 `kFallback`. Dynamic (TSID) QP 실패는 그 tick 의 hand τ_ff 만 버리고 `kFallback` 은 가지 않는다. 카운터는 `wbc_diag.csv` 의 `qp_fail_count` (dynamic) 와 `kin_qp_fail_count` 컬럼에 기록된다.
+- **`kRelease` ramp 의 Dynamic QP (알려진 한계)**: contact ramp (`release_ramp_sec`) 동안 접촉 행은 QP 에 남는데 `release` preset 이 접촉력에 걸린 task 를 모두 끄므로, 접촉력은 비용이 없는 변수가 된다. 이 구간의 Dynamic QP 는 접촉이 있으면 실패로 보고되고 (`qp_fail_count` 가 release 마다 오른다), 접촉이 없으면 가속도는 같고 토크만 다른 해를 낸다. hand τ_ff overlay 는 `kClosure` · `kHold` 에서만 쓰므로 명령에는 영향이 없다. 이 구간의 TSID 토크를 쓰려면 접촉력 비용부터 넣어야 한다 (측정: #1271).
 
 ## E-STOP
 
