@@ -1013,9 +1013,10 @@ class DemoCatchingController final : public RTControllerInterface {
   /// (on_activate). Idempotent within a configuration.
   void SpawnPlannerThreadIfNeeded() noexcept;
 
-  /// Join and drop the planner thread. Non-RT (lifecycle). Join wakes the
-  /// poll (OnRequestStop) and waits for a wake already in flight, which is
-  /// bounded by one PlannerCycle::Run.
+  /// Join and drop the planner thread. Non-RT (lifecycle). The thread sees
+  /// the stop at its next poll (planner.poll_period_s, at most 0.05 s) and
+  /// finishes a plan already in flight, which is bounded by one
+  /// PlannerCycle::Run.
   void StopPlannerThread() noexcept;
 
   /// 1 Hz aux timer: drain the planner timing ring into the CSV. Non-RT.
