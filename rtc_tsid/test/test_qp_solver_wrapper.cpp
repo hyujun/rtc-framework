@@ -781,4 +781,176 @@ TEST_F(QPSolverWrapperTest, ResetMuModeResetWarmStartMakesTheAnswerOrderIndepend
 }
 
 }  // namespace
+
+// ── clear_slack_duals (#1271) ────────────────────────────────────────────────
+
+// min 0.5 x² - 1.5 x with x ≤ u_k (C = 1): the bound is active (z = 0.5) while
+// u_k = 1, then relaxes by 0.05 per tick. The previous (x, z) = (1, 0.5) still
+// satisfies stationarity of the new QP, so ProxQP's residual test accepts it at
+// iteration 0 although the row now has slack and the optimum is min(u_k, 1.5).
+struct BoxSequence {
+  static constexpr int kTicks = 20;
+
+  static double U(int k) { return k < 4 ? 1.0 : 1.0 + 0.05 * (k - 3); }
+
+  static double Optimum(int k) { return std::min(U(k), 1.5); }
+};
+
+QPData BoxQp(double g, double l, double u) {
+  QPData qp;
+  qp.Init(1, 0, 1);
+  qp.n_vars = 1;
+  qp.n_eq = 0;
+  qp.n_ineq = 1;
+  qp.H(0, 0) = 1.0;
+  qp.g(0) = g;
+  qp.C(0, 0) = 1.0;
+  qp.l(0) = l;
+  qp.u(0) = u;
+  return qp;
+}
+
+TEST_F(QPSolverWrapperTest, ClearSlackDualsRemovesTheStaleMultiplierOptimum) {
+  const double inf = std::numeric_limits<double>::infinity();
+  for (const WarmStartMode mode :
+       {WarmStartMode::kPreviousResult, WarmStartMode::kPreviousResultResetMu}) {
+    double worst_off = 0.0;
+    double worst_on = 0.0;
+    bool zero_iter_off_by_defect = false;
+    for (const bool clear : {false, true}) {
+      QPSolverConfig c;
+      c.warm_start = mode;
+      c.clear_slack_duals = clear;
+      QPSolverWrapper w;
+      w.Init(1, 0, 1, c);
+      for (int k = 0; k < BoxSequence::kTicks; ++k) {
+        const QPData qp = BoxQp(-1.5, -inf, BoxSequence::U(k));
+        const SolveResult& r = w.Solve(qp);
+        ASSERT_TRUE(r.converged) << k;
+        const double err = std::abs(r.x_opt(0) - BoxSequence::Optimum(k));
+        if (!clear) {
+          worst_off = std::max(worst_off, err);
+          if (err > 1e-2 && r.warm_started && r.outer_iterations == 0) {
+            zero_iter_off_by_defect = true;
+          }
+        } else {
+          worst_on = std::max(worst_on, err);
+        }
+      }
+    }
+    EXPECT_GT(worst_off, 1e-2) << "the default no longer shows the defect (mode "
+                               << static_cast<int>(mode) << ")";
+    EXPECT_TRUE(zero_iter_off_by_defect) << "the defect is a 0-iteration accept";
+    EXPECT_LT(worst_on, 1e-6) << "mode " << static_cast<int>(mode);
+  }
+}
+
+TEST_F(QPSolverWrapperTest, ClearSlackDualsDoesNothingOnColdSolvesAndEqualityRows) {
+  const double inf = std::numeric_limits<double>::infinity();
+  QPSolverConfig on;
+  on.clear_slack_duals = true;
+  QPSolverConfig off;
+  // A cold solve (first, and after ResetWarmStart) is bit-for-bit the default.
+  QPSolverWrapper a;
+  QPSolverWrapper b;
+  a.Init(1, 0, 1, on);
+  b.Init(1, 0, 1, off);
+  const QPData qp = BoxQp(-1.0, -inf, 1.0);
+  const SolveResult ra = a.Solve(qp);
+  const SolveResult rb = b.Solve(qp);
+  ASSERT_FALSE(ra.warm_started);
+  EXPECT_EQ(ra.x_opt(0), rb.x_opt(0));
+  EXPECT_EQ(ra.iterations, rb.iterations);
+  a.ResetWarmStart();
+  b.ResetWarmStart();
+  const QPData moved = BoxQp(-0.5, -inf, 1.0);
+  const SolveResult ra2 = a.Solve(moved);
+  const SolveResult rb2 = b.Solve(moved);
+  ASSERT_FALSE(ra2.warm_started);
+  EXPECT_EQ(ra2.x_opt(0), rb2.x_opt(0));
+  EXPECT_EQ(ra2.iterations, rb2.iterations);
+
+  // An equality row (l == u) keeps its multiplier whatever its slack.
+  QPSolverWrapper c;
+  QPSolverWrapper d;
+  c.Init(1, 0, 1, on);
+  d.Init(1, 0, 1, off);
+  for (int k = 0; k < 5; ++k) {
+    const QPData eq = BoxQp(-1.0 + 0.1 * k, 0.5, 0.5);
+    const SolveResult rc = c.Solve(eq);
+    const SolveResult rd = d.Solve(eq);
+    ASSERT_TRUE(rc.converged);
+    EXPECT_EQ(rc.x_opt(0), rd.x_opt(0)) << k;
+    EXPECT_EQ(rc.iterations, rd.iterations) << k;
+    EXPECT_EQ(c.InequalityDual()(0), d.InequalityDual()(0)) << k;
+  }
+}
+
+TEST_F(QPSolverWrapperTest, ClearSlackDualsRetriesAMissFromTheUnclearedStart) {
+  // Two rows on one variable: x <= u0 and x >= l1. Tick 0 leaves row 0 active
+  // (z_0 > 0); tick 1 moves u0 away (row 0 has slack at the previous x, so its
+  // multiplier is cleared) and makes the pair contradictory. The miss after the
+  // clear is retried from the start as it was: the verdict, and the solve after
+  // it, are those of clear_slack_duals = false.
+  const double inf = std::numeric_limits<double>::infinity();
+  const auto two_rows = [&](double u0, double l1) {
+    QPData qp;
+    qp.Init(1, 0, 2);
+    qp.n_vars = 1;
+    qp.n_eq = 0;
+    qp.n_ineq = 2;
+    qp.H(0, 0) = 1.0;
+    qp.g(0) = -1.0;
+    qp.C(0, 0) = 1.0;
+    qp.C(1, 0) = 1.0;
+    qp.l(0) = -inf;
+    qp.u(0) = u0;
+    qp.l(1) = l1;
+    qp.u(1) = inf;
+    return qp;
+  };
+  QPSolverConfig on;
+  on.clear_slack_duals = true;
+  const QPSolverConfig off;
+  QPSolverWrapper a;
+  QPSolverWrapper b;
+  a.Init(1, 0, 2, on);
+  b.Init(1, 0, 2, off);
+  const QPData active = two_rows(0.2, -10.0);
+  ASSERT_TRUE(a.Solve(active).converged);
+  ASSERT_TRUE(b.Solve(active).converged);
+  ASSERT_GT(a.InequalityDual()(0), 0.1);
+  const QPData contradictory = two_rows(5.0, 6.0);
+  const SolveResult ra = a.Solve(contradictory);
+  const SolveResult rb = b.Solve(contradictory);
+  EXPECT_FALSE(ra.converged);
+  EXPECT_FALSE(rb.converged);
+  EXPECT_EQ(ra.status, rb.status);
+  EXPECT_EQ(ra.iterations, rb.iterations);
+  const QPData free_again = two_rows(5.0, -10.0);
+  const SolveResult ra2 = a.Solve(free_again);
+  const SolveResult rb2 = b.Solve(free_again);
+  ASSERT_TRUE(ra2.converged);
+  ASSERT_TRUE(rb2.converged);
+  EXPECT_NEAR(ra2.x_opt(0), 1.0, 1e-5);
+  EXPECT_NEAR(rb2.x_opt(0), 1.0, 1e-5);
+}
+
+TEST(QPSolverConfigParseTest, SlackDualKeysAreReadAndRefused) {
+  const QPSolverConfig d;
+  EXPECT_FALSE(d.clear_slack_duals);
+  EXPECT_EQ(d.slack_dual_tol, 1e-4);
+  const QPSolverConfig c =
+      ParseQPSolverConfig(YAML::Load("{clear_slack_duals: true, slack_dual_tol: 1.0e-3}"), d);
+  EXPECT_TRUE(c.clear_slack_duals);
+  EXPECT_EQ(c.slack_dual_tol, 1e-3);
+  EXPECT_FALSE(ParseQPSolverConfig(YAML::Load("{}"), d).clear_slack_duals);
+  for (const char* bad :
+       {"{slack_dual_tol: 0}", "{slack_dual_tol: -1.0e-4}", "{slack_dual_tol: .nan}"}) {
+    EXPECT_THROW((void)ParseQPSolverConfig(YAML::Load(bad), d), std::invalid_argument) << bad;
+  }
+  // A value that does not convert is a yaml-cpp error, as for every other key.
+  EXPECT_ANY_THROW((void)ParseQPSolverConfig(YAML::Load("{clear_slack_duals: maybe}"), d));
+}
+
 }  // namespace rtc::tsid

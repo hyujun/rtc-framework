@@ -119,7 +119,7 @@ QP 행은 등록한 제약의 `MaxEqDim`·`MaxIneqDim` 합이다. 넘치면 풀�
 
 ### QPSolverWrapper
 
-`solver/qp_solver_wrapper.hpp`. ProxSuite dense QP 래퍼로 `Init()` 에서 한 번 할당하고 `Solve()` 는 `operator new` · Eigen 할당이 없다 (ProxQP 내부의 C 수준 할당은 남는다). 비유한 해는 `converged = false` 로 보고하고 다음 solve 를 cold start 한다. `ResetWarmStart()` · `EqualityDual()` · `InequalityDual()` · `Primal()` 과 opt-in 설정 (`update_preconditioner` · `dense_backend` · `eps_primal_inf` · `warm_start`) 의 의미는 헤더 주석을 본다. 테스트는 `WQPFormulation::LastQpForTesting()` · `SolverForTesting()` 로 마지막 QP 와 그 solver 를 본다.
+`solver/qp_solver_wrapper.hpp`. ProxSuite dense QP 래퍼로 `Init()` 에서 한 번 할당하고 `Solve()` 는 `operator new` · Eigen 할당이 없다 (ProxQP 내부의 C 수준 할당은 남는다). 비유한 해는 `converged = false` 로 보고하고 다음 solve 를 cold start 한다. `ResetWarmStart()` · `EqualityDual()` · `InequalityDual()` · `Primal()` 과 opt-in 설정 (`update_preconditioner` · `dense_backend` · `eps_primal_inf` · `warm_start` 외) 의 의미는 헤더 주석을 본다. 테스트는 `WQPFormulation::LastQpForTesting()` · `SolverForTesting()` 로 마지막 QP 와 그 solver 를 본다.
 
 ## 설정
 
@@ -141,9 +141,11 @@ tsid:
       dense_backend: Automatic       # Automatic | PrimalDualLDLT | PrimalLDLT — 부등식 행 > 변수면 명시 (#627)
       eps_primal_inf: 1.0e-4         # ≥ 0; 0 = 정확한 Farkas 증명만
       warm_start: previous_result    # | previous_result_reset_mu — 접촉이 바뀌는 QP 열에서 비최적 SOLVED 방지 (헤더 주석)
+      clear_slack_duals: false       # warm start 전 여유가 생긴 행의 옛 z 를 0 으로 — 0 반복 비최적 SOLVED 방지 ; 그 뒤 miss 는 원래 시작점으로 1회 재풀이 (#1271)
+      slack_dual_tol: 1.0e-4         # > 0; 위 여유 문턱 (행 단위)
 ```
 
-이 키들은 `ParseQPSolverConfig` 가 읽고 (WQP `wqp.solver` · HQP `hqp.solver_per_level`), 누락하면 코드 기본값을 쓴다. 모르는 backend · `warm_start` 이름 · 음수 `eps_primal_inf` 는 init 에서 throw.
+이 키들은 `ParseQPSolverConfig` 가 읽고 (WQP `wqp.solver` · HQP `hqp.solver_per_level`), 누락하면 코드 기본값을 쓴다. 모르는 backend · `warm_start` 이름 · 음수 `eps_primal_inf` · 0 이하 `slack_dual_tol` 은 init 에서 throw.
 
 ### 태스크 키
 

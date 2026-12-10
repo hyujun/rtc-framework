@@ -458,6 +458,10 @@ void ClikReferenceGenerator::Init(int nv, const Config& config) {
 
   QPSolverConfig solver_cfg;
   solver_cfg.max_iter = config.max_iter;
+  // The warm start keeps the previous multipliers; on a row that has since left
+  // its bound ProxQP's residual test accepts them at iteration 0 and returns a
+  // non-optimal point (#1271). Zero them where the new QP has slack.
+  solver_cfg.clear_slack_duals = true;
   qp_solver_.Init(nv_, 0, n_ineq, solver_cfg);
   InertDamperRows();
 }
