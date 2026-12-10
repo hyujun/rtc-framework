@@ -45,8 +45,10 @@ void CatchingPlannerThread::OnTick() noexcept {
   // The rebase first: `seen` is then read after ResumeFromNow's count, so it
   // is never behind it.
   if (rebase_.exchange(false, std::memory_order_acq_rel)) {
-    last_planned_ =
-        rebase_to_.load(std::memory_order_relaxed);  // accepted while paused: not missed
+    // Accepted while paused: not missed, not input — but planned now, by the
+    // newest box: a pause shorter than the re-plan interval must not hold it.
+    last_planned_ = rebase_to_.load(std::memory_order_relaxed);
+    planned_once_ = false;
   }
   // Read BEFORE the plan: a trajectory accepted while it runs (a trial reset's
   // included) moves the counter past this value and is planned next wake.

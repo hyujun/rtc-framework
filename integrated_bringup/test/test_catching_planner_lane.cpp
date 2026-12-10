@@ -8,7 +8,8 @@
 // ONE plan, of the newest snapshot, and the rest are counted missed; empty
 // polls plan nothing. Also: a trajectory accepted during the plan that sees a
 // trial reset is planned at the next wake (it belongs to the new trial), a
-// pause is not a miss, and Join returns within a poll.
+// pause is not a miss but its newest is planned at the resume, and Join
+// returns within a poll.
 //
 // THE LANE (real UR5e+P1b model, CM's configure path). The RT loads the plan
 // box every tick and adopts a plan only when JudgePlan admits it. The cases
@@ -253,8 +254,13 @@ TEST(CatchingPlannerThread, EveryAcceptedTrajectoryIsEitherPlannedOrCountedMisse
     rig->Accept(i + 2);
     std::this_thread::sleep_for(5ms);
   }
-  ASSERT_TRUE(WaitUntil([&] { return thread.LastRecord().snapshot_sequence == kAccepted + 1; }));
-  EXPECT_EQ(thread.InputWakeCount() + thread.MissedSnapshotCount(), kAccepted);
+  // Wait on the bookkeeping, not the record: a plan can read the last box
+  // before its counter bump, and the plan that accounts for it is a poll later.
+  EXPECT_TRUE(WaitUntil([&] {
+    return thread.InputWakeCount() + thread.MissedSnapshotCount() == kAccepted;
+  })) << "input "
+      << thread.InputWakeCount() << " missed " << thread.MissedSnapshotCount();
+  EXPECT_EQ(thread.LastRecord().snapshot_sequence, kAccepted + 1);
   EXPECT_GE(thread.InputWakeCount(), 1U);
 }
 
@@ -345,28 +351,49 @@ TEST(CatchingPlannerThread, APausedThreadStopsPublishingAfterAtMostOneWake) {
   EXPECT_TRUE(WaitUntil([&] { return thread.PublishedCount() > settled; }));
 }
 
-TEST(CatchingPlannerThread, APauseIsNotAMissAndATrajectoryAfterTheResumeIsPlannedAtOnce) {
-  auto rig = std::make_unique<ThreadRig>();
-  rig->Tracking();
-  rig->Trajectory(1);
-  // A re-plan interval longer than the test: only an input plan can follow.
-  CatchingPlannerThread thread(rig->cycle, rig->accepted, 0.002, 0.5, rig->timing, rig->events);
+/// Start, plan once, pause, and accept 2..4 while paused (interval 0.5 s:
+/// longer than the tests, so only a resume or input plan can follow).
+void PauseOverThreeTrajectories(ThreadRig& rig, CatchingPlannerThread& thread) {
+  rig.Tracking();
+  rig.Trajectory(1);
   thread.StartWith(PlainThread());
   ASSERT_TRUE(WaitUntil([&] { return thread.PublishedCount() >= 1; }));
   thread.Pause();
   std::this_thread::sleep_for(30ms);  // past any wake in flight
   for (std::uint64_t seq = 2; seq <= 4; ++seq) {
-    rig->Accept(seq);
+    rig.Accept(seq);
   }
   std::this_thread::sleep_for(30ms);
-  EXPECT_EQ(thread.InputWakeCount(), 0U) << "a paused planner planned";
+  ASSERT_EQ(thread.InputWakeCount(), 0U) << "a paused planner planned";
+}
+
+TEST(CatchingPlannerThread, APauseShorterThanTheIntervalPlansTheNewestAtTheResume) {
+  // The old eventfd kept a signal raised while paused, so the first wake after
+  // the resume planned; a review found the polling version waiting out the
+  // re-plan interval instead (up to 50 ms shipped).
+  auto rig = std::make_unique<ThreadRig>();
+  CatchingPlannerThread thread(rig->cycle, rig->accepted, 0.002, 0.5, rig->timing, rig->events);
+  ASSERT_NO_FATAL_FAILURE(PauseOverThreeTrajectories(*rig, thread));
+  const std::uint64_t published = thread.PublishedCount();
   thread.ResumeFromNow();
-  // Accepted after the resume but likely before its first wake — a review
-  // found an earlier version counting it as seen, so it waited out the
-  // re-plan interval.
+  EXPECT_TRUE(WaitUntil([&] { return thread.PublishedCount() > published; }, 200ms))
+      << "the resume waited for the re-plan interval";
+  EXPECT_EQ(thread.LastRecord().snapshot_sequence, 4U) << "not the newest";
+  EXPECT_EQ(thread.MissedSnapshotCount(), 0U) << "a pause is not a missed trajectory";
+  EXPECT_EQ(thread.InputWakeCount(), 0U);
+}
+
+TEST(CatchingPlannerThread, ATrajectoryAcceptedRightAfterTheResumeIsInput) {
+  // Accepted after ResumeFromNow but likely before its first wake — a review
+  // found an earlier version taking the count at that wake, so this one was
+  // counted as seen while paused.
+  auto rig = std::make_unique<ThreadRig>();
+  CatchingPlannerThread thread(rig->cycle, rig->accepted, 0.002, 0.5, rig->timing, rig->events);
+  ASSERT_NO_FATAL_FAILURE(PauseOverThreeTrajectories(*rig, thread));
+  thread.ResumeFromNow();
   rig->Accept(5);
   EXPECT_TRUE(WaitUntil([&] { return thread.InputWakeCount() == 1; }, 200ms))
-      << "the trajectory accepted after the resume waited for the re-plan interval";
+      << "the trajectory accepted after the resume was taken as seen while paused";
   EXPECT_TRUE(WaitUntil([&] { return thread.LastRecord().snapshot_sequence == 5U; }));
   EXPECT_EQ(thread.MissedSnapshotCount(), 0U) << "a pause is not a missed trajectory";
 }

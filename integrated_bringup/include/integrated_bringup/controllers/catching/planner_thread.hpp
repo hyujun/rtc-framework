@@ -95,10 +95,10 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
   /// not new to it.
   void StartWith(const rtc::ThreadConfig& thread_config);
 
-  /// Resume after a Pause. Trajectories accepted while paused are not counted
-  /// as missed and do not by themselves make a plan (the re-plan interval
-  /// usually has lapsed, and then the first wake plans the newest); one
-  /// accepted after this call does.
+  /// Resume after a Pause. The first wake after it plans the newest box at
+  /// once (counted as an interval plan), whatever the re-plan interval: the
+  /// trajectories accepted while paused are neither missed nor input. One
+  /// accepted after this call is input.
   void ResumeFromNow() noexcept;
 
   // ── Observation (any thread, relaxed) ────────────────────────────────────
@@ -112,7 +112,13 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
     return interval_wakes_.load(std::memory_order_relaxed);
   }
 
-  /// Accepted trajectories a later one replaced before any plan read them.
+  /// Accepted trajectories a later one replaced before a plan started for
+  /// them. Approximate by one: a trajectory that lands between a plan's
+  /// counter read and its box read is read by that plan yet still counted
+  /// when the next plan finds a newer one; and those accepted between the
+  /// last plan and a Pause are dropped by ResumeFromNow, neither planned nor
+  /// counted. InputWakeCount + MissedSnapshotCount is exact: the acceptances
+  /// the plans have accounted for.
   [[nodiscard]] std::uint64_t MissedSnapshotCount() const noexcept {
     return missed_.load(std::memory_order_relaxed);
   }

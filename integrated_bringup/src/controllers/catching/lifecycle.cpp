@@ -1862,6 +1862,18 @@ RTControllerInterface::CallbackReturn DemoCatchingController::on_deactivate(
   // activation generation, so Pause need not be synchronous.
   if (planner_thread_) {
     planner_thread_->Pause();
+    // Since the thread's spawn (it lives across activations). Missed: accepted
+    // trajectories a newer one replaced before a plan started for them.
+    const CatchingPlannerThread& t = *planner_thread_;
+    RCLCPP_INFO(logger_,
+                "planner: %lu plans for a new trajectory, %lu on the re-plan interval; %lu "
+                "trajectories missed; %lu published, %lu superseded, %lu event rows dropped",
+                static_cast<unsigned long>(t.InputWakeCount()),
+                static_cast<unsigned long>(t.IntervalWakeCount()),
+                static_cast<unsigned long>(t.MissedSnapshotCount()),
+                static_cast<unsigned long>(t.PublishedCount()),
+                static_cast<unsigned long>(t.SupersededCount()),
+                static_cast<unsigned long>(t.EventDropCount()));
   }
   DeactivateOwnedTopics(prev, owned_topics_);
   log_set_.DrainAll();  // flush in-flight log SPSC residue
