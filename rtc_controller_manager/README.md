@@ -363,7 +363,7 @@ latch 가 서면 (또는 해제 검증 창 동안) 컨트롤러 output 은 `Devi
 | `enable_timing_log` | bool | `true` | CM timing CSV 2개. read-only. 제거된 `enable_device_log` 는 WARN 만 낸다 |
 | `max_log_sessions` | int | `10` | 로그 세션 보관 수. bringup launch 도 같은 트리를 정리하므로 launch 가 이 값을 자기 인자의 default 로 읽는다 — YAML 이 SSoT 이고 CLI `max_log_sessions:=N` 은 양쪽을 함께 움직인다 |
 | `use_sim_time_sync` | bool | `false` | MuJoCo lock-step — RT tick 을 sim step 완료로 깨운다 |
-| `sim_sync_timeout_sec` | double | `5.0` | step 이 이 시간 안에 완성되지 않으면 `sim_sync_timeout` E-STOP |
+| `sim_sync_timeout_sec` | double | `5.0` | step 대기 상한 [s], > 0 (아니면 configure 거부). 넘으면 E-STOP |
 | `switch_takeover_timeout_sec` | double | `2.0` | 전환 대상의 인계 준비를 기다리는 상한 [s], `[0, 60]` (밖이면 configure 거부) |
 | `sim_sync_tick_devices` | string[] | `[]` (= 모든 그룹) | sim step 을 완성하는 그룹. decimated 로 발행하는 그룹과 `fake_response` 그룹은 뺀다 (넣으면 step 이 느려진다). sim-sync 에서 모르는 이름은 configure 거부, `use_sim_time_sync: false` 면 키를 읽지 않는다 |
 | `config_variant` | string | `""` | 컨트롤러 YAML 탐색 디렉토리 (위) |

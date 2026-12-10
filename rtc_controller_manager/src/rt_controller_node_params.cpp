@@ -698,6 +698,18 @@ bool RtControllerNode::DeclareAndLoadParameters() {
   enable_estop_ = get_parameter("enable_estop").as_bool();
   use_sim_time_sync_ = get_parameter("use_sim_time_sync").as_bool();
   sim_sync_timeout_sec_ = get_parameter("sim_sync_timeout_sec").as_double();
+  // The barrier waits this long for every step before it E-STOPs and shuts
+  // the node down: zero or below would do that on the first wait, and a
+  // non-finite value has no deadline to compute. Read only in sim-sync mode, so only refused there
+  // (the same rule as sim_sync_tick_devices).
+  if (use_sim_time_sync_ &&
+      !(std::isfinite(sim_sync_timeout_sec_) && sim_sync_timeout_sec_ > 0.0)) {
+    RCLCPP_ERROR(get_logger(),
+                 "sim_sync_timeout_sec = %g is not a positive number of seconds — refusing to "
+                 "configure",
+                 sim_sync_timeout_sec_);
+    return false;
+  }
   switch_takeover_timeout_sec_ = get_parameter("switch_takeover_timeout_sec").as_double();
   if (!std::isfinite(switch_takeover_timeout_sec_) || switch_takeover_timeout_sec_ < 0.0 ||
       switch_takeover_timeout_sec_ > 60.0) {
