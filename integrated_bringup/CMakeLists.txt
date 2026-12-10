@@ -1839,8 +1839,8 @@ if(BUILD_TESTING)
   )
 
   # ── The planner thread and the RT plan lane ────────────────────────────────
-  # Thread half: eventfd coalescing, the reset drain, Join under a long
-  # timeout, Pause. Lane half on the real UR5e+P1b model through CM's configure
+  # Thread half: polling coalescing (one plan, the rest missed), the
+  # re-plan interval, the reset trajectory kept, Join within a poll, Pause. Lane half on the real UR5e+P1b model through CM's configure
   # path: the oracle reaching the law through the plan box, PlannerRtState
   # every tick, a previous-activation plan and a pre-E-STOP plan never
   # consumed, and the stub planner leaving TRACKING on NO_CATCHABLE_PLAN.

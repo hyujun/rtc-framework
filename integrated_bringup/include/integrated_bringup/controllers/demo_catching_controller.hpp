@@ -56,7 +56,7 @@
 // THE PLANNER THREAD. With `planner.enabled` the
 // controller owns a CatchingPlannerThread on the `mpc` layout role — thread name
 // `mpc_main`, the same core and scheduling as DemoWbc's MPC solver, because the
-// planner plays the same role. Lifecycle: buffers and the wake eventfd at
+// planner plays the same role. Lifecycle: buffers at
 // configure, layout-profile gate as on_activate's first statement, lazy spawn +
 // Resume at activate, Pause at deactivate, JOIN at cleanup — unlike DemoWbc's
 // MPC thread, which lives to the destructor, because a planner that outlived
@@ -283,8 +283,8 @@ class DemoCatchingController final : public RTControllerInterface {
  public:
   explicit DemoCatchingController(std::string_view urdf_path);
 
-  /// Joins the planner thread and closes its wake eventfd. The thread reads
-  /// boxes this object owns, so it must be gone before they are.
+  /// Joins the planner thread. The thread reads boxes (and the accepted
+  /// counter) this object owns, so it must be gone before they are.
   ~DemoCatchingController() override;
 
   DemoCatchingController(const DemoCatchingController&) = delete;
@@ -366,9 +366,9 @@ class DemoCatchingController final : public RTControllerInterface {
     return planner_thread_.get();
   }
 
-  /// The wake eventfd, -1 until a configure with the planner enabled made one.
-  [[nodiscard]] int GetPlannerWakeFd() const noexcept {
-    return planner_wake_fd_.load(std::memory_order_acquire);
+  /// Trajectories the vision subscription accepted (the planner's "new input").
+  [[nodiscard]] std::uint64_t GetPlannerAcceptedCount() const noexcept {
+    return planner_accepted_.load(std::memory_order_acquire);
   }
 
   /// What the RT stored for the planner on its last tick.
@@ -894,7 +894,7 @@ class DemoCatchingController final : public RTControllerInterface {
     bool accel_box{false};                                      ///< the box above is loaded
   };
 
-  /// Configure-time planner setup: arm-width checks, the wake eventfd, the
+  /// Configure-time planner setup: arm-width checks, the
   /// cycle's box binding, and the search's model on the catch
   /// sub-model. Non-RT. Returns false (and logs) on a configuration the
   /// planner cannot run with.
@@ -1891,7 +1891,7 @@ class DemoCatchingController final : public RTControllerInterface {
   //   arm_target_reject_count_, hand_step_disabled_reject_count_, hand_target_width_reject_count_, task_target_reject_count_,
   //   hand_step_applied_count_, plan_refusal_observed_, plan_admitted_count_, plan_replaced_count_
   //                                              exempt: observation counters
-  //   planner wake eventfd                       exempt: never drained on any reset
+  //   planner_accepted_                          exempt: only grows (the thread keeps its own mark)
   // clang-format on
 
   // ── The tick record (CatchingDiagLogPod) ─────────────────────────────────
@@ -1958,13 +1958,11 @@ class DemoCatchingController final : public RTControllerInterface {
   /// before planner_thread_ so the thread (which holds a pointer to it through
   /// the cycle) is destroyed first.
   rtc::SeqLock<rtc::catching::SegmentSnapshot> segment_box_;
-  /// Non-blocking eventfd. Written by the vision subscription (non-RT) on every
-  /// accepted trajectory, drained by the planner thread. Created at the first
-  /// configure that enables the planner and closed only in the destructor,
-  /// after the thread is joined: closing it earlier would let a still-polling
-  /// thread see a recycled fd number. Atomic because the subscription reads it
-  /// from the executor thread.
-  std::atomic<int> planner_wake_fd_{-1};
+  /// Trajectories accepted by the vision subscription (non-RT), bumped with
+  /// release after both boxes are stored; the planner thread reads it with
+  /// acquire on every wake and plans when it moved. Only grows. Declared
+  /// before planner_thread_, which holds a reference to it.
+  std::atomic<std::uint64_t> planner_accepted_{0};
   /// Lives for ONE configuration: spawned at the first activation of a
   /// configure that enabled the planner, joined in on_cleanup (and before any
   /// re-bind in on_configure). A thread that outlived its configuration would

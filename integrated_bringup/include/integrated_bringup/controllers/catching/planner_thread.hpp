@@ -19,13 +19,20 @@
 // deactivation. CM keeps one controller active at a time and each pauses its
 // solver on deactivate, so only one of them RUNS on that core.
 //
-// WAKE SOURCE. Event driven: the vision subscription writes the wake
-// eventfd whenever it accepts a trajectory, and `WaitForNextTick` polls it with
-// `planner.wake_timeout_s` as the upper bound, so the planner also re-plans
-// against a moving RT state when vision is quiet. A non-semaphore eventfd read
-// drains the whole counter: any number of signals between two wakes coalesce
-// into ONE wake, and that wake always reads the newest snapshot. The RT
-// tick never touches the eventfd.
+// WAKE SOURCE. Its own timer, as the MPC thread's free run (#1267): the base
+// schedule (`clock_nanosleep`, `planner.poll_period_s`) wakes it, and a wake
+// plans only when there is something to plan — a trajectory the vision
+// subscription accepted since the last plan (it bumps a counter after storing
+// the pair), or `planner.wake_timeout_s` since the last plan started, so the
+// planner also re-plans against a moving RT state when vision is quiet. Any
+// other wake does nothing and leaves no timing or event row. Any number of
+// trajectories between two plans are ONE plan, of the newest snapshot; the
+// ones it never planned are counted (MissedSnapshotCount). The counter is read
+// before the plan, so one accepted during it is planned at the next wake. The
+// counter is only "plan now": PlannerCycle::Run pairs the boxes by token. The
+// RT tick touches neither. A plan longer than the poll period moves the base
+// schedule past the wakes it missed (its overrun count is one per such plan,
+// and means nothing here).
 //
 // PAUSE DOES NOT STOP AN ITERATION IN FLIGHT. `Pause()` is a flag the loop
 // checks at the top of the next iteration; a wake already past it runs to the
@@ -50,8 +57,9 @@ namespace integrated_bringup {
 class CatchingPlannerThread final : public rtc::PeriodicRtThread {
  public:
   /// Per-wake timing ring (drained by the controller's aux timer into
-  /// `<session>/timing/planner_timing_log.csv`). Sized for ~25 s of 20 Hz
-  /// wakes, several drain periods.
+  /// `<session>/timing/planner_timing_log.csv`). One row per plan (an
+  /// empty poll leaves none); sized for ~25 s of 20 Hz plans, several drain
+  /// periods.
   static constexpr std::size_t kTimingCapacity = 512;
   using TimingBuffer = rtc::ThreadTimingProducer<rtc::RtTickTimingPayload, kTimingCapacity>;
   /// Per-wake records for planner_events.csv. Same drain as the
@@ -59,18 +67,22 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
   static constexpr std::size_t kEventCapacity = 512;
   using EventQueue = rtc::SpscQueue<rtc::catching::PlannerCycleRecord, kEventCapacity>;
 
-  /// `cycle`, the eventfd and the timing ring are owned by the controller and
-  /// outlive this thread (the controller joins it before destroying any of
-  /// them). The ring lives with the controller, not here, so the aux drain
-  /// timer never has to touch this object — it can be joined and replaced
-  /// while the timer keeps running. `wake_fd` must be a valid non-blocking
-  /// eventfd.
-  CatchingPlannerThread(rtc::catching::PlannerCycle& cycle, int wake_fd, double wake_timeout_s,
-                        TimingBuffer& timing, EventQueue& events) noexcept;
+  /// `cycle`, the accepted-trajectory counter and the timing ring are owned by
+  /// the controller and outlive this thread (the controller joins it before
+  /// destroying any of them). The ring lives with the controller, not here, so
+  /// the aux drain timer never has to touch this object — it can be joined and
+  /// replaced while the timer keeps running. `accepted` only grows; its value
+  /// at StartWith is "nothing new". `poll_period_s` > 0 is the timer,
+  /// `replan_interval_s` (planner.wake_timeout_s) the plan cadence without new
+  /// trajectories.
+  CatchingPlannerThread(rtc::catching::PlannerCycle& cycle,
+                        const std::atomic<std::uint64_t>& accepted, double poll_period_s,
+                        double replan_interval_s, TimingBuffer& timing,
+                        EventQueue& events) noexcept;
 
   /// Joins BEFORE the members go: the base destructor also joins, but by then
-  /// this class's members — and its OnRequestStop override — are gone, and the
-  /// loop could still be inside OnTick.
+  /// this class's members — and its OnTick override — are gone, and the loop
+  /// could still be inside OnTick.
   ~CatchingPlannerThread() override;
 
   CatchingPlannerThread(const CatchingPlannerThread&) = delete;
@@ -78,25 +90,31 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
   CatchingPlannerThread(CatchingPlannerThread&&) = delete;
   CatchingPlannerThread& operator=(CatchingPlannerThread&&) = delete;
 
-  /// Start the loop with the layout role's thread config. The period handed
-  /// to the base is `1 / wake_timeout_s` (the base refuses a non-positive
-  /// frequency); the deadline scheduling itself is replaced by the eventfd
-  /// wait below.
+  /// Start the loop with the layout role's thread config, on the base
+  /// schedule at `1 / poll_period_s`. The trajectories accepted so far are
+  /// not new to it.
   void StartWith(const rtc::ThreadConfig& thread_config);
 
-  /// Signal a wake. Any thread; a non-blocking eventfd write. Returns false if
-  /// the write failed (a full counter, which cannot happen in practice, or a
-  /// closed fd).
-  static bool Signal(int wake_fd) noexcept;
+  /// Resume after a Pause. Trajectories accepted while paused are not counted
+  /// as missed and do not by themselves make a plan (the re-plan interval
+  /// usually has lapsed, and then the first wake plans the newest); one
+  /// accepted after this call does.
+  void ResumeFromNow() noexcept;
 
   // ── Observation (any thread, relaxed) ────────────────────────────────────
-  /// Wakes caused by the eventfd, and by the timeout.
-  [[nodiscard]] std::uint64_t SignalWakeCount() const noexcept {
-    return signal_wakes_.load(std::memory_order_relaxed);
+  /// Plans started for a newly accepted trajectory, and for the re-plan
+  /// interval alone.
+  [[nodiscard]] std::uint64_t InputWakeCount() const noexcept {
+    return input_wakes_.load(std::memory_order_relaxed);
   }
 
-  [[nodiscard]] std::uint64_t TimeoutWakeCount() const noexcept {
-    return timeout_wakes_.load(std::memory_order_relaxed);
+  [[nodiscard]] std::uint64_t IntervalWakeCount() const noexcept {
+    return interval_wakes_.load(std::memory_order_relaxed);
+  }
+
+  /// Accepted trajectories a later one replaced before any plan read them.
+  [[nodiscard]] std::uint64_t MissedSnapshotCount() const noexcept {
+    return missed_.load(std::memory_order_relaxed);
   }
 
   [[nodiscard]] std::uint64_t PublishedCount() const noexcept {
@@ -107,7 +125,7 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
     return superseded_.load(std::memory_order_relaxed);
   }
 
-  /// Wakes that saw a trial reset in the RT state.
+  /// Plans that saw a trial reset in the RT state.
   [[nodiscard]] std::uint64_t ResetSeenCount() const noexcept {
     return resets_seen_.load(std::memory_order_relaxed);
   }
@@ -117,35 +135,36 @@ class CatchingPlannerThread final : public rtc::PeriodicRtThread {
     return event_drops_.load(std::memory_order_relaxed);
   }
 
-  /// The last wake's record (SeqLock: a torn read is impossible).
+  /// The last plan's record (SeqLock: a torn read is impossible).
   [[nodiscard]] rtc::catching::PlannerCycleRecord LastRecord() const noexcept {
     return last_record_.Load();
   }
 
  protected:
-  WaitResult WaitForNextTick() noexcept override;
-  void OnRequestStop() noexcept override;
   void OnTick() noexcept override;
 
-  /// The wake cadence is set by vision and by the timeout, not by a deadline,
-  /// so |actual period − budget| is not jitter (same reason as the CM's sim
-  /// mode).
+  /// A timing row is a plan, and plans follow vision and the re-plan
+  /// interval, not the poll period: |actual period − budget| is not jitter.
   [[nodiscard]] bool JitterMeaningful() const noexcept override { return false; }
 
  private:
-  /// Drain the counter. Returns true if it held any signal.
-  bool Drain() noexcept;
-
   rtc::catching::PlannerCycle& cycle_;
-  int wake_fd_;
-  int timeout_ms_;
+  const std::atomic<std::uint64_t>& accepted_;
   double frequency_hz_;
+  std::int64_t replan_interval_ns_;
   TimingBuffer& timing_;
   EventQueue& events_;
+  // The loop's own (written by it alone; StartWith seeds them before it runs).
+  std::uint64_t last_planned_{0};  ///< `accepted_` as the last plan read it
+  std::int64_t last_plan_start_ns_{0};
+  bool planned_once_{false};
+  std::atomic<bool> rebase_{false};          ///< ResumeFromNow → the next wake
+  std::atomic<std::uint64_t> rebase_to_{0};  ///< `accepted_` at ResumeFromNow
   std::atomic<std::uint64_t> event_drops_{0};
   rtc::SeqLock<rtc::catching::PlannerCycleRecord> last_record_{};
-  std::atomic<std::uint64_t> signal_wakes_{0};
-  std::atomic<std::uint64_t> timeout_wakes_{0};
+  std::atomic<std::uint64_t> input_wakes_{0};
+  std::atomic<std::uint64_t> interval_wakes_{0};
+  std::atomic<std::uint64_t> missed_{0};
   std::atomic<std::uint64_t> published_{0};
   std::atomic<std::uint64_t> superseded_{0};
   std::atomic<std::uint64_t> resets_seen_{0};

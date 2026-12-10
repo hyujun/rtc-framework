@@ -16,8 +16,6 @@
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/parameter.hpp>
 
-#include <sys/eventfd.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1827,7 +1825,7 @@ RTControllerInterface::CallbackReturn DemoCatchingController::on_activate(
   // wake of this activation can only publish against it.
   SpawnPlannerThreadIfNeeded();
   if (planner_thread_ && planner_params_.enabled) {
-    planner_thread_->Resume();
+    planner_thread_->ResumeFromNow();
   }
   if (node_ && node_->has_parameter(kCatchingEnableParam)) {
     // Bring the parameter back in line with the latch, so the value an
@@ -2206,14 +2204,6 @@ bool DemoCatchingController::SetupPlanner() {
       return false;
     }
   }
-  if (planner_wake_fd_.load(std::memory_order_acquire) < 0) {
-    const int fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (fd < 0) {
-      RCLCPP_ERROR(logger_, "planner: eventfd() failed (errno %d)", errno);
-      return false;
-    }
-    planner_wake_fd_.store(fd, std::memory_order_release);
-  }
   // ── The search and the segment planner ─────────────────────────────────
   // One search and at most one segment planner per configuration, each built
   // here and handed to the cycle configured.
@@ -2287,14 +2277,18 @@ bool DemoCatchingController::SetupPlanner() {
       }
     }
   }
+  // The line's head ("planner enabled: wake timeout X s, budget Y s") is
+  // parsed by the evaluation tools (catching_eval/run_unit.sh,
+  // catch_population_trials.py): new values go after it. The wake timeout is
+  // the re-plan interval.
   RCLCPP_INFO(logger_,
-              "planner enabled: wake timeout %.3f s, budget %.3f s, wait pose %s — the thread "
-              "spawns on the `mpc` layout role (mpc_main) at activation%s",
+              "planner enabled: wake timeout %.3f s, budget %.3f s, poll %.3f s, wait pose "
+              "%s — the thread spawns on the `mpc` layout role (mpc_main) at activation%s",
               planner_params_.wake_timeout_s,
               search_mode_ == rtc::catching::CatchingSearchMode::kGrid
                   ? planner_params_.budget_s
                   : nlp_search_params_.budget_s,
-              planner_params_.wait_pose_n > 0 ? "set" : "absent",
+              planner_params_.poll_period_s, planner_params_.wait_pose_n > 0 ? "set" : "absent",
               layout_profile_drops_mpc_ ? ", which this launch's profile will REFUSE" : "");
   return true;
 }
@@ -3009,16 +3003,13 @@ void DemoCatchingController::SpawnPlannerThreadIfNeeded() noexcept {
   if (!planner_params_.enabled || planner_thread_ || !planner_cycle_.Bound()) {
     return;
   }
-  const int fd = planner_wake_fd_.load(std::memory_order_acquire);
-  if (fd < 0) {
-    return;
-  }
   try {
     // The `mpc` layout role, exactly as DemoWbc's SpawnMpcThreadIfNeeded takes
     // it (E-7): same slot, same scheduling, same thread name.
     const auto thread_configs = rtc::SelectThreadConfigs();
     planner_thread_ = std::make_unique<CatchingPlannerThread>(
-        planner_cycle_, fd, planner_params_.wake_timeout_s, planner_timing_, planner_events_);
+        planner_cycle_, planner_accepted_, planner_params_.poll_period_s,
+        planner_params_.wake_timeout_s, planner_timing_, planner_events_);
     planner_thread_->StartWith(thread_configs.mpc.main);
     RCLCPP_INFO(logger_, "planner thread started: %s on slot %d, policy %d prio %d",
                 thread_configs.mpc.main.name, thread_configs.mpc.main.cpu_core,

@@ -2,23 +2,19 @@
 
 #include "rtc_base/types/types.hpp"  // rtc::SteadyNowNs
 
-#include <poll.h>
-#include <sys/eventfd.h>
-
-#include <algorithm>
 #include <cmath>
 
 namespace integrated_bringup {
 
-CatchingPlannerThread::CatchingPlannerThread(rtc::catching::PlannerCycle& cycle, int wake_fd,
-                                             double wake_timeout_s, TimingBuffer& timing,
-                                             EventQueue& events) noexcept
+CatchingPlannerThread::CatchingPlannerThread(rtc::catching::PlannerCycle& cycle,
+                                             const std::atomic<std::uint64_t>& accepted,
+                                             double poll_period_s, double replan_interval_s,
+                                             TimingBuffer& timing, EventQueue& events) noexcept
     : cycle_(cycle),
-      wake_fd_(wake_fd),
-      // Rounded UP to whole milliseconds (poll's unit), never below one: a
-      // zero timeout would turn the wait into a busy loop on a FIFO thread.
-      timeout_ms_(std::max(1, static_cast<int>(std::ceil(wake_timeout_s * 1000.0)))),
-      frequency_hz_(wake_timeout_s > 0.0 ? 1.0 / wake_timeout_s : 0.0),
+      accepted_(accepted),
+      // The base refuses a non-positive frequency (the parser bounds the period).
+      frequency_hz_(poll_period_s > 0.0 ? 1.0 / poll_period_s : 0.0),
+      replan_interval_ns_(std::llround(replan_interval_s * 1e9)),
       timing_(timing),
       events_(events) {}
 
@@ -28,60 +24,60 @@ CatchingPlannerThread::~CatchingPlannerThread() {
 
 void CatchingPlannerThread::StartWith(const rtc::ThreadConfig& thread_config) {
   SetTimingProducer(&timing_);
+  // Before the loop exists: the trajectories accepted so far are not new to it.
+  last_planned_ = accepted_.load(std::memory_order_acquire);
+  planned_once_ = false;
   rtc::PeriodicRtThreadConfig cfg;
   cfg.thread_config = thread_config;
   cfg.frequency_hz = frequency_hz_;
   Start(cfg);
 }
 
-bool CatchingPlannerThread::Signal(int wake_fd) noexcept {
-  if (wake_fd < 0) {
-    return false;
-  }
-  return eventfd_write(wake_fd, 1) == 0;
-}
-
-bool CatchingPlannerThread::Drain() noexcept {
-  // Non-semaphore eventfd: one read returns the whole counter and zeroes it,
-  // so a burst of signals is consumed as one. EAGAIN (nothing pending) is the
-  // non-blocking fd saying "empty".
-  eventfd_t value = 0;
-  return eventfd_read(wake_fd_, &value) == 0 && value > 0;
-}
-
-rtc::PeriodicRtThread::WaitResult CatchingPlannerThread::WaitForNextTick() noexcept {
-  struct pollfd pfd {};
-
-  pfd.fd = wake_fd_;
-  pfd.events = POLLIN;
-  const int rc = poll(&pfd, 1, timeout_ms_);
-  if (rc > 0 && Drain()) {
-    signal_wakes_.fetch_add(1, std::memory_order_relaxed);
-  } else {
-    // A timeout, EINTR, or a readable fd whose counter another reader emptied:
-    // all of them are "no new trajectory", and the planner still runs so a
-    // moving RT state is re-planned against at the timeout cadence.
-    timeout_wakes_.fetch_add(1, std::memory_order_relaxed);
-  }
-  return WaitResult::kProceed;
-}
-
-void CatchingPlannerThread::OnRequestStop() noexcept {
-  // Called on the stopping thread: nudge the poll so Join does not wait out
-  // the timeout.
-  static_cast<void>(Signal(wake_fd_));
+void CatchingPlannerThread::ResumeFromNow() noexcept {
+  // The count NOW, not at the next wake: a trajectory accepted between this
+  // call and that wake is new to it.
+  rebase_to_.store(accepted_.load(std::memory_order_acquire), std::memory_order_relaxed);
+  rebase_.store(true, std::memory_order_release);
+  Resume();
 }
 
 void CatchingPlannerThread::OnTick() noexcept {
-  const rtc::catching::NowReal wake{rtc::SteadyNowNs()};
+  // The rebase first: `seen` is then read after ResumeFromNow's count, so it
+  // is never behind it.
+  if (rebase_.exchange(false, std::memory_order_acq_rel)) {
+    last_planned_ =
+        rebase_to_.load(std::memory_order_relaxed);  // accepted while paused: not missed
+  }
+  // Read BEFORE the plan: a trajectory accepted while it runs (a trial reset's
+  // included) moves the counter past this value and is planned next wake.
+  const std::uint64_t seen = accepted_.load(std::memory_order_acquire);
+  const std::int64_t now = rtc::SteadyNowNs();
+  const bool input = seen != last_planned_;
+  const bool interval = !planned_once_ || now - last_plan_start_ns_ >= replan_interval_ns_;
+  if (!input && !interval) {
+    SuppressTimingThisTick();  // nothing to plan: not a tick of the planner
+    return;
+  }
+  if (input) {
+    if (seen - last_planned_ > 1U) {
+      missed_.fetch_add(seen - last_planned_ - 1U, std::memory_order_relaxed);
+    }
+    input_wakes_.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    interval_wakes_.fetch_add(1, std::memory_order_relaxed);
+  }
+  last_planned_ = seen;
+  last_plan_start_ns_ = now;
+  planned_once_ = true;
+
+  const rtc::catching::NowReal wake{now};
   MarkStateAcquired();
   const rtc::catching::PlannerCycleRecord rec = cycle_.Run(wake);
   MarkComputeDone();
-  // No drain on a reset: signals raised
-  // for the ended trial were consumed by this wake's own wait, and anything
-  // pending NOW was raised during this wake — i.e. for the new trial, whose
-  // first plan it would delay by a whole wake timeout. A plan computed for the
-  // ended trial is refused by the RT's reset floor (JudgePlan (f)).
+  // A reset needs nothing here: a trajectory accepted for the new trial during
+  // this plan has moved the counter past `seen`, so the next wake plans it; a
+  // plan computed for the ended trial is refused by the RT's reset floor
+  // (JudgePlan (f)).
   if (rec.reset_seen) {
     resets_seen_.fetch_add(1, std::memory_order_relaxed);
   }
