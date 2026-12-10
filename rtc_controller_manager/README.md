@@ -215,7 +215,7 @@ deactivate 만 담은 요청은 거부된다 (single-active) — 내리려면 �
 | `{group}_init_timeout` | `init_timeout_sec` 안에 해당 그룹이 state 미보고. 노드 종료 |
 | `{group}_timeout` | 그룹의 state 토픽이 설정 ms 초과 미갱신 (50 Hz 워치독) |
 | `consecutive_overrun` | 연속 10회 RT 루프 오버런 |
-| `sim_sync_timeout` | sim 모드에서 step 완료를 `sim_sync_timeout_sec` 안에 못 받음. 노드 종료 |
+| `sim_sync_timeout` | step 완료를 `sim_sync_timeout_sec` 안에 못 받음 (sim). 노드 종료 |
 | `invalid_controller_output_*` · `unholdable_controller_output_*` | `ControllerOutput` 이 actuator-boundary validation 을 연속 실패 (hold 를 못 만들면 첫 tick). 접미사가 `OutputRejectReason` |
 | `unhonoured_command_type_*` · `unholdable_unhonoured_command_type_*` | 해소된 per-device command type 을 그 slot 의 backend 가 받지 않음. 같은 consecutive 창. 접미사가 거부된 mode |
 | `operator_request` | `/rtc_cm/trigger_estop` 호출 (아래 §운영자 E-STOP) |
@@ -363,7 +363,7 @@ latch 가 서면 (또는 해제 검증 창 동안) 컨트롤러 output 은 `Devi
 | `enable_timing_log` | bool | `true` | CM timing CSV 2개. read-only. 제거된 `enable_device_log` 는 WARN 만 낸다 |
 | `max_log_sessions` | int | `10` | 로그 세션 보관 수. bringup launch 도 같은 트리를 정리하므로 launch 가 이 값을 자기 인자의 default 로 읽는다 — YAML 이 SSoT 이고 CLI `max_log_sessions:=N` 은 양쪽을 함께 움직인다 |
 | `use_sim_time_sync` | bool | `false` | MuJoCo lock-step — RT tick 을 sim step 완료로 깨운다 |
-| `sim_sync_timeout_sec` | double | `5.0` | step 이 이 시간 안에 완성되지 않으면 `sim_sync_timeout` E-STOP |
+| `sim_sync_timeout_sec` | double | `5.0` | step 대기 상한 [s] ∈ (0, 3600] (밖이면 configure 거부). 넘으면 E-STOP |
 | `switch_takeover_timeout_sec` | double | `2.0` | 전환 대상의 인계 준비를 기다리는 상한 [s], `[0, 60]` (밖이면 configure 거부) |
 | `sim_sync_tick_devices` | string[] | `[]` (= 모든 그룹) | sim step 을 완성하는 그룹. decimated 로 발행하는 그룹과 `fake_response` 그룹은 뺀다 (넣으면 step 이 느려진다). sim-sync 에서 모르는 이름은 configure 거부, `use_sim_time_sync: false` 면 키를 읽지 않는다 |
 | `config_variant` | string | `""` | 컨트롤러 YAML 탐색 디렉토리 (위) |

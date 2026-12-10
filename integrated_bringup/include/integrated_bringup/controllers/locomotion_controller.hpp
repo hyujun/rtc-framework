@@ -658,8 +658,10 @@ class LocomotionController final : public rtc::RTControllerInterface {
   void StartCommandTimer() noexcept;  ///< activation: the filter reset, the timer up
   void StopCommandTimer() noexcept;   ///< from PauseMpc and StopMpcThread
   void StoreMpcCounters() noexcept;   ///< the 1 Hz timer (and the thread's stop: zeros)
-  /// This thread's overruns: the periodic loop's own count plus the requests
-  /// that coalesced on the channel since the thread was spawned.
+  /// This thread's overruns since it was spawned. Lock-step: the waits that
+  /// held the RT tick longer than one tick period (the controller manager's
+  /// "slow step" in sim sync, for the MPC). Free run: the grid states
+  /// overwritten before the polling thread solved them.
   [[nodiscard]] std::uint64_t MpcOverruns() const noexcept;
   // On the RT thread, in tick order.
   void WriteMpcState() noexcept;
@@ -849,6 +851,21 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve
   rtc::mpc::SolveTriggerChannel mpc_channel_;  ///< owned here; the thread holds a pointer
   std::uint64_t mpc_coalesced_base_{0};  ///< the channel's coalesced count at the thread's spawn
+
+  // The lock-step wait's counts, read off the RT thread (the 1 Hz timer): the
+  // RT tick writes them, zeroed at the thread's spawn (before any tick of it).
+  // A timeout's values go out with its count in one SeqLock record, so the
+  // reader never mixes two timeouts.
+  struct MpcWaitTimeout {
+    std::uint64_t count{0};         ///< waits past wait_timeout_s
+    std::uint64_t wait_ns{0};       ///< the last one's wait
+    std::uint64_t trigger_tick{0};  ///< the tick that requested its solve
+    bool latched{false};            ///< false: a fault was latched already
+  };
+
+  std::atomic<std::uint64_t> mpc_held_waits_{0};  ///< waits longer than one tick period
+  rtc::SeqLock<MpcWaitTimeout> mpc_wait_timeout_{};
+  std::uint64_t mpc_wait_timeout_count_{0};  ///< the RT tick's own copy of the count
   // RT tick state of the trigger (the outstanding flag and the wait: the
   // lock-step's only).
   bool mpc_trigger_outstanding_{false};
@@ -918,6 +935,7 @@ class LocomotionController final : public rtc::RTControllerInterface {
   rclcpp::TimerBase::SharedPtr mpc_timing_timer_;
   std::uint64_t mpc_timing_ticks_{0};
   std::uint64_t mpc_failed_reported_{0};
+  std::uint64_t mpc_timeouts_reported_{0};
   /// Declared last: destroyed first, before everything it borrows (the
   /// destructor stops it before any member goes).
   std::unique_ptr<rtc::mpc::HandlerMPCThread> mpc_thread_;

@@ -333,7 +333,11 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     mpc_solve_record_.StartWrite() = mpc::SolveRecord{};
     mpc_solve_record_.FinishWrite();
     thread->SetSolveRecordSink(&mpc_solve_record_);
+    // This thread's lock-step wait counts start here (no tick of it has run).
     mpc_coalesced_base_ = mpc_channel_.CoalescedRequests();
+    mpc_held_waits_.store(0, std::memory_order_relaxed);
+    mpc_wait_timeout_count_ = 0;
+    mpc_wait_timeout_.Store(MpcWaitTimeout{});
     if (!mpc_lockstep_) {
       // The state store may hold an earlier thread's last state: a polling
       // loop would solve it the moment it starts.
@@ -400,6 +404,7 @@ void LocomotionController::StopMpcThread() noexcept {
   }
   StoreMpcCounters();        // zeros: no thread
   mpc_failed_reported_ = 0;  // a later thread counts from 0
+  mpc_timeouts_reported_ = 0;
   mpc_timing_ticks_ = 0;
 }
 
@@ -428,6 +433,20 @@ void LocomotionController::LogMpcTick() noexcept {
                 static_cast<unsigned long>(mpc_thread_->TotalSolves()),
                 mpc_thread_->LastSolveErrorCode());
     mpc_failed_reported_ = failed;
+  }
+  // A lock-step wait past its timeout latched the fault on the RT tick, which
+  // cannot log; it is named here. Outside the enabled gate below: a pause
+  // right after the timeout must not hold the line back.
+  const MpcWaitTimeout timeout = mpc_wait_timeout_.Load();
+  if (timeout.count > mpc_timeouts_reported_) {
+    RCLCPP_ERROR(logger_,
+                 "[locomotion] %lu lock-step MPC wait(s) timed out (last: %.0f ms for the solve "
+                 "requested at tick %lu; wait_timeout_s %g) — %s, /rtc_cm/reset_fault to resume",
+                 static_cast<unsigned long>(timeout.count - mpc_timeouts_reported_),
+                 static_cast<double>(timeout.wait_ns) * 1e-6,
+                 static_cast<unsigned long>(timeout.trigger_tick), cfg_.mpc.wait_timeout_s,
+                 timeout.latched ? "fault latched (mpc_wait)" : "a fault was already latched");
+    mpc_timeouts_reported_ = timeout.count;
   }
   constexpr std::uint64_t kInfoEveryTicks = 10;
   if (mpc_manager_.Enabled() && ++mpc_timing_ticks_ % kInfoEveryTicks == 0) {
@@ -556,11 +575,21 @@ void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
 void LocomotionController::WaitForSolve() noexcept {
   const auto t0 = std::chrono::steady_clock::now();
   const auto status = mpc_channel_.WaitIdle(mpc_wait_timeout_ns_);
-  mpc_wait_us_ =
-      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+  const auto waited = std::chrono::steady_clock::now() - t0;
+  const auto waited_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count();
+  mpc_wait_us_ = std::chrono::duration<double, std::micro>(waited).count();
   ++mpc_wait_count_;
   mpc_trigger_outstanding_ = false;
+  // The overrun: this wait held the tick past its period (a timeout too). A
+  // deactivation's release is not the solve being late.
+  if (status != mpc::SolveTriggerChannel::WaitStatus::kCancelled && waited_ns > tick_dt_ns_) {
+    mpc_held_waits_.fetch_add(1, std::memory_order_relaxed);
+  }
   if (status == mpc::SolveTriggerChannel::WaitStatus::kTimeout) {
+    // Latch does nothing over a fault already latched: the line says which.
+    mpc_wait_timeout_.Store(MpcWaitTimeout{++mpc_wait_timeout_count_,
+                                           static_cast<std::uint64_t>(waited_ns), mpc_trigger_iter_,
+                                           !fault_latched_tick_});
     Latch(FaultCause::kMpcWait);
   }
 }

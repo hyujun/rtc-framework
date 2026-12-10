@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -277,6 +278,25 @@ TEST_F(SimSyncBarrierTest, AnUnknownTickDeviceIsIgnoredOutsideSimSync) {
   // The real-robot path never reads the key; a shared overlay that names a
   // sim-only group must not stop hardware bring-up.
   auto node = MakeNode({"arm", "hnad"}, /*sim_sync=*/false);
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
+}
+
+TEST_F(SimSyncBarrierTest, ATimeoutOutsideZeroToAnHourRefusesToConfigure) {
+  // Zero or below would E-STOP and shut the node down on the first wait; far
+  // past an hour the deadline's nanoseconds overflow.
+  for (const double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(), 3600.5, 1e12}) {
+    auto node = MakeNode({}, /*sim_sync=*/true, bad);
+    EXPECT_EQ(CallbackReturn::FAILURE, node->on_configure(StateUnconfigured())) << bad;
+  }
+  auto node = MakeNode({}, /*sim_sync=*/true, 3600.0);  // the bound itself is inside
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
+  EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
+}
+
+TEST_F(SimSyncBarrierTest, ATimeoutIsNotReadOutsideSimSync) {
+  auto node = MakeNode({}, /*sim_sync=*/false, /*sim_sync_timeout_sec=*/0.0);
   EXPECT_EQ(CallbackReturn::SUCCESS, node->on_configure(StateUnconfigured()));
   EXPECT_EQ(CallbackReturn::SUCCESS, node->on_cleanup(StateInactive()));
 }
