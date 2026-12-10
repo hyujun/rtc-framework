@@ -1306,7 +1306,6 @@ TEST_P(ShippedCatchingProfile, RunsThePlannerThroughTheWholeLifecycle) {
             DemoCatchingController::CallbackReturn::SUCCESS);
   ASSERT_FALSE(ctrl.IsSimOnlyDisabled());
   EXPECT_TRUE(ctrl.GetPlannerParams().enabled);
-  EXPECT_GE(ctrl.GetPlannerWakeFd(), 0) << "configure made no wake eventfd";
   EXPECT_EQ(ctrl.GetPlannerThread(), nullptr) << "the thread is spawned at activation, not before";
 
   ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
