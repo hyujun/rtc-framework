@@ -850,14 +850,22 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::int64_t mpc_delivery_ticks_{0};         ///< L: the delivery delay in ticks
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve
   rtc::mpc::SolveTriggerChannel mpc_channel_;  ///< owned here; the thread holds a pointer
+  std::uint64_t mpc_coalesced_base_{0};  ///< the channel's coalesced count at the thread's spawn
+
   // The lock-step wait's counts, read off the RT thread (the 1 Hz timer): the
   // RT tick writes them, zeroed at the thread's spawn (before any tick of it).
-  // A timeout stores its wait and trigger tick first, then the count with
-  // release; the reader loads the count with acquire before the two.
-  std::atomic<std::uint64_t> mpc_held_waits_{0};     ///< waits longer than one tick period
-  std::atomic<std::uint64_t> mpc_wait_timeouts_{0};  ///< waits past wait_timeout_s
-  std::atomic<std::uint64_t> mpc_last_timeout_wait_ns_{0};
-  std::atomic<std::uint64_t> mpc_last_timeout_trigger_tick_{0};
+  // A timeout's values go out with its count in one SeqLock record, so the
+  // reader never mixes two timeouts.
+  struct MpcWaitTimeout {
+    std::uint64_t count{0};         ///< waits past wait_timeout_s
+    std::uint64_t wait_ns{0};       ///< the last one's wait
+    std::uint64_t trigger_tick{0};  ///< the tick that requested its solve
+    bool latched{false};            ///< false: a fault was latched already
+  };
+
+  std::atomic<std::uint64_t> mpc_held_waits_{0};  ///< waits longer than one tick period
+  rtc::SeqLock<MpcWaitTimeout> mpc_wait_timeout_{};
+  std::uint64_t mpc_wait_timeout_count_{0};  ///< the RT tick's own copy of the count
   // RT tick state of the trigger (the outstanding flag and the wait: the
   // lock-step's only).
   bool mpc_trigger_outstanding_{false};

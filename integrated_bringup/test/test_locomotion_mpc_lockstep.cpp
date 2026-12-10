@@ -292,6 +292,7 @@ TEST_F(LocomotionMpcLockstepTest, AWaitTimeoutIsNamedOnceByTheTimerAndForgottenW
   EXPECT_GE(Access::LastTimeoutWaitNs(*ctrl_), 50'000'000U);
   EXPECT_EQ(Access::LastTimeoutTriggerTick(*ctrl_), ctrl_->LastDiag().mpc_trigger_tick)
       << "the timed-out solve's trigger tick";
+  EXPECT_TRUE(Access::LastTimeoutLatched(*ctrl_)) << "nothing else was latched";
   EXPECT_GE(Access::Overruns(*ctrl_), 1U) << "a timeout held the tick too";
   EXPECT_EQ(Access::TimeoutsReported(*ctrl_), 0U);
   Access::LogMpcTick(*ctrl_);
@@ -302,6 +303,24 @@ TEST_F(LocomotionMpcLockstepTest, AWaitTimeoutIsNamedOnceByTheTimerAndForgottenW
   ASSERT_EQ(ctrl_->on_cleanup(rclcpp_lifecycle::State{}), CallbackReturn::SUCCESS);
   EXPECT_EQ(Access::TimeoutsReported(*ctrl_), 0U) << "a later thread's first timeout is named";
   stub_ = nullptr;
+}
+
+TEST_F(LocomotionMpcLockstepTest, ARequestBehindATimedOutSolveAfterAResetIsAnOverrun) {
+  // A timeout clears the outstanding flag while the solve goes on; once the
+  // fault is reset, the next grid tick's request lands behind it and the
+  // channel coalesces it — a request the solve was late for, never waited on.
+  BringUpLockstep(LockstepConfig(/*wait_timeout_s=*/0.05));
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  stub_->sleep_us = 1'500'000;  // outlives the timeout, the reset and a grid period
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kFault; }, 5s));
+  ASSERT_EQ(Access::WaitTimeouts(*ctrl_), 1U);
+  const std::uint64_t before = Access::Overruns(*ctrl_);
+  const std::uint64_t trigger = ctrl_->LastDiag().mpc_trigger_tick;
+  ctrl_->ResetFault();
+  ASSERT_TRUE(TickUntil([this, trigger] { return ctrl_->LastDiag().mpc_trigger_tick != trigger; }))
+      << "no request after the reset";
+  EXPECT_EQ(Access::Overruns(*ctrl_), before + 1U) << "the request behind the timed-out solve";
+  // The stub is still inside its solve; the fixture's teardown joins it.
 }
 
 TEST_F(LocomotionMpcLockstepTest, ADeactivationReleasesATickWaitingOnTheSolve) {

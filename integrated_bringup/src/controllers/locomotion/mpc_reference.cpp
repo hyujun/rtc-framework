@@ -334,8 +334,10 @@ bool LocomotionController::SpawnMpcThread(std::unique_ptr<mpc::MPCHandlerBase> h
     mpc_solve_record_.FinishWrite();
     thread->SetSolveRecordSink(&mpc_solve_record_);
     // This thread's lock-step wait counts start here (no tick of it has run).
+    mpc_coalesced_base_ = mpc_channel_.CoalescedRequests();
     mpc_held_waits_.store(0, std::memory_order_relaxed);
-    mpc_wait_timeouts_.store(0, std::memory_order_relaxed);
+    mpc_wait_timeout_count_ = 0;
+    mpc_wait_timeout_.Store(MpcWaitTimeout{});
     if (!mpc_lockstep_) {
       // The state store may hold an earlier thread's last state: a polling
       // loop would solve it the moment it starts.
@@ -435,18 +437,16 @@ void LocomotionController::LogMpcTick() noexcept {
   // A lock-step wait past its timeout latched the fault on the RT tick, which
   // cannot log; it is named here. Outside the enabled gate below: a pause
   // right after the timeout must not hold the line back.
-  const std::uint64_t timeouts = mpc_wait_timeouts_.load(std::memory_order_acquire);
-  if (timeouts > mpc_timeouts_reported_) {
-    RCLCPP_ERROR(
-        logger_,
-        "[locomotion] %lu lock-step MPC wait(s) timed out (last: %.0f ms for the solve "
-        "requested at tick %lu; wait_timeout_s %g) — fault latched (mpc_wait), "
-        "/rtc_cm/reset_fault to resume",
-        static_cast<unsigned long>(timeouts - mpc_timeouts_reported_),
-        static_cast<double>(mpc_last_timeout_wait_ns_.load(std::memory_order_relaxed)) * 1e-6,
-        static_cast<unsigned long>(mpc_last_timeout_trigger_tick_.load(std::memory_order_relaxed)),
-        cfg_.mpc.wait_timeout_s);
-    mpc_timeouts_reported_ = timeouts;
+  const MpcWaitTimeout timeout = mpc_wait_timeout_.Load();
+  if (timeout.count > mpc_timeouts_reported_) {
+    RCLCPP_ERROR(logger_,
+                 "[locomotion] %lu lock-step MPC wait(s) timed out (last: %.0f ms for the solve "
+                 "requested at tick %lu; wait_timeout_s %g) — %s, /rtc_cm/reset_fault to resume",
+                 static_cast<unsigned long>(timeout.count - mpc_timeouts_reported_),
+                 static_cast<double>(timeout.wait_ns) * 1e-6,
+                 static_cast<unsigned long>(timeout.trigger_tick), cfg_.mpc.wait_timeout_s,
+                 timeout.latched ? "fault latched (mpc_wait)" : "a fault was already latched");
+    mpc_timeouts_reported_ = timeout.count;
   }
   constexpr std::uint64_t kInfoEveryTicks = 10;
   if (mpc_manager_.Enabled() && ++mpc_timing_ticks_ % kInfoEveryTicks == 0) {
@@ -586,10 +586,10 @@ void LocomotionController::WaitForSolve() noexcept {
     mpc_held_waits_.fetch_add(1, std::memory_order_relaxed);
   }
   if (status == mpc::SolveTriggerChannel::WaitStatus::kTimeout) {
-    mpc_last_timeout_wait_ns_.store(static_cast<std::uint64_t>(waited_ns),
-                                    std::memory_order_relaxed);
-    mpc_last_timeout_trigger_tick_.store(mpc_trigger_iter_, std::memory_order_relaxed);
-    mpc_wait_timeouts_.fetch_add(1, std::memory_order_release);
+    // Latch does nothing over a fault already latched: the line says which.
+    mpc_wait_timeout_.Store(MpcWaitTimeout{++mpc_wait_timeout_count_,
+                                           static_cast<std::uint64_t>(waited_ns), mpc_trigger_iter_,
+                                           !fault_latched_tick_});
     Latch(FaultCause::kMpcWait);
   }
 }

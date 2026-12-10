@@ -46,15 +46,19 @@ struct LocomotionControllerTestAccess {
   static std::uint64_t Overruns(const LocomotionController& c) { return c.MpcOverruns(); }
 
   static std::uint64_t WaitTimeouts(const LocomotionController& c) {
-    return c.mpc_wait_timeouts_.load(std::memory_order_acquire);
+    return c.mpc_wait_timeout_.Load().count;
   }
 
   static std::uint64_t LastTimeoutWaitNs(const LocomotionController& c) {
-    return c.mpc_last_timeout_wait_ns_.load(std::memory_order_relaxed);
+    return c.mpc_wait_timeout_.Load().wait_ns;
   }
 
   static std::uint64_t LastTimeoutTriggerTick(const LocomotionController& c) {
-    return c.mpc_last_timeout_trigger_tick_.load(std::memory_order_relaxed);
+    return c.mpc_wait_timeout_.Load().trigger_tick;
+  }
+
+  static bool LastTimeoutLatched(const LocomotionController& c) {
+    return c.mpc_wait_timeout_.Load().latched;
   }
 
   static std::uint64_t TimeoutsReported(const LocomotionController& c) {

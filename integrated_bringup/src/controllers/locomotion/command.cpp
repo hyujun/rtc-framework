@@ -200,9 +200,11 @@ void LocomotionController::StopCommandTimer() noexcept {
 // The RT tick's grid is the period. Lock-step: a wait that held the tick past
 // its period is the overrun, as a slow step is the controller manager's in sim
 // sync (the thread's own count is nothing there — an external trigger keeps no
-// schedule — and a request never lands behind a solve, which is waited for
-// first). Free run: a grid state overwritten before the polling thread solved
-// it — its schedule's own count is one per solve there and says nothing.
+// schedule), and so is a request that landed behind a solve still running —
+// a solve is waited for first, except after a timeout: once the fault is reset
+// the next request can find the timed-out solve still going. Free run: a grid
+// state overwritten before the polling thread solved it — its schedule's own
+// count is one per solve there and says nothing.
 std::uint64_t LocomotionController::MpcOverruns() const noexcept {
   const auto* t = mpc_thread_.get();
   if (t == nullptr) {
@@ -211,7 +213,8 @@ std::uint64_t LocomotionController::MpcOverruns() const noexcept {
   if (!mpc_lockstep_) {
     return t->MissedStates();
   }
-  return mpc_held_waits_.load(std::memory_order_relaxed);
+  return mpc_held_waits_.load(std::memory_order_relaxed) +
+         (mpc_channel_.CoalescedRequests() - mpc_coalesced_base_);
 }
 
 void LocomotionController::StoreMpcCounters() noexcept {
