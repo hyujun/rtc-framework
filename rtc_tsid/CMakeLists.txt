@@ -276,6 +276,10 @@ if(BUILD_TESTING)
   add_tsid_gtest(test_clik_multiframe_malloc)
   rtc_base_add_test_includes(test_clik_multiframe_malloc)
 
+  # RT-1 for QPSolverWrapper::Solve with clear_slack_duals (#1271) — same gate.
+  add_tsid_gtest(test_qp_solver_wrapper_malloc)
+  rtc_base_add_test_includes(test_qp_solver_wrapper_malloc)
+
   # RT-1 for TSIDController::Compute on a free-flyer (assembly and τ recovery;
   # ProxQP's own allocations are recorded, not asserted) — same gate.
   add_tsid_gtest(test_tsid_compute_malloc)

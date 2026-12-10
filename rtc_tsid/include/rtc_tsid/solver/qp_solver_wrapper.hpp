@@ -84,16 +84,32 @@ struct QPSolverConfig {
   double eps_primal_inf{1e-4};
   // Kept last: callers initialise this struct by designated initialisers.
   WarmStartMode warm_start{WarmStartMode::kPreviousResult};
+  // Before a warm-started solve, zero the previous multiplier z_i of every
+  // inequality row that has slack under the NEW QP at the previous x
+  // (C_new x_prev strictly inside the bound z_i pointed to, by more than
+  // slack_dual_tol). ProxQP's stop test checks only the primal and dual
+  // residuals and runs once before the first Newton step, so a stale z_i on a
+  // row that has left its bound can pass it at once (0 iterations) and return
+  // a point that is not the optimum (#1271). Equality rows (l == u) and rows
+  // with an infinite / |bound| > 1e9 are not judged by slack and keep z_i.
+  // Cost: one C·x product per warm-started solve into a buffer preallocated in
+  // Init() — no allocation. Does nothing on a cold / first / reset solve (no
+  // previous multipliers are used there). Default false: bit-for-bit as before.
+  bool clear_slack_duals{false};
+  // Slack threshold of clear_slack_duals, in the caller's row units; > 0.
+  double slack_dual_tol{1e-4};
 };
 
 // The solver keys of a YAML map over `defaults` — a missing key keeps the
 // default: max_iter, max_iter_in, eps_abs, eps_rel, verbose,
 // update_preconditioner, dense_backend ("Automatic" | "PrimalDualLDLT" |
 // "PrimalLDLT"), eps_primal_inf (≥ 0) and warm_start ("previous_result" |
-// "previous_result_reset_mu"). A node that is not a map, a value that does not
+// "previous_result_reset_mu"), clear_slack_duals (bool) and slack_dual_tol
+// (finite, > 0). A node that is not a map, a value that does not
 // convert, max_iter / max_iter_in ≤ 0, eps_abs ≤ 0, eps_rel < 0, a non-finite
 // tolerance, an unknown backend or warm_start name or a negative eps_primal_inf
-// throw std::invalid_argument (init time). Used by the WQP (`wqp.solver`) and the HQP
+// or a non-positive slack_dual_tol throw std::invalid_argument (init time). Used by the WQP
+// (`wqp.solver`) and the HQP
 // (`hqp.solver_per_level`).
 [[nodiscard]] QPSolverConfig ParseQPSolverConfig(const YAML::Node& node,
                                                  const QPSolverConfig& defaults);
@@ -191,6 +207,8 @@ class QPSolverWrapper {
   Eigen::MatrixXd c_seed_;
   Eigen::VectorXd l_inf_;
   Eigen::VectorXd u_inf_;
+  // C·x_prev scratch of clear_slack_duals (max_n_ineq, allocated in Init()).
+  Eigen::VectorXd cx_buf_;
   // What the dual accessors return before Init() (never resized).
   Eigen::VectorXd no_dual_;
 };

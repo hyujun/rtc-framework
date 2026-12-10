@@ -1,5 +1,6 @@
 #include "rtc_tsid/solver/qp_solver_wrapper.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -31,6 +32,8 @@ QPSolverConfig ParseQPSolverConfig(const YAML::Node& node, const QPSolverConfig&
   read("verbose", c.verbose);
   read("update_preconditioner", c.update_preconditioner);
   read("eps_primal_inf", c.eps_primal_inf);
+  read("clear_slack_duals", c.clear_slack_duals);
+  read("slack_dual_tol", c.slack_dual_tol);
   std::string backend;
   read("dense_backend", backend);
   std::string warm_start;
@@ -45,6 +48,9 @@ QPSolverConfig ParseQPSolverConfig(const YAML::Node& node, const QPSolverConfig&
   }
   if (!(std::isfinite(c.eps_primal_inf) && c.eps_primal_inf >= 0.0)) {
     throw std::invalid_argument("solver.eps_primal_inf must be finite and >= 0");
+  }
+  if (!(std::isfinite(c.slack_dual_tol) && c.slack_dual_tol > 0.0)) {
+    throw std::invalid_argument("solver.slack_dual_tol must be finite and > 0");
   }
   if (!backend.empty()) {
     if (backend == "Automatic") {
@@ -119,6 +125,7 @@ void QPSolverWrapper::Init(int max_n_vars, int max_n_eq, int max_n_ineq,
   }
   l_inf_ = Eigen::VectorXd::Constant(max_n_ineq, -std::numeric_limits<double>::infinity());
   u_inf_ = Eigen::VectorXd::Constant(max_n_ineq, std::numeric_limits<double>::infinity());
+  cx_buf_ = Eigen::VectorXd::Zero(max_n_ineq);
 
   // Max-dim 자명 QP 로 초기화: H=I·1e-8 (PD), g=0, A=0, b=0, C=c_seed_ (inactive).
   // 이후 Solve() 는 같은 dim 으로 update() 만 호출.
@@ -190,6 +197,30 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   const Eigen::MatrixXd& C_src = ineq_degenerate ? c_seed_ : qp.C;
   const Eigen::VectorXd& l_src = ineq_degenerate ? l_inf_ : qp.l;
   const Eigen::VectorXd& u_src = ineq_degenerate ? u_inf_ : qp.u;
+
+  // clear_slack_duals (#1271): drop the previous multipliers the NEW bounds
+  // leave with slack, before update() — ProxQP's residual test would otherwise
+  // accept them at iteration 0. Allocation-free: GEMV into cx_buf_.
+  if (config_.clear_slack_duals && result_.warm_started) {
+    const int real_rows = ineq_degenerate ? 0 : std::min(qp.n_ineq, n_ineq);
+    if (real_rows > 0) {
+      cx_buf_.head(real_rows).noalias() =
+          C_src.topLeftCorner(real_rows, n) * qp_->results.x.head(n);
+      for (int i = 0; i < real_rows; ++i) {
+        const double zi = qp_->results.z(i);
+        if (zi == 0.0 || l_src(i) == u_src(i)) {
+          continue;
+        }
+        const double bound = zi > 0.0 ? u_src(i) : l_src(i);
+        const double slack = (!std::isfinite(bound) || std::abs(bound) > 1e9)
+                                 ? std::numeric_limits<double>::infinity()
+                                 : (zi > 0.0 ? u_src(i) - cx_buf_(i) : cx_buf_(i) - l_src(i));
+        if (slack > config_.slack_dual_tol) {
+          qp_->results.z(i) = 0.0;
+        }
+      }
+    }
+  }
 
   if (n_eq > 0 && n_ineq > 0) {
     qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq),
