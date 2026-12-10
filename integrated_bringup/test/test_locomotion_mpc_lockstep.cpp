@@ -44,6 +44,7 @@ using namespace loco_rig;  // NOLINT(google-build-using-namespace) — the share
 using integrated_bringup::LocomotionDiagLogPod;
 using Source = LocomotionController::ReferenceSource;
 using Cause = LocomotionDiagLogPod::FaultCause;
+using Access = integrated_bringup::LocomotionControllerTestAccess;
 using namespace std::chrono_literals;
 
 constexpr std::int64_t kTickUs = 2000;  // 500 Hz
@@ -253,6 +254,54 @@ TEST_F(LocomotionMpcLockstepTest, AWaitPastTheTimeoutLatchesTheFault) {
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kFault; }, 5s));
   EXPECT_EQ(static_cast<Cause>(ctrl_->LastDiag().fault_cause), Cause::kMpcWait);
   EXPECT_EQ(LastMode(), LocomotionDiagLogPod::Mode::kFault);
+}
+
+// The overrun under lock-step is a wait that held the tick past its period —
+// the controller manager's slow step in sim sync, for the MPC. (The rig ticks
+// without waiting, so even a quick solve may hold a tick on a loaded host: the
+// count is checked against each row's own wait, not against zero.)
+TEST_F(LocomotionMpcLockstepTest, AWaitThatHeldTheTickPastItsPeriodIsTheOverrun) {
+  BringUpLockstep();
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  const std::uint64_t before = Access::Overruns(*ctrl_);
+  std::vector<Row> rows = Ticks(static_cast<int>(2 * n_));
+  stub_->sleep_us = 30000;  // 15 ticks of solve: every delivery tick waits for it
+  const std::vector<Row> slow = Ticks(static_cast<int>(3 * n_));
+  rows.insert(rows.end(), slow.begin(), slow.end());
+  std::uint64_t held = 0;
+  std::uint64_t slow_held = 0;
+  for (const Row& r : rows) {
+    held += r.wait_us > static_cast<double>(kTickUs) ? 1U : 0U;
+  }
+  for (const Row& r : slow) {
+    slow_held += r.wait_us > static_cast<double>(kTickUs) ? 1U : 0U;
+  }
+  ASSERT_GE(slow_held, 2U) << "the slow solves held the tick";
+  EXPECT_EQ(Access::Overruns(*ctrl_) - before, held) << "one per wait that held the tick";
+  EXPECT_EQ(Access::WaitTimeouts(*ctrl_), 0U);
+  EXPECT_EQ(ctrl_->LastDiag().fault_count, 0U);
+}
+
+// The RT tick cannot log the timeout it latches; the 1 Hz timer names it once.
+TEST_F(LocomotionMpcLockstepTest, AWaitTimeoutIsNamedOnceByTheTimerAndForgottenWithTheThread) {
+  BringUpLockstep(LockstepConfig(/*wait_timeout_s=*/0.05));
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  stub_->sleep_us = 300000;
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kFault; }, 5s));
+  ASSERT_EQ(Access::WaitTimeouts(*ctrl_), 1U);
+  EXPECT_GE(Access::LastTimeoutWaitNs(*ctrl_), 50'000'000U);
+  EXPECT_EQ(Access::LastTimeoutTriggerTick(*ctrl_), ctrl_->LastDiag().mpc_trigger_tick)
+      << "the timed-out solve's trigger tick";
+  EXPECT_GE(Access::Overruns(*ctrl_), 1U) << "a timeout held the tick too";
+  EXPECT_EQ(Access::TimeoutsReported(*ctrl_), 0U);
+  Access::LogMpcTick(*ctrl_);
+  EXPECT_EQ(Access::TimeoutsReported(*ctrl_), 1U) << "named";
+  TickFor(5);  // the latched fault waits for nothing more
+  EXPECT_EQ(Access::WaitTimeouts(*ctrl_), 1U);
+  Deactivate();  // the MPC paused: the line does not depend on it running
+  ASSERT_EQ(ctrl_->on_cleanup(rclcpp_lifecycle::State{}), CallbackReturn::SUCCESS);
+  EXPECT_EQ(Access::TimeoutsReported(*ctrl_), 0U) << "a later thread's first timeout is named";
+  stub_ = nullptr;
 }
 
 TEST_F(LocomotionMpcLockstepTest, ADeactivationReleasesATickWaitingOnTheSolve) {

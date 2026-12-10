@@ -42,6 +42,27 @@ struct LocomotionControllerTestAccess {
 
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
 
+  // The MPC counters as the 1 Hz timer reads them, and the timer itself.
+  static std::uint64_t Overruns(const LocomotionController& c) { return c.MpcOverruns(); }
+
+  static std::uint64_t WaitTimeouts(const LocomotionController& c) {
+    return c.mpc_wait_timeouts_.load(std::memory_order_acquire);
+  }
+
+  static std::uint64_t LastTimeoutWaitNs(const LocomotionController& c) {
+    return c.mpc_last_timeout_wait_ns_.load(std::memory_order_relaxed);
+  }
+
+  static std::uint64_t LastTimeoutTriggerTick(const LocomotionController& c) {
+    return c.mpc_last_timeout_trigger_tick_.load(std::memory_order_relaxed);
+  }
+
+  static std::uint64_t TimeoutsReported(const LocomotionController& c) {
+    return c.mpc_timeouts_reported_;
+  }
+
+  static void LogMpcTick(LocomotionController& c) { c.LogMpcTick(); }
+
   // The velocity command's subscription callbacks, called as the executor
   // would, and the slot they write.
   static void OnTwist(LocomotionController& c, const geometry_msgs::msg::Twist& m) {
