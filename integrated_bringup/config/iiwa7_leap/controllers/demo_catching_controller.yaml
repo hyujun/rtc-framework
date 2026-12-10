@@ -411,8 +411,13 @@ demo_catching_controller:
       # only writer. Only a configuration with no system model falls back to a stub that publishes "no plan",
       # and TRACKING then self-loops on NO_CATCHABLE_PLAN.
       enabled: true
-      # The longest the planner sleeps without a new trajectory. It also re-plans on this cadence while vision is quiet.
+      # The re-plan interval [s]: with no new trajectory, the planner still
+      # re-plans this often against the moving RT state.
       wake_timeout_s: 0.05
+      # The planner's own timer [s] (<= wake_timeout_s, <= 0.05). A poll plans only for
+      # a newly accepted trajectory or a lapsed re-plan interval; it bounds the
+      # wait from acceptance to plan start.
+      poll_period_s: 0.002
       # IK seed and wait pose, ARM joint order [rad]. Catchability map (#537):
       # rounds of catch_gate_map's `proposed_wait_pose` from the earlier pose,
       # T_arm 0.05, first plan 0.215 s; this is the round

@@ -207,6 +207,7 @@ TEST(PlannerParams, AnAbsentSectionYieldsTheDocumentedDefaults) {
   const auto p = ParsePlannerParams(YAML::Load("io: {t_stale: 0.1}"));
   EXPECT_FALSE(p.enabled);
   EXPECT_DOUBLE_EQ(p.wake_timeout_s, 0.05);
+  EXPECT_DOUBLE_EQ(p.poll_period_s, 0.002);
   EXPECT_DOUBLE_EQ(p.budget_s, 0.020);
   EXPECT_EQ(p.wait_pose_n, 0);
 }
@@ -216,6 +217,7 @@ TEST(PlannerParams, ReadsEveryKey) {
 planner:
   enabled: true
   wake_timeout_s: 0.04
+  poll_period_s: 0.003
   wait_pose: [0.1, -0.2, 0.3]
   search:
     grid:
@@ -224,6 +226,7 @@ planner:
 )"));
   EXPECT_TRUE(p.enabled);
   EXPECT_DOUBLE_EQ(p.wake_timeout_s, 0.04);
+  EXPECT_DOUBLE_EQ(p.poll_period_s, 0.003);
   EXPECT_DOUBLE_EQ(p.budget_s, 0.015);
   ASSERT_EQ(p.wait_pose_n, 3);
   EXPECT_DOUBLE_EQ(p.wait_pose[0], 0.1);
@@ -238,6 +241,15 @@ TEST(PlannerParams, AMalformedKeyIsRefusedRatherThanDefaulted) {
            "planner: {wake_timeout_s: TBD}",
            "planner: {wake_timeout_s: 0.001}",
            "planner: {wake_timeout_s: 0.6}",
+           "planner: {poll_period_s: TBD}",
+           "planner: {poll_period_s: 0.0}",
+           "planner: {poll_period_s: -0.002}",
+           "planner: {poll_period_s: 0.0004}",
+           "planner: {poll_period_s: .nan}",
+           // A poll longer than the re-plan interval it polls for.
+           "planner: {wake_timeout_s: 0.01, poll_period_s: 0.02}",
+           // A poll a stop would wait out for too long.
+           "planner: {wake_timeout_s: 0.5, poll_period_s: 0.06}",
            "planner: {search: {grid: {budget_s: 0.0005}}}",
            "planner: {search: {grid: {budget_s: 0.06}}}",
            "planner: {search: {grid: {budget_s: .nan}}}",
@@ -252,6 +264,12 @@ TEST(PlannerParams, AMalformedKeyIsRefusedRatherThanDefaulted) {
   // The boundaries themselves are inside the range.
   EXPECT_NO_THROW(static_cast<void>(ParsePlannerParams(
       YAML::Load("planner: {wake_timeout_s: 0.005, search: {grid: {budget_s: 0.05}}}"))));
+  EXPECT_NO_THROW(static_cast<void>(
+      ParsePlannerParams(YAML::Load("planner: {wake_timeout_s: 0.01, poll_period_s: 0.01}"))));
+  EXPECT_NO_THROW(
+      static_cast<void>(ParsePlannerParams(YAML::Load("planner: {poll_period_s: 0.0005}"))));
+  EXPECT_NO_THROW(static_cast<void>(
+      ParsePlannerParams(YAML::Load("planner: {wake_timeout_s: 0.5, poll_period_s: 0.05}"))));
 }
 
 TEST(PlannerParams, AWaitPoseLongerThanThePlanCapacityIsRefused) {

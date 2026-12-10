@@ -57,7 +57,7 @@ ros2 run rtc_tools plot_rtc_log <session>/controllers/demo_catching_controller/c
 
 기준 대 실현 가속도, 추종 오차, solve time, 슈퍼바이저 모드를 한 시간축에 그린다 (E-STOP 과 fault 구간은 색으로 음영). 구간 lane (`segment_*`) 은 `outcome_source` 뒤 17 열이고, lane 이 돌지 않은 tick 과 `closed_form` 에서는 0 이다. `mode: mpc` 에서 "기준" 은 `ref_x` 가 아니라 `segment_p_d_*` · `segment_v_ff_*` 다. `segment_event` · `segment_refusal` 의 enum 값은 pod 헤더가 갖는다. 열 이름이 `decel_*` 인 옛 recording 은 리더가 `segment_*` 로 읽는다.
 
-`planner_events.csv` 는 계획기 wake 마다 한 행이다 (후보 수 · IK 수 · 게이트별 탈락 수 · 교체 결정 · 탐색 시간 · 수신 → 게시 지연). `outcome` 은 `idle` · `no_input` · `published` · `superseded` · `held` 중 하나다. 상태 메시지에 없는 것은 이 CSV 에만 있고, plan 이 없을 때 그 사유 (`segment_outcome` · `segment_core_reason`) 도 여기서 본다. 열 해석과 판정 규칙은 [catching-analysis-rules.md](../../docs/catching-analysis-rules.md#plot_rtc_log) 가 갖는다.
+`planner_events.csv` 는 기록할 것이 있는 계획마다 한 행이다 (계획할 것이 없는 poll 과 보고할 것이 없는 `idle` 계획은 행을 남기지 않으므로, 행 수는 계획 수가 아니다) (후보 수 · IK 수 · 게이트별 탈락 수 · 교체 결정 · 탐색 시간 · 수신 → 게시 지연). `outcome` 은 `idle` · `no_input` · `published` · `superseded` · `held` 중 하나다. 상태 메시지에 없는 것은 이 CSV 에만 있고, plan 이 없을 때 그 사유 (`segment_outcome` · `segment_core_reason`) 도 여기서 본다. 열 해석과 판정 규칙은 [catching-analysis-rules.md](../../docs/catching-analysis-rules.md#plot_rtc_log) 가 갖는다.
 
 ## GUI
 

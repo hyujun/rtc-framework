@@ -586,8 +586,13 @@ demo_catching_controller:
       # ON: the planner is the plan box's only writer — the
       # oracle plan above is off (a profile enabling both is parked).
       enabled: true
-      # The longest the planner sleeps without a new trajectory. It also re-plans on this cadence while vision is quiet.
+      # The re-plan interval [s]: with no new trajectory, the planner still
+      # re-plans this often against the moving RT state.
       wake_timeout_s: 0.05
+      # The planner's own timer [s] (<= wake_timeout_s, <= 0.05). A poll plans only for
+      # a newly accepted trajectory or a lapsed re-plan interval; it bounds the
+      # wait from acceptance to plan start.
+      poll_period_s: 0.002
       # IK seed and wait pose, ARM joint order [rad]. Chosen in the
       # pedestal scene's viewer: in deg [-0.02, -32.13,
       # -128.82, -84.38, -90.83, -90.91] — the catch point 0.80 m above the

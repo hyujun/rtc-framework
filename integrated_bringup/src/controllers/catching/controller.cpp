@@ -7,8 +7,6 @@
 #include "rtc_controller_interface/device_readability.hpp"
 #include "rtc_controllers/catching/joint_stop.hpp"
 
-#include <unistd.h>  // close (planner wake eventfd)
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -40,17 +38,11 @@ DemoCatchingController::DemoCatchingController(std::string_view urdf_path) : urd
 
 DemoCatchingController::~DemoCatchingController() {
   // The drain timer first — its callback captures `this`. Then the thread: it
-  // holds references to planner_cycle_, the boxes and the timing ring, and it
-  // may be inside poll() on the eventfd. Join wakes it (OnRequestStop writes
-  // the fd) and waits for the loop to leave; only then is the fd closed, so a
-  // recycled fd number can never be polled by a thread that outlived it.
+  // holds references to planner_cycle_, the boxes, the accepted counter and the
+  // timing ring. Join stops it within one poll period (plus a plan in flight).
   planner_timing_timer_.reset();
   planner_timing_cb_group_.reset();
   planner_thread_.reset();
-  const int fd = planner_wake_fd_.exchange(-1, std::memory_order_acq_rel);
-  if (fd >= 0) {
-    static_cast<void>(::close(fd));
-  }
 }
 
 // ── Configuration ───────────────────────────────────────────────────────────
@@ -479,11 +471,12 @@ void DemoCatchingController::OnTrajectoryCloud(const sensor_msgs::msg::PointClou
   // current one.
   cov_box_.Store(cov);
   traj_box_.Store(snap);
-  // Wake the planner. After BOTH stores, so the wake it causes reads a
-  // matched pair. Non-blocking; the RT tick never does this.
+  // Tell the planner there is a new trajectory. After BOTH stores (release),
+  // so the plan this causes reads at least this pair (the cycle still pairs
+  // the boxes by token). The planner's own timer finds it; the RT tick never
+  // touches the counter.
   if (planner_params_.enabled) {
-    static_cast<void>(
-        CatchingPlannerThread::Signal(planner_wake_fd_.load(std::memory_order_acquire)));
+    planner_accepted_.fetch_add(1, std::memory_order_release);
   }
 
   const auto& diag = traj_input_.LastDiagnostics();

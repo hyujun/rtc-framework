@@ -456,8 +456,9 @@ PlannerCycleRecord PlannerCycle::Run(NowReal wake) noexcept {
   }
 
   // ── 4. Provenance re-check before publishing ─────────────────────────────
-  // A newer trajectory means the eventfd has already been signalled for it,
-  // so the next wake plans against it; publishing this one would hand the RT
+  // A newer trajectory means the thread has already been told of it (the
+  // subscription stores the box, then wakes the planner), so the next wake
+  // plans against it; publishing this one would hand the RT
   // a plan for a prediction that is no longer the latest. A moved reset epoch
   // means the trial this was computed for is over.
   io_.traj->LoadInto(traj_recheck_);

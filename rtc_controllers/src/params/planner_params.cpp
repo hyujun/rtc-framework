@@ -226,6 +226,13 @@ PlannerParams ParsePlannerParams(const YAML::Node& catching, const PlannerKeySel
   out.provisional = ReadBool(planner, "provisional", "provisional", out.provisional);
   out.wake_timeout_s = ReadBounded(planner, "wake_timeout_s", "wake_timeout_s", out.wake_timeout_s,
                                    kPlannerWakeTimeoutMinS, kPlannerWakeTimeoutMaxS);
+  out.poll_period_s = ReadBounded(planner, "poll_period_s", "poll_period_s", out.poll_period_s,
+                                  kPlannerPollPeriodMinS, kPlannerPollPeriodMaxS);
+  if (out.poll_period_s > out.wake_timeout_s) {
+    Reject(Key("poll_period_s") + " = " + std::to_string(out.poll_period_s) + " is longer than " +
+           Key("wake_timeout_s") + " = " + std::to_string(out.wake_timeout_s) +
+           " (the re-plan interval it polls for)");
+  }
   out.budget_s = ReadBounded(grid, "budget_s", "search.grid.budget_s", out.budget_s,
                              kPlannerBudgetMinS, kPlannerBudgetMaxS);
   if (const YAML::Node pose = planner["wait_pose"]; pose) {
