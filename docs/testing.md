@@ -118,7 +118,7 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
   - `test_mpc_solver_pool` — pool 이름 · 고정 · 재시작 · 거부 · 1 thread 는 pool 없음
   - `test_mpc_thread_publish` — deadline · 소비 구간 잔차 · cold withhold publish 규칙 · `require_fresh_state` (stub 호출 수) · snapshot stamp 축 phase 시각 · re-anchor
   - `test_mpc_state_epoch_threads` — producer · consumer · bumper 3 스레드에서 bump 뒤 옛 epoch plan 샘플 0
-  - `test_policy_sampler` — 정수 ns 시간축 (노드 bit · seeded 1000 시각) · 부동 커널 (독립 slerp 식 · 등속 base · 관절 q · v 는 고정 경로와 bit · 관절 가속도는 step 시점 — SIE 노드 중심 · RK2 구간 유지) · wrench 구간 유지 · mode 마스크 · H = 64 마지막 구간 · 부동 Riccati (손 SE(3) log oracle · gain 노드 · 블록 cap · π fade) · 설정 거부 · 1000 tick 할당 0
+  - `test_policy_sampler` — 정수 ns 시간축 (노드 bit · seeded 1000 시각) · 부동 커널 (독립 slerp 식 · 등속 base · 관절 q 는 고정 경로와 bit · 관절 v · a 는 step 의 것 — 구간 안 dv/dt = a, 노드에서 v_k bit, 노드 · t_H 연속, base 행과 같은 구간, SIE · RK2 동일, plan 전환 직후 새 v_0, q − ∫v 상한) · wrench 구간 유지 · mode 마스크 · H = 64 마지막 구간 · 부동 Riccati (손 SE(3) log oracle · gain 노드 · 블록 cap · π fade) · 설정 거부 · 1000 tick 할당 0
   - `test_kinodynamic_mpc_soak` — 12 조합 3 s smoke
 
 #### integrated_bringup locomotion_controller config

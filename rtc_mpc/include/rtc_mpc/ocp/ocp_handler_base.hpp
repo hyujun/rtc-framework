@@ -160,8 +160,8 @@ class OCPHandlerBase {
 
   /// @return how the OCP's node step places an acceleration input on the
   ///         Hermite curve through its nodes (packed into
-  ///         `MPCSolution::step_input_timing`, read for a floating plan
-  ///         only). No default: an OCP states its own step, so a new
+  ///         `MPCSolution::step_input_timing`; the sampler does not read
+  ///         it). No default: an OCP states its own step, so a new
   ///         integrator cannot ship the semi-implicit Euler timing unnoticed.
   [[nodiscard]] virtual StepInputTiming step_input_timing() const noexcept = 0;
 
