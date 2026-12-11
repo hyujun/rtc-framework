@@ -75,9 +75,16 @@ locomotion_controller:
       t_ramp: 0.0                      # [s] must be 0: a support change is instant
     tasks:
       posture: {kp: 55.0, kd: 10.4, weight: 0.2}
+      # The vertical row is stiffer than the rest (kd ≈ 2 √kp all the same).
+      # With the floating sampler reading each step's own velocity (#1282),
+      # 320 / 36 let the landing foot come down faster than before in most
+      # forward and backward units; 640 / 51 brought it below the old build's
+      # speed with no stance ankle-pitch tick at the torque limit (sim batch
+      # B, lock-step). Forward command tracking fell by about 0.06 with it,
+      # accepted; the horizontal and angular rows were not re-evaluated.
       feet:                            # [lin; ang], world axes
-        kp: [320, 320, 320, 320, 320, 320]
-        kd: [36, 36, 36, 36, 36, 36]
+        kp: [320, 320, 640, 320, 320, 320]
+        kd: [36, 36, 51, 36, 36, 36]
         weight: 100.0
       torso:
         kp: [0, 0, 0, 40, 40, 40]
