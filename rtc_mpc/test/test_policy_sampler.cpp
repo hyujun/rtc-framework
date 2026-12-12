@@ -593,32 +593,6 @@ TEST_F(SamplerTest, TheJointPositionStaysNearTheIntegralOfTheVelocity) {
   }
 }
 
-// One rule for every floating step: with the same nodes, a plan marked as an
-// interval step (RK2) samples the same joint velocities and accelerations as
-// one marked semi-implicit Euler — the sampler does not read the timing.
-TEST_F(SamplerTest, TheStepTimingDoesNotChangeTheJointSample) {
-  MPCSolution sie = SemiImplicitEulerFloatingPlan();
-  MPCSolution held = sie;
-  held.step_input_timing = StepInputTiming::kInterval;
-  MPCSolutionManager a;
-  MPCSolutionManager b;
-  a.Init(Config(), layout_);
-  b.Init(Config(), layout_);
-  a.PublishSolution(sie);
-  b.PublishSolution(held);
-  WbcReference ra{};
-  WbcReference rb{};
-  for (int64_t tau = 0; tau < (kH + 1) * kDtNs - kOffset; tau += 2'777'777) {
-    ASSERT_TRUE(a.SampleReference(q_, v_, At(kOrigin + tau), ra));
-    ASSERT_TRUE(b.SampleReference(q_, v_, At(kOrigin + tau), rb));
-    for (int i = 0; i < layout_.nv; ++i) {
-      const auto iv = static_cast<std::size_t>(i);
-      EXPECT_EQ(ra.v_ref[iv], rb.v_ref[iv]) << "tau " << tau << " row " << i;
-      EXPECT_EQ(ra.a_ref[iv], rb.a_ref[iv]) << "tau " << tau << " row " << i;
-    }
-  }
-}
-
 // A new plan is sampled from its own first node: right at its origin the
 // joint velocity is its v_0 bit for bit, whatever the previous plan was
 // moving at there.

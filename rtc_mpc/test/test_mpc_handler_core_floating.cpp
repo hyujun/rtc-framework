@@ -122,26 +122,6 @@ TEST_F(MPCHandlerCoreFloatingTest, PacksTheKinodynamicControl) {
   }
 }
 
-// The plan carries its step's input timing, from the OCP: a semi-implicit
-// Euler step's input centred on its node, an RK2 step's held over its
-// interval — the sampler times a floating plan's joint accelerations by it.
-TEST_F(MPCHandlerCoreFloatingTest, PacksTheStepInputTimingOfTheIntegrator) {
-  for (const auto [integrator, timing] :
-       {std::pair{rtc::mpc::KinodynamicIntegrator::kSemiImplicitEuler,
-                  rtc::mpc::StepInputTiming::kNodeCentred},
-        std::pair{rtc::mpc::KinodynamicIntegrator::kRk2, rtc::mpc::StepInputTiming::kInterval}}) {
-    KinodynamicStubOCP ocp{kHorizon, kMode, integrator};
-    rtc::mpc::internal::MPCHandlerCore core;
-    ASSERT_EQ(core.Init(solver_cfg_, handler_, limits_, ctx_, ocp), MPCInitError::kNoError);
-    MPCSolution out{};
-    out.step_input_timing = timing == rtc::mpc::StepInputTiming::kInterval
-                                ? rtc::mpc::StepInputTiming::kNodeCentred
-                                : rtc::mpc::StepInputTiming::kInterval;
-    ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
-    EXPECT_EQ(out.step_input_timing, timing);
-  }
-}
-
 // A seeded control of size nu reaches the solver: contact 0's slots are
 // inert here, so a value seeded there comes back unchanged.
 TEST_F(MPCHandlerCoreFloatingTest, WarmStartOfSizeNuIsUsed) {

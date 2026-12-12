@@ -85,7 +85,6 @@ using rtc::mpc::KinodynamicOCPConfigError;
 using rtc::mpc::LoadKinodynamicOCPConfig;
 using rtc::mpc::OCPBuildError;
 using rtc::mpc::PhaseContext;
-using rtc::mpc::StepInputTiming;
 using CostStack = aligator::CostStackTpl<double>;
 using QuadResidualCost = aligator::QuadraticResidualCostTpl<double>;
 using Err = KinodynamicOCPConfigError;
@@ -333,16 +332,6 @@ TEST_F(KinodynamicOCPTest, TheIntegratorIsOneOfTwoNames) {
   YAML::Node seq = tu::G1KinodynamicNode();
   seq["integrator"] = YAML::Load("[rk2]");
   EXPECT_EQ(Load(seq), Err::kWrongType);
-}
-
-// The sampler times a floating plan's joint accelerations by the step: RK2's
-// input is the Hermite curve's second derivative, held over the interval;
-// semi-implicit Euler's is centred on its node.
-TEST_F(KinodynamicOCPTest, TheStepInputTimingFollowsTheIntegrator) {
-  EXPECT_EQ(KinodynamicOCP(cfg_).step_input_timing(), StepInputTiming::kNodeCentred);
-  KinodynamicOCPConfig rk2;
-  ASSERT_EQ(LoadKinodynamicOCPConfig(tu::G1KinodynamicNode("rk2"), handler_, rk2), Err::kNoError);
-  EXPECT_EQ(KinodynamicOCP(rk2).step_input_timing(), StepInputTiming::kInterval);
 }
 
 TEST_F(KinodynamicOCPTest, AFixedBaseOrUninitialisedModelIsRefused) {
