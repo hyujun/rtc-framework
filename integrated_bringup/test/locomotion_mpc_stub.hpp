@@ -209,8 +209,6 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
     out.gain_nodes = 0;
     rtc::mpc::MarkSolved(out, converged.load());
     out.cold_start = false;
-    // The shipped integrator's step: the sampler centres the joint rows.
-    out.step_input_timing = rtc::mpc::StepInputTiming::kNodeCentred;
     out.solve_duration_ns = 1234;
     out.observation_stamp_ns = state.timestamp_ns;
     out.observation_sequence = state.sequence;

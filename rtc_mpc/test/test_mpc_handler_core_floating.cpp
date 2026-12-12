@@ -2,9 +2,8 @@
 /// @brief The handler core on a floating base, driven by a kinodynamic stub
 ///        OCP (`ControlModel::kKinodynamicWrench`) on the public G1: sizes by
 ///        `nu`, packs the wrench block as `lambda_traj` and the interval-mean
-///        acceleration as `a_ff_traj`, packs the node modes and ids and the
-///        step's input timing of each integrator, keeps the
-///        base quaternions on one hemisphere, starts cold on a new state epoch,
+///        acceleration as `a_ff_traj`, packs the node modes and ids, keeps
+///        the base quaternions on one hemisphere, starts cold on a new state epoch,
 ///        carries a warm start of size `nu`, refuses a non-unit base
 ///        quaternion; and the shipped joint-torque OCPs still refuse a
 ///        floating model. Zero cold seed; convergence is not asserted.

@@ -70,22 +70,6 @@ enum class SolverStatus : std::uint8_t {
   kNotSolved,  ///< no solve ran for this slot (not initialised, state dim mismatch, rebuild needed)
 };
 
-/// @brief Where a plan's node step puts its input on the cubic Hermite curve
-///        through its nodes, for an input that is an acceleration (the joint
-///        rows of a kinodynamic plan) (@ref MPCSolution::step_input_timing).
-///        The sampler does not read it: a floating plan's joint rows are
-///        sampled as the step's own velocity and acceleration for every step
-///        (`TrajectoryInterpolator`).
-enum class StepInputTiming : std::uint8_t {
-  /// Semi-implicit Euler, `q_{k+1} = q_k + Δt·v_{k+1}`: the curve's second
-  /// derivative over interval `k` is `(4 − 6s)·u_k`, whose first moment sits
-  /// on node `k` — the input is centred on its node.
-  kNodeCentred = 0,
-  /// A step whose curve's second derivative is its input (RK2 on the
-  /// kinodynamic ODE): the input is held over its interval.
-  kInterval,
-};
-
 /// @brief Solver residuals at the end of the solve (diagnostics, not gates).
 struct ResidualSummary {
   double prim_inf{0.0};   ///< primal infeasibility (dynamics + constraints)
@@ -133,12 +117,6 @@ struct MPCSolution {
   /// went back or moved by the horizon or more).
   bool cold_start{false};
   int iterations{0};  ///< solver iteration count
-  /// The OCP's node step (`OCPHandlerBase::step_input_timing`). The sampler
-  /// does not read it (see @ref StepInputTiming). The handler core writes it
-  /// on every solve; a producer
-  /// outside the core sets it for its own step (`kNodeCentred` is 0, so a
-  /// zeroed or default slot reads as semi-implicit Euler).
-  StepInputTiming step_input_timing{StepInputTiming::kNodeCentred};
 
   // ── Provenance ──────────────────────────────────────────────────────
   uint64_t observation_stamp_ns{0};         ///< `MPCStateSnapshot::timestamp_ns` the solve used

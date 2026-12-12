@@ -28,7 +28,6 @@
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/phase/phase_context.hpp"
-#include "rtc_mpc/types/mpc_solution_types.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -157,13 +156,6 @@ class OCPHandlerBase {
   ///        then refuses the tick (`kOCPRebuildFailed`) without a `Build` or a
   ///        solver setup, both of which allocate.
   [[nodiscard]] virtual bool RebuildsOnContextChange() const noexcept { return true; }
-
-  /// @return how the OCP's node step places an acceleration input on the
-  ///         Hermite curve through its nodes (packed into
-  ///         `MPCSolution::step_input_timing`; the sampler does not read
-  ///         it). No default: an OCP states its own step, so a new
-  ///         integrator cannot ship the semi-implicit Euler timing unnoticed.
-  [[nodiscard]] virtual StepInputTiming step_input_timing() const noexcept = 0;
 
   /// @return the cold-start guess this OCP wants after a build.
   [[nodiscard]] virtual ColdSeed cold_seed() const noexcept { return ColdSeed::kZeroControl; }

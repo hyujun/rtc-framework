@@ -209,14 +209,6 @@ class KinodynamicOCP final : public OCPHandlerBase {
     return ControlModel::kKinodynamicWrench;
   }
 
-  /// @return the integrator's (`KinodynamicOCPConfig::integrator`): RK2's
-  ///         Hermite second derivative is its input, held over the interval;
-  ///         semi-implicit Euler's is centred on its node.
-  [[nodiscard]] StepInputTiming step_input_timing() const noexcept override {
-    return cfg_.integrator == KinodynamicIntegrator::kRk2 ? StepInputTiming::kInterval
-                                                          : StepInputTiming::kNodeCentred;
-  }
-
   [[nodiscard]] ColdSeed cold_seed() const noexcept override { return ColdSeed::kReferenceControl; }
 
   /// @return the contact mode of stage @p k as of the last `Build` /
