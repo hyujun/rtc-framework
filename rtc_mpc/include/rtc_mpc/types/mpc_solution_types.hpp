@@ -46,9 +46,11 @@ inline constexpr int kMaxContactVars = 24;  ///< max Σ(contact_dim) over the co
 /// `Σ contact_dim + nv − n_base_v`; the fixed-base torque input `nu = nv` is smaller.
 inline constexpr int kMaxNu = kMaxNv - kFreeFlyerNv + kMaxContactVars;
 /// Riccati gain nodes stored per solution (a capacity — the actual count is
-/// `MPCSolution::gain_nodes`). The consumer applies the gain of the node
-/// nearest in time, so only the leading nodes are ever read; shipping every
-/// node's gain would be the bulk of the payload.
+/// `MPCSolution::gain_nodes`). The consumer applies the gain of the interval
+/// it samples, so only the leading nodes are ever read; shipping every
+/// node's gain would be the bulk of the payload. Four covers a plan sampled
+/// up to four intervals after its first node — a lock-step plan of a 2-node
+/// period delivered one period late; a longer hold clamps to the last.
 inline constexpr int kMaxGainNodes = 4;
 
 static_assert(kMaxNu >= kMaxNv, "fixed-base torque input (nu == nv) must fit");
