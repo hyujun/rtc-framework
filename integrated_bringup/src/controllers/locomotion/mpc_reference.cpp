@@ -454,7 +454,8 @@ void LocomotionController::LogMpcTick() noexcept {
     RCLCPP_INFO(logger_,
                 "[locomotion] mpc: solves %lu (failed %lu, deadline miss %lu, withheld %lu, "
                 "overrun %lu), solve p50 %.1f ms p99 %.1f ms; refused: epoch %lu state %lu age %lu "
-                "dim %lu implausible %lu (last check %u, held %lu)",
+                "dim %lu implausible %lu (last check %u, held %lu); riccati: gain node clamps %lu, "
+                "feedback skips %lu",
                 static_cast<unsigned long>(mpc_thread_->TotalSolves()),
                 static_cast<unsigned long>(failed),
                 static_cast<unsigned long>(mpc_thread_->DeadlineMissCount()),
@@ -467,7 +468,9 @@ void LocomotionController::LogMpcTick() noexcept {
                 static_cast<unsigned long>(mpc_manager_.DimensionRejections()),
                 static_cast<unsigned long>(plausibility_rejects_.load(std::memory_order_relaxed)),
                 static_cast<unsigned>(last_reject_check_.load(std::memory_order_relaxed)),
-                static_cast<unsigned long>(plan_holds_.load(std::memory_order_relaxed)));
+                static_cast<unsigned long>(plan_holds_.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(mpc_manager_.GainNodeClamps()),
+                static_cast<unsigned long>(mpc_manager_.FeedbackSkips()));
   }
 }
 

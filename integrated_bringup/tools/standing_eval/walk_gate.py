@@ -107,6 +107,9 @@ MPC_LINE = re.compile(
     r"solve p50 (?P<solve_p50_ms>[\d.]+) ms p99 (?P<solve_p99_ms>[\d.]+) ms; "
     r"refused: epoch (?P<refused_epoch>\d+) state (?P<refused_state>\d+) age (?P<refused_age>\d+) "
     r"dim (?P<refused_dim>\d+) implausible (?P<implausible>\d+)"
+    # Riccati counters, at the line's end; older logs do not have them.
+    r"(?:[^\n]*?; riccati: gain node clamps (?P<gain_node_clamps>\d+), "
+    r"feedback skips (?P<feedback_skips>\d+))?"
 )
 CM_REJECTED = re.compile(r"rejected on the RT path|output.{0,40}rejected", re.IGNORECASE)
 
@@ -119,7 +122,9 @@ def mpc_counters(launch_log: Path) -> dict | None:
     if not found:
         return None
     return {
-        k: (float(v) if k.endswith("_ms") else int(v)) for k, v in found[-1].groupdict().items()
+        k: (float(v) if k.endswith("_ms") else int(v))
+        for k, v in found[-1].groupdict().items()
+        if v is not None
     }
 
 
