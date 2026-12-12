@@ -8,10 +8,12 @@
 ///   stamp below the offset does not wrap; policy age = receive − observation;
 ///   `max_policy_age_s`.
 /// - Floating kernel: quaternion slerp against an independent formula, unit
-///   norm; base position on a constant world velocity; joint q and v bit
-///   equal to the fixed-base path, joint accelerations the input centred on
-///   its node; wrench and mask held per interval and masked by the
-///   node mode, the last interval at the full horizon read from row H − 1.
+///   norm; base position on a constant world velocity; joint q bit equal
+///   to the fixed-base path, joint v the line between its nodes and joint
+///   accelerations the step's input held over the interval, for a
+///   semi-implicit Euler and an RK2 plan alike; wrench and mask held per
+///   interval and masked by the node mode, the last interval at the full
+///   horizon read from row H − 1.
 /// - Riccati on a floating base (public G1): the feedback against `K·Δx` with
 ///   an independently built log map, the nearest gain node and its clamp, the
 ///   per-block caps one block at a time, the fade before a rotation error of
@@ -593,32 +595,6 @@ TEST_F(SamplerTest, TheJointPositionStaysNearTheIntegralOfTheVelocity) {
   }
 }
 
-// One rule for every floating step: with the same nodes, a plan marked as an
-// interval step (RK2) samples the same joint velocities and accelerations as
-// one marked semi-implicit Euler — the sampler does not read the timing.
-TEST_F(SamplerTest, TheStepTimingDoesNotChangeTheJointSample) {
-  MPCSolution sie = SemiImplicitEulerFloatingPlan();
-  MPCSolution held = sie;
-  held.step_input_timing = StepInputTiming::kInterval;
-  MPCSolutionManager a;
-  MPCSolutionManager b;
-  a.Init(Config(), layout_);
-  b.Init(Config(), layout_);
-  a.PublishSolution(sie);
-  b.PublishSolution(held);
-  WbcReference ra{};
-  WbcReference rb{};
-  for (int64_t tau = 0; tau < (kH + 1) * kDtNs - kOffset; tau += 2'777'777) {
-    ASSERT_TRUE(a.SampleReference(q_, v_, At(kOrigin + tau), ra));
-    ASSERT_TRUE(b.SampleReference(q_, v_, At(kOrigin + tau), rb));
-    for (int i = 0; i < layout_.nv; ++i) {
-      const auto iv = static_cast<std::size_t>(i);
-      EXPECT_EQ(ra.v_ref[iv], rb.v_ref[iv]) << "tau " << tau << " row " << i;
-      EXPECT_EQ(ra.a_ref[iv], rb.a_ref[iv]) << "tau " << tau << " row " << i;
-    }
-  }
-}
-
 // A new plan is sampled from its own first node: right at its origin the
 // joint velocity is its v_0 bit for bit, whatever the previous plan was
 // moving at there.
@@ -649,11 +625,10 @@ TEST_F(SamplerTest, ANewPlanStartsFromItsOwnFirstVelocity) {
 }
 
 /// SemiImplicitEulerFloatingPlan() with its joint rows rolled out by RK2
-/// instead (q⁺ = q + dt·v + dt²/2·u, v⁺ = v + dt·u), marked as a step whose
-/// input is held over its interval.
+/// instead (q⁺ = q + dt·v + dt²/2·u, v⁺ = v + dt·u), a step whose input is
+/// held over its interval.
 MPCSolution Rk2FloatingPlan() {
   MPCSolution s = FloatingPlan();
-  s.step_input_timing = StepInputTiming::kInterval;
   for (int i = 0; i < kNj; ++i) {
     const auto iq = static_cast<std::size_t>(7 + i);
     const auto iv = static_cast<std::size_t>(6 + i);
@@ -675,9 +650,9 @@ MPCSolution Rk2FloatingPlan() {
 }
 
 // The joint rows of a plan whose step holds its input over the interval
-// (RK2, `StepInputTiming::kInterval`) accelerate at row k throughout interval
-// k, and the held input is the rate of the sampled velocity — the same rule
-// as for semi-implicit Euler (the sampler does not read the timing).
+// (RK2) accelerate at row k throughout interval k, and the held input is the
+// rate of the sampled velocity — the same rule as for semi-implicit Euler
+// (the sampler does not know the plan's integrator).
 TEST_F(SamplerTest, JointAccelerationsOfAnIntervalStepAreHeld) {
   const MPCSolution plan = Rk2FloatingPlan();
   MPCSolutionManager mgr;

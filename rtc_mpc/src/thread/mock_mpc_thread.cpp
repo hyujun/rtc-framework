@@ -61,7 +61,6 @@ bool MockMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out_sol) {
   std::memset(&out_sol, 0, sizeof(MPCSolution));  // zero-init without a stack temporary
   out_sol.horizon_length = horizon;
   out_sol.dt_node = dt;
-  out_sol.step_input_timing = StepInputTiming::kNodeCentred;  // not read: a fixed-base plan
   MarkSolved(out_sol, true);
   out_sol.observation_stamp_ns = state.timestamp_ns;
   out_sol.observation_sequence = state.sequence;

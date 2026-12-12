@@ -756,9 +756,8 @@ void MPCHandlerCore::PackSolution(const OCPHandlerBase& ocp, const PhaseContext&
   // (the base rows difference the LOCAL twists, as the state does).
   // Contact forces: the wrench block at the front of a kinodynamic `u`
   // (inactive slots included — the consumer masks them by node mode); a
-  // joint-torque OCP ships none. The step's input timing tells the sampler
-  // where a floating plan's joint accelerations sit.
-  out.step_input_timing = ocp.step_input_timing();
+  // joint-torque OCP ships none.
+  (void)ocp;
   const bool kinodynamic = control_model_ == ControlModel::kKinodynamicWrench;
   const std::size_t n_lambda = std::min(static_cast<std::size_t>(n_contact_vars_),
                                         static_cast<std::size_t>(kMaxContactVars));
