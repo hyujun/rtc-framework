@@ -279,6 +279,37 @@ std::string LocomotionController::WireDevices() {
         tau_max_[i] = lim[i];
       }
     }
+    // The hand hold's feedforward (header): each hand roster's max_torque is its
+    // clamp — required with a gravity gain, since the feedforward law reads a
+    // missing (infinite) bound as a fault and zeroes every channel.
+    hand_ff_mask_ = 0;
+    hand_gravity_ = ClosedChainGravity{};
+    for (auto& bound : hand_ff_bound_) {
+      bound.fill(0.0);
+    }
+    if (cfg_.hand_gravity_gain > 0.0 && !hands.empty()) {
+      for (std::size_t h = 0; h < hands.size(); ++h) {
+        const auto& group = cfg_.model.hand_groups[h];
+        const auto* hand = GetDeviceNameConfig(group);
+        const std::size_t nc = hand_joint_names_[h].size();
+        const std::string at = "devices." + group + ".joint_limits.max_torque";
+        if (!hand->joint_limits || hand->joint_limits->max_torque.size() != nc) {
+          return at + " needs one value per hand joint (" + std::to_string(nc) +
+                 ") with hand_feedforward.gravity_gain > 0";
+        }
+        for (std::size_t c = 0; c < nc; ++c) {
+          const double lim = hand->joint_limits->max_torque[c];
+          if (!(std::isfinite(lim) && lim > 0.0)) {
+            return at + "[" + std::to_string(c) + "] must be finite and > 0";
+          }
+          hand_ff_bound_[h][c] = lim;
+        }
+      }
+      hand_gravity_.Configure(builder_->GetFullModel(), builder_->GetConstraintModels(),
+                              builder_->GetClosureActuatedJointIds(),
+                              builder_->GetClosureReferenceConfig(), full_joint_order_,
+                              hand_joint_names_);
+    }
     for (std::size_t i = 0; i < nb_; ++i) {
       kp_[i] = cfg_.pd_kp[i];
       kd_[i] = cfg_.pd_kd[i];

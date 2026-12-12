@@ -3,6 +3,7 @@
 // fault latch and its three exits (the reset service, activation, the cause
 // staying), the E-STOP edges, and the configuration refusals. Every profile that
 // ships the controller's YAML must load it (the model-free half).
+#include "closed_chain_gravity_oracle.hpp"
 #include "locomotion_controller_rig.hpp"
 #include "rtc_controller_manager/controller_node_facts.hpp"
 
@@ -15,8 +16,15 @@
 #include <pinocchio/algorithm/rnea.hpp>
 #pragma GCC diagnostic pop
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <functional>
+#include <limits>
+#include <map>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -112,7 +120,10 @@ TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
 
   // The wire: pd_feedforward on the body with the QP's torque, the target
   // started from the measurement at the latch (header, "The servo target"),
-  // the shipped gains claimed; the hand held where it was.
+  // the shipped gains claimed; the hand held where it was, on its own servo
+  // with its gravity as the feedforward (#1289: a position hold would have the
+  // simulator's gravcomp take the hand's weight off the floating base). The
+  // feedforward's value is LocomotionHandFeedforwardTest's.
   EXPECT_EQ(out.command_type, rtc::CommandType::kPdFeedforward);
   const auto& body = out.devices[kBody];
   ASSERT_EQ(body.num_channels, 23);
@@ -122,7 +133,7 @@ TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
   ExpectServoTargetFromMeasurement(out);
   ExpectShippedGains(out);
   const auto& hand = out.devices[kHand];
-  EXPECT_EQ(hand.command_type, rtc::CommandType::kPosition);
+  EXPECT_EQ(hand.command_type, rtc::CommandType::kPdFeedforward);
   EXPECT_FALSE(hand.has_pd_gains);
   ASSERT_EQ(hand.num_channels, 10);
   for (std::size_t i = 0; i < 10; ++i) {
@@ -482,6 +493,237 @@ TEST_F(LocomotionControllerTest, RefusesAnImuSiteOrderThatIsNotTheBackends) {
       << why;
 }
 
+// ── The hand hold's feedforward (#1289) ────────────────────────────────────
+
+class LocomotionHandFeedforwardTest : public LocomotionControllerTest {
+ protected:
+  // The hand bent off its seed, the base tilted (the pose guard refuses only
+  // the latch, not the hand's gravity), standing otherwise.
+  void BringUpTilted() {
+    BringUp();
+    auto& hand = state_.devices[kHand];
+    for (int c = 0; c < hand.num_channels; ++c) {
+      hand.positions[static_cast<std::size_t>(c)] = 0.05 + 0.03 * static_cast<double>(c % 3);
+    }
+    const Eigen::Quaterniond tilt(Eigen::AngleAxisd(0.2, Eigen::Vector3d::UnitX()) *
+                                  Eigen::AngleAxisd(-0.15, Eigen::Vector3d::UnitY()));
+    auto& pose = state_.devices[kBody].base_pose;
+    pose[3] = tilt.x();
+    pose[4] = tilt.y();
+    pose[5] = tilt.z();
+    pose[6] = tilt.w();
+  }
+
+  // Ticks until the hand is in pd_feedforward, then until its projection has
+  // converged; false when it never switches.
+  bool SettleHand() {
+    for (int k = 0; k < 200; ++k) {
+      last_out_ = Tick();
+      if (last_out_.devices[kHand].command_type == rtc::CommandType::kPdFeedforward) {
+        TickFor(50);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // gain × the oracle's gravity of each hand channel, clamped to max_torque.
+  [[nodiscard]] std::vector<double> ExpectedFeedforward(double gain) const {
+    const auto& body_names = devices_.at("g1").joint_state_names;
+    const auto& hand_names = devices_.at("p1b").joint_state_names;
+    std::map<std::string, double> q;
+    for (std::size_t c = 0; c < body_names.size(); ++c) {
+      q[body_names[c]] = state_.devices[kBody].positions[c];
+    }
+    for (std::size_t c = 0; c < hand_names.size(); ++c) {
+      q[hand_names[c]] = state_.devices[kHand].positions[c];
+    }
+    const auto& b = state_.devices[kBody].base_pose;
+    const fx::RootPose root{b[0], b[1], b[2], b[3], b[4], b[5], b[6]};
+    const auto g =
+        fx::GravityByPotentialGradient(*fx::ShippedModelBuilder(kProfile), root, q, hand_names);
+    const auto& lim = devices_.at("p1b").joint_limits->max_torque;
+    std::vector<double> out;
+    out.reserve(hand_names.size());
+    for (std::size_t c = 0; c < hand_names.size(); ++c) {
+      out.push_back(std::clamp(gain * g.at(hand_names[c]), -lim[c], lim[c]));
+    }
+    return out;
+  }
+
+  void ExpectHandFeedforward(const rtc::ControllerOutput& out, double gain) const {
+    const auto& hand = out.devices[kHand];
+    ASSERT_EQ(hand.command_type, rtc::CommandType::kPdFeedforward);
+    EXPECT_FALSE(hand.has_pd_gains) << "the hand stays on its own servo";
+    const auto expected = ExpectedFeedforward(gain);
+    ASSERT_EQ(hand.num_channels, static_cast<int>(expected.size()));
+    double largest = 0.0;
+    for (std::size_t c = 0; c < expected.size(); ++c) {
+      EXPECT_NEAR(hand.feedforward[c], expected[c], 1e-4) << c;
+      largest = std::max(largest, std::abs(expected[c]));
+    }
+    EXPECT_GT(largest, 1e-3) << "a gravity this small cannot tell the cases apart";
+  }
+};
+
+// The hold: pd_feedforward on the hand's own servo, the feedforward its
+// loop-consistent gravity at the measured (tilted) base, the target the hold.
+TEST_F(LocomotionHandFeedforwardTest, TheHandIsHeldOnItsGravityAtTheMeasuredBase) {
+  BringUpTilted();
+  ASSERT_TRUE(SettleHand()) << "the hand never left the kPosition hold";
+  ExpectHandFeedforward(last_out_, cfg_["hand_feedforward"]["gravity_gain"].as<double>());
+  const auto& hand = last_out_.devices[kHand];
+  const std::array<double, rtc::kMaxDeviceChannels> hold = hand.commands;
+  for (int c = 0; c < hand.num_channels; ++c) {
+    EXPECT_EQ(hand.commands[static_cast<std::size_t>(c)], hold[static_cast<std::size_t>(c)]);
+  }
+  EXPECT_EQ(ctrl_->LastDiag().hand_ff_mask, 1U);
+  EXPECT_EQ(ctrl_->LastDiag().hand_gravity_age, 0U);
+  EXPECT_GT(ctrl_->LastDiag().hand_ff_max_abs, 0.0);
+}
+
+// The gain scales the feedforward; the clamp is the roster's max_torque.
+TEST_F(LocomotionHandFeedforwardTest, TheGainScalesItAndMaxTorqueClampsIt) {
+  YAML::Node cfg = YAML::Clone(ShippedConfig());
+  cfg["hand_feedforward"]["gravity_gain"] = 0.5;
+  auto devices = ShippedDevices(cfg);
+  devices.at("p1b").joint_limits->max_torque.assign(devices.at("p1b").joint_state_names.size(),
+                                                    1e-3);
+  ConfigureWithDevices(cfg, devices);
+  Activate();
+  MakeStanding();
+  auto& hand = state_.devices[kHand];
+  for (int c = 0; c < hand.num_channels; ++c) {
+    hand.positions[static_cast<std::size_t>(c)] = 0.05 + 0.03 * static_cast<double>(c % 3);
+  }
+  ASSERT_TRUE(SettleHand());
+  const auto& out = last_out_.devices[kHand];
+  const auto expected = ExpectedFeedforward(0.5);
+  bool clamped = false;
+  for (std::size_t c = 0; c < expected.size(); ++c) {
+    EXPECT_NEAR(out.feedforward[c], expected[c], 1e-4) << c;
+    EXPECT_LE(std::abs(out.feedforward[c]), 1e-3) << c;
+    clamped = clamped || std::abs(expected[c]) == 1e-3;
+  }
+  EXPECT_TRUE(clamped) << "the bound never bit — the case tests nothing";
+}
+
+// Once on its gravity a hand stays in pd_feedforward through an E-STOP edge
+// and a fault reset (each switch would move the simulator's lift on and off);
+// a new activation starts it in the kPosition hold again until its gravity is
+// evaluated — here held off by a hand far from where the projection is.
+TEST_F(LocomotionHandFeedforwardTest, OnlyANewActivationReturnsTheHandToPosition) {
+  BringUpTilted();
+  ASSERT_TRUE(SettleHand());
+  ctrl_->TriggerEstop();
+  for (int k = 0; k < 5; ++k) {
+    EXPECT_EQ(Tick().devices[kHand].command_type, rtc::CommandType::kPdFeedforward) << k;
+  }
+  ctrl_->ClearEstop();
+  for (int k = 0; k < 5; ++k) {
+    EXPECT_EQ(Tick().devices[kHand].command_type, rtc::CommandType::kPdFeedforward) << k;
+  }
+  ctrl_->ResetFault();
+  EXPECT_EQ(Tick().devices[kHand].command_type, rtc::CommandType::kPdFeedforward);
+
+  Deactivate();
+  Activate();
+  auto& hand = state_.devices[kHand];
+  for (int c = 0; c < hand.num_channels; ++c) {
+    hand.positions[static_cast<std::size_t>(c)] += 0.3;  // past one tick's seed increment
+  }
+  EXPECT_EQ(Tick().devices[kHand].command_type, rtc::CommandType::kPosition)
+      << "the projection walks in: no gravity yet this session";
+  EXPECT_EQ(ctrl_->LastDiag().hand_ff_mask, 0U);
+  ASSERT_TRUE(SettleHand());
+  ExpectHandFeedforward(last_out_, cfg_["hand_feedforward"]["gravity_gain"].as<double>());
+}
+
+// A tick that cannot evaluate the gravity keeps the last one: a jump the
+// projection walks into holds the feedforward, and so does a stale body lane.
+TEST_F(LocomotionHandFeedforwardTest, ATickWithoutGravityKeepsTheLastFeedforward) {
+  BringUpTilted();
+  ASSERT_TRUE(SettleHand());
+  const auto before = last_out_.devices[kHand].feedforward;
+  const int nc = last_out_.devices[kHand].num_channels;
+  auto& hand = state_.devices[kHand];
+  for (int c = 0; c < nc; ++c) {
+    hand.positions[static_cast<std::size_t>(c)] += 0.3;
+  }
+  const auto held = Tick();
+  ASSERT_EQ(held.devices[kHand].command_type, rtc::CommandType::kPdFeedforward);
+  EXPECT_GT(ctrl_->LastDiag().hand_gravity_held, 0U);
+  EXPECT_EQ(ctrl_->LastDiag().hand_gravity_age, 1U);
+  for (int c = 0; c < nc; ++c) {
+    EXPECT_EQ(held.devices[kHand].feedforward[static_cast<std::size_t>(c)],
+              before[static_cast<std::size_t>(c)])
+        << c;
+  }
+  const auto stale = StaleTick();
+  EXPECT_EQ(stale.devices[kHand].command_type, rtc::CommandType::kPdFeedforward);
+  EXPECT_EQ(ctrl_->LastDiag().hand_gravity_age, 2U);
+}
+
+// gravity_gain 0: no model — pd_feedforward with no feedforward from the
+// first readable tick (the diagnostic arm of the hand's own servo).
+TEST_F(LocomotionHandFeedforwardTest, AZeroGainSendsPdFeedforwardWithNone) {
+  YAML::Node cfg = YAML::Clone(ShippedConfig());
+  cfg["hand_feedforward"]["gravity_gain"] = 0.0;
+  BringUp(cfg);
+  const auto out = Tick();
+  const auto& hand = out.devices[kHand];
+  ASSERT_EQ(hand.command_type, rtc::CommandType::kPdFeedforward);
+  EXPECT_FALSE(hand.has_pd_gains);
+  for (int c = 0; c < hand.num_channels; ++c) {
+    EXPECT_EQ(hand.feedforward[static_cast<std::size_t>(c)], 0.0) << c;
+  }
+  EXPECT_EQ(ctrl_->LastDiag().hand_ff_mask, 0U);
+}
+
+TEST_F(LocomotionHandFeedforwardTest, RefusesAGainOutOfRangeAndAHandWithoutMaxTorque) {
+  const YAML::Node base = ShippedConfig();
+  ExpectRefused(base, [](YAML::Node& c) { c.remove("hand_feedforward"); }, "missing section");
+  ExpectRefused(
+      base, [](YAML::Node& c) { c["hand_feedforward"].remove("gravity_gain"); }, "missing gain");
+  ExpectRefused(base, [](YAML::Node& c) { c["hand_feedforward"]["extra"] = 1.0; }, "unknown key");
+  ExpectRefused(
+      base, [](YAML::Node& c) { c["hand_feedforward"]["gravity_gain"] = -0.1; }, "negative");
+  ExpectRefused(
+      base, [](YAML::Node& c) { c["hand_feedforward"]["gravity_gain"] = 2.01; }, "above 2");
+  ExpectRefused(base, [](YAML::Node& c) { c["hand_feedforward"]["gravity_gain"] = ".nan"; }, "NaN");
+  {
+    YAML::Node cfg = YAML::Clone(base);
+    cfg["hand_feedforward"]["gravity_gain"] = 2.0;  // the top of the range: accepted
+    EXPECT_NO_THROW(static_cast<void>(ParseLocomotionControllerConfig(cfg)));
+  }
+  auto configure = [&](const YAML::Node& cfg, std::vector<double> max_torque, std::string* why) {
+    auto devices = ShippedDevices(cfg);
+    devices.at("p1b").joint_limits->max_torque = std::move(max_torque);
+    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_hand_ff");
+    LocomotionController ctrl("");
+    ctrl.SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
+    ctrl.SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
+    ctrl.SetControlRate(fx::kShippedProfileControlRateHz);
+    EXPECT_EQ(ctrl.PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl.SetDeviceNameConfigs(devices);
+    const auto r = ctrl.on_configure(rclcpp_lifecycle::State{}, node, cfg);
+    *why = ctrl.ConfigError();
+    return r;
+  };
+  const auto n = ShippedDevices(base).at("p1b").joint_state_names.size();
+  std::string why;
+  EXPECT_EQ(configure(base, {}, &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("p1b.joint_limits.max_torque"), std::string::npos) << why;
+  std::vector<double> bad(n, 1.0);
+  bad[2] = std::numeric_limits<double>::infinity();
+  EXPECT_EQ(configure(base, bad, &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("max_torque[2]"), std::string::npos) << why;
+  // Without a gravity gain the bound is not read.
+  YAML::Node zero = YAML::Clone(base);
+  zero["hand_feedforward"]["gravity_gain"] = 0.0;
+  EXPECT_EQ(configure(zero, {}, &why), CallbackReturn::SUCCESS) << why;
+}
+
 // Every profile that ships the YAML loads it; the gain lists match the body roster.
 TEST(LocomotionControllerConfig, EveryProfileThatShipsTheYamlLoadsIt) {
   for (const char* profile : {"g1_loco", "b7_loco"}) {
@@ -495,6 +737,17 @@ TEST(LocomotionControllerConfig, EveryProfileThatShipsTheYamlLoadsIt) {
     EXPECT_EQ(parsed.pd_kd.size(), roster.size());
     EXPECT_EQ(parsed.damping_kd.size(), roster.size());
     ASSERT_EQ(cfg["topics"].size(), 1 + parsed.model.hand_groups.size());
+    // A hand gravity feedforward needs every hand roster's max_torque (the
+    // profile without an in-repo model, b7_loco, is checked only here).
+    EXPECT_GT(parsed.hand_gravity_gain, 0.0);
+    for (const auto& group : parsed.model.hand_groups) {
+      const auto& dev = devices.at(group);
+      ASSERT_TRUE(dev.joint_limits.has_value()) << group;
+      ASSERT_EQ(dev.joint_limits->max_torque.size(), dev.joint_state_names.size()) << group;
+      for (const double lim : dev.joint_limits->max_torque) {
+        EXPECT_TRUE(std::isfinite(lim) && lim > 0.0) << group;
+      }
+    }
   }
 }
 

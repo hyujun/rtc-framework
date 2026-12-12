@@ -1,5 +1,6 @@
 // locomotion_controller's own YAML sections. See locomotion_controller.hpp.
 #include "integrated_bringup/controllers/locomotion_controller.hpp"
+#include "rtc_controllers/params/dynamics_feedforward_params.hpp"
 #include "rtc_controllers/params/yaml_read.hpp"
 
 #include <cmath>
@@ -192,8 +193,9 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
   if (!cfg.IsMap()) {
     Refuse(root, "expected a map, got " + Spelling(cfg));
   }
-  if (const auto missing = FindMissingKey(cfg, {"command_type", "model", "estimator",
-                                                "pd_feedforward", "fault", "whole_body_qp"})) {
+  if (const auto missing =
+          FindMissingKey(cfg, {"command_type", "model", "estimator", "pd_feedforward", "fault",
+                               "hand_feedforward", "whole_body_qp"})) {
     Refuse(root, "required key '" + *missing + "' is missing");
   }
   if (!cfg["command_type"] || !cfg["command_type"].IsScalar() ||
@@ -252,6 +254,19 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
                                          Spelling(cfg["fault"]["pose_guard"]["base_tilt_rad"]));
   }
   out.pose_guard_base_tilt_rad = tilt;
+
+  // `hand_feedforward` — the hand hold's gravity feedforward (header): required,
+  // so a profile states it; the range is the shared feedforward gain's.
+  const std::string hand_ff = root + ".hand_feedforward";
+  CheckKeys(cfg["hand_feedforward"], hand_ff, {"gravity_gain"});
+  const double gain =
+      ReadPositive(cfg["hand_feedforward"], "gravity_gain", hand_ff, /*zero_ok=*/true);
+  if (gain > rtc::params::kDynamicsFeedforwardGainMax) {
+    Refuse(hand_ff + ".gravity_gain",
+           "must be at most " + std::to_string(rtc::params::kDynamicsFeedforwardGainMax) +
+               ", got " + Spelling(cfg["hand_feedforward"]["gravity_gain"]));
+  }
+  out.hand_gravity_gain = gain;
 
   if (!cfg["whole_body_qp"] || !cfg["whole_body_qp"].IsMap()) {
     Refuse(root + ".whole_body_qp", "expected a map, got " + Spelling(cfg["whole_body_qp"]));

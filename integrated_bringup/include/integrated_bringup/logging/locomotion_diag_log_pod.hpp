@@ -208,6 +208,11 @@ struct LocomotionDiagLogPod {
   std::uint64_t mpc_pending_superseded{0};  ///< plans published behind a pending one
   // ── Appended: the support-height pin, from `estimator` above
   // (est_ground_<c>, est_ground_nu_<c>, est_ground_nis_<c>, est_gated_pins).
+  // ── Appended: the hand hold's feedforward (locomotion_controller.hpp, #1289) ──
+  std::uint32_t hand_ff_mask{0};       ///< bit h = hand h in pd_feedforward on its gravity
+  std::uint32_t hand_gravity_age{0};   ///< ticks since the hands' gravity was evaluated
+  std::uint32_t hand_gravity_held{0};  ///< the loop projection's consecutive held ticks
+  double hand_ff_max_abs{0.0};         ///< the largest hand feedforward this tick [N·m]
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -300,6 +305,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
     }
   }
   os << ",est_gated_pins";
+  os << ",hand_ff_mask,hand_gravity_age,hand_gravity_held,hand_ff_max_abs";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -417,6 +423,8 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
     }
   }
   os << ',' << e.gated_pins;
+  os << ',' << p.hand_ff_mask << ',' << p.hand_gravity_age << ',' << p.hand_gravity_held << ','
+     << p.hand_ff_max_abs;
 }
 
 }  // namespace integrated_bringup
