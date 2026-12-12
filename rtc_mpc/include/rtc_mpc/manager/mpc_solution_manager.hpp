@@ -17,9 +17,11 @@
 /// back onto the node grid), not at the time the consumer received it.
 /// Policy age is `receive − observation` (@ref ActivePolicyAgeNs).
 ///
-/// Riccati feedback: the gain of the node nearest to the sample time,
-/// `min(round(τ / dt_node), gain_nodes − 1)` (a clamp is counted,
-/// @ref GainNodeClamps), read in place from the held plan. `Δx` is
+/// Riccati feedback: the gain of the interval the sample reads,
+/// `min(⌊τ / dt_node⌋, gain_nodes − 1)` — the node whose input the
+/// feedforward, wrench and mask hold, so all four switch on the same tick
+/// (a clamp is counted, @ref GainNodeClamps) — read in place from the held
+/// plan. `Δx` is
 /// `WbLayout::StateDifference` on a floating base (needs the model given to
 /// @ref Init — without one the feedback is 0), the Euclidean difference on a
 /// fixed one.
@@ -373,8 +375,10 @@ class MPCSolutionManager {
                         : 0;
   }
 
-  /// @return samples whose nearest gain node was past the plan's last
-  ///         shipped gain node (the last one was used). Any thread.
+  /// @return samples whose interval was past the plan's last shipped gain
+  ///         node (the last one was used): a plan held longer than
+  ///         `gain_nodes` intervals, or sampled beyond its horizon. Any
+  ///         thread.
   [[nodiscard]] uint64_t GainNodeClamps() const noexcept {
     return gain_node_clamps_.load(std::memory_order_relaxed);
   }

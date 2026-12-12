@@ -5,9 +5,9 @@
 /// @brief Riccati-gain feedback for robustifying the MPC reference.
 ///
 /// Computes @f$ u_{fb} = s \cdot K \cdot \Delta x @f$ where `K` is the Riccati
-/// gain at the current node (nearest-neighbour lookup, never interpolated —
-/// linear interpolation of gain matrices is not guaranteed to preserve the
-/// stabilising property) and `s ∈ [0, 1]` is a runtime-tunable scale so the
+/// gain of the current interval (the node whose input is held there, never
+/// interpolated — linear interpolation of gain matrices is not guaranteed to
+/// preserve the stabilising property) and `s ∈ [0, 1]` is a runtime-tunable scale so the
 /// feedback can be smoothly faded in. `Δx` is the state-tangent difference
 /// (`ndx = 2·nv` columns of `K`), obtained one of two ways:
 /// - @ref Compute forms the Euclidean @f$ \Delta x = [q_{curr} - q_{ref};

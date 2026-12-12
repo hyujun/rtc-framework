@@ -379,16 +379,17 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
   out.progress = spot.progress;
   out.beyond_horizon = spot.beyond_horizon;
 
-  // Riccati feedback: the gain node nearest the sample time, read in place.
+  // Riccati feedback: the gain of the interval the sample reads (K_k maps
+  // the node-k state error to the input u_k held over [t_k, t_{k+1}), the
+  // interval the feedforward, wrench and mask come from), read in place.
   u_fb_.setZero();
   if (h.gain_installed) {
     // gain_nodes ≤ kMaxGainNodes was checked at acceptance.
-    const int64_t nearest = (spot.tau_ns + spot.dt_ns / 2) / spot.dt_ns;
-    const int64_t last = s.gain_nodes - 1;
-    if (nearest > last) {
+    const int last = s.gain_nodes - 1;
+    if (spot.node > last) {
       Bump(gain_node_clamps_);
     }
-    const int g = static_cast<int>(std::min(nearest, last));
+    const int g = std::min(spot.node, last);
     riccati_.UseGain(s.K_riccati[static_cast<std::size_t>(g)].data(), s.nu, s.ndx);
     const Eigen::Map<const Eigen::VectorXd> q_ref(out.q_ref.data(), layout_.nq);
     const Eigen::Map<const Eigen::VectorXd> v_ref(out.v_ref.data(), layout_.nv);

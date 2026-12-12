@@ -44,7 +44,21 @@ def test_the_last_counter_line_is_read(tmp_path):
     c = walk_gate.mpc_counters(log)
     assert c["solves"] == 20 and c["refused_age"] == 5 and c["overrun"] == 3
     assert c["solve_p99_ms"] == 180.0
+    assert "gain_node_clamps" not in c, "a line without the Riccati counters omits them"
     assert walk_gate.mpc_counters(tmp_path / "missing.log") is None
+
+
+def test_the_riccati_counters_are_read_at_the_lines_end(tmp_path):
+    log = tmp_path / "launch.log"
+    log.write_text(
+        MPC_LINE.format(n=10, age=4).replace(
+            "(last check 0)",
+            "(last check 0, held 7); riccati: gain node clamps 12, feedback skips 3",
+        )
+    )
+    c = walk_gate.mpc_counters(log)
+    assert c["gain_node_clamps"] == 12 and c["feedback_skips"] == 3
+    assert c["implausible"] == 0 and c["refused_age"] == 4
 
 
 def test_the_cms_refusals_are_counted(tmp_path):
