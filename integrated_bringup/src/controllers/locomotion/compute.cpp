@@ -5,6 +5,7 @@
 #include "integrated_bringup/logging/pod_fill.hpp"
 #include "rtc_base/tracing/trace_scope.hpp"
 #include "rtc_controller_interface/device_readability.hpp"
+#include "rtc_controllers/joint/dynamics_feedforward_law.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -153,6 +154,10 @@ void LocomotionController::ServiceRequests() noexcept {
       cmd_latest_ = command_filter_.output();  // free_run: the timer's, not read here
     }
     height_latch_pending_ = mpc_enabled_ && cfg_.mpc.activation_height_measured;
+    // The hands start this session in a kPosition hold again, until their
+    // gravity is evaluated (header). Not in RestartReference: a reset or an
+    // E-STOP edge keeps them in pd_feedforward.
+    hand_ff_mask_ = 0;
     RestartReference();
     // An activation that follows an observed tick takes the standby's estimate
     // over (header, Standby); any other starts the source afresh.
@@ -213,6 +218,7 @@ void LocomotionController::ClearLatch() noexcept {
 }
 
 void LocomotionController::ReadState(const ControllerState& state, int64_t now_ns) noexcept {
+  hand_gravity_fresh_ = false;
   loco::SourceTickInput tick;
   tick.planned_mask = contact_mask_;  // the last tick's mask (header)
   source_ok_ = source_ != nullptr && source_->Update(state, indices_, tick, now_ns, measured_);
@@ -258,6 +264,29 @@ void LocomotionController::ReadState(const ControllerState& state, int64_t now_n
     qp_state_.v(static_cast<Eigen::Index>(6 + j)) = measured_.v[6 + a];
   }
   UpdateModels();
+  UpdateHandGravity();
+}
+
+void LocomotionController::UpdateHandGravity() noexcept {
+  if (!hand_gravity_.configured()) {
+    return;
+  }
+  // Only the hands with a real sample move the projection; the others keep
+  // their place in it (support/closed_chain_gravity.hpp).
+  std::uint32_t refresh = 0;
+  for (int h = 0; h < indices_.num_hands; ++h) {
+    if ((measured_.valid_mask & loco::HandBit(static_cast<std::size_t>(h))) != 0U) {
+      refresh |= 1U << static_cast<std::uint32_t>(h);
+    }
+  }
+  const auto n = static_cast<std::size_t>(7 + indices_.num_joints);
+  const ClosedChainGravity::Status st =
+      hand_gravity_.Evaluate(std::span<const double>(measured_.q.data(), n), refresh);
+  hand_gravity_held_ = static_cast<std::uint32_t>(std::max(st.held_ticks, 0));
+  if (st.fresh) {
+    hand_gravity_fresh_ = true;
+    hand_ff_mask_ |= refresh;
+  }
 }
 
 void LocomotionController::UpdateModels() noexcept {
@@ -509,6 +538,7 @@ void LocomotionController::FillDamping(const ControllerState& state,
 }
 
 void LocomotionController::FillHands(const ControllerState& state, ControllerOutput& out) noexcept {
+  hand_ff_max_abs_ = 0.0;
   for (int h = 0; h < indices_.num_hands; ++h) {
     const auto& map = indices_.hands[static_cast<std::size_t>(h)];
     const auto slot = static_cast<std::size_t>(map.device);
@@ -516,7 +546,11 @@ void LocomotionController::FillHands(const ControllerState& state, ControllerOut
       continue;
     }
     auto& hand = out.devices[slot];
-    hand.command_type = rtc::CommandType::kPosition;
+    // pd_feedforward once the hand's gravity has been evaluated (always with
+    // gravity_gain 0, which evaluates none); a kPosition hold before (header).
+    const bool gravity_model = hand_gravity_.configured();
+    const bool pd_ff = !gravity_model || (hand_ff_mask_ & (1U << static_cast<uint32_t>(h))) != 0;
+    hand.command_type = pd_ff ? rtc::CommandType::kPdFeedforward : rtc::CommandType::kPosition;
     hand.goal_type = rtc::GoalType::kJoint;
     const auto& dev = state.devices[slot];
     const uint32_t bit = 1U << static_cast<uint32_t>(h);
@@ -544,7 +578,26 @@ void LocomotionController::FillHands(const ControllerState& state, ControllerOut
       hand.target_positions[uc] = target;
       hand.trajectory_positions[uc] = target;
     }
+    if (pd_ff && gravity_model) {
+      // The last evaluated gravity (a tick without one keeps it), clamped to the
+      // roster's max_torque. Both are finite by construction; the law zeroes the
+      // hand otherwise, which the wire accepts.
+      const auto nc = static_cast<std::size_t>(map.num_channels);
+      const auto& bound = hand_ff_bound_[static_cast<std::size_t>(h)];
+      const rtc::joint::DynamicsFeedforwardGainsView k{.gravity_gain = cfg_.hand_gravity_gain,
+                                                       .max_abs = {bound.data(), nc}};
+      const rtc::joint::DynamicsFeedforwardInputs in{
+          .gravity = hand_gravity_.Gravity(static_cast<std::size_t>(h))};
+      (void)rtc::joint::ComputeDynamicsFeedforward(k, in, nc, {hand.feedforward.data(), nc});
+      for (std::size_t c = 0; c < nc; ++c) {
+        hand_ff_max_abs_ = std::max(hand_ff_max_abs_, std::abs(hand.feedforward[c]));
+      }
+    }
   }
+  hand_gravity_age_ = hand_gravity_fresh_ ? 0U
+                      : hand_gravity_age_ < std::numeric_limits<uint32_t>::max()
+                          ? hand_gravity_age_ + 1U
+                          : hand_gravity_age_;
 }
 
 // ── Logs ────────────────────────────────────────────────────────────────────
@@ -627,6 +680,10 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   d.mpc_wait_us = mpc_wait_us_;
   d.mpc_wait_count = mpc_wait_count_;
   d.mpc_pending_superseded = mpc_manager_.SupersededPendingCount();
+  d.hand_ff_mask = hand_gravity_.configured() ? hand_ff_mask_ : 0U;
+  d.hand_gravity_age = hand_gravity_age_;
+  d.hand_gravity_held = hand_gravity_held_;
+  d.hand_ff_max_abs = hand_ff_max_abs_;
   for (std::size_t i = 0; i < 4; ++i) {
     d.base_q_xyzw[i] = measured_.q[3 + i];
   }

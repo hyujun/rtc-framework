@@ -120,6 +120,9 @@ add_library(${PROJECT_NAME}_demo_controllers STATIC
   src/support/closed_chain_hand_fk.cpp
   src/support/hand_fk_wiring.cpp
   src/support/wbc_reduced_dynamics_provider.cpp
+  # #1289: loop-consistent joint gravity at a measured (free-flyer) root —
+  # the locomotion controller's hand feedforward.
+  src/support/closed_chain_gravity.cpp
   src/support/owned_topics.cpp
   src/support/profile_params.cpp
   src/support/task_target_frames.cpp
@@ -2263,6 +2266,27 @@ if(BUILD_TESTING)
     rtc_urdf_bridge
     rtc_tsid
     rtc_base
+    pinocchio
+    Eigen3
+  )
+
+  # ClosedChainGravity (#1289): the hand's loop-consistent gravity at a tilted
+  # free-flyer root against the potential-energy oracle, on the g1_loco test model.
+  ament_add_gtest(test_closed_chain_gravity test/test_closed_chain_gravity.cpp
+    TIMEOUT 300
+  )
+  target_include_directories(test_closed_chain_gravity PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/test")
+  target_compile_definitions(test_closed_chain_gravity PRIVATE
+    RTC_DEMO_SHARED_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  target_link_libraries(test_closed_chain_gravity
+    ${PROJECT_NAME}_demo_controllers
+    yaml-cpp
+  )
+  ament_target_dependencies(test_closed_chain_gravity
+    ament_index_cpp
+    rclcpp
+    rtc_urdf_bridge
     pinocchio
     Eigen3
   )

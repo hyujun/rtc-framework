@@ -1,6 +1,6 @@
 # LocomotionController — 부동 베이스 전신 QP + MPC reference, `pd_feedforward` + 자기 PD 게인
 
-부동 베이스 휴머노이드의 전신 컨트롤러다. 매 tick 측정 상태 → full 모델 kinematics (손 포함) → reduced 모델 dynamics (손을 neutral 에 잠근 질량) → 전신 QP (`rtc_tsid` `LocomotionFormulationBuilder`) → 본체 군에 `pd_feedforward` (위치 목표 + QP 토크) 를 낸다 — 위치 목표는 `pd_feedforward.target` 이 고른다: `plan` (reference 자세) 또는 `wbc` (QP 의 관절 가속도를 적분한 상태, 헤더 "The servo target"; 두 profile 의 출하값). 손 군은 `kPosition` hold 한다. reference 는 `mpc.enabled` 면 **MPC (`rtc_mpc` kinodynamic) 의 plan** 을 tick 마다 샘플한 것이고, 아니면 측정 자세를 latch 한 고정 reference 다. 속도 명령 (Twist) 은 MPC 의 planner 로 들어가고, 상태는 `DiagnosticStatus` 토픽으로 나온다 (아래). 보행 자체의 게이트 · 평가는 이후 feature 다. 계약 · 상태 전이 · fault 원인의 SSoT 는 헤더 `include/integrated_bringup/controllers/locomotion_controller.hpp` 다.
+부동 베이스 휴머노이드의 전신 컨트롤러다. 매 tick 측정 상태 → full 모델 kinematics (손 포함) → reduced 모델 dynamics (손을 neutral 에 잠근 질량) → 전신 QP (`rtc_tsid` `LocomotionFormulationBuilder`) → 본체 군에 `pd_feedforward` (위치 목표 + QP 토크) 를 낸다 — 위치 목표는 `pd_feedforward.target` 이 고른다: `plan` (reference 자세) 또는 `wbc` (QP 의 관절 가속도를 적분한 상태, 헤더 "The servo target"; 두 profile 의 출하값). 손 군은 `pd_feedforward` 로 hold 한다 — 위치는 손 자신의 서보 (wire 게인 없음 = MJCF 게인) 가 잡고, feedforward 는 측정 base 자세 · 측정 관절에서 본 손 중력 (아래 `hand_feedforward`) 이다. `position` 이면 sim 의 body gravcomp 가 손 무게를 부동 베이스까지 포함해 빼서 로봇이 가벼워진다 (#1289). reference 는 `mpc.enabled` 면 **MPC (`rtc_mpc` kinodynamic) 의 plan** 을 tick 마다 샘플한 것이고, 아니면 측정 자세를 latch 한 고정 reference 다. 속도 명령 (Twist) 은 MPC 의 planner 로 들어가고, 상태는 `DiagnosticStatus` 토픽으로 나온다 (아래). 보행 자체의 게이트 · 평가는 이후 feature 다. 계약 · 상태 전이 · fault 원인의 SSoT 는 헤더 `include/integrated_bringup/controllers/locomotion_controller.hpp` 다.
 
 ## 쓰는 법 (`g1_loco` · `b7_loco`)
 
@@ -19,7 +19,8 @@ ros2 service call /rtc_cm/reset_fault rtc_msgs/srv/ResetFault "{controller_name:
 - 활성화 뒤 첫 유효 tick 의 측정 자세가 reference 다 (속도 · 가속 0, 접촉 wrench 는 그 자세의 정적 분배). MPC 가 켜져 있으면 쓸 수 있는 plan 이 오는 대로 stand 로 넘어간다 (아래).
 - `enable_mpc` (기본 `false`) 가 CPU layout 과 `locomotion_controller.mpc.enabled` 를 함께 고른다. `enable_mpc:=false` layout 에서 `mpc.enabled: true` 면 활성화를 거부한다 (MPC 코어가 shield 밖).
 - 이 컨트롤러는 joint goal 을 받지 않는다 — 실행 중 보낸 goal 은 거부된다.
-- PD 게인은 wire 로 sim 에 실리고 **sticky** 다: 다른 컨트롤러로 돌아가도 그 게인이 남는다 (`rtc_mujoco_sim` README `pd_feedforward`).
+- PD 게인은 wire 로 sim 에 실리고 **sticky** 다: 다른 컨트롤러로 돌아가도 그 게인이 남는다 (`rtc_mujoco_sim` README `pd_feedforward`). 손 군은 게인을 싣지 않는다.
+- 손 중력 (`hand_feedforward.gravity_gain` = k): 손 군 관절마다 τ_ff = clamp(k · g_a, ±`joint_limits.max_torque`) (`rtc_controllers` `ComputeDynamicsFeedforward`). g_a 는 full 모델 (손 포함) 의 중력을 측정 root 자세 · 측정 본체 관절 · 폐쇄 체인 사영 (`support/closed_chain_gravity.hpp`) 으로 구해 독립 손 관절로 줄인 것이다 — 사영의 root 는 seed 에 고정되므로 중력은 사영 뒤 측정 root 로 다시 평가한다. 손 군은 활성화 뒤 첫 평가가 성공할 때까지 `kPosition`, 그 뒤로는 reset · E-STOP edge 에도 `pd_feedforward` 이고 새 활성화만 `kPosition` 으로 되돌린다. 평가가 실패한 tick (사영 held · 특이 · 비유한 입력) 은 마지막 g_a 를 유지한다. k = 0 이면 모델 없이 feedforward 0 의 `pd_feedforward` 다.
 
 ## 속도 명령과 상태 토픽 (`mpc.enabled`)
 
@@ -119,7 +120,7 @@ IMU site 는 위치로 읽으므로 `model.imu.sites` 는 본체 군 backend 의
 | 조각 | 키 |
 |---|---|
 | `model.yaml` | `model.*` — 본체 군 · 손 군 · 접촉 · 몸통 · 팔 끝 frame |
-| `runtime.yaml` | `command_type: pd_feedforward` · `pd_feedforward {kp, kd}` (본체 roster 순) · `fault {max_source_bad_ticks, damping_kd, pose_guard {base_tilt_rad}}` ((0, π/2], 필수) · `estimator {source: truth | inekf, body_max_age_ms, hand_max_age_ms, inekf {imu_frame, imu, core, fsm, ground, init, policy}}` (`inekf` 는 `source: inekf` 면 필수이고, 있으면 source 와 무관하게 검사한다. `imu.sample_period_s` = 1 / control_rate 이어야 하고, `imu_frame` 은 root 관절에 붙은 frame 이어야 한다. schema 는 `controllers/locomotion/inekf_source_config.hpp`) · `velocity_command {topic}` (선택 — Twist 명령) · `topics` (본체 → 손 순) · `logs` |
+| `runtime.yaml` | `command_type: pd_feedforward` · `pd_feedforward {kp, kd}` (본체 roster 순) · `fault {max_source_bad_ticks, damping_kd, pose_guard {base_tilt_rad}}` ((0, π/2], 필수) · `estimator {source: truth | inekf, body_max_age_ms, hand_max_age_ms, inekf {imu_frame, imu, core, fsm, ground, init, policy}}` (`inekf` 는 `source: inekf` 면 필수이고, 있으면 source 와 무관하게 검사한다. `imu.sample_period_s` = 1 / control_rate 이어야 하고, `imu_frame` 은 root 관절에 붙은 frame 이어야 한다. schema 는 `controllers/locomotion/inekf_source_config.hpp`) · `hand_feedforward {gravity_gain}` ([0, 2], 필수; > 0 이면 손 군마다 `joint_limits.max_torque` 가 관절당 유한 양수 한 값) · `velocity_command {topic}` (선택 — Twist 명령) · `topics` (본체 → 손 순) · `logs` |
 | `whole_body_qp.yaml` | `whole_body_qp.*` — task · 제약 · `solver` (반복 상한은 miss 한 tick 의 시간 상한이다 — 근거는 파일 주석) · `friction_cone.zero_torsion_equality` (발의 yaw 를 등식 한 행으로) · `health {max_invalid_ticks, recover_valid_ticks}` · `com` task (수평 CoM 고정) |
 | `mpc.yaml` | `mpc.*` — 소비자 키 `enabled` · `period_nodes` · `max_policy_age_s` · `riccati {enabled, …}` · `sanity {joint_delta_rad, base_speed, wrench_scale}` (`mpc:` 가 있으면 전부 필수, 의미는 헤더) · `sync {mode: free_run \| lockstep, delivery_ticks, wait_timeout_s}` (선택; 아래) · `activation_height: config \| measured` (선택, 없으면 `config`; 아래 명령 절) + OCP (`kinodynamic`) · `solver` |
 | `command.yaml` · `gait.yaml` · `swing.yaml` · `reference.yaml` | `mpc.enabled` 일 때 MPC 의 stage reference 로 조립 — `reference.q_default` 의 손 관절은 MPC 동안 손의 hold 자세. `reference.foothold.enabled` 는 swing 발 x · y · yaw 를 명령 속도로 정한 착지 목표로 계획한다 (식: `rtc_mpc` `stage_reference_builder.hpp`); G1 출하는 `true` (끄면 측정 발 자리 그대로). `gait.yaml` 의 사건 시각 (`switching_times` · `switch_lead`) 이 MPC `dt` 의 배수가 아니면 configure 가 WARN 한다 — 노드 mode 는 노드 시작 시각의 mode 라 그 사이의 착지는 plan 의 접촉에 최대 한 `dt` 늦게 닿는다 (G1 출하는 배수) |
@@ -178,6 +179,7 @@ ros2 run rtc_tools plot_locomotion_diag <session> --z-ref 0.764431 --stance-csv 
     - `est_imu_valid`: site 가 있고 producer 가 유효로 표시했고 수신 stamp 가 있고 6 값이 유한하면 1 이다. sequence 역행은 추정기 자신의 판정이라 여기에 들어가지 않는다.
     - `est_imu_age_us`: now − 수신이다. `now` 뒤에 찍힌 수신은 0, 받은 적 없거나 site 가 없으면 −1 이다.
     - 재생은 IMU 수신 = now − `est_imu_age_us` 와 관절 수신 = IMU 수신 + `est_skew_us` 로 lane 시각을 되살린다. truth 의 `source_age_us` 는 base 시각과 섞여 있어 이 용도로 쓸 수 없다.
+  - `hand_ff_mask` · `hand_gravity_age` · `hand_gravity_held` · `hand_ff_max_abs` — 손 중력 feedforward (`hand_feedforward`): `pd_feedforward` 로 hold 하는 손 군 bit (모델이 없으면 0), 마지막 성공 평가 뒤 tick 수 (0 = 이 tick), 사영의 연속 held tick 수, 그 tick 에 손 군에 실은 |τ_ff| 최댓값 [N·m].
 - **T tier** — `locomotion_truth.csv` (`LocomotionTruthLog`, 열 계약은 `logging/locomotion_truth_log_pod.hpp`, 채움은 `controllers/locomotion/truth_log.hpp`). 같은 tick 에 쓰고 `tick` 열로 잇는다.
   - 행은 참값 lane 이 하나라도 신선한 tick 에만 쓰고 (`truth_mask` bit 0 = base, bit 1 + c = 접촉 c), 파일은 첫 행에서 열린다 (`rtc::LogOpen::kOnFirstRow`) — 참값 lane 이 없는 run (실기) 에는 파일이 없다. 0 으로 채운 열은 없고, 신선하지 않은 lane 은 NaN 이다.
   - 신선도: base 는 `IsBaseFresh`, 접촉은 `IsSensorGroupFresh` (backend 판정 + 수신 나이), 둘 다 `estimator.body_max_age_ms`. 나이 (`truth_base_age_us` · `truth_age_<c>_us`, −1 = 수신 없음) 와 sequence 는 늘 쓴다.

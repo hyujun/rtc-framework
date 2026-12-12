@@ -110,7 +110,7 @@
 
 **DemoCatchingController**: 소비 키가 provisional / TBD 이거나 계획기와 oracle 이 함께 켜지면 configure 는 성공하고 activate 만 거부한다 (park).
 
-**LocomotionController** (부동 베이스 전신 QP, 본체 `pd_feedforward` + 손 `kPosition` hold — 계약 SSoT 는 헤더):
+**LocomotionController** (부동 베이스 전신 QP, 본체 · 손 모두 `pd_feedforward` — 계약 SSoT 는 헤더):
 
 - kinematics 는 full 모델 (손 포함), dynamics 는 손을 neutral 에 잠근 reduced 모델이다. 측정 상태는 `MeasuredStateSource` 로만 받는다 — device lane 을 직접 읽지 않는다.
 - 자기 PD 게인을 매 tick wire 에 **선언**한다 (`has_pd_gains`). sim 의 게인은 sticky 라, 게인을 선언하지 않는 컨트롤러는 직전 컨트롤러의 게인을 물려받는다.

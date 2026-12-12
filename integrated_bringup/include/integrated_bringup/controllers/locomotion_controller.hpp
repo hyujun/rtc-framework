@@ -7,12 +7,26 @@
 // (rtc_tsid LocomotionFormulationBuilder) → pd_feedforward on the body group:
 // a position target (pd_feedforward.target, below) plus the QP's torque as
 // feedforward, with the controller's own PD gains on the wire. Hand groups
-// get a kPosition hold at the pose they had on their first readable tick after
-// the last restart (an activation, a reset, either E-STOP edge) — before the
-// body's reference is latched, so a hand never follows a push while the body
-// waits. Under the MPC, whose model locks the hands at reference.q_default,
-// that hold is q_default from the same first tick (the hands go there while
-// the body may still be waiting: the dynamics model has them nowhere else).
+// are held at the pose they had on their first readable tick after the last
+// restart (an activation, a reset, either E-STOP edge) — before the body's
+// reference is latched, so a hand never follows a push while the body waits.
+// Under the MPC, whose model locks the hands at reference.q_default, that hold
+// is q_default from the same first tick (the hands go there while the body may
+// still be waiting: the dynamics model has them nowhere else).
+//
+// The hand hold is pd_feedforward on the device's own servo (no gains on the
+// wire) with the hand's gravity as feedforward, hand_feedforward.gravity_gain ×
+// g_a clamped to the hand roster's max_torque — #1289: a simulator cancels a
+// position-mode group's weight with an external lift, which on a floating base
+// takes the hand's weight off the robot. g_a is the loop-consistent gravity of
+// the hand's actuated joints at the measured base pose and joints
+// (support/closed_chain_gravity.hpp), evaluated on a tick with a valid state
+// for each hand with a sample (MeasuredRobotState::valid_mask); a tick that
+// cannot evaluate it keeps the last one. Until a hand's first evaluation after
+// an activation the hand is a kPosition hold, as before; from then on it stays
+// pd_feedforward through resets and E-STOP edges (each switch moves the
+// simulator's lift on and off). gravity_gain 0 builds no model: every hand is
+// pd_feedforward with no feedforward from its first readable tick.
 //
 // The reference (LocomotionDiagLogPod::ReferenceSource):
 //   idle   the latched pose: the measured pose at the first valid tick the
@@ -180,6 +194,8 @@
 //     max_source_bad_ticks: N (≥ 1)
 //     damping_kd: [...]                # body roster order, ≥ 0
 //     pose_guard: {base_tilt_rad: θ}   # (0, π/2]; every key required, no other key
+//   hand_feedforward: {gravity_gain: k}   # [0, 2], required (the hand hold, above); > 0
+//                                         # needs every hand roster's max_torque, > 0
 //   topics: {<body group>: {...}, <hand group>: {...}}   # body first, then model.hand_groups
 //   logs: [...]   # DeviceStateLog per group, JointFeedforwardLog (body), LocomotionDiagLog,
 //                 # LocomotionTruthLog (the T tier — locomotion-controller.md "Log tiers")
@@ -298,6 +314,7 @@
 #include "integrated_bringup/logging/joint_feedforward_log_pod.hpp"
 #include "integrated_bringup/logging/locomotion_diag_log_pod.hpp"
 #include "integrated_bringup/logging/locomotion_truth_log_pod.hpp"
+#include "integrated_bringup/support/closed_chain_gravity.hpp"
 #include "integrated_bringup/support/owned_topics.hpp"
 #include "rtc_base/threading/seqlock.hpp"
 #include "rtc_controller_interface/controller_log_set.hpp"
@@ -394,6 +411,9 @@ struct LocomotionControllerConfig {
   int max_source_bad_ticks{1};
   std::vector<double> damping_kd;
   double pose_guard_base_tilt_rad{0.0};  ///< `fault.pose_guard.base_tilt_rad`, (0, π/2]
+  /// `hand_feedforward.gravity_gain`, [0, kDynamicsFeedforwardGainMax]: the hand
+  /// hold's gravity feedforward (header); 0 = pd_feedforward with none.
+  double hand_gravity_gain{1.0};
   YAML::Node whole_body_qp;
   LocomotionMpcConfig mpc;
   std::string velocity_command_topic;  ///< `velocity_command.topic`; empty = no command path
@@ -444,8 +464,9 @@ static_assert(std::is_trivially_copyable_v<LocomotionCommandLogSample>,
               "LocomotionCommandLogSample travels through a triple buffer");
 
 /// @throws std::invalid_argument naming the key on a missing / unknown key of
-///         `pd_feedforward`, `fault`, `fault.pose_guard`, `mpc`, `velocity_command` or
-///         `external_wrench`, a gain that is negative or not finite, a `base_tilt_rad`
+///         `pd_feedforward`, `fault`, `fault.pose_guard`, `hand_feedforward`, `mpc`,
+///         `velocity_command` or `external_wrench`, a gain that is negative or not
+///         finite, a `hand_feedforward.gravity_gain` above 2, a `base_tilt_rad`
 ///         outside (0, π/2] or not finite, a `command_type` other than pd_feedforward, an
 ///         empty command topic, an external wrench age that is not finite and > 0, or a
 ///         model / estimator section its own parser refuses.
@@ -710,6 +731,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   void UpdateServoTarget() noexcept;
   void FillDamping(const rtc::ControllerState& state, rtc::DeviceOutput& body) noexcept;
   void FillHands(const rtc::ControllerState& state, rtc::ControllerOutput& out) noexcept;
+  /// The hands' gravity at this tick's valid state (header, the hand hold).
+  void UpdateHandGravity() noexcept;
   void FillLogs(const rtc::ControllerState& state, const rtc::ControllerOutput& out, int64_t now_ns,
                 double tick_us) noexcept;
   void RestartReference() noexcept;  ///< re-latch on the next valid tick, QP reset
@@ -793,6 +816,18 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The hand joints' hold targets, by full-model joint index; bit h = hand h is held.
   std::array<double, locomotion::kMaxStateJoints> hand_hold_{};
   uint32_t hand_hold_mask_{0};
+  // The hand hold's feedforward (header). Built at Pass 3 when gravity_gain > 0.
+  ClosedChainGravity hand_gravity_;
+  /// Per hand, roster order: max_torque [N·m], the feedforward's clamp.
+  std::array<std::array<double, rtc::kMaxDeviceChannels>, locomotion::kMaxStateHands>
+      hand_ff_bound_{};
+  /// Bit h = hand h has had its gravity evaluated since the activation: it is
+  /// held in pd_feedforward from then on.
+  uint32_t hand_ff_mask_{0};
+  bool hand_gravity_fresh_{false};  ///< evaluated on this tick
+  uint32_t hand_gravity_age_{0};    ///< ticks since the last evaluation (saturates)
+  uint32_t hand_gravity_held_{0};   ///< the projection's consecutive held ticks
+  double hand_ff_max_abs_{0.0};     ///< this tick's largest hand feedforward [N·m]
   /// Standby (header): whether the source asks to be observed (an estimating
   /// source), whether the last RT tick was an observed one (RT thread only),
   /// and the last observed tick's verdict for the manager's switch.
