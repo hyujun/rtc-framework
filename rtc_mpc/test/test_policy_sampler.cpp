@@ -15,7 +15,8 @@
 ///   interval and masked by the node mode, the last interval at the full
 ///   horizon read from row H − 1.
 /// - Riccati on a floating base (public G1): the feedback against `K·Δx` with
-///   an independently built log map, the nearest gain node and its clamp, the
+///   an independently built log map, the gain of the sampled interval and its
+///   clamp, gain · feedforward · mask switching on one tick, the
 ///   per-block caps one block at a time, the fade before a rotation error of
 ///   π, the accel-row product against the full one; config refusals.
 /// - A non-finite sample or state short-circuits; the two public paths share
@@ -47,6 +48,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +57,7 @@
 #include <numbers>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rtc::mpc {
@@ -1030,21 +1033,78 @@ TEST_F(FloatingRiccatiTest, TheFeedbackIsTheGainTimesTheTangentDifference) {
   Expect(0, OracleDx(q, v), 1.0, ref_, "node 0");
 }
 
-// The gain of the node nearest the sample time; past the last shipped gain
-// node the last one, counted.
-TEST_F(FloatingRiccatiTest, TheNearestGainNodeIsUsedAndAClampIsCounted) {
+// The gain of the interval the sample reads, ⌊τ / dt⌋: node k's from node
+// k's time up to a nanosecond before node k + 1's, through the half node
+// where the nearest node would already be k + 1; past the last shipped gain
+// node the last one, counted — and only there.
+TEST_F(FloatingRiccatiTest, TheGainOfTheSampledIntervalIsUsedAndAClampIsCounted) {
   Init();
   const Eigen::VectorXd q = Perturbed(q_ref_, model_);
   const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
   const Eigen::VectorXd dx = OracleDx(q, v);
-  ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + 2 * kDtNs - 1), ref_));
-  Expect(2, dx, 1.0, ref_, "nearest 2");
-  ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + kDtNs / 2 - 1), ref_));
-  Expect(0, dx, 1.0, ref_, "nearest 0");
-  EXPECT_EQ(mgr_.GainNodeClamps(), 0u);
+  const std::array<std::pair<int64_t, int>, 9> cases = {{{0, 0},
+                                                         {kDtNs / 2 - 1, 0},
+                                                         {kDtNs / 2, 0},
+                                                         {kDtNs - 1, 0},
+                                                         {kDtNs, 1},
+                                                         {2 * kDtNs - 1, 1},
+                                                         {2 * kDtNs + kDtNs / 2, 2},
+                                                         {3 * kDtNs, 3},
+                                                         {4 * kDtNs - 1, 3}}};
+  for (const auto& [tau, node] : cases) {
+    ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + tau), ref_));
+    const std::string what = "tau " + std::to_string(tau);
+    Expect(node, dx, 1.0, ref_, what.c_str());
+  }
+  EXPECT_EQ(mgr_.GainNodeClamps(), 0u) << "a plan within its gain nodes clamps nothing";
   ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + 4 * kDtNs), ref_));
   Expect(kMaxGainNodes - 1, dx, 1.0, ref_, "clamped");
   EXPECT_EQ(mgr_.GainNodeClamps(), 1u);
+}
+
+// Gain, feedforward and contact mask read one interval: a nanosecond before
+// node k all three are node k − 1's, at node k all three are node k's — for
+// a plan whose origin is its observation and for one moved back off it.
+TEST_F(FloatingRiccatiTest, GainFeedforwardAndMaskSwitchOnTheSameTick) {
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  const Eigen::VectorXd dx = OracleDx(q, v);
+  const int nb = layout_.n_base_v;
+  for (const int64_t offset : {int64_t{0}, int64_t{7'654'321}}) {
+    MPCSolution plan = Plan();
+    plan.horizon_offset_ns = offset;
+    for (int k = 0; k < kH; ++k) {
+      const auto kk = static_cast<std::size_t>(k);
+      plan.node_mode[kk] = static_cast<uint32_t>(k + 1);
+      for (int i = 0; i < layout_.n_acc; ++i) {
+        plan.a_ff_traj[kk][static_cast<std::size_t>(nb + i)] = 0.1 * (k + 1) + 0.01 * i;
+      }
+    }
+    YAML::Node cfg = Config();
+    cfg["riccati"] = YAML::Load("{max_delta_x_norm: 1.0e6}");
+    MPCSolutionManager mgr;
+    mgr.Init(cfg, layout_, &model_);
+    ASSERT_TRUE(mgr.ConfigValid());
+    mgr.PublishSolution(plan);
+    WbcReference ref{};
+    const int64_t origin = static_cast<int64_t>(kObs) - offset;
+    for (int k = 1; k < kMaxGainNodes; ++k) {
+      for (const int64_t d : {int64_t{-1}, int64_t{0}}) {
+        const int node = d < 0 ? k - 1 : k;
+        const auto nn = static_cast<std::size_t>(node);
+        ASSERT_TRUE(mgr.SampleReference(q, v, At(origin + k * kDtNs + d), ref));
+        const std::string what = "offset " + std::to_string(offset) + " node " + std::to_string(k) +
+                                 (d < 0 ? " − 1 ns" : "");
+        EXPECT_EQ(ref.contact_mask, plan.node_mode[nn]) << what;
+        for (int i = 0; i < layout_.n_acc; ++i) {
+          const auto ii = static_cast<std::size_t>(nb + i);
+          EXPECT_EQ(ref.a_ref[ii], plan.a_ff_traj[nn][ii]) << what << " joint " << i;
+        }
+        Expect(node, dx, 1.0, ref, what.c_str());
+      }
+    }
+    EXPECT_EQ(mgr.GainNodeClamps(), 0u) << "offset " << offset;
+  }
 }
 
 // One block perturbed at a time, its cap set below the perturbation: the
