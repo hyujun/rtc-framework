@@ -31,8 +31,9 @@ locomotion_controller:
     # The servo's velocity target (locomotion_controller.hpp, "The servo target"):
     # zero = none, kd resists every joint motion and a moving joint trails its
     # target by ~ (kd / kp) × its speed (33 ms at 60 / 2); wbc = the wbc target's
-    # velocity, kd resists only what the QP did not ask for. zero, as g1_loco
-    # ships it; wbc is not measured.
+    # velocity, kd resists only what the QP did not ask for. zero: g1_loco ships
+    # wbc together with a swing touch-down velocity (#1290); neither is measured
+    # on this profile.
     velocity_target: zero
 
   # Latched fault: feedforward −damping_kd·v (clamped to max_torque), position

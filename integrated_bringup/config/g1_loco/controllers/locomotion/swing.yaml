@@ -11,11 +11,21 @@
 # and −1 mm below the ground, swings shorter than 0.4 s scaled down; impact
 # proximity 0.005 at the apex, rates −0.15 / 0.3). Its terrain height is the
 # flat ground at 0. Retuning belongs to the sim evaluation (W8).
+#
+# touch_down_velocity departs from it (#1290): with the servo's velocity target
+# wbc (runtime.yaml) a 0 m/s touch-down lands 3 – 10 ticks before the plan's
+# touch-down. −0.15 m/s lands 1 – 4 ticks after it; −0.05 still lands side and
+# back steps up to 7 ticks early, −0.10 / −0.11 sit at the 3-tick limit. The
+# cost: the foot that lands late sweeps back as it loads, so brisk forward
+# walks touch down at 0.13 – 0.18 m/s horizontally (0.05 before). Backward
+# steps load at up to 0.25 m/s, so this stays within the range the walk
+# already reaches, and the slip in the first 50 ticks under load stays
+# under 2.5 mm.
 locomotion_controller:
   swing:
     height: 0.08                 # [m]
     lift_off_velocity: 0.05      # [m/s]
-    touch_down_velocity: 0.0     # [m/s]
+    touch_down_velocity: -0.15   # [m/s]
     touch_down_offset: -0.001    # [m]
     time_scale: 0.4              # [s]
     impact_proximity:
