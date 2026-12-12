@@ -100,7 +100,7 @@ inline SwingConfig ShippedSwing() {
   SwingConfig c;
   c.height = 0.08;
   c.lift_off_velocity = 0.05;
-  c.touch_down_velocity = 0.0;
+  c.touch_down_velocity = -0.15;
   c.touch_down_offset = -0.001;
   c.time_scale = 0.4;
   c.impact_proximity.mid = 0.005;

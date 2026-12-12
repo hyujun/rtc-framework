@@ -82,7 +82,7 @@ foothold: {enabled: true}
 inline constexpr const char* kShippedSwingYaml = R"(
 height: 0.08
 lift_off_velocity: 0.05
-touch_down_velocity: 0.0
+touch_down_velocity: -0.15
 touch_down_offset: -0.001
 time_scale: 0.4
 impact_proximity:
