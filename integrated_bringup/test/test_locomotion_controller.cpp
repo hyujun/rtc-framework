@@ -120,7 +120,10 @@ TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
 
   // The wire: pd_feedforward on the body with the QP's torque, the target
   // started from the measurement at the latch (header, "The servo target"),
-  // the shipped gains claimed; the hand held where it was.
+  // the shipped gains claimed; the hand held where it was, on its own servo
+  // with its gravity as the feedforward (#1289: a position hold would have the
+  // simulator's gravcomp take the hand's weight off the floating base). The
+  // feedforward's value is LocomotionHandFeedforwardTest's.
   EXPECT_EQ(out.command_type, rtc::CommandType::kPdFeedforward);
   const auto& body = out.devices[kBody];
   ASSERT_EQ(body.num_channels, 23);
@@ -130,7 +133,7 @@ TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
   ExpectServoTargetFromMeasurement(out);
   ExpectShippedGains(out);
   const auto& hand = out.devices[kHand];
-  EXPECT_EQ(hand.command_type, rtc::CommandType::kPosition);
+  EXPECT_EQ(hand.command_type, rtc::CommandType::kPdFeedforward);
   EXPECT_FALSE(hand.has_pd_gains);
   ASSERT_EQ(hand.num_channels, 10);
   for (std::size_t i = 0; i < 10; ++i) {
