@@ -1171,6 +1171,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
   int errors = 0;
   int swing_nodes = 0;
   int walked = 0;
+  int anchored = 0;  // the stand anchor (on in the shipped reference) took knot 0 off the base
   double sink = 0.0;
   std::size_t malloc_count = 0;
   AllocCounter::Arm();
@@ -1187,6 +1188,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
       errors += b.Build(s, snap, cmd) != ReferenceError::kNoError;
       walked += s.current_gait() != 0U;
       const HorizonReference& h = b.active();
+      anchored += h.stages[0].q[0] != snap.q[0];
       for (std::uint32_t i = 0; i < h.n_stages; ++i) {
         swing_nodes += std::popcount(h.stages[i].mode) < 2;
         sink += h.stages[i].contact_pose[0] + h.stages[i].contact_twist[6];
@@ -1202,6 +1204,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
   EXPECT_EQ(AllocCounter::AllocCount(), 0);
   EXPECT_EQ(errors, 0);
   EXPECT_GT(walked, 300);
+  EXPECT_GT(anchored, 50);
   EXPECT_GT(swing_nodes, 1000);
   EXPECT_TRUE(std::isfinite(sink));
 }

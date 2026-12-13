@@ -76,6 +76,7 @@ arm_swing:
     - {name: right_shoulder_pitch_joint, sign: 1}
     - {name: right_elbow_joint, sign: 1}
 foothold: {enabled: true}
+stand_anchor: {enabled: true, still_below: [1.0e-3, 1.0e-3]}
 )";
 
 /// The shipped swing and terrain sections (the values of `ShippedSwing()`).
