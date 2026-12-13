@@ -785,6 +785,140 @@ TEST(StageReferenceBuilder, ArmSwingFollowsTheGaitPhaseAndSparesTheTerminalNode)
 
 // ── Slots ─────────────────────────────────────────────────────────────────────
 
+// The stand anchor: a still command over a full-stance window puts knots 0 and
+// 1 at the contacts' midpoint plus q_default's forward base offset, with the
+// measured CoM over the midpoint laterally (the measured base yaw's axes),
+// recomputed every build. A command at or above still_below, a window with a
+// swing, or the anchor off leave the measured base as knot 0.
+TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  // Midpoint of the contacts and the CoM of a configuration, from an independent Data.
+  const auto geo = [](const Rig& r, const Eigen::VectorXd& q, Eigen::Vector2d& mid,
+                      Eigen::Vector2d& com) {
+    pinocchio::Data d(r.model);
+    pinocchio::forwardKinematics(r.model, d, q);
+    mid.setZero();
+    const auto& frames = r.handler.contact_frames();
+    for (const auto& f : frames) {
+      const auto fid = static_cast<pinocchio::FrameIndex>(f.frame_id);
+      mid += pinocchio::updateFramePlacement(r.model, d, fid).translation().head<2>() /
+             static_cast<double>(frames.size());
+    }
+    com = pinocchio::centerOfMass(r.model, d, q).head<2>();
+  };
+  const auto command = [](double vx, double vy, double wz) {
+    FilteredCommand c = tu::RegisteredCommand();
+    c.v_x = vx;
+    c.v_y = vy;
+    c.omega_z = wz;
+    return c;
+  };
+  const auto make = [](Rig& r, bool on, double still_linear, double still_yaw) {
+    YAML::Node y = tu::ReferenceYaml(r.model, r.q_default, false, {});
+    y["stand_anchor"]["enabled"] = on;
+    y["stand_anchor"]["still_below"][0] = still_linear;
+    y["stand_anchor"]["still_below"][1] = still_yaw;
+    ASSERT_EQ(LoadReferenceConfig(y, tu::ActuatedJointNames(r.model), r.cfg),
+              ReferenceError::kNoError);
+    ASSERT_EQ(r.builder.Init(r.handler, r.cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
+              ReferenceError::kNoError);
+    r.scheduler.SetPolicyEnabled(false);
+    ASSERT_EQ(r.scheduler.Advance(kT0, tu::RegisteredCommand(false), PlanarVelocity{}),
+              GaitSchedulerError::kNoError);
+  };
+  Rig rig;
+  make(rig, true, 2e-3, 5e-3);
+  // q_default with the base at the origin, level: the contacts' midpoint in the base frame.
+  Eigen::VectorXd qn = Eigen::VectorXd::Zero(rig.model.nq);
+  qn[6] = 1.0;
+  for (int i = 7; i < rig.model.nq; ++i) {
+    qn[i] = rig.q_default[static_cast<std::size_t>(i - 7)];
+  }
+  Eigen::Vector2d mid_n, com_n;
+  geo(rig, qn, mid_n, com_n);
+  const auto target = [&](const MPCStateSnapshot& snap) {
+    const Eigen::Map<const Eigen::VectorXd> q(snap.q.data(), rig.model.nq);
+    Eigen::Vector2d mid, com;
+    geo(rig, q, mid, com);
+    const Eigen::Quaterniond quat(snap.q[6], snap.q[3], snap.q[4], snap.q[5]);
+    const Eigen::Matrix3d R = quat.toRotationMatrix();
+    const Eigen::Matrix2d Rz = Eigen::Rotation2Dd(std::atan2(R(1, 0), R(0, 0))).toRotationMatrix();
+    const Eigen::Vector2d p0(snap.q[0], snap.q[1]);
+    const Eigen::Vector2d e_f = Rz.col(0), e_l = Rz.col(1);
+    return Eigen::Vector2d(mid - mid_n[0] * e_f + (p0 - com).dot(e_l) * e_l);
+  };
+  // Knots 0 and 1 (t = f·H = 0.7 s, node 35) at the target; knot 2 moves on at the command.
+  const auto expect_anchored = [&](const MPCStateSnapshot& snap, const char* what) {
+    const Eigen::Vector2d want = target(snap);
+    for (int k = 0; k <= 35; ++k) {
+      ASSERT_NEAR(rig.builder.active().stages[k].q[0], want[0], 1e-12) << what << " " << k;
+      ASSERT_NEAR(rig.builder.active().stages[k].q[1], want[1], 1e-12) << what << " " << k;
+    }
+  };
+  const auto expect_measured = [&](const MPCStateSnapshot& snap, const char* what) {
+    EXPECT_EQ(rig.builder.active().stages[0].q[0], snap.q[0]) << what;
+    EXPECT_EQ(rig.builder.active().stages[0].q[1], snap.q[1]) << what;
+  };
+  const MPCStateSnapshot first = rig.Snapshot();
+  MPCStateSnapshot moved = first;  // the base moves over the contacts, a joint swings one
+  moved.q[0] += 0.01;
+  moved.q[8] += 0.2;
+  ASSERT_GT((target(moved) - target(first)).norm(), 1e-3);
+  ASSERT_GT((target(first) - Eigen::Vector2d(first.q[0], first.q[1])).norm(), 1e-3);
+  // An invalid command reads as still; the target follows every build.
+  for (const MPCStateSnapshot* snap : {&first, static_cast<const MPCStateSnapshot*>(&moved)}) {
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, *snap, tu::RegisteredCommand(false)),
+              ReferenceError::kNoError);
+    expect_anchored(*snap, "invalid command");
+  }
+  // A filtered stop decays and is never exactly 0: still below the thresholds,
+  // linear against still_below[0], yaw against still_below[1].
+  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(3e-222, -1e-12, 1e-6)),
+            ReferenceError::kNoError);
+  expect_anchored(moved, "decayed stop");
+  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(1.9e-3, -1.9e-3, 4.9e-3)),
+            ReferenceError::kNoError);
+  expect_anchored(moved, "below both thresholds");
+  for (const FilteredCommand& c : {command(2e-3, 0.0, 0.0), command(0.0, -2e-3, 0.0),
+                                   command(0.0, 0.0, 5e-3), tu::RegisteredCommand()}) {
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, c), ReferenceError::kNoError);
+    expect_measured(moved, "a command at a threshold or moving");
+  }
+  // Not anchored, the horizon is byte for byte the anchor-off one.
+  Rig off;
+  make(off, false, 2e-3, 5e-3);
+  for (const FilteredCommand& c : {tu::RegisteredCommand(false), command(2e-3, 0.0, 0.0)}) {
+    ASSERT_EQ(off.builder.Build(off.scheduler, moved, c), ReferenceError::kNoError);
+    expect_measured(moved, "off");
+  }
+  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(2e-3, 0.0, 0.0)),
+            ReferenceError::kNoError);
+  for (int k = 0; k < kNodes; ++k) {  // the stages; the ids count each builder's own Builds
+    EXPECT_EQ(std::memcmp(&rig.builder.active().stages[k], &off.builder.active().stages[k],
+                          sizeof(StageReference)),
+              0)
+        << k;
+  }
+  // A window with a swing is not a stand, whatever the command.
+  Rig walk;
+  walk.Walk(kT0);
+  walk.cfg.stand_anchor_enabled = true;
+  ASSERT_EQ(
+      walk.builder.Init(walk.handler, walk.cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
+      ReferenceError::kNoError);
+  ASSERT_EQ(walk.builder.Build(walk.scheduler, moved, tu::RegisteredCommand(false)),
+            ReferenceError::kNoError);
+  bool swing = false;
+  for (int k = 0; k < kNodes; ++k) {
+    swing = swing || walk.builder.active().stages[k].n_stance < 2;
+  }
+  ASSERT_TRUE(swing);
+  EXPECT_EQ(walk.builder.active().stages[0].q[0], moved.q[0]);
+  EXPECT_EQ(walk.builder.active().stages[0].q[1], moved.q[1]);
+}
+
 TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   if (UrdfMissing()) {
     GTEST_SKIP() << "Panda URDF not installed";
@@ -870,6 +1004,7 @@ arm_swing:
     - {name: joint_a, sign: 1}
     - {name: joint_b, sign: -1}
 foothold: {enabled: false}
+stand_anchor: {enabled: false, still_below: [1.0e-3, 1.0e-3]}
 )";
 
 ReferenceConfig Sentinel() {
@@ -894,6 +1029,7 @@ TEST(ReferenceConfigYaml, TheTemplateAndTheRegisteredValuesLoad) {
   ReferenceConfig t = Sentinel();
   EXPECT_EQ(LoadReferenceConfig(root["reference"], kAB, t), ReferenceError::kNoError);
   EXPECT_FALSE(t.arm_swing_enabled);
+  EXPECT_FALSE(t.stand_anchor_enabled);  // the template ships the anchor off
 }
 
 TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
@@ -939,6 +1075,22 @@ TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
        ReferenceError::kWrongType},
       {"q_default a list", [](YAML::Node& n) { n["q_default"] = YAML::Load("[0.1, 0.2]"); },
        ReferenceError::kNotAMap},
+      {"missing stand_anchor", [](YAML::Node& n) { n.remove("stand_anchor"); },
+       ReferenceError::kMissingKey},
+      {"unknown stand_anchor key", [](YAML::Node& n) { n["stand_anchor"]["gain"] = 1.0; },
+       ReferenceError::kUnknownKey},
+      {"stand_anchor a bool", [](YAML::Node& n) { n["stand_anchor"] = true; },
+       ReferenceError::kNotAMap},
+      {"still_below 0", [](YAML::Node& n) { n["stand_anchor"]["still_below"][0] = 0.0; },
+       ReferenceError::kInvalidStillThreshold},
+      {"still_below negative", [](YAML::Node& n) { n["stand_anchor"]["still_below"][1] = -1e-3; },
+       ReferenceError::kInvalidStillThreshold},
+      {"still_below nan",
+       [](YAML::Node& n) { n["stand_anchor"]["still_below"][1] = YAML::Load(".nan"); },
+       ReferenceError::kNonFinite},
+      {"still_below one entry",
+       [](YAML::Node& n) { n["stand_anchor"]["still_below"] = YAML::Load("[1.0e-3]"); },
+       ReferenceError::kWrongType},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.what);
@@ -949,6 +1101,17 @@ TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
     EXPECT_EQ(cfg.intermediate_fraction, -1.0);
   }
   // Accepted twins.
+  {
+    YAML::Node n = YAML::Load(kRefYaml);
+    n["stand_anchor"]["enabled"] = true;
+    n["stand_anchor"]["still_below"][0] = 1e-9;
+    n["stand_anchor"]["still_below"][1] = 0.5;
+    ReferenceConfig cfg = Sentinel();
+    ASSERT_EQ(LoadReferenceConfig(n, kAB, cfg), ReferenceError::kNoError);
+    EXPECT_TRUE(cfg.stand_anchor_enabled);
+    EXPECT_EQ(cfg.stand_anchor_still_below[0], 1e-9);
+    EXPECT_EQ(cfg.stand_anchor_still_below[1], 0.5);
+  }
   {
     YAML::Node n = YAML::Load(kRefYaml);
     n["arm_swing"]["enabled"] = false;

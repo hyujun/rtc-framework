@@ -148,8 +148,8 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
     if (!node.IsDefined() || !node.IsMap()) {
       return ReferenceError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(node,
-                               {"intermediate_fraction", "q_default", "arm_swing", "foothold"})) {
+    if (!internal::HasOnlyKeys(node, {"intermediate_fraction", "q_default", "arm_swing", "foothold",
+                                      "stand_anchor"})) {
       return ReferenceError::kUnknownKey;
     }
     ReferenceConfig c;
@@ -267,6 +267,26 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
         r != FieldRead::kOk) {
       return internal::ToError<ReferenceError>(r);
     }
+    const YAML::Node anchor = internal::Child(node, "stand_anchor");
+    if (!internal::Present(anchor)) {
+      return ReferenceError::kMissingKey;
+    }
+    if (!anchor.IsMap()) {
+      return ReferenceError::kNotAMap;
+    }
+    if (!internal::HasOnlyKeys(anchor, {"enabled", "still_below"})) {
+      return ReferenceError::kUnknownKey;
+    }
+    if (const FieldRead r =
+            internal::ReadBool(internal::Child(anchor, "enabled"), c.stand_anchor_enabled);
+        r != FieldRead::kOk) {
+      return internal::ToError<ReferenceError>(r);
+    }
+    if (const FieldRead r =
+            internal::ReadArray(internal::Child(anchor, "still_below"), c.stand_anchor_still_below);
+        r != FieldRead::kOk) {
+      return internal::ToError<ReferenceError>(r);
+    }
     const ReferenceError e = ValidateReferenceConfig(c);
     if (e == ReferenceError::kNoError) {
       out = std::move(c);
@@ -292,6 +312,14 @@ ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
   }
   if (c.arm_swing_enabled && c.arm_swing_joints.empty()) {
     return ReferenceError::kEmptyArmSwingJoints;
+  }
+  for (const double t : c.stand_anchor_still_below) {
+    if (!std::isfinite(t)) {
+      return ReferenceError::kNonFinite;
+    }
+    if (!(t > 0.0)) {
+      return ReferenceError::kInvalidStillThreshold;
+    }
   }
   return ReferenceError::kNoError;
 }
@@ -376,6 +404,11 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
       nominal[c] = Nominal{oMf.translation()[0], oMf.translation()[1], Yaw(oMf.rotation())};
     }
   }
+  // The stand anchor's forward offset: the base ahead of the contacts' midpoint at q_default.
+  double anchor_forward = 0.0;
+  for (std::size_t c = 0; c < static_cast<std::size_t>(handler.n_contacts()); ++c) {
+    anchor_forward -= nominal[c].x / static_cast<double>(handler.n_contacts());
+  }
   std::array<std::unique_ptr<HorizonReference>, 2> slots = {std::make_unique<HorizonReference>(),
                                                             std::make_unique<HorizonReference>()};
   handler_ = &handler;
@@ -387,6 +420,10 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   nominal_ = nominal;
   n_carried_.fill(0);  // a re-Init continues no curve
   foothold_ = cfg.foothold_enabled;
+  stand_anchor_ = cfg.stand_anchor_enabled;
+  still_linear_ = cfg.stand_anchor_still_below[0];
+  still_yaw_ = cfg.stand_anchor_still_below[1];
+  anchor_forward_ = anchor_forward;
   swing_ = swing;
   terrain_ = terrain;
   n_nodes_ = n_nodes;
@@ -562,17 +599,42 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   const double vcy = s0 * vx + c0 * vy;
   const double f = fraction_;
   const double H = static_cast<double>(n_nodes_ - 1) * dt_;
-  const double p1x = p0x + f * H * (v_m[0] + vcx) / 2.0;
-  const double p1y = p0y + f * H * (v_m[1] + vcy) / 2.0;
+  // Stand anchor (file comment): a still command and every node in full
+  // stance put knots 0 and 1 over the measured contacts.
+  double a0x = p0x;
+  double a0y = p0y;
+  bool anchored = stand_anchor_ && n_contacts > 0 && std::fabs(vx) < still_linear_ &&
+                  std::fabs(vy) < still_linear_ && std::fabs(wz) < still_yaw_;
+  const std::uint32_t all_contacts = (std::uint32_t{1} << n_contacts) - 1U;
+  for (int k = 0; anchored && k < n_nodes_; ++k) {
+    anchored = modes_[static_cast<std::size_t>(k)] == all_contacts;
+  }
+  if (anchored) {
+    double mx = 0.0;
+    double my = 0.0;
+    for (std::size_t c = 0; c < n_contacts; ++c) {
+      mx += foot[c].x;
+      my += foot[c].y;
+    }
+    mx /= static_cast<double>(n_contacts);
+    my /= static_cast<double>(n_contacts);
+    // The whole-body CoM from the kinematics above (positions only, no subtrees).
+    const Eigen::Vector3d& com = pinocchio::centerOfMass(model, *data_, pinocchio::POSITION, false);
+    const double lateral = -s0 * (p0x - com[0]) + c0 * (p0y - com[1]);  // base − CoM, lateral
+    a0x = mx + c0 * anchor_forward_ - s0 * lateral;
+    a0y = my + s0 * anchor_forward_ + c0 * lateral;
+  }
+  const double p1x = anchored ? a0x : p0x + f * H * (v_m[0] + vcx) / 2.0;
+  const double p1y = anchored ? a0y : p0y + f * H * (v_m[1] + vcy) / 2.0;
   const double psi1 = psi0 + f * H * (w_m + wz) / 2.0;
   const double p2x = p1x + (1.0 - f) * H * vcx;
   const double p2y = p1y + (1.0 - f) * H * vcy;
   const double psi2 = psi1 + (1.0 - f) * H * wz;
-  if (!std::isfinite(p1x) || !std::isfinite(p1y) || !std::isfinite(psi1) || !std::isfinite(p2x) ||
-      !std::isfinite(p2y) || !std::isfinite(psi2)) {
+  if (!std::isfinite(a0x) || !std::isfinite(a0y) || !std::isfinite(p1x) || !std::isfinite(p1y) ||
+      !std::isfinite(psi1) || !std::isfinite(p2x) || !std::isfinite(p2y) || !std::isfinite(psi2)) {
     return ReferenceError::kNonFiniteInput;  // finite but huge velocities overflowed a knot
   }
-  const BaseKnots knots{p0x, p0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2, f, H, vcx, vcy, wz};
+  const BaseKnots knots{a0x, a0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2, f, H, vcx, vcy, wz};
 
   // Foothold (file comment): every stretch the z plan above covers, in time
   // order, each lifting off where the one before landed.

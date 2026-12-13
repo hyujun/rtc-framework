@@ -149,6 +149,9 @@ inline YAML::Node ReferenceYaml(const pinocchio::Model& model, const std::vector
   n["arm_swing"]["gain"] = 0.15;
   n["arm_swing"]["phase_offset"] = 0.15;
   n["foothold"]["enabled"] = false;
+  n["stand_anchor"]["enabled"] = false;
+  n["stand_anchor"]["still_below"].push_back(1e-3);
+  n["stand_anchor"]["still_below"].push_back(1e-3);
   n["arm_swing"]["joints"] = YAML::Node(YAML::NodeType::Sequence);
   for (const auto& [name, sign] : arm_joints) {
     YAML::Node j;

@@ -81,6 +81,27 @@
 /// lift-off pose (twist 0); one too short to fit a curve
 /// (`≤ kMinSwingDuration`) holds the landing target.
 ///
+/// **Stand anchor** (`stand_anchor.enabled`; off, the horizon is byte for byte
+/// the one above). Knot 0 is the measured base, so in a stand the base xy
+/// reference restarts from wherever the base is: nothing pulls it back, and a
+/// base that creeps after a stop keeps its creep. With the anchor on, a stand —
+/// the command still (`|v_x|`, `|v_y| < still_below[0]`, `|ω_z| <
+/// still_below[1]`, an invalid command reading as 0; a filtered stop decays
+/// and is never exactly 0) and every contact in stance at every node — puts
+/// knots 0 and 1 at a target over the measured contacts instead:
+/// `a = m + d·e_f + ((p − c)·e_l)·e_l`, with `m` the contacts' xy midpoint
+/// (the forward kinematics above), `e_f = (cos ψ, sin ψ)` and `e_l = (−sin ψ,
+/// cos ψ)` the measured base yaw's axes, `d` the base's forward offset from the
+/// contacts' midpoint at `q_default` (forward kinematics at Init, base at the
+/// origin, level), `p` the measured base xy and `c` the measured whole-body
+/// centre of mass. Forward it is the `q_default` stance; laterally it is the
+/// base that puts the CoM over the midpoint (`q_default`'s own lateral offset
+/// would hold the CoM off it when the CoM is not on the base's sagittal
+/// plane). Knot 2 is knot 1 plus `(1 − f)·H·v_c` as above. Yaw, height and
+/// everything else are unchanged. The axes are the base's yaw alone: a tilted
+/// base moves `c` against `p` (about the tilt times the CoM's depth below the
+/// base), and the target does not follow the feet's own yaw.
+///
 /// YAML schema (`reference:`, every key required; `q_default` must name
 /// exactly the joints the caller lists, `joints` only those):
 /// ```yaml
@@ -95,6 +116,9 @@
 ///     - {name: <joint>, sign: 1}
 /// foothold:
 ///   enabled: false             # plan swing x · y · yaw to a landing target (file comment)
+/// stand_anchor:
+///   enabled: false             # in a stand, the base xy target over the contacts (file comment)
+///   still_below: [1.0e-3, 1.0e-3]  # [m/s, rad/s] > 0 — |v_x| · |v_y|, |ω_z| a still command
 /// ```
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
@@ -141,6 +165,7 @@ enum class ReferenceError {
   kMissingJoint,    ///< loader: a listed joint without a `q_default` entry; Init: a model joint
                     ///< without one
   kDuplicateJoint,  ///< a joint named twice in `arm_swing.joints`
+  kInvalidStillThreshold,  ///< a `stand_anchor.still_below` entry `≤ 0`
   // Init
   kHandlerNotInitialised,
   kFixedBase,         ///< the model's root is not a free-flyer
@@ -180,6 +205,8 @@ struct ReferenceConfig {
   double arm_swing_phase_offset{0.0};
   std::vector<ArmSwingJoint> arm_swing_joints;
   bool foothold_enabled{false};
+  bool stand_anchor_enabled{false};
+  std::array<double, 2> stand_anchor_still_below{1e-3, 1e-3};  ///< [m/s, rad/s]
 };
 
 /// @brief Parse the `reference:` map. `joint_names` are the joints `q_default`
@@ -192,7 +219,8 @@ struct ReferenceConfig {
                                                  ReferenceConfig& out) noexcept;
 
 /// @brief The value checks of the schema (fraction in (0, 1), finite gain and
-///        offset, signs ±1, joints when enabled) — everything but names and limits.
+///        offset, signs ±1, joints when enabled, still thresholds finite and
+///        > 0) — everything but names and limits.
 [[nodiscard]] ReferenceError ValidateReferenceConfig(const ReferenceConfig& cfg) noexcept;
 
 /// @brief The builder (file comment). Not copyable: it owns its slots.
@@ -292,6 +320,10 @@ class StageReferenceBuilder {
   double phase_offset_{0.0};
   int n_nodes_{0};
   bool foothold_{false};
+  bool stand_anchor_{false};
+  double still_linear_{0.0};    ///< [m/s] stand_anchor.still_below[0]
+  double still_yaw_{0.0};       ///< [rad/s] stand_anchor.still_below[1]
+  double anchor_forward_{0.0};  ///< [m] the base ahead of the contacts' midpoint at q_default
   bool initialized_{false};
 };
 

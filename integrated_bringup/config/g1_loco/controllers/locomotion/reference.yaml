@@ -28,6 +28,12 @@
 # It ships with mpc.yaml's contact_tracking acceleration rows halved — at the
 # earlier weights it cost the walk 2.5 % of its forward tracking; the
 # numbers are in mpc.yaml.
+# The stand anchor is on (#1293): with the base xy reference restarting from
+# the measured base on every solve, the base crept forward over the feet after
+# a stop and the plan rose with it (8.7 mm median 29 s after a forward walk,
+# 3.1 mm after a side walk). Anchored — forward at the q_default offset from the
+# feet's midpoint, laterally the CoM over it — the rise is 1.4 / 0.3 mm. The
+# pre-walk stand moves 2.7 mm back and 0.4 mm laterally; the walk is unchanged.
 locomotion_controller:
   reference:
     intermediate_fraction: 0.7
@@ -76,3 +82,6 @@ locomotion_controller:
         - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
+    stand_anchor:
+      enabled: true              # the stand's base xy target over the feet (header)
+      still_below: [1.0e-3, 1.0e-3]  # [m/s, rad/s] the filtered stop's decay below these
