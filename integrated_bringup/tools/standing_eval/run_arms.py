@@ -38,7 +38,9 @@ message for ``--duration`` s. The arms differ only in the switch step:
           table rtc_tools.analysis.walk_metrics.COMMAND_SCRIPTS[``--script``],
           default WALK_SCRIPT, published on ``--cmd-topic``): its start is marked once the controller's
           subscription matched; the stop window is its last ``--stop-window``
-          s; the run ends when the script has rested             — walking
+          s; the run ends when the script has rested, or ``--stop-hold`` s
+          later (a ``stop_hold`` window: no command is published, the
+          controller's command filter zeroes the stale input) — walking
   walk_estop as walk, and ``--estop-at`` s into the script /rtc_cm/trigger_estop
           (its reply must say success) → a ``hold`` window of ``--hold`` s →
           the script stopped; no clear (its check runs on the wall clock)
@@ -133,6 +135,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -741,7 +744,9 @@ def walk_until_stop_window(args: argparse.Namespace) -> float:
 
 # The event scripts (module docstring), one step per entry: ("sleep", its
 # length), ("window", its name[, its length] — `--duration` long without one,
-# marked at both ends), ("call", its mark name, the action). A length is the
+# marked at both ends), ("optional_window", its name, its length — a window
+# only when that length is > 0, else no step and no marks), ("call", its mark
+# name, the action). A length is the
 # argument holding it or a function of the arguments. An action returns
 # (ok, the fields its mark carries, what failed). The recorder's length is
 # derived from the same table (script_duration).
@@ -774,6 +779,7 @@ SCRIPTS = {
         ("sleep", walk_until_stop_window),
         ("window", "stop", "stop_window"),
         ("call", "twist_end", _twist_end),
+        ("optional_window", "stop_hold", "stop_hold"),
     ),
     "walk_estop": (
         ("call", "twist_start", _twist_start),
@@ -816,7 +822,9 @@ def run_events(arm: str, args: argparse.Namespace, note: dict, clock, t0: float)
     for step in SCRIPTS[arm]:
         if step[0] == "sleep":
             clock.sleep(step_length(args, step[1]) * wall)
-        elif step[0] == "window":
+        elif step[0] == "optional_window" and not window_length(args, step) > 0.0:
+            continue
+        elif step[0] in ("window", "optional_window"):
             mark(f"{step[1]}_start")
             clock.sleep(window_length(args, step) * wall)
             mark(f"{step[1]}_end")
@@ -835,7 +843,7 @@ def script_duration(arm: str, args: argparse.Namespace) -> float:
     for step in SCRIPTS[arm]:
         if step[0] == "sleep":
             total += step_length(args, step[1])
-        elif step[0] == "window":
+        elif step[0] in ("window", "optional_window"):
             total += window_length(args, step)
     return total
 
@@ -1043,6 +1051,7 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
         "rtf": args.rtf,
         "z_ref": args.z_ref,
         "stop_window": args.stop_window,
+        "stop_hold": args.stop_hold,
         "source": args.source,
         "script": args.script,
         "cmd_start_s": cmd_start_s(args) if arm in WALK_ARMS else None,
@@ -1350,6 +1359,14 @@ def main(argv: list[str] | None = None) -> int:
         help="walk: the judged stand at the script's end, its last seconds [s, sim]",
     )
     p.add_argument(
+        "--stop-hold",
+        type=float,
+        default=0.0,
+        help="walk: keep recording this long after the command script has ended, the "
+        "robot standing on the controller's zeroed stale command (a stop_hold window; "
+        "0 = none) [s, sim]",
+    )
+    p.add_argument(
         "--estop-at",
         type=float,
         default=8.0,
@@ -1387,6 +1404,8 @@ def main(argv: list[str] | None = None) -> int:
     walking_s = wm.script_length(script[:-1])
     if not 0.0 < args.stop_window <= script[-1].length_s:
         p.error(f"--stop-window must be in (0, {script[-1].length_s}] s")
+    if not (math.isfinite(args.stop_hold) and args.stop_hold >= 0.0):
+        p.error("--stop-hold must be finite and >= 0 s")
     if not 0.0 < args.estop_at < walking_s:
         p.error(f"--estop-at must be in (0, {walking_s}) s — inside the walking part")
     if args.k0 < 0:
