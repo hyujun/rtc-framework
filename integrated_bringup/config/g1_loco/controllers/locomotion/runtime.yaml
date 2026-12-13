@@ -154,8 +154,13 @@ locomotion_controller:
       # standing sole height this sim measures — the median estimate-minus-truth
       # base height while standing in the 47 WE-F09 S1 truth replays was
       # +0.560 mm (IQR 0.48 – 0.67) with height 0 (#1206 WD-451). With 0 the
-      # estimate stood 0.56 mm and walked 0.85 mm high, and the walk stepped
-      # 6 mm wider. A sim measurement: the robot's sole and floor need their own.
+      # estimate stood 0.56 mm and walked 0.85 mm high. The walk is sensitive to
+      # this offset: a constant mismatch between the stance sole and the
+      # controller's terrain moves the stance width about 5 mm per mm, narrower
+      # when the controller sees the sole above its terrain (#1213; the earlier
+      # "6 mm wider" predates #1291). A sim measurement: the robot's sole and
+      # floor need their own, from a reference outside the estimate — the
+      # estimated sole height follows this value.
       ground:
         enabled: true
         height: -5.6e-4               # [m], |h| <= 0.01
