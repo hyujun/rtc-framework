@@ -251,6 +251,7 @@ def _args(**over):
         "runtime_yaml": RUNTIME_YAML,
         "cmd_topic": "/locomotion_controller/g1/cmd_vel",
         "stop_window": 3.0,
+        "stop_hold": 0.0,
         "estop_at": 8.0,
         "run_out": None,
         "twist_proc": None,
@@ -564,6 +565,33 @@ def test_the_walk_script_starts_the_command_marks_the_stop_window_and_waits_for_
     started = run_arms.read_events(tmp_path / "twist.log")[0]
     assert started["argv"][:2] == ["--topic", "/locomotion_controller/g1/cmd_vel"]
     assert started["argv"][-2:] == ["--script", "walk"]
+
+
+def test_the_stop_hold_records_a_window_after_the_command_script_has_ended(monkeypatch, tmp_path):
+    _fake_twist(tmp_path, monkeypatch)
+    args = _args(run_out=tmp_path, rtf=0.1, stop_hold=20.0)
+    note: dict = {}
+    clock = FakeClock()
+    assert run_arms.run_events("walk", args, note, clock, t0=100.0)
+    assert [e["name"] for e in note["events"]] == [
+        "twist_start",
+        "stop_start",
+        "stop_end",
+        "twist_end",
+        "stop_hold_start",
+        "stop_hold_end",
+    ]
+    # the hold follows the script's own end, scaled by 1 / rtf like the rest
+    assert clock.sleeps == pytest.approx([230.0, 30.0, 200.0])
+    assert run_arms.script_duration("walk", args) == pytest.approx(46.0)
+
+
+def test_a_stop_hold_that_cannot_run_is_refused_before_the_first_run(tmp_path):
+    base = ["--out", str(tmp_path), "--arms", "walk", "--logging-root", str(tmp_path)]
+    for bad in ("-1", "nan", "inf"):
+        with pytest.raises(SystemExit):
+            run_arms.main([*base, "--stop-hold", bad])
+    assert not (tmp_path / "walk_0").exists()
 
 
 @pytest.mark.parametrize("script", ["turn", "curve", "turn_slow", "curve_slow"])
