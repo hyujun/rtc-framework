@@ -1192,6 +1192,21 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
       {"ground.max_gated not an integer", set("ground", "max_gated", YAML::Node(1.5)), none},
       {"ground.settle_s 0", set("ground", "settle_s", YAML::Node(0.0)),
        set("ground", "settle_s", YAML::Node(0.002))},
+      {"level_start missing", [](YAML::Node& n) { n.remove("level_start"); }, none},
+      {"level_start.window_s missing", drop("level_start", "window_s"), none},
+      {"level_start unknown key", set("level_start", "slope", YAML::Node(0.0)), none},
+      {"level_start.enabled not a bool", set("level_start", "enabled", YAML::Node("maybe")),
+       set("level_start", "enabled", YAML::Node(true))},
+      // Checked while it is off too.
+      {"level_start.sigma 0", set("level_start", "sigma", YAML::Node(0.0)),
+       set("level_start", "sigma", YAML::Node(1e-9))},
+      {"level_start.window_s 0", set("level_start", "window_s", YAML::Node(0.0)),
+       set("level_start", "window_s", YAML::Node(0.002))},
+      {"level_start.settle_s missing", drop("level_start", "settle_s"), none},
+      {"level_start.settle_s 0", set("level_start", "settle_s", YAML::Node(0.0)),
+       set("level_start", "settle_s", YAML::Node(0.002))},
+      {"level_start.gate_chi2 nan", set("level_start", "gate_chi2", YAML::Load(".nan")),
+       set("level_start", "gate_chi2", YAML::Node(13.82))},
   };
   ASSERT_GE(cases.size(), 20U);
   EXPECT_NO_THROW(static_cast<void>(loco::ParseInekfSourceConfig(base, "inekf")));
@@ -1218,6 +1233,164 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
                std::invalid_argument);
   est["source"] = "truth";
   EXPECT_FALSE(loco::ParseEstimatorConfig(est, "estimator").inekf.has_value());
+}
+
+// ── level start ─────────────────────────────────────────────────────────────
+
+// A stand whose accelerometer carries a horizontal bias: gravity alone starts
+// the filter tilted by bias / g; the level start puts the soles' normals back
+// on the vertical. One window per request.
+TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
+  MakeStanding();
+  const int window = LimitTicks(shipped_.level.window_s);
+  const int settle = 10;
+  const Eigen::Vector3d bias(0.03, -0.02, 0.0);  // [m/s²]: 3.7 mrad read as tilt
+  // The soles' normal in I at this posture, and the specific force of an IMU
+  // standing with that normal vertical.
+  Eigen::Vector3d normal = Eigen::Vector3d::Zero();
+  {
+    auto probe = MakeSource(shipped_);
+    MeasuredRobotState out{};
+    ASSERT_TRUE(Step(*probe, out));
+    Oracle o = MakeOracle(shipped_);
+    o.Kinematics(BodyQ(out), std::vector<double>(body_to_full_.size(), 0.0));
+    std::array<Eigen::Vector3d, 2> n{};
+    o.kin->ContactNormals(n);
+    ASSERT_LT((n[0] - n[1]).norm(), 1e-9);  // the standing soles are parallel
+    normal = n[0].normalized();
+  }
+  SetImu(Eigen::Vector3d::Zero(), shipped_.core.gravity * normal + bias);
+  const auto sole_tilt = [&](const InekfStateSource& src) {
+    const Eigen::Vector3d up = src.Sequencer().core().rotation() * normal;
+    return up.head<2>().norm();
+  };
+
+  InekfSourceConfig on = shipped_;
+  on.level.enabled = true;
+  on.level.settle_s = settle * shipped_.fsm.period;
+  InekfSourceConfig off = on;
+  off.level.enabled = false;
+  auto level = MakeSource(on);
+  auto plain = MakeSource(off);
+  auto unasked = MakeSource(on);
+  level->RequestLevelStart();  // before the start: armed when the filter starts
+  plain->RequestLevelStart();  // asked, and off
+  MeasuredRobotState out{};
+  MeasuredRobotState ref{};
+  ASSERT_TRUE(Step(*unasked, ref));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), ref.estimator.level_state)
+      << "enabled, and nobody asked: a standby's start opens no window";
+  now_ -= kT;
+  state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+  ASSERT_TRUE(Step(*level, out));
+  now_ -= kT;  // the same tick for the other source
+  state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+  ASSERT_TRUE(Step(*plain, ref));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), ref.estimator.level_state);
+  EXPECT_GT(sole_tilt(*level), 3e-3);  // the start reads the bias as a tilt
+  int ticks = 0;
+  while (out.estimator.level_state == static_cast<uint8_t>(est::LevelStartState::kArmed) &&
+         ticks < 2 * window) {
+    ASSERT_TRUE(Step(*level, out));
+    now_ -= kT;
+    state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+    ASSERT_TRUE(Step(*plain, ref));
+    ++ticks;
+  }
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kDone), out.estimator.level_state);
+  EXPECT_EQ(2 * window, out.estimator.level_used);
+  EXPECT_GE(ticks, window + settle);
+  EXPECT_EQ(0, ref.estimator.level_used);
+  EXPECT_LT(sole_tilt(*level), 3e-4);
+  EXPECT_GT(sole_tilt(*plain), 3e-3);
+  // The bias the tilt was hiding is in the estimate now.
+  EXPECT_LT((level->Sequencer().core().accel_bias() - bias).head<2>().norm(), 5e-3);
+
+  // A filter restarted by a fault is not levelled again: where it restarts is
+  // not where the operator declared the floor level.
+  EXPECT_FALSE(Step(*level, out, 11));  // a gap: reset
+  ASSERT_EQ(static_cast<uint8_t>(EstimatorResetReason::kGap), out.estimator.reset_reason);
+  ASSERT_TRUE(Step(*level, out));
+  for (int t = 0; t < 50; ++t) {
+    ASSERT_TRUE(Step(*level, out));
+  }
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), out.estimator.level_state);
+  EXPECT_EQ(0, out.estimator.level_used);
+  // A request on the running filter (an activation after a standby) arms at once.
+  level->RequestLevelStart();
+  ASSERT_TRUE(Step(*level, out));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
+  // Reset() withdraws a request; the next one opens a window again.
+  level->Reset();
+  ASSERT_TRUE(Step(*level, out, 1000));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), out.estimator.level_state);
+  level->Reset();
+  level->RequestLevelStart();
+  level->Reset();
+  ASSERT_TRUE(Step(*level, out, 1000));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), out.estimator.level_state);
+  level->Reset();
+  level->RequestLevelStart();
+  ASSERT_TRUE(Step(*level, out, 1000));
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
+}
+
+TEST_F(InekfSourceTest, TheLevelStartClosesWhenThePlanLiftsAFoot) {
+  MakeStanding();
+  InekfSourceConfig on = shipped_;
+  on.level.enabled = true;
+  on.level.settle_s = shipped_.fsm.period;
+  auto src = MakeSource(on);
+  src->RequestLevelStart();
+  MeasuredRobotState out{};
+  ASSERT_TRUE(Step(*src, out));
+  for (int t = 0; t < 30; ++t) {
+    ASSERT_TRUE(Step(*src, out));
+  }
+  ASSERT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
+  const int used = out.estimator.level_used;
+  EXPECT_GT(used, 0);
+  ASSERT_TRUE(Step(*src, out, 1, 0, 0b01U));  // one foot leaves the plan
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kEnded), out.estimator.level_state);
+  for (int t = 0; t < 30; ++t) {
+    ASSERT_TRUE(Step(*src, out));  // both planned again: it stays closed
+  }
+  EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kEnded), out.estimator.level_state);
+  EXPECT_EQ(used, out.estimator.level_used);
+}
+
+TEST_F(InekfSourceTest, TheContactNormalsAreTheSoleFramesZAxesInTheImuFrame) {
+  const pinocchio::Model& full = ctrl_->FullModel();
+  pinocchio::Data data(full);
+  ImuFrameKinematics kin(reduced_, kSoles, kImuFrame);
+  std::array<est::ContactKinematics, 2> k{};
+  std::array<Eigen::Vector3d, 2> rdot{};
+  std::array<Eigen::Vector3d, 2> normals{};
+  for (auto& x : k) {
+    x.jacobian.resize(3, kin.num_joints());
+  }
+  std::mt19937_64 rng(20261215U);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  const pinocchio::FrameIndex imu = full.getFrameId(kImuFrame);
+  for (int sample = 0; sample < 20; ++sample) {
+    Eigen::VectorXd q = pinocchio::neutral(full);
+    q.segment<4>(3) =
+        Eigen::Quaterniond(Eigen::Vector4d(u(rng), u(rng), u(rng), u(rng))).normalized().coeffs();
+    std::vector<double> qb;
+    for (const int a : body_to_full_) {
+      q(7 + a) = 0.5 * u(rng);
+      qb.push_back(q(7 + a));
+    }
+    kin.Compute(qb, std::vector<double>(qb.size(), 0.0), k, rdot);
+    kin.ContactNormals(normals);
+    pinocchio::framesForwardKinematics(full, data, q);
+    for (std::size_t c = 0; c < 2; ++c) {
+      const Eigen::Vector3d want = data.oMf[imu].rotation().transpose() *
+                                   data.oMf[full.getFrameId(kSoles[c])].rotation().col(2);
+      EXPECT_LT((normals[c] - want).norm(), 1e-12) << sample << ' ' << c;
+    }
+  }
 }
 
 TEST_F(InekfSourceTest, TheKinematicsRefuseAJointOfMoreThanOneDof) {

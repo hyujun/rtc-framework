@@ -382,6 +382,11 @@ if(BUILD_TESTING)
   # second-order term, gate and refusals bit-identical.
   ament_add_gtest(test_contact_inekf_ground test/test_contact_inekf_ground.cpp)
   target_link_libraries(test_contact_inekf_ground rtc_controllers)
+  # A direction known to be the world vertical: H by finite differences, a dense
+  # textbook Kalman step, the stationary tilt–bias separation, gate and refusals
+  # bit-identical.
+  ament_add_gtest(test_contact_inekf_vertical test/test_contact_inekf_vertical.cpp)
+  target_link_libraries(test_contact_inekf_vertical rtc_controllers)
   # RT allocation gate: operator-new counting (${rtc_controllers_test_include})
   # plus the executable-wide C allocator gate (${rtc_base_test_include}), which
   # is what sees Eigen inside the static library. Same program-wide
@@ -406,6 +411,10 @@ if(BUILD_TESTING)
   # the gate's inflated re-acquisition, a rising stance point held.
   ament_add_gtest(test_contact_fsm_ground test/test_contact_fsm_ground.cpp)
   target_link_libraries(test_contact_fsm_ground rtc_controllers)
+  # The level start: unarmed = bit-identical (on a slope too), one window per
+  # ArmLevelStart, closed for good by the first lifted slot.
+  ament_add_gtest(test_contact_fsm_level test/test_contact_fsm_level.cpp)
+  target_link_libraries(test_contact_fsm_level rtc_controllers)
   # Same two allocation sensors as test_contact_inekf_alloc, own binary (the
   # C allocator gate is one TU per executable).
   ament_add_gtest(test_contact_fsm_alloc test/test_contact_fsm_alloc.cpp)

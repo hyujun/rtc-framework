@@ -123,6 +123,7 @@
 //      at least settle_s after its insertion (the landing has settled; a life
 //      that ends sooner, in candidate, unknown or slip, is not pinned). A
 //      refused pin is recorded in core_status() and counts as the life's pin.
+//   5¾. While a level start is armed (below), the vertical updates.
 //   6. UpdateContacts with use_i. Refused → no report this tick, kUpdateRefused.
 //   7. PostUpdate stores the reports for the NEXT tick's PreUpdate. Nothing in
 //      this tick's decision can depend on this tick's update.
@@ -131,6 +132,34 @@
 // gated pin; after max_gated consecutive gated pins the next one is applied
 // inflated (σ² + ν², ungated) and the count restarts — a run of skipped pins
 // would otherwise leave the height free for good.
+//
+// ### Level start (optional)
+//
+// Where the caller declares the ground under the starting stance level, the
+// contact frames' normals are the world vertical while every slot stands on
+// it. ArmLevelStart() arms one window of LevelConfig::window_s. While every
+// slot is planned in contact, the slots must first stand (stance on all of
+// them) for settle_s in a row — a stance that has just taken the weight still
+// rocks on its contact's compliance, and its soles are not level yet; a tick
+// on which a slot is not in stance starts that wait again, also inside the
+// window. After it, on every standing tick that supplies the normals
+// (ContactStepInput::contact_normals), every slot's normal goes to the core's
+// UpdateVertical with variance
+// σ² · (window ticks · slots) — the whole window carries one σ, because the
+// floor's slope is one draw, not white. A standing tick without normals is
+// skipped: a missing sample is not motion, so it moves neither the wait nor
+// the window. A tick of k periods takes k off the window for one update (the
+// window then carries a little less than σ's information), and a window that
+// never settles simply stays armed until the first lift ends it — the caller
+// reads level_state() and level_updates_used() to know what the walk started
+// with. The window closes for good when its
+// ticks are used (kDone) or on the first tick a slot is not planned in
+// contact (kEnded): nothing re-opens it but the caller, so a later double
+// support — on ground nobody declared level — is not used.
+// The window settles the tilt; the bias it frees takes the stand that follows
+// (its rate is the accelerometer's and the anchors' noise, not σ).
+// It is what lets a stationary filter tell the horizontal accelerometer bias
+// from the tilt before the first step (contact_inekf.hpp §Vertical direction).
 //
 // Outputs for the caller's recovery policy: ticks since some slot was last in
 // stance or unknown (0 while one is), and consecutive ticks whose update gated
@@ -347,7 +376,18 @@ struct ContactStepInput {
   std::span<const ContactKinematics> kinematics;    ///< r_i, J_i in I (`use` ignored)
   std::span<const Eigen::Vector3d> joint_velocity;  ///< ṙ_i = J_i q̇ in I [m/s]
   std::uint32_t planned_mask{0};                    ///< bit i: slot i planned in contact
+  /// Empty, or per slot the contact frame's normal in I (any length ≥ 1e-6):
+  /// read only while a level start is armed.
+  std::span<const Eigen::Vector3d> contact_normals;
   int periods{1};  ///< k ≥ 1 sampling periods since the last sample
+};
+
+/// Where a level start stands (preamble §Level start).
+enum class LevelStartState : std::uint8_t {
+  kIdle = 0,   ///< Not armed (off, or not asked since the last Reset()).
+  kArmed = 1,  ///< The window is open.
+  kDone = 2,   ///< Every tick of the window was used.
+  kEnded = 3,  ///< A slot left the plan's contact before that.
 };
 
 /// The core and the FSM composed in the tick order of the preamble. The one
@@ -366,6 +406,16 @@ class ContactInekfSequencer {
     double settle_s{0.0};   ///< [s] > 0 after an anchor's insertion before it is pinned
   };
 
+  /// The level start (preamble §Level start). Off unless `enabled`; only where
+  /// the ground under the starting stance is level.
+  struct LevelConfig {
+    bool enabled{false};
+    double sigma{0.0};      ///< σ [rad] of the whole window's vertical, > 0
+    double settle_s{0.0};   ///< [s] > 0 of standing in a row before the window
+    double window_s{0.0};   ///< [s] > 0 of standing the σ is spread over
+    double gate_chi2{0.0};  ///< χ²(2) gate on each update's NIS, > 0
+  };
+
   /// Validate both configurations and size for `num_slots` slots (non-RT).
   /// Leaves the core uninitialised and every slot in swing; no pin.
   /// @throws std::invalid_argument from either Init, or when (s_u·σ_d)² is not finite.
@@ -377,6 +427,13 @@ class ContactInekfSequencer {
   ///         max_gated < 1, or settle_s not > 0 or above 10⁶ periods.
   void Init(const ContactInekf::Config& core, const ContactFsm::Config& fsm, int num_slots,
             const GroundConfig& ground);
+
+  /// As above, with the level start of `level`.
+  /// @throws std::invalid_argument also when `level` is enabled with σ not > 0,
+  ///         a gate not > 0, window_s or settle_s not > 0 or above 10⁶ periods, or a
+  ///         per-tick variance σ² · ticks · slots not finite and normal.
+  void Init(const ContactInekf::Config& core, const ContactFsm::Config& fsm, int num_slots,
+            const GroundConfig& ground, const LevelConfig& level);
 
   /// Core and FSM back to their post-Init state (configuration kept).
   void Reset() noexcept;
@@ -395,6 +452,10 @@ class ContactInekfSequencer {
                                        const Eigen::Vector3d& mean_accel, double window_duration,
                                        double yaw, std::span<const Eigen::Vector3d> stance_points,
                                        double stance_height) noexcept;
+
+  /// Open the level-start window (preamble §Level start). False, and nothing
+  /// changes, unless the level start is enabled and the core is initialised.
+  bool ArmLevelStart() noexcept;
 
   /// One sample. On a refusal before PreUpdate nothing changes.
   [[nodiscard]] ContactFsmStatus Step(const ContactStepInput& in) noexcept;
@@ -430,6 +491,15 @@ class ContactInekfSequencer {
 
   [[nodiscard]] const GroundConfig& ground() const noexcept { return ground_; }
 
+  [[nodiscard]] const LevelConfig& level() const noexcept { return level_; }
+
+  [[nodiscard]] LevelStartState level_state() const noexcept { return level_state_; }
+
+  /// Vertical updates applied / gated since ArmLevelStart().
+  [[nodiscard]] int level_updates_used() const noexcept { return level_used_; }
+
+  [[nodiscard]] int level_updates_gated() const noexcept { return level_gated_; }
+
  private:
   friend struct ContactFsmTestAccess;
 
@@ -439,6 +509,7 @@ class ContactInekfSequencer {
 
   void FinishTick(int periods) noexcept;
   void Pin(int slot) noexcept;
+  void LevelStart(const ContactStepInput& in) noexcept;
 
   ContactInekf core_;
   ContactFsm fsm_;
@@ -449,7 +520,16 @@ class ContactInekfSequencer {
   int gated_pins_{0};
   GroundConfig ground_{};
   std::array<GroundUpdateReport, kInekfMaxContacts> ground_report_{};
-  int settle_ticks_{1};                              // ⌈settle_s / T⌉
+  int settle_ticks_{1};  // ⌈settle_s / T⌉
+  LevelConfig level_{};
+  LevelStartState level_state_{LevelStartState::kIdle};
+  int level_ticks_{1};         // ⌈window_s / T⌉
+  int level_settle_ticks_{1};  // ⌈settle_s / T⌉
+  int level_settled_{0};       // counting ticks in a row since armed, ≤ level_settle_ticks_
+  int level_left_{0};          // ticks of the open window still to use
+  int level_used_{0};
+  int level_gated_{0};
+  double level_tick_sigma_{0.0};                     // σ √(level_ticks_ · slots)
   std::array<int, kInekfMaxContacts> anchor_age_{};  // ticks since the slot's insertion
   std::array<bool, kInekfMaxContacts> pinned_{};     // this anchor life has had its pin
   std::array<ContactKinematics, kInekfMaxContacts> kin_{};

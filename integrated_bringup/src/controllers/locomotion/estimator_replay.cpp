@@ -154,6 +154,7 @@ const MeasuredRobotState& EstimatorReplay::Step(const ReplayInput& in, const Rep
   // source the controller built was reset when it was activated).
   if (in.tick_count == 1 || !started_) {
     source_->Reset();
+    source_->RequestLevelStart();  // the controller's, on an activation's first tick
     started_ = true;
   }
   const int64_t now = kReplayEpochNs + static_cast<int64_t>(in.tick) * period_ns_;
@@ -614,7 +615,7 @@ void WriteReplayHeader(std::ostream& os, const std::vector<std::string>& contact
       os << ',' << field << '_' << c;
     }
   }
-  os << ",gated_pins";
+  os << ",gated_pins,level,level_used";
   // The position columns of P (rows φ, v, p; upper triangle in the p block),
   // for the height's NEES: var(δp_z) = h P hᵀ, h = [(p̂ × e_z)ᵀ, 0, e_zᵀ].
   for (int i = 0; i < 9; ++i) {
@@ -719,7 +720,7 @@ void WriteReplayRow(std::ostream& os, const ReplayInput& in, const ReplayTruth* 
       os << ',' << (*field)[c];
     }
   }
-  os << ',' << e.gated_pins;
+  os << ',' << e.gated_pins << ',' << static_cast<int>(e.level_state) << ',' << e.level_used;
   for (int i = 0; i < 9; ++i) {
     for (int j = std::max(6, i); j < 9; ++j) {
       os << ',' << (on ? P(i, j) : kNaN);

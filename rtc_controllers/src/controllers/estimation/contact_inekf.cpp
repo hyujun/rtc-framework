@@ -774,6 +774,84 @@ InekfStatus ContactInekf::UpdateGroundHeight(int slot, double height, double sig
   return InekfStatus::kOk;
 }
 
+InekfStatus ContactInekf::UpdateVertical(const Eigen::Vector3d& direction, double sigma,
+                                         double gate_chi2, VerticalUpdateReport& report) noexcept {
+  if (!configured()) {
+    return InekfStatus::kNotConfigured;
+  }
+  if (!initialized_) {
+    return InekfStatus::kNotInitialized;
+  }
+  const double var = sigma * sigma;
+  const double length = direction.norm();
+  if (!direction.allFinite() || !std::isfinite(length) || !(length >= 1e-6) ||
+      !std::isfinite(sigma) || !(sigma > 0.0) || !std::isfinite(var) || !std::isnormal(var) ||
+      !(gate_chi2 > 0.0)) {
+    return InekfStatus::kBadVerticalModel;
+  }
+
+  // H = [e_yᵀ; −e_xᵀ] on ξ_φ: P Hᵀ = [P(:,1)  −P(:,0)].
+  const Vec3 m = R_ * (direction / length);
+  const Eigen::Vector2d nu(-m.x(), -m.y());
+  const int D = dim();
+  using Cols2 = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::ColMajor, kInekfMaxDim, 2>;
+  Cols2 ph(D, 2);
+  ph.col(0) = P_.col(1);
+  ph.col(1) = -P_.col(0);
+  Eigen::Matrix2d S;
+  S(0, 0) = ph(1, 0) + var;
+  S(1, 1) = -ph(0, 1) + var;
+  S(0, 1) = 0.5 * (ph(1, 1) - ph(0, 0));  // −P₀₁, symmetrised
+  S(1, 0) = S(0, 1);
+  const double det = S(0, 0) * S(1, 1) - S(0, 1) * S(0, 1);
+  if (!S.allFinite() || !nu.allFinite() || !std::isfinite(det)) {
+    return InekfStatus::kNonFiniteResult;
+  }
+  if (!(S(0, 0) > 0.0) || !(det > 0.0)) {  // H P Hᵀ ⪰ 0 for a positive definite P; σ² > 0
+    return InekfStatus::kNotPositiveDefinite;
+  }
+  Eigen::Matrix2d Sinv;
+  Sinv(0, 0) = S(1, 1) / det;
+  Sinv(1, 1) = S(0, 0) / det;
+  Sinv(0, 1) = -S(0, 1) / det;
+  Sinv(1, 0) = Sinv(0, 1);
+  VerticalUpdateReport out;
+  out.innovation = nu;
+  out.nis = nu.dot(Sinv * nu);
+  if (!std::isfinite(out.nis)) {
+    return InekfStatus::kNonFiniteResult;
+  }
+  if (!(out.nis <= gate_chi2)) {
+    report = out;
+    return InekfStatus::kOk;
+  }
+  Cols2 gain(D, 2);
+  gain.noalias() = ph * Sinv;
+  DiagVector delta(D);
+  delta.noalias() = gain * nu;
+  bool finite = false;
+  const Updated next = Inject(delta, finite);
+
+  // Joseph form expanded for two rows: P − K (P Hᵀ)ᵀ − (P Hᵀ) Kᵀ + K S Kᵀ.
+  Cols2 ks(D, 2);
+  ks.noalias() = gain * S;
+  left_ = P_;
+  left_.noalias() -= gain * ph.transpose();
+  left_.noalias() -= ph * gain.transpose();
+  left_.noalias() += ks * gain.transpose();
+  Tidy(left_);
+  if (!finite || !left_.allFinite()) {
+    return InekfStatus::kNonFiniteResult;
+  }
+  if (!ActiveBlockPositiveDefinite(left_)) {
+    return InekfStatus::kNotPositiveDefinite;
+  }
+  Commit(next, left_);
+  out.used = true;
+  report = out;
+  return InekfStatus::kOk;
+}
+
 template <typename Delta>
 ContactInekf::Updated ContactInekf::Inject(const Delta& delta, bool& finite) const noexcept {
   const Vec3 dphi = delta.template head<3>();

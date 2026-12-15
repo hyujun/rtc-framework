@@ -86,6 +86,10 @@ struct EstimatorTelemetry {
   std::array<double, kMaxEstimatorSlots> ground_innovation{};
   std::array<double, kMaxEstimatorSlots> ground_nis{};
   std::int32_t gated_pins{0};  ///< consecutive gated pins since the last applied one
+  /// The level start (estimator.inekf.level_start): its
+  /// rtc::estimation::LevelStartState and the vertical updates applied so far.
+  std::uint8_t level_state{0};
+  std::int32_t level_used{0};
 };
 
 static_assert(std::is_trivially_copyable_v<EstimatorTelemetry>,
