@@ -118,7 +118,9 @@ int TicksOf(double d, double period) {
 // ── estimator.inekf ─────────────────────────────────────────────────────────
 
 InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::string& context) {
-  CheckSection(inekf, {"imu_frame", "imu", "core", "fsm", "ground", "init", "policy"}, context);
+  CheckSection(inekf,
+               {"imu_frame", "imu", "core", "fsm", "ground", "level_start", "init", "policy"},
+               context);
   InekfSourceConfig cfg;
   const YAML::Node frame = inekf["imu_frame"];
   if (!frame.IsScalar() || frame.Scalar().empty()) {
@@ -216,6 +218,16 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
   cfg.ground.max_gated = ReadInt(ground, "max_gated", 1, ground_at);
   cfg.ground.settle_s = ReadPositive(ground, "settle_s", ground_at);
 
+  // The level start: every field is checked whether or not it is on.
+  const std::string level_at = context + ".level_start";
+  const YAML::Node level = CheckSection(
+      inekf["level_start"], {"enabled", "sigma", "settle_s", "window_s", "gate_chi2"}, level_at);
+  cfg.level.enabled = ReadBool(level, "enabled", level_at);
+  cfg.level.sigma = ReadPositive(level, "sigma", level_at);
+  cfg.level.settle_s = ReadPositive(level, "settle_s", level_at);
+  cfg.level.window_s = ReadPositive(level, "window_s", level_at);
+  cfg.level.gate_chi2 = ReadPositive(level, "gate_chi2", level_at);
+
   const std::string init_at = context + ".init";
   const YAML::Node init = CheckSection(
       inekf["init"], {"window_ticks", "timeout_s", "yaw", "joint_speed_tolerance"}, init_at);
@@ -249,7 +261,9 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
     est::ContactInekfSequencer probe;
     est::ContactInekfSequencer::GroundConfig checked = cfg.ground;
     checked.enabled = true;  // its fields are checked even while it is off
-    probe.Init(cfg.core, cfg.fsm, 1, checked);
+    est::ContactInekfSequencer::LevelConfig level_checked = cfg.level;
+    level_checked.enabled = true;
+    probe.Init(cfg.core, cfg.fsm, 1, checked, level_checked);
   } catch (const std::invalid_argument& e) {
     Refuse(context, e.what());
   }
@@ -328,6 +342,13 @@ void ImuFrameKinematics::Compute(std::span<const double> q, std::span<const doub
   }
 }
 
+void ImuFrameKinematics::ContactNormals(std::span<Eigen::Vector3d> normals) const noexcept {
+  for (std::size_t c = 0; c < frames_.size(); ++c) {
+    const Eigen::Matrix3d R_Bc = handle_.GetFrameRotation(frames_[c]);
+    normals[c].noalias() = R_IB_ * R_Bc.col(2);
+  }
+}
+
 // ── InekfStateSource ────────────────────────────────────────────────────────
 
 InekfStateSource::InekfStateSource(const Params& params,
@@ -357,7 +378,7 @@ InekfStateSource::InekfStateSource(const Params& params,
   }
   const InekfSourceConfig& cfg = params_.config;
   num_slots_ = kin_model_->num_slots();
-  seq_.Init(cfg.core, cfg.fsm, num_slots_, cfg.ground);
+  seq_.Init(cfg.core, cfg.fsm, num_slots_, cfg.ground, cfg.level);
   slot_mask_ = (1U << static_cast<uint32_t>(num_slots_)) - 1U;
   period_s_ = cfg.imu.sample_period_s;
   const double t_ns = period_s_ * 1e9;
@@ -386,9 +407,20 @@ void InekfStateSource::RestartFilter(EstimatorResetReason reason) noexcept {
 
 void InekfStateSource::Reset() noexcept {
   RestartFilter(EstimatorResetReason::kRequested);
+  level_pending_ = false;
   have_sequence_ = false;
   last_sequence_ = 0;
   held_ = HeldHands{};
+}
+
+void InekfStateSource::RequestLevelStart() noexcept {
+  // One window per request. A filter restarted by a fault after it is
+  // somewhere nobody declared level: RestartFilter() leaves it closed.
+  // Pending only for a filter that has not started: a refusal (off) is final.
+  level_pending_ = !started_;
+  if (started_) {
+    (void)seq_.ArmLevelStart();
+  }
 }
 
 void InekfStateSource::TryStart(bool kinematics_ok, const Eigen::Vector3d& gyro,
@@ -421,6 +453,10 @@ void InekfStateSource::TryStart(bool kinematics_ok, const Eigen::Vector3d& gyro,
   window_.Reset();
   if (st == est::InekfStatus::kOk) {
     started_ = true;
+    if (level_pending_) {
+      level_pending_ = false;
+      (void)seq_.ArmLevelStart();
+    }
   } else {
     telemetry_.core_status = static_cast<uint8_t>(st);
   }
@@ -563,6 +599,12 @@ bool InekfStateSource::Update(const rtc::ControllerState& state, const DeviceInd
       in.joint_velocity = std::span<const Eigen::Vector3d>(rdot_.data(), ns);
       in.planned_mask = planned;
       in.periods = k;
+      // Only with this tick's kinematics: the normals are read from the last
+      // Compute(), and the window waits on a tick without them.
+      if (kinematics_ok && seq_.level_state() == est::LevelStartState::kArmed) {
+        kin_model_->ContactNormals(std::span<Eigen::Vector3d>(normals_.data(), ns));
+        in.contact_normals = std::span<const Eigen::Vector3d>(normals_.data(), ns);
+      }
       const est::ContactFsmStatus st = seq_.Step(in);
       tel.step_status = static_cast<uint8_t>(st);
       if (seq_.core_status() != est::InekfStatus::kOk) {
@@ -657,6 +699,9 @@ void InekfStateSource::FillTelemetry(MeasuredRobotState& out, bool stepped) noex
   tel.no_anchor_ticks = seq_.ticks_without_confirmed_anchor();
   tel.gated_ticks = seq_.consecutive_gated_ticks();
   tel.gated_pins = seq_.consecutive_gated_pins();
+  tel.level_state = static_cast<uint8_t>(seq_.level_state());
+  tel.level_used = seq_.level_updates_used();
+  tel.level_gated = seq_.level_updates_gated();
   tel.estimated_mask = 0;
   const est::ContactFsm& fsm = seq_.fsm();
   for (int c = 0; c < num_slots_; ++c) {

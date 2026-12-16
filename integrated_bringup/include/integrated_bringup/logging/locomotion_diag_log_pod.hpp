@@ -304,7 +304,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
       os << ",est_" << field << '_' << contact_names[c];
     }
   }
-  os << ",est_gated_pins";
+  os << ",est_gated_pins,est_level,est_level_used,est_level_gated";
   os << ",hand_ff_mask,hand_gravity_age,hand_gravity_held,hand_ff_max_abs";
 }
 
@@ -422,7 +422,8 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
       os << ',' << (*field)[c];
     }
   }
-  os << ',' << e.gated_pins;
+  os << ',' << e.gated_pins << ',' << static_cast<int>(e.level_state) << ',' << e.level_used << ','
+     << e.level_gated;
   os << ',' << p.hand_ff_mask << ',' << p.hand_gravity_age << ',' << p.hand_gravity_held << ','
      << p.hand_ff_max_abs;
 }

@@ -188,6 +188,27 @@
 // repeating a white measurement of a static anchor height would be
 // over-confident.
 //
+// ### Vertical direction (optional)
+//
+// Where a direction u in I is known to be the world vertical — a contact
+// frame's normal while it rests on ground the caller declares level (an
+// environment assumption, not a sensor: off unless the caller asks) — it
+// measures the tilt: e_z = R u + n, n ~ N(0, σ² I) with σ in rad. With
+// R = exp(ξ_φ) R̂ and the innovation taken at the measurement, not the state:
+//
+//   ν = −(R̂ û)_xy = H e,   H = [e_yᵀ; −e_xᵀ] on ξ_φ, 0 elsewhere   (û = u/‖u‖)
+//
+// H does not depend on the state and has no yaw column: the update leaves
+// yaw, position and every anchor unobserved. Through the stationary filter's
+// tilt–bias correlation it is what separates the horizontal accelerometer
+// bias from the tilt.
+//
+//   S = H P Hᵀ + σ² I₂,   NIS = νᵀ S⁻¹ ν;  NIS > gate → not applied, reported
+//   K = P Hᵀ S⁻¹,   δ = K ν,   P⁺ = P − K (P Hᵀ)ᵀ − (P Hᵀ) Kᵀ + K S Kᵀ
+//
+// The error of such a direction is not white (a floor's slope is one draw):
+// the caller spreads one σ over the samples it uses, not σ per sample.
+//
 // ### IMU → base
 //
 // BaseFromImu() turns the IMU state into the base pose and world velocity of a
@@ -249,6 +270,10 @@ enum class InekfStatus : std::uint8_t {
   /// UpdateGroundHeight: height non-finite, σ not > 0 or σ² not finite and
   /// normal, or gate not > 0 (+∞ is a gate that never refuses).
   kBadGroundModel = 19,
+  /// UpdateVertical: direction non-finite or shorter than 1e-6, σ not > 0 or
+  /// σ² not finite and normal, gate not > 0, or the direction not above the
+  /// estimate's horizontal ((R̂ û)_z ≤ 0: it must point up, not into the ground).
+  kBadVerticalModel = 20,
 };
 
 /// Γ_M(φ) = Σ_k [φ]×ᵏ/(k+M)! for M ∈ {0, 1, 2}, by its power series. Valid
@@ -328,6 +353,13 @@ struct GroundUpdateReport {
   double innovation{0.0};  ///< ν = h − e_zᵀ d̂_i [m], before the update
   double nis{0.0};         ///< ν² / (H P Hᵀ + σ²), on the prior P
   GroundUpdateResult result{GroundUpdateResult::kNone};
+};
+
+/// Outcome of one UpdateVertical(); written only when it returns kOk.
+struct VerticalUpdateReport {
+  Eigen::Vector2d innovation{Eigen::Vector2d::Zero()};  ///< ν = −(R̂ û)_xy [rad], prior
+  double nis{0.0};   ///< νᵀ (H P Hᵀ + σ² I)⁻¹ ν, on the prior P
+  bool used{false};  ///< false: NIS above the gate, state untouched
 };
 
 /// Base pose and world velocity derived from the IMU state.
@@ -426,6 +458,16 @@ class ContactInekf {
   [[nodiscard]] InekfStatus UpdateGroundHeight(int slot, double height, double sigma,
                                                double gate_chi2, bool inflate,
                                                GroundUpdateReport& report) noexcept;
+
+  /// Observe that `direction` (in I, any length ≥ 1e-6) is the world vertical,
+  /// pointing up — one that the estimate puts at or below the horizontal is
+  /// refused (kBadVerticalModel), since the model's sign holds only above it —
+  /// with standard deviation `sigma` [rad] per horizontal axis (preamble
+  /// §Vertical direction): gated by NIS ≤ `gate_chi2` (χ², 2 dof). Writes
+  /// `report` on kOk; a gated update leaves the state untouched and still
+  /// returns kOk.
+  [[nodiscard]] InekfStatus UpdateVertical(const Eigen::Vector3d& direction, double sigma,
+                                           double gate_chi2, VerticalUpdateReport& report) noexcept;
 
   /// Drop the state, slot mask and noise scales; keep the configuration.
   void Reset() noexcept;

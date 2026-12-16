@@ -168,6 +168,31 @@ locomotion_controller:
         gate_chi2: 10.83              # chi2(1), 99.9 %
         max_gated: 3
         settle_s: 0.08                # past the landing's rebound
+      # Level start (rtc_controllers contact_fsm.hpp §Level start): `enabled`
+      # declares that the floor the controller is activated on is level. While
+      # the robot then stands on both soles before its first step, the soles'
+      # normals are taken as the vertical: that tells the tilt from the
+      # horizontal accelerometer bias, which gravity alone cannot (the start
+      # reads a bias as a tilt of bias / g). One window per activation (not in
+      # the standby before it); it closes for good when the plan first lifts a
+      # foot, so nothing is assumed of the ground walked on. Off on a floor
+      # that is not level: its slope would be read as an accelerometer bias of
+      # g · slope.
+      # settle_s: a stance that has just taken the weight rocks on its soles;
+      # the window waits this long standing on both. A step before the window
+      # is used up leaves the activation without it.
+      # The window settles the tilt; the bias takes the stand after it (a few
+      # seconds) — stand that long before the first step.
+      # sigma: how level floor and sole are, for the whole window (not per sample).
+      # Shipped on: this profile's simulated floor is level. On a flat walk batch (12
+      # command cells x 2 IMU-noise seeds) it brought the gait closer to the
+      # truth-state gait (#1297).
+      level_start:
+        enabled: true
+        sigma: 1.0e-4                 # [rad]
+        settle_s: 1.0                 # [s] of standing before the window
+        window_s: 0.5                 # [s] of standing on every sole
+        gate_chi2: 13.82              # chi2(2), 99.9 %
       init:
         window_ticks: 1               # the first still sample starts the filter (in standby)
         timeout_s: 0.5                # active and not started for this long → the source fault

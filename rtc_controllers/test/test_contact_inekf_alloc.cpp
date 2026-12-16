@@ -142,12 +142,19 @@ TEST(ContactInekfAlloc, ContactOperationsAllocateNothing) {
         ok += f.UpdateGroundHeight(1, 0.0, 2e-3, 10.83, true, g) == InekfStatus::kOk ? 1 : 0;
         ok += f.UpdateGroundHeight(1, 1.0, 2e-3, 10.83, false, g) == InekfStatus::kOk ? 1 : 0;
         (void)f.UpdateGroundHeight(0, 0.0, 0.0, 10.83, false, g);  // refused
+        VerticalUpdateReport v;  // the vertical direction: applied, gated, refused
+        const Eigen::Vector3d up = f.rotation().transpose() * Eigen::Vector3d::UnitZ();
+        ok += f.UpdateVertical(up, 1e-3, 13.82, v) == InekfStatus::kOk ? 1 : 0;
+        const Eigen::Vector3d off = f.rotation().transpose() * Eigen::Vector3d(1.0, 0.0, 1.0);
+        ok += f.UpdateVertical(off, 1e-6, 13.82, v) == InekfStatus::kOk ? 1 : 0;  // gated
+        (void)f.UpdateVertical(up, 0.0, 13.82, v);                                // refused
+        (void)f.UpdateVertical(-up, 1e-3, 13.82, v);  // refused: into the ground
       }
     }
     news = new_gate.count();
     mallocs = malloc_gate.count();
   }
-  EXPECT_EQ(ok, 2040);
+  EXPECT_EQ(ok, 2060);
   EXPECT_EQ(news, 0U);
   EXPECT_EQ(mallocs, 0U);
 }

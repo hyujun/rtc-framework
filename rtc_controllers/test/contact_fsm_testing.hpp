@@ -61,6 +61,11 @@ struct ContactFsmTestAccess {
       out.push_back(static_cast<double>(s.anchor_age_[i]));
       out.push_back(static_cast<double>(s.pinned_[i]));
     }
+    out.push_back(static_cast<double>(s.level_state_));
+    out.push_back(static_cast<double>(s.level_settled_));
+    out.push_back(static_cast<double>(s.level_left_));
+    out.push_back(static_cast<double>(s.level_used_));
+    out.push_back(static_cast<double>(s.level_gated_));
     return out;  // core_status_ / report_valid_ / actions are per-tick outputs, checked apart
   }
 };

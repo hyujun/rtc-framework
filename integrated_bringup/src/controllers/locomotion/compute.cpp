@@ -164,6 +164,11 @@ void LocomotionController::ServiceRequests() noexcept {
     if (source_ && !standby_observing_) {
       source_->Reset();
     }
+    // The activation is where the operator's level-floor declaration holds
+    // (estimator.inekf.level_start), not the standby before it.
+    if (source_) {
+      source_->RequestLevelStart();
+    }
     source_epoch_known_ = false;  // a new session: no epoch of the last one is compared
     ClearLatch();
     serviced_reset_epoch_ = fault_reset_epoch_.load(std::memory_order_acquire);

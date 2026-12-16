@@ -305,6 +305,10 @@ void ContactInekfSequencer::Init(const ContactInekf::Config& core, const Contact
   fsm_ = checked;
   ground_ = GroundConfig{};
   settle_ticks_ = 1;
+  level_ = LevelConfig{};
+  level_ticks_ = 1;
+  level_settle_ticks_ = 1;
+  level_tick_sigma_ = 0.0;
   Reset();
 }
 
@@ -332,7 +336,59 @@ void ContactInekfSequencer::Init(const ContactInekf::Config& core, const Contact
   }
 }
 
+void ContactInekfSequencer::Init(const ContactInekf::Config& core, const ContactFsm::Config& fsm,
+                                 int num_slots, const GroundConfig& ground,
+                                 const LevelConfig& level) {
+  int ticks = 1;
+  int settle = 1;
+  double tick_sigma = 0.0;
+  if (level.enabled) {
+    ContactFsm checked;  // the FSM first: window_s is counted in its periods
+    checked.Init(fsm, num_slots);
+    const double periods = level.window_s / fsm.period;
+    const double settle_periods = level.settle_s / fsm.period;
+    bool ok = std::isfinite(level.sigma) && level.sigma > 0.0 && level.gate_chi2 > 0.0 &&
+              level.window_s > 0.0 && periods <= 1e6 && level.settle_s > 0.0 &&
+              settle_periods <= 1e6;
+    if (ok) {
+      settle = std::max(1, static_cast<int>(std::ceil(settle_periods * (1.0 - 1e-12))));
+      ticks = std::max(1, static_cast<int>(std::ceil(periods * (1.0 - 1e-12))));
+      tick_sigma = level.sigma * std::sqrt(static_cast<double>(ticks) * num_slots);
+      const double var = tick_sigma * tick_sigma;
+      ok = std::isfinite(var) && std::isnormal(var);
+    }
+    if (!ok) {
+      throw std::invalid_argument(
+          "ContactInekfSequencer::Init: level needs a finite sigma > 0, gate_chi2 > 0, "
+          "0 < window_s <= 1e6 periods, 0 < settle_s <= 1e6 periods and a finite normal "
+          "per-tick variance (sigma^2 * window ticks * slots)");
+    }
+  }
+  Init(core, fsm, num_slots, ground);
+  level_ = level;
+  level_ticks_ = ticks;
+  level_settle_ticks_ = settle;
+  level_tick_sigma_ = tick_sigma;
+}
+
+bool ContactInekfSequencer::ArmLevelStart() noexcept {
+  if (!level_.enabled || !core_.initialized()) {
+    return false;
+  }
+  level_state_ = LevelStartState::kArmed;
+  level_settled_ = 0;
+  level_left_ = level_ticks_;
+  level_used_ = 0;
+  level_gated_ = 0;
+  return true;
+}
+
 void ContactInekfSequencer::Reset() noexcept {
+  level_state_ = LevelStartState::kIdle;
+  level_settled_ = 0;
+  level_left_ = 0;
+  level_used_ = 0;
+  level_gated_ = 0;
   core_.Reset();
   fsm_.Reset();
   core_status_ = InekfStatus::kOk;
@@ -488,6 +544,10 @@ ContactFsmStatus ContactInekfSequencer::Step(const ContactStepInput& in) noexcep
     }
   }
 
+  if (consistent && level_state_ == LevelStartState::kArmed) {
+    LevelStart(in);
+  }
+
   const std::span<ContactUpdateReport> report(report_.data(), n);
   ContactFsmStatus out = ContactFsmStatus::kOk;
   if (!consistent) {
@@ -517,6 +577,47 @@ void ContactInekfSequencer::Pin(int slot) noexcept {
   }
   ground_report_[Index(slot)] = g;
   gated_pins_ = g.result == GroundUpdateResult::kGated ? SaturatingAdd(gated_pins_, 1) : 0;
+}
+
+void ContactInekfSequencer::LevelStart(const ContactStepInput& in) noexcept {
+  const int n = num_slots();
+  const std::uint32_t all = (std::uint32_t{1} << static_cast<std::uint32_t>(n)) - 1U;
+  if ((in.planned_mask & all) != all) {
+    level_state_ = LevelStartState::kEnded;  // the plan lifts a slot: closed for good
+    level_left_ = 0;
+    return;
+  }
+  bool standing = true;
+  for (int i = 0; standing && i < n; ++i) {
+    standing = fsm_.mode(i) == ContactMode::kStance;
+  }
+  if (!standing) {
+    level_settled_ = 0;  // not standing on every slot: the wait starts again
+    return;
+  }
+  if (in.contact_normals.size() != static_cast<std::size_t>(n)) {
+    return;  // nothing measured this tick: neither the wait nor the window moves
+  }
+  if (level_settled_ < level_settle_ticks_) {
+    level_settled_ += std::min(in.periods, level_settle_ticks_ - level_settled_);
+    return;  // the stance is still settling
+  }
+  for (int i = 0; i < n; ++i) {
+    VerticalUpdateReport v;
+    const InekfStatus st = core_.UpdateVertical(in.contact_normals[static_cast<std::size_t>(i)],
+                                                level_tick_sigma_, level_.gate_chi2, v);
+    if (st != InekfStatus::kOk) {
+      core_status_ = st;  // this slot's sample is lost; the window goes on
+    } else if (v.used) {
+      level_used_ = SaturatingAdd(level_used_, 1);
+    } else {
+      level_gated_ = SaturatingAdd(level_gated_, 1);
+    }
+  }
+  level_left_ -= std::min(in.periods, level_left_);
+  if (level_left_ == 0) {
+    level_state_ = LevelStartState::kDone;
+  }
 }
 
 void ContactInekfSequencer::FinishTick(int periods) noexcept {

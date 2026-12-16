@@ -207,6 +207,12 @@ class MeasuredStateSource {
   /// Update(), or while Update() cannot run (activation).
   virtual void Reset() noexcept = 0;
 
+  /// The caller declares, for the session that starts now, that the stance
+  /// stands on a level floor (estimator.inekf.level_start): a source that can
+  /// use it does so once; any other ignores it. Reset() withdraws it. Same
+  /// thread rule as Reset().
+  virtual void RequestLevelStart() noexcept {}
+
   /// Fill `out` from this tick's `state`. RT: no allocation, no throw.
   /// @param tick           what the caller knows on this tick (SourceTickInput)
   /// @param now_steady_ns  the steady clock, read on this tick

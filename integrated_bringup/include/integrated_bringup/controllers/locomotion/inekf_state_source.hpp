@@ -172,6 +172,12 @@ class ImuFrameKinematics {
                std::span<rtc::estimation::ContactKinematics> kin,
                std::span<Eigen::Vector3d> rdot) noexcept;
 
+  /// The z axis of every slot's contact frame in I, at the last Compute()'s q
+  /// (the contact plane's normal for a frame whose z is the sole's normal,
+  /// out of the ground: the level start refuses one that points into it).
+  /// @param normals  num_slots() entries
+  void ContactNormals(std::span<Eigen::Vector3d> normals) const noexcept;
+
  private:
   rtc_urdf_bridge::RtModelHandle handle_;
   std::vector<pinocchio::FrameIndex> frames_;
@@ -203,6 +209,8 @@ class InekfStateSource final : public MeasuredStateSource {
                    std::vector<int> body_to_full);
 
   void Reset() noexcept override;
+  /// Arm the level start now, or at the start if the filter has not started.
+  void RequestLevelStart() noexcept override;
   [[nodiscard]] bool Update(const rtc::ControllerState& state, const DeviceIndices& indices,
                             const SourceTickInput& tick, int64_t now_steady_ns,
                             MeasuredRobotState& out) noexcept override;
@@ -255,6 +263,8 @@ class InekfStateSource final : public MeasuredStateSource {
   std::array<rtc::estimation::ContactKinematics, rtc::estimation::kInekfMaxContacts> kin_{};
   std::array<Eigen::Vector3d, rtc::estimation::kInekfMaxContacts> rdot_{};
   std::array<Eigen::Vector3d, rtc::estimation::kInekfMaxContacts> stance_{};
+  std::array<Eigen::Vector3d, rtc::estimation::kInekfMaxContacts> normals_{};
+  bool level_pending_{false};  ///< a requested level start waits for the filter's start
   std::array<double, kMaxStateJoints> q_body_{};
   std::array<double, kMaxStateJoints> qd_body_{};
 };

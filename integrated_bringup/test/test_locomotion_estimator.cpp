@@ -206,6 +206,33 @@ TEST_F(LocomotionStandbyTest, TheStandbyStartsTheEstimateAndTheActivationTakesIt
   EXPECT_EQ(Mode::kNominal, LastMode());
 }
 
+// The level start belongs to the activation: the standby's filter start opens
+// no window (the robot hangs or sits in damping there), the activation does.
+TEST_F(LocomotionStandbyTest, TheLevelStartIsArmedByTheActivationNotTheStandby) {
+  YAML::Node cfg = InekfConfig(false);
+  cfg["estimator"]["inekf"]["level_start"]["enabled"] = true;
+  Configure(cfg);
+  MakeStanding();
+  for (int t = 0; t < 30; ++t) {
+    StandbyTick();
+  }
+  ASSERT_TRUE(Measured().estimator.initialized);
+  EXPECT_EQ(0, Measured().estimator.level_state) << "armed in the standby";
+  Activate();
+  last_out_ = Tick();
+  EXPECT_EQ(1, Measured().estimator.level_state) << "the activation did not arm it";
+  EXPECT_EQ(0, Measured().estimator.level_used) << "used before settle_s";
+
+  // Off: the activation's request opens nothing.
+  cfg["estimator"]["inekf"]["level_start"]["enabled"] = false;
+  Configure(cfg);
+  MakeStanding();
+  Activate();
+  TickFor(5);
+  ASSERT_TRUE(Measured().estimator.initialized);
+  EXPECT_EQ(0, Measured().estimator.level_state);
+}
+
 TEST_F(LocomotionStandbyTest, AStandbyThatIsNotStillIsNotReadyUntilAStillSample) {
   Configure(InekfConfig(false));
   MakeStanding();
