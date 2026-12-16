@@ -359,9 +359,9 @@ void ContactInekfSequencer::Init(const ContactInekf::Config& core, const Contact
     }
     if (!ok) {
       throw std::invalid_argument(
-          "ContactInekfSequencer::Init: level needs sigma > 0, gate_chi2 > 0, 0 < window_s, "
-          "settle_s <= "
-          "1e6 periods and a finite normal per-tick variance");
+          "ContactInekfSequencer::Init: level needs a finite sigma > 0, gate_chi2 > 0, "
+          "0 < window_s <= 1e6 periods, 0 < settle_s <= 1e6 periods and a finite normal "
+          "per-tick variance (sigma^2 * window ticks * slots)");
     }
   }
   Init(core, fsm, num_slots, ground);

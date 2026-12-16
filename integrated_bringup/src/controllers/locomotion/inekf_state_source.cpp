@@ -416,7 +416,11 @@ void InekfStateSource::Reset() noexcept {
 void InekfStateSource::RequestLevelStart() noexcept {
   // One window per request. A filter restarted by a fault after it is
   // somewhere nobody declared level: RestartFilter() leaves it closed.
-  level_pending_ = !(started_ && seq_.ArmLevelStart());
+  // Pending only for a filter that has not started: a refusal (off) is final.
+  level_pending_ = !started_;
+  if (started_) {
+    (void)seq_.ArmLevelStart();
+  }
 }
 
 void InekfStateSource::TryStart(bool kinematics_ok, const Eigen::Vector3d& gyro,
@@ -697,6 +701,7 @@ void InekfStateSource::FillTelemetry(MeasuredRobotState& out, bool stepped) noex
   tel.gated_pins = seq_.consecutive_gated_pins();
   tel.level_state = static_cast<uint8_t>(seq_.level_state());
   tel.level_used = seq_.level_updates_used();
+  tel.level_gated = seq_.level_updates_gated();
   tel.estimated_mask = 0;
   const est::ContactFsm& fsm = seq_.fsm();
   for (int c = 0; c < num_slots_; ++c) {

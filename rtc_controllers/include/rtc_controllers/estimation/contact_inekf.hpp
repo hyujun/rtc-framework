@@ -271,7 +271,8 @@ enum class InekfStatus : std::uint8_t {
   /// normal, or gate not > 0 (+∞ is a gate that never refuses).
   kBadGroundModel = 19,
   /// UpdateVertical: direction non-finite or shorter than 1e-6, σ not > 0 or
-  /// σ² not finite and normal, or gate not > 0.
+  /// σ² not finite and normal, gate not > 0, or the direction not above the
+  /// estimate's horizontal ((R̂ û)_z ≤ 0: it must point up, not into the ground).
   kBadVerticalModel = 20,
 };
 
@@ -459,6 +460,8 @@ class ContactInekf {
                                                GroundUpdateReport& report) noexcept;
 
   /// Observe that `direction` (in I, any length ≥ 1e-6) is the world vertical,
+  /// pointing up — one that the estimate puts at or below the horizontal is
+  /// refused (kBadVerticalModel), since the model's sign holds only above it —
   /// with standard deviation `sigma` [rad] per horizontal axis (preamble
   /// §Vertical direction): gated by NIS ≤ `gate_chi2` (χ², 2 dof). Writes
   /// `report` on kOk; a gated update leaves the state untouched and still

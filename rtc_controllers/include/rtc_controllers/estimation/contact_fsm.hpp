@@ -386,7 +386,7 @@ struct ContactStepInput {
 enum class LevelStartState : std::uint8_t {
   kIdle = 0,   ///< Not armed (off, or not asked since the last Reset()).
   kArmed = 1,  ///< The window is open.
-  kDone = 2,   ///< Every tick of the window was used.
+  kDone = 2,   ///< The window ran out: level_updates_used() / _gated() say what it applied.
   kEnded = 3,  ///< A slot left the plan's contact before that.
 };
 
@@ -495,7 +495,8 @@ class ContactInekfSequencer {
 
   [[nodiscard]] LevelStartState level_state() const noexcept { return level_state_; }
 
-  /// Vertical updates applied / gated since ArmLevelStart().
+  /// Vertical updates applied / gated since ArmLevelStart(). One the core
+  /// refused is in neither count (core_status() of that tick names it).
   [[nodiscard]] int level_updates_used() const noexcept { return level_used_; }
 
   [[nodiscard]] int level_updates_gated() const noexcept { return level_gated_; }

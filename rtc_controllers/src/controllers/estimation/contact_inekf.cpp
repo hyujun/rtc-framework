@@ -792,6 +792,12 @@ InekfStatus ContactInekf::UpdateVertical(const Eigen::Vector3d& direction, doubl
 
   // H = [e_yᵀ; −e_xᵀ] on ξ_φ: P Hᵀ = [P(:,1)  −P(:,0)].
   const Vec3 m = R_ * (direction / length);
+  if (!(m.z() > 0.0)) {
+    // Past the horizontal the innovation's sign turns over while the NIS, even
+    // in ν, cannot tell: a direction given pointing down would drive the tilt
+    // away, ungated.
+    return InekfStatus::kBadVerticalModel;
+  }
   const Eigen::Vector2d nu(-m.x(), -m.y());
   const int D = dim();
   using Cols2 = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::ColMajor, kInekfMaxDim, 2>;

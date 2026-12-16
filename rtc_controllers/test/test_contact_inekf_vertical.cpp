@@ -240,14 +240,23 @@ TEST(ContactInekfVertical, RefusalsLeaveTheFilterBitIdentical) {
   };
 
   const Case cases[] = {
-      {Vec3(nan, 0, 1), kSigma, kGate},   {Vec3(0, inf, 1), kSigma, kGate},
-      {Vec3::Zero(), kSigma, kGate},      {Vec3(0, 0, 1e-7), kSigma, kGate},
+      {Vec3(nan, 0, 1), kSigma, kGate},
+      {Vec3(0, inf, 1), kSigma, kGate},
+      {Vec3::Zero(), kSigma, kGate},
+      {Vec3(0, 0, 1e-7), kSigma, kGate},
       {Vec3(0, 0, 1e200), kSigma, kGate},  // the norm overflows
-      {Vec3::UnitZ(), 0.0, kGate},        {Vec3::UnitZ(), -kSigma, kGate},
-      {Vec3::UnitZ(), nan, kGate},        {Vec3::UnitZ(), inf, kGate},
-      {Vec3::UnitZ(), 1e-170, kGate},     {Vec3::UnitZ(), 1e200, kGate},
-      {Vec3::UnitZ(), kSigma, 0.0},       {Vec3::UnitZ(), kSigma, -1.0},
+      {Vec3::UnitZ(), 0.0, kGate},
+      {Vec3::UnitZ(), -kSigma, kGate},
+      {Vec3::UnitZ(), nan, kGate},
+      {Vec3::UnitZ(), inf, kGate},
+      {Vec3::UnitZ(), 1e-170, kGate},
+      {Vec3::UnitZ(), 1e200, kGate},
+      {Vec3::UnitZ(), kSigma, 0.0},
+      {Vec3::UnitZ(), kSigma, -1.0},
       {Vec3::UnitZ(), kSigma, nan},
+      // Not above the estimate's horizontal: the model's sign holds only there.
+      {-VerticalSeenFrom(f, Vec3::Zero()), kSigma, kGate},
+      {f.rotation().transpose() * Vec3(1.0, 0.0, -1e-3), kSigma, kGate},
   };
   for (const Case& c : cases) {
     rep.nis = 42.0;

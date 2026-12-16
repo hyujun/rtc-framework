@@ -1300,6 +1300,7 @@ TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   }
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kDone), out.estimator.level_state);
   EXPECT_EQ(2 * window, out.estimator.level_used);
+  EXPECT_EQ(0, out.estimator.level_gated);
   EXPECT_GE(ticks, window + settle);
   EXPECT_EQ(0, ref.estimator.level_used);
   EXPECT_LT(sole_tilt(*level), 3e-4);

@@ -208,6 +208,33 @@ TEST(ContactFsmLevel, AWindowWithoutNormalsWaits) {
   EXPECT_TRUE(BitEqual(a, b));
 }
 
+TEST(ContactFsmLevel, AWindowOfNormalsIntoTheGroundRunsOutWithNothingApplied) {
+  const Scenario sc{World::kStatic, Shift::kNone, 2.0};
+  Stream s = MakeStream(sc, kSeed + 34);
+  for (Vec3& n : s.normal) {
+    n = -n;  // a contact frame whose z points down
+  }
+  ContactInekfSequencer seq;
+  ContactInekfSequencer plain;
+  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+  plain.Init(CoreFixture(), FsmFixture(), 2);
+  Start(seq, s);
+  Start(plain, s);
+  ASSERT_TRUE(seq.ArmLevelStart());
+  bool refused = false;
+  for (std::size_t k = kInitTicks; k < s.samples.size(); ++k) {
+    ASSERT_EQ(Step(seq, s, k), ContactFsmStatus::kOk);
+    ASSERT_EQ(Step(plain, s, k, false), ContactFsmStatus::kOk);
+    refused = refused || seq.core_status() == InekfStatus::kBadVerticalModel;
+  }
+  // The window counts its ticks, not what they applied: the counts tell.
+  EXPECT_EQ(seq.level_state(), LevelStartState::kDone);
+  EXPECT_TRUE(refused);
+  EXPECT_EQ(seq.level_updates_used(), 0);
+  EXPECT_EQ(seq.level_updates_gated(), 0);
+  EXPECT_TRUE(BitEqual(Capture(seq.core()), Capture(plain.core())));
+}
+
 // ── effect ───────────────────────────────────────────────────────────────────
 
 TEST(ContactFsmLevel, ALevelStandSeparatesTheTiltFromTheAccelerometerBias) {

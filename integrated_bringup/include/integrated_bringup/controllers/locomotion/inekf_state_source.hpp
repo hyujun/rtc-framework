@@ -173,7 +173,8 @@ class ImuFrameKinematics {
                std::span<Eigen::Vector3d> rdot) noexcept;
 
   /// The z axis of every slot's contact frame in I, at the last Compute()'s q
-  /// (the contact plane's normal for a frame whose z is the sole's normal).
+  /// (the contact plane's normal for a frame whose z is the sole's normal,
+  /// out of the ground: the level start refuses one that points into it).
   /// @param normals  num_slots() entries
   void ContactNormals(std::span<Eigen::Vector3d> normals) const noexcept;
 
