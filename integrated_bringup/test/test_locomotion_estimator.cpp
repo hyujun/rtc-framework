@@ -223,8 +223,9 @@ TEST_F(LocomotionStandbyTest, TheLevelStartIsArmedByTheActivationNotTheStandby) 
   EXPECT_EQ(1, Measured().estimator.level_state) << "the activation did not arm it";
   EXPECT_EQ(0, Measured().estimator.level_used) << "used before settle_s";
 
-  // Off (the shipped value): the activation's request opens nothing.
-  Configure(InekfConfig(false));
+  // Off: the activation's request opens nothing.
+  cfg["estimator"]["inekf"]["level_start"]["enabled"] = false;
+  Configure(cfg);
   MakeStanding();
   Activate();
   TickFor(5);

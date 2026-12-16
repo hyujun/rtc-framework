@@ -184,8 +184,11 @@ locomotion_controller:
       # The window settles the tilt; the bias takes the stand after it (a few
       # seconds) — stand that long before the first step.
       # sigma: how level floor and sole are, for the whole window (not per sample).
+      # Shipped on: this profile's simulated floor is level. On a flat walk batch (12
+      # command cells x 2 IMU-noise seeds) it brought the gait closer to the
+      # truth-state gait (#1297).
       level_start:
-        enabled: false
+        enabled: true
         sigma: 1.0e-4                 # [rad]
         settle_s: 1.0                 # [s] of standing before the window
         window_s: 0.5                 # [s] of standing on every sole
