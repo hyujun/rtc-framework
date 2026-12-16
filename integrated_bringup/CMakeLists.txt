@@ -2904,6 +2904,10 @@ if(BUILD_TESTING)
   # tools/standing_eval/walk_gate.py (read from the source tree): the counter line,
   # the CM's refusals, the gait order and the E-STOP edge it judges.
   ament_add_pytest_test(test_standing_eval_walk_gate test/test_standing_eval_walk_gate.py)
+  # tools/standing_eval/terrain_report.py (read from the source tree): a run
+  # directory read back on its own terrain, and the runs it cannot read.
+  ament_add_pytest_test(test_standing_eval_terrain_report
+    test/test_standing_eval_terrain_report.py)
   # tools/standing_eval/twist_script.py (read from the source tree): the wall and
   # the sim (lock-step) time axes of the command script.
   ament_add_pytest_test(test_standing_eval_twist_script

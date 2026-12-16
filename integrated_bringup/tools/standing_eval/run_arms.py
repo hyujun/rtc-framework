@@ -124,6 +124,18 @@ estimator_inekf); an arm that already runs with an overlay gets the two merged
 into one file under ``<out>/overlays/`` (one overlay per launch; two that set
 one key to different values are refused up front). run.json records the source.
 
+``--terrain SPEC`` runs every arm on a floor that is not flat: a copy of the
+profile's plant with the spec's terrain (rtc_tools terrain_mjcf — a tilted
+floor, a step, a grid of random heights; gravity as it is) written to
+``<out>/terrain/terrain.xml`` and given to the launch as one more overlay piece
+(merged like ``--source``'s). The copy is checked as compiled before any run —
+``flat`` must be the plant's own model, any other must have its surface where
+the spec says — and run.json's ``terrain`` records the spec, the copy's hash
+and whether the simulator loaded it (a run that did not is an error). A run on
+a terrain is read by terrain_report.py; the stance windows count a fall over
+the support surface (stance_metrics), with or without a terrain. On a slope use
+``--script forward``: the walk script's yaw step turns the heading against it.
+
 Each run's recorder CSV / JSON and the controller log session land in
 ``<out>/<arm>_<k>/``. Run it under ``repo_scripts/scripts/with_verify_hold.sh``
 so no build starts between runs, with the workspace environment sourced.
@@ -143,6 +155,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from pathlib import Path
 
@@ -152,6 +165,7 @@ from integrated_bringup.stand_pose import stand_pose
 from rtc_tools.analysis import stance_metrics as sm, walk_metrics as wm
 from rtc_tools.analysis.weight_overlay import WeightOverlayError, merge_overlay_files
 from rtc_tools.launch.cpu_shield import mpc_solver_threads
+from rtc_tools.validation import terrain_mjcf
 from rtc_tools.validation.model_match import model_match
 
 LOCO = "locomotion_controller"
@@ -622,6 +636,101 @@ def arm_overlays(
     return out
 
 
+# Where a terrain's compiled surface is read against its spec [m]: a lattice
+# over the ground a run covers, off the round numbers a spec's edges sit on.
+TERRAIN_CHECK_POINTS = [(-1.0 + 0.371 * i, -1.5 + 0.293 * j) for i in range(25) for j in range(11)]
+TERRAIN_HEIGHT_TOL_M = 1e-9
+
+
+def find_key(node, key: str):
+    """The first value of `key` in a parameter tree; None when it has none."""
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for value in node.values():
+            found = find_key(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def terrain_model(spec: str, floor: str, source: Path, out_dir: Path) -> dict:
+    """The terrain's copy of the plant `source` under `out_dir`, checked as compiled.
+
+    A flat terrain's copy must compile to the source's own model (the baseline
+    is the shipped plant, not a look-alike); any other must have its surface
+    where the spec says. Returns the run's record of it (``model`` = the copy).
+    """
+    terrain = terrain_mjcf.parse_spec(spec)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model = out_dir / "terrain.xml"
+    record = {
+        **terrain_mjcf.generate(source, model, terrain, floor),
+        "model": str(model),
+        "source": str(source),
+        "source_sha256": file_sha256(source),
+        "flat": terrain.is_flat,
+    }
+    if terrain.is_flat:
+        record["compiled_differences"] = terrain_mjcf.compiled_differences(source, model)
+        if record["compiled_differences"]:
+            raise ValueError(
+                f"--terrain {spec}: the flat copy does not compile to its source "
+                f"({', '.join(record['compiled_differences'])})"
+            )
+    else:
+        record["compiled_height_error"] = terrain_mjcf.compiled_height_error(
+            model, source, terrain, TERRAIN_CHECK_POINTS, floor
+        )
+        if not record["compiled_height_error"] <= TERRAIN_HEIGHT_TOL_M:
+            raise ValueError(
+                f"--terrain {spec}: the compiled surface is {record['compiled_height_error']} m "
+                "off the spec"
+            )
+    return record
+
+
+def terrain_overlays(
+    arms: list[str],
+    mpc_layout: bool,
+    overlays: dict[str, str],
+    model: Path,
+    merge_dir: Path,
+    profile: str,
+    sim_node: str = "mujoco_simulator",
+) -> dict[str, str]:
+    """`overlays` with the terrain's plant on every arm (``--terrain``).
+
+    The plant is one overlay piece (the simulator's ``model_path``); an arm
+    that already runs with an overlay — its own default included — gets the
+    two merged into ``<merge_dir>/<arm>_terrain.yaml``.
+    """
+    merge_dir.mkdir(parents=True, exist_ok=True)
+    piece = merge_dir / "terrain.yaml"
+    piece.write_text(yaml.safe_dump({sim_node: {"ros__parameters": {"model_path": str(model)}}}))
+    out = dict(overlays)
+    for arm in arms:
+        own = overlays.get(arm, default_overlay(arm, mpc_layout))
+        if own is None:
+            out[arm] = str(piece)
+            continue
+        from integrated_bringup.sim_overlay import resolve_sim_overlay
+
+        merged = merge_dir / f"{arm}_terrain.yaml"
+        try:
+            merge_overlay_files([Path(resolve_sim_overlay(own, profile)), piece], merged)
+        except (WeightOverlayError, RuntimeError) as e:
+            raise ValueError(f"--terrain: arm {arm}: {e}") from e
+        out[arm] = str(merged)
+    return out
+
+
+def terrain_loaded(record: dict, launch_log: str) -> bool:
+    """Whether the plant the simulator loaded is the terrain's copy."""
+    loaded = PLANT_LINE.search(launch_log)
+    return loaded is not None and Path(loaded.group(1)) == Path(record["model"])
+
+
 def cmd_start_s(args: argparse.Namespace) -> float | None:
     """The run's command start [s since the controller's activation]; None = at once."""
     t0 = getattr(args, "cmd_start", None)  # absent on a caller that never parsed it
@@ -854,6 +963,8 @@ def window_metrics(csv_path: Path, events: list[dict], z_ref: float) -> dict:
         return {}
     samples = sm.read_csv(csv_path)
     marks = {e["name"]: e.get("sim_stamp") for e in events}
+    # A fall is counted over the support surface, from the recording's start.
+    support_ref = sm.support_reference(samples, 5.0)
     out: dict = {}
     for name in sorted({n[: -len("_start")] for n in marks if n.endswith("_start")}):
         t_start, t_end = marks.get(f"{name}_start"), marks.get(f"{name}_end")
@@ -862,7 +973,9 @@ def window_metrics(csv_path: Path, events: list[dict], z_ref: float) -> dict:
             continue
         inside = [s for s in samples if t_start <= s.t <= t_end]
         try:
-            m = sm.compute(inside, settle_s=0.0, force_threshold_n=5.0, z_ref=z_ref)
+            m = sm.compute(
+                inside, settle_s=0.0, force_threshold_n=5.0, z_ref=z_ref, support_ref=support_ref
+            )
         except ValueError as e:
             out[name] = {"error": str(e)}
             continue
@@ -1071,6 +1184,9 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
     }
     if args.mpc_sync is not None:
         note["mpc_sync"] = args.mpc_sync
+    terrain = getattr(args, "terrain_record", None)  # absent on a caller that never parsed it
+    if terrain is not None:
+        note["terrain"] = dict(terrain)
     args.run_out = out
     args.twist_proc = None
     clock = None
@@ -1201,6 +1317,13 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
                 )
             except Exception as exc:  # the run's data is kept; the judge refuses it
                 note["provenance_error"] = f"{type(exc).__name__}: {exc}"
+            if terrain is not None:
+                # A run on another plant than its terrain's is not that terrain's run.
+                note["terrain"]["loaded"] = terrain_loaded(
+                    terrain, (out / "launch.log").read_text(errors="replace")
+                )
+                if not note["terrain"]["loaded"]:
+                    note["error"] = "the simulator did not load the terrain's model"
             (out / "run.json").write_text(json.dumps(note, indent=2) + "\n")
     return note
 
@@ -1313,6 +1436,17 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         help="the scene's sliding friction for every contact (the simulator's contact "
         "override, merged into each arm's overlay)",
+    )
+    p.add_argument(
+        "--terrain",
+        metavar="SPEC",
+        help="every arm on a copy of the profile's plant with this floor "
+        "(rtc_tools terrain_mjcf: flat | tilt:… | step:… | grid:…), written under --out",
+    )
+    p.add_argument(
+        "--terrain-floor",
+        default="floor",
+        help="--terrain: the name of the plant's floor plane geom",
     )
     p.add_argument(
         "--launch-arg",
@@ -1447,7 +1581,32 @@ def main(argv: list[str] | None = None) -> int:
             args.out / "overlays",
             args.profile,
         )
-    except ValueError as e:
+        args.terrain_record = None
+        if args.terrain is not None:
+            terrain_mjcf.parse_spec(args.terrain)  # a spec it cannot read, before any file
+            from ament_index_python.packages import get_package_share_directory
+
+            sim_yaml = (
+                Path(get_package_share_directory("integrated_bringup"))
+                / "config"
+                / args.profile
+                / "mujoco_simulator.yaml"
+            )
+            source = find_key(yaml.safe_load(sim_yaml.read_text()), "model_path")
+            if not source:
+                raise ValueError(f"--terrain: {sim_yaml} names no model_path")
+            args.terrain_record = terrain_model(
+                args.terrain, args.terrain_floor, plant_path(source), args.out / "terrain"
+            )
+            args.overlay = terrain_overlays(
+                args.arms,
+                args.mpc_layout,
+                args.overlay,
+                Path(args.terrain_record["model"]),
+                args.out / "overlays",
+                args.profile,
+            )
+    except (ValueError, OSError, ET.ParseError) as e:
         p.error(str(e))
     notes = []
     for k in range(args.k0, args.k0 + args.k):
@@ -1458,7 +1617,16 @@ def main(argv: list[str] | None = None) -> int:
     # A part of a batch (--k0) keeps the other parts' lists.
     name = "runs.json" if args.k0 == 0 else f"runs_k{args.k0}.json"
     (args.out / name).write_text(json.dumps(notes, indent=2) + "\n")
-    return 0 if all(n.get("recorder_rc") == 0 and n.get("events_ok", True) for n in notes) else 1
+    return (
+        0
+        if all(
+            n.get("recorder_rc") == 0
+            and n.get("events_ok", True)
+            and (n.get("terrain") or {}).get("loaded", True)
+            for n in notes
+        )
+        else 1
+    )
 
 
 if __name__ == "__main__":

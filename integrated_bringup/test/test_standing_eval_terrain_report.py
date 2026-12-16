@@ -1,0 +1,133 @@
+"""tools/standing_eval/terrain_report.py (not installed — read from the source tree).
+
+One run directory as run_arms leaves it, read back: the run's own terrain,
+script and command start reach the summary, and a run it cannot read is an
+error line rather than a verdict.
+"""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+
+from rtc_tools.analysis import stance_metrics as sm, walk_metrics as wm
+
+_PATH = Path(__file__).resolve().parents[1] / "tools" / "standing_eval" / "terrain_report.py"
+_SPEC = importlib.util.spec_from_file_location("standing_eval_terrain_report", _PATH)
+terrain_report = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(terrain_report)
+
+DT = 0.01
+T0 = 6.0  # the command's start on the simulator's time
+Z0 = 0.76
+SLOPE = 0.05  # tan of the terrain's pitch, about
+
+
+def _write(path: Path, columns: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(columns)
+        writer.writerows(zip(*columns.values(), strict=True))
+
+
+def make_run(out: Path, k: int, spec: str | None, *, fault_at: float | None = None) -> Path:
+    """A robot that glides the forward script on both feet, down the spec's slope."""
+    run = out / f"walk_{k}"
+    script = wm.COMMAND_SCRIPTS["forward"]
+    t = np.arange(3.0, T0 + wm.script_length(script) + 1.0, DT)
+    cmd = np.array([wm.command_at(script, x - T0)[0] for x in t])
+    px = np.cumsum(cmd) * DT
+    ground = -SLOPE * px if spec else np.zeros(len(t))
+    samples = [
+        sm.Sample(
+            float(x),
+            (px[i], 0.0, Z0 + ground[i]),
+            (1.0, 0.0, 0.0, 0.0),
+            ((px[i], 0.1, ground[i]), (px[i], -0.1, ground[i])),
+            (160.0, 160.0),
+        )
+        for i, x in enumerate(t)
+    ]
+    run.mkdir(parents=True)
+    sm.write_csv(run / "stance.csv", samples, 2, sim_t=list(t))
+    fault = (t >= fault_at).astype(float) if fault_at is not None else np.zeros(len(t))
+    tick = np.arange(len(t), dtype=float)
+    _write(
+        run / terrain_report.walk_gate.DIAG,
+        {
+            "t_relative_s": t - 2.0,
+            "tick": tick,
+            "cmd_vx": cmd,
+            "contact_mask": np.full(len(t), 3.0),
+            "fault_latched": fault,
+            "fault_cause": fault * 5.0,
+            "lambda_left_fz": np.full(len(t), 160.0),
+            "lambda_right_fz": np.full(len(t), 160.0),
+        },
+    )
+    _write(
+        run / terrain_report.walk_gate.TRUTH,
+        {
+            "tick": tick,
+            "truth_mask": np.full(len(t), 7.0),
+            "truth_grf_left_fz": np.full(len(t), 160.0),
+            "truth_grf_right_fz": np.full(len(t), 160.0),
+        },
+    )
+    note = {
+        "arm": "walk",
+        "k": k,
+        "z_ref": Z0,
+        "stop_window": 3.0,
+        "script": "forward",
+        "twist_events": [{"event": "start", "start_sim": T0, "activation_sim": 2.0}],
+    }
+    if spec:
+        note["terrain"] = {"spec": spec, "loaded": True}
+    (run / "run.json").write_text(json.dumps(note))
+    return run
+
+
+def test_each_run_is_read_on_its_own_terrain(tmp_path, capsys):
+    tilt = "tilt:pitch=-2.8624"  # atan(0.05)
+    make_run(tmp_path, 0, None)
+    make_run(tmp_path, 1, tilt)
+    make_run(tmp_path, 2, tilt, fault_at=T0 + 6.0)
+    assert terrain_report.main([str(tmp_path)]) == 0
+    flat, slope, failed = json.loads((tmp_path / "terrain_report.json").read_text())
+    assert flat["terrain"] == "flat" and flat["completed"] is True
+    # 7.5 m down the slope: 0.375 m under the start, and not a fall.
+    assert slope["terrain"] == tilt and slope["completed"] is True and slope["fallen"] is False
+    assert abs(slope["support_rise_end"] + 0.375) < 2e-3
+    assert abs(slope["loaded_foot_residual"]["max"]) < 1e-4  # the feet are on the spec's terrain
+    assert slope["base_over_support"]["height_vs_support_max"] < 1e-9
+    assert failed["completed"] is False and failed["fault_cause"] == "plan loss"
+    assert abs(failed["failure"]["t_since_start_s"] - 6.0) < 2 * DT
+    lines = capsys.readouterr().out.splitlines()
+    assert "COMPLETED" in lines[0] and "COMPLETED" in lines[1]
+    assert "FAILED fault at 6.0" in lines[2] and "(plan loss)" in lines[2]
+
+
+def test_a_run_it_cannot_read_is_an_error_not_a_verdict(tmp_path, capsys):
+    assert terrain_report.main([str(tmp_path)]) == 2  # no run at all
+    run = make_run(tmp_path, 0, None)
+    note = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**note, "twist_events": []}))
+    broken = make_run(tmp_path, 1, None)
+    (broken / "stance.csv").unlink()
+    refused = make_run(tmp_path, 2, "tilt:pitch=2")
+    note = json.loads((refused / "run.json").read_text())
+    (refused / "run.json").write_text(
+        json.dumps({**note, "error": "the simulator did not load the terrain's model"})
+    )
+    assert terrain_report.main([str(tmp_path)]) == 1
+    reports = json.loads((tmp_path / "terrain_report.json").read_text())
+    assert "no sim-time start" in reports[0]["error"]
+    assert "FileNotFoundError" in reports[1]["error"]
+    assert "did not load" in reports[2]["error"] and reports[2]["terrain"] == "tilt:pitch=2"
+    assert capsys.readouterr().out.count("ERROR") == 3
