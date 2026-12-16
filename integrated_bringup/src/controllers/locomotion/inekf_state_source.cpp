@@ -221,12 +221,19 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
   // The level start: every field is checked whether or not it is on.
   const std::string level_at = context + ".level_start";
   const YAML::Node level = CheckSection(
-      inekf["level_start"], {"enabled", "sigma", "settle_s", "window_s", "gate_chi2"}, level_at);
+      inekf["level_start"],
+      {"enabled", "sigma", "settle_s", "window_s", "gate_chi2", "passes", "repass_sigma"},
+      level_at);
   cfg.level.enabled = ReadBool(level, "enabled", level_at);
   cfg.level.sigma = ReadPositive(level, "sigma", level_at);
   cfg.level.settle_s = ReadPositive(level, "settle_s", level_at);
   cfg.level.window_s = ReadPositive(level, "window_s", level_at);
   cfg.level.gate_chi2 = ReadPositive(level, "gate_chi2", level_at);
+  cfg.level.passes = ReadInt(level, "passes", 1, level_at);
+  if (cfg.level.passes > est::ContactInekfSequencer::kMaxLevelPasses) {
+    Refuse(level_at + ".passes", "must be at most 16");
+  }
+  cfg.level.repass_sigma = ReadPositive(level, "repass_sigma", level_at);
 
   const std::string init_at = context + ".init";
   const YAML::Node init = CheckSection(

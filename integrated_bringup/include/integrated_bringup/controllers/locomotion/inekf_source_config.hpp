@@ -35,6 +35,8 @@
 //         settle_s: s                # > 0 of standing on every contact before the window
 //         window_s: s                # > 0
 //         gate_chi2: -               # > 0, chi2(2)
+//         passes: n                  # [1, 16] windows in turn, each after its own settle_s
+//         repass_sigma: rad          # > 0: the tilt released before each later window
 //       init:
 //         window_ticks: N            # ≥ 1 consecutive still samples start the filter
 //         timeout_s: s               # > 0: no start within it → the controller faults

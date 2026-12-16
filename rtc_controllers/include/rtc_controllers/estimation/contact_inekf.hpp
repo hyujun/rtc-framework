@@ -209,6 +209,21 @@
 // The error of such a direction is not white (a floor's slope is one draw):
 // the caller spreads one σ over the samples it uses, not σ per sample.
 //
+// Releasing the tilt (ReleaseTilt) undoes what such a direction fixed, for a
+// caller that will observe it again and wants the new observation to replace
+// the old one rather than be weighed against it. While stationary the accelerometer
+// sees f = −R̂ᵀ g + b_a; a tilt δφ of the whole state about the stance's centre
+// c (the active anchors' mean; the IMU without one) with b_a moved by
+// R̂ᵀ[g]× δφ leaves f, the legs' kinematics (d − p in I) and the anchors' mean
+// height unchanged, so the release widens P along exactly those directions:
+//
+//   P ← P + σ² J Jᵀ,   J = [e_x e_y] on ξ_φ,  [c]× [e_x e_y] on ξ_p and every
+//                          active ξ_d,  R̂ᵀ[g]× [e_x e_y] on ζ_a,  0 elsewhere
+//
+// with σ in rad per horizontal axis, at most kMaxReleaseSigma (the error is a
+// small angle). Each anchor's own height moves with the tilt by its lever from
+// c — a ground height pin sees that. The mean is not touched.
+//
 // ### IMU → base
 //
 // BaseFromImu() turns the IMU state into the base pose and world velocity of a
@@ -239,6 +254,9 @@ inline constexpr int kInekfMaxDim = 15 + 3 * kInekfMaxContacts;
 /// Largest ‖ω̄‖·Δt one Propagate() accepts [rad]. The Γ series is exact to
 /// double precision up to here.
 inline constexpr double kMaxRotationStep = 0.7;
+
+/// Largest σ ReleaseTilt() accepts [rad]: the tilt error it widens is a small angle.
+inline constexpr double kMaxReleaseSigma = 1.0;
 /// Accepted Propagate() step range [s], both ends inclusive. Callers pass the
 /// NOMINAL step (missed ticks × period), not a measured clock difference.
 inline constexpr double kMinPropagationStep = 2e-4;
@@ -273,6 +291,7 @@ enum class InekfStatus : std::uint8_t {
   /// UpdateVertical: direction non-finite or shorter than 1e-6, σ not > 0 or
   /// σ² not finite and normal, gate not > 0, or the direction not above the
   /// estimate's horizontal ((R̂ û)_z ≤ 0: it must point up, not into the ground).
+  /// ReleaseTilt: σ not in (0, kMaxReleaseSigma] or σ² not normal.
   kBadVerticalModel = 20,
 };
 
@@ -468,6 +487,12 @@ class ContactInekf {
   /// returns kOk.
   [[nodiscard]] InekfStatus UpdateVertical(const Eigen::Vector3d& direction, double sigma,
                                            double gate_chi2, VerticalUpdateReport& report) noexcept;
+
+  /// Widen P along the tilt and the horizontal accelerometer bias the
+  /// stationary specific force cannot tell from it, by `sigma` [rad] per
+  /// horizontal axis (preamble §Vertical direction); the mean is unchanged.
+  /// σ not in (0, kMaxReleaseSigma] or σ² not normal is kBadVerticalModel.
+  [[nodiscard]] InekfStatus ReleaseTilt(double sigma) noexcept;
 
   /// Drop the state, slot mask and noise scales; keep the configuration.
   void Reset() noexcept;

@@ -193,6 +193,8 @@ locomotion_controller:
         settle_s: 1.0                 # [s] of standing before the window
         window_s: 0.5                 # [s] of standing on every sole
         gate_chi2: 13.82              # chi2(2), 99.9 %
+        passes: 1                     # windows in turn, each after its own settle_s
+        repass_sigma: 1.0e-2          # [rad] tilt released before each later window
       init:
         window_ticks: 1               # the first still sample starts the filter (in standby)
         timeout_s: 0.5                # active and not started for this long → the source fault

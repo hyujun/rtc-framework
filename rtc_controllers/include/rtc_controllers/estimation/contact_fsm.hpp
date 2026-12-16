@@ -156,6 +156,18 @@
 // ticks are used (kDone) or on the first tick a slot is not planned in
 // contact (kEnded): nothing re-opens it but the caller, so a later double
 // support — on ground nobody declared level — is not used.
+// With LevelConfig::passes > 1 the start runs that many windows in turn, each
+// after its own settle_s: the stance the first window measures was held by a
+// controller acting on the tilt estimate from before it, and a sole leaning
+// with that error reads as level. Right before each later window's first
+// update the core's ReleaseTilt(repass_sigma) widens the tilt and the bias
+// tied to it (contact_inekf.hpp §Vertical direction), so that window replaces
+// what the earlier ones settled instead of being weighed against it. A release
+// the core refuses (core_status() names it) leaves that window to run on what
+// is settled. kDone comes after the last window; a lift ends any of them
+// (kEnded), also between a release and its window's updates — the tilt then
+// walks on as widened. A new ArmLevelStart() starts again at the first window,
+// with no release. passes = 1 is the single window above, unchanged.
 // The window settles the tilt; the bias it frees takes the stand that follows
 // (its rate is the accelerometer's and the anchors' noise, not σ).
 // It is what lets a stationary filter tell the horizontal accelerometer bias
@@ -410,11 +422,17 @@ class ContactInekfSequencer {
   /// the ground under the starting stance is level.
   struct LevelConfig {
     bool enabled{false};
-    double sigma{0.0};      ///< σ [rad] of the whole window's vertical, > 0
-    double settle_s{0.0};   ///< [s] > 0 of standing in a row before the window
-    double window_s{0.0};   ///< [s] > 0 of standing the σ is spread over
-    double gate_chi2{0.0};  ///< χ²(2) gate on each update's NIS, > 0
+    double sigma{0.0};         ///< σ [rad] of the whole window's vertical, > 0
+    double settle_s{0.0};      ///< [s] > 0 of standing in a row before the window
+    double window_s{0.0};      ///< [s] > 0 of standing the σ is spread over
+    double gate_chi2{0.0};     ///< χ²(2) gate on each update's NIS, > 0
+    int passes{1};             ///< windows in turn, in [1, kMaxLevelPasses]
+    double repass_sigma{0.0};  ///< σ [rad] released before each later window (passes > 1:
+                               ///< in (0, kMaxReleaseSigma])
   };
+
+  /// Upper bound on LevelConfig::passes.
+  static constexpr int kMaxLevelPasses = 16;
 
   /// Validate both configurations and size for `num_slots` slots (non-RT).
   /// Leaves the core uninitialised and every slot in swing; no pin.
@@ -430,8 +448,10 @@ class ContactInekfSequencer {
 
   /// As above, with the level start of `level`.
   /// @throws std::invalid_argument also when `level` is enabled with σ not > 0,
-  ///         a gate not > 0, window_s or settle_s not > 0 or above 10⁶ periods, or a
-  ///         per-tick variance σ² · ticks · slots not finite and normal.
+  ///         a gate not > 0, window_s or settle_s not > 0 or above 10⁶ periods, a
+  ///         per-tick variance σ² · ticks · slots not finite and normal, passes
+  ///         outside [1, kMaxLevelPasses], or (passes > 1) repass_sigma outside
+  ///         (0, kMaxReleaseSigma] or its square not normal.
   void Init(const ContactInekf::Config& core, const ContactFsm::Config& fsm, int num_slots,
             const GroundConfig& ground, const LevelConfig& level);
 
@@ -501,6 +521,9 @@ class ContactInekfSequencer {
 
   [[nodiscard]] int level_updates_gated() const noexcept { return level_gated_; }
 
+  /// Window of the level start open or last open, 1-based; 0 while idle.
+  [[nodiscard]] int level_pass() const noexcept { return level_pass_; }
+
  private:
   friend struct ContactFsmTestAccess;
 
@@ -530,7 +553,9 @@ class ContactInekfSequencer {
   int level_left_{0};          // ticks of the open window still to use
   int level_used_{0};
   int level_gated_{0};
-  double level_tick_sigma_{0.0};                     // σ √(level_ticks_ · slots)
+  int level_pass_{0};              // window open or last open, 1-based
+  bool level_release_due_{false};  // ReleaseTilt before this window's first update
+  double level_tick_sigma_{0.0};   // σ √(level_ticks_ · slots)
   std::array<int, kInekfMaxContacts> anchor_age_{};  // ticks since the slot's insertion
   std::array<bool, kInekfMaxContacts> pinned_{};     // this anchor life has had its pin
   std::array<ContactKinematics, kInekfMaxContacts> kin_{};
