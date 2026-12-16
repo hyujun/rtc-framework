@@ -1207,6 +1207,16 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
        set("level_start", "settle_s", YAML::Node(0.002))},
       {"level_start.gate_chi2 nan", set("level_start", "gate_chi2", YAML::Load(".nan")),
        set("level_start", "gate_chi2", YAML::Node(13.82))},
+      {"level_start.passes missing", drop("level_start", "passes"), none},
+      {"level_start.passes 0", set("level_start", "passes", YAML::Node(0)),
+       set("level_start", "passes", YAML::Node(1))},
+      {"level_start.passes 17", set("level_start", "passes", YAML::Node(17)),
+       set("level_start", "passes", YAML::Node(16))},
+      {"level_start.passes not an integer", set("level_start", "passes", YAML::Node(1.5)), none},
+      {"level_start.repass_sigma missing", drop("level_start", "repass_sigma"), none},
+      // Checked with one pass too.
+      {"level_start.repass_sigma 0", set("level_start", "repass_sigma", YAML::Node(0.0)),
+       set("level_start", "repass_sigma", YAML::Node(1e-3))},
   };
   ASSERT_GE(cases.size(), 20U);
   EXPECT_NO_THROW(static_cast<void>(loco::ParseInekfSourceConfig(base, "inekf")));
@@ -1268,6 +1278,7 @@ TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   InekfSourceConfig on = shipped_;
   on.level.enabled = true;
   on.level.settle_s = settle * shipped_.fsm.period;
+  on.level.passes = 1;
   InekfSourceConfig off = on;
   off.level.enabled = false;
   auto level = MakeSource(on);

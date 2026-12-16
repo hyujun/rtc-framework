@@ -858,6 +858,59 @@ InekfStatus ContactInekf::UpdateVertical(const Eigen::Vector3d& direction, doubl
   return InekfStatus::kOk;
 }
 
+InekfStatus ContactInekf::ReleaseTilt(double sigma) noexcept {
+  if (!configured()) {
+    return InekfStatus::kNotConfigured;
+  }
+  if (!initialized_) {
+    return InekfStatus::kNotInitialized;
+  }
+  const double var = sigma * sigma;
+  if (!std::isfinite(sigma) || !(sigma > 0.0) || !(sigma <= kMaxReleaseSigma) ||
+      !std::isnormal(var)) {
+    return InekfStatus::kBadVerticalModel;
+  }
+  // J: tilt about W's x and y through the stance's centre c (the active
+  // anchors' mean, the IMU without one) — ξ_p = ξ_d = [c]× δφ — and the
+  // accelerometer bias that keeps the stationary specific force −R̂ᵀg + b_a.
+  Vec3 centre = Vec3::Zero();
+  int anchors = 0;
+  for (int i = 0; i < num_slots_; ++i) {
+    if (active_[static_cast<std::size_t>(i)]) {
+      centre += d_[static_cast<std::size_t>(i)];
+      ++anchors;
+    }
+  }
+  centre = anchors > 0 ? Vec3(centre / static_cast<double>(anchors)) : p_;
+  const int D = dim();
+  const int ba = BiasOffset() + 3;
+  const Mat3 about_centre = rtc::math::se3::hat(centre);
+  const Mat3 bias_of_tilt = R_.transpose() * rtc::math::se3::hat(Vec3(0.0, 0.0, -config_.gravity));
+  using Cols2 = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::ColMajor, kInekfMaxDim, 2>;
+  Cols2 j = Cols2::Zero(D, 2);
+  j(0, 0) = 1.0;
+  j(1, 1) = 1.0;
+  j.middleRows(6, 3) = about_centre.leftCols(2);
+  for (int i = 0; i < num_slots_; ++i) {
+    if (active_[static_cast<std::size_t>(i)]) {
+      j.middleRows(SlotOffset(i), 3) = about_centre.leftCols(2);
+    }
+  }
+  j.middleRows(ba, 3) = bias_of_tilt.leftCols(2);
+  j *= sigma;  // scaled in place: a scalar on the product would be a heap temporary
+  left_ = P_;
+  left_.noalias() += j * j.transpose();
+  Tidy(left_);
+  if (!left_.allFinite()) {
+    return InekfStatus::kNonFiniteResult;
+  }
+  if (!ActiveBlockPositiveDefinite(left_)) {
+    return InekfStatus::kNotPositiveDefinite;
+  }
+  P_ = left_;
+  return InekfStatus::kOk;
+}
+
 template <typename Delta>
 ContactInekf::Updated ContactInekf::Inject(const Delta& delta, bool& finite) const noexcept {
   const Vec3 dphi = delta.template head<3>();

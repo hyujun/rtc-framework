@@ -187,12 +187,19 @@ locomotion_controller:
       # Shipped on: this profile's simulated floor is level. On a flat walk batch (12
       # command cells x 2 IMU-noise seeds) it brought the gait closer to the
       # truth-state gait (#1297).
+      # Two passes: the first window measures a stance the controller held on the
+      # tilt error from before it, and a sole leaning with that error reads as
+      # level; the second, after the release, replaces it. On a closed-loop pilot
+      # (one sole 2 mm lower, 2 seeds x 2 cells) the standing roll difference
+      # against the flat floor fell from 1.6 to 0.65 mrad (#1297).
       level_start:
         enabled: true
         sigma: 1.0e-4                 # [rad]
         settle_s: 1.0                 # [s] of standing before the window
         window_s: 0.5                 # [s] of standing on every sole
         gate_chi2: 13.82              # chi2(2), 99.9 %
+        passes: 2                     # windows in turn, each after its own settle_s
+        repass_sigma: 1.0e-2          # [rad] tilt released before each later window
       init:
         window_ticks: 1               # the first still sample starts the filter (in standby)
         timeout_s: 0.5                # active and not started for this long → the source fault

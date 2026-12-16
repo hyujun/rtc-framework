@@ -10,12 +10,18 @@
 //   effect       the standing tilt and its covariance against an unarmed run
 //   closes       armed before a gait: kEnded on the first tick the plan lifts a
 //                slot, and the later double supports add no update
+//   passes       one pass is the single window bit for bit; later windows each
+//                wait their own settle_s, then run; kDone after the last; a
+//                window that measured a leaning sole is replaced by the next
+//                one with the release, averaged with it without
 //   Arm / Reset  refused when off or before Initialize; Reset() returns to idle
 //   Init         every refused level field; a disabled level is not checked
 #include "contact_fsm_testing.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -277,6 +283,134 @@ TEST(ContactFsmLevel, ALevelStandSeparatesTheTiltFromTheAccelerometerBias) {
   EXPECT_GT(sum_plain / kSeeds, 2e-3);
 }
 
+// ── passes ───────────────────────────────────────────────────────────────────
+
+ContactInekfSequencer::LevelConfig Passes(int passes, double release = 1e-2) {
+  ContactInekfSequencer::LevelConfig l = Level();
+  l.passes = passes;
+  l.repass_sigma = release;
+  return l;
+}
+
+TEST(ContactFsmLevel, TheFirstOfSeveralPassesIsTheSingleWindowBitForBit) {
+  const Scenario sc{World::kStatic, Shift::kNone, 4.0};
+  const Stream s = MakeStream(sc, kSeed + 50);
+  ContactInekfSequencer one;
+  ContactInekfSequencer three;
+  one.Init(CoreFixture(), FsmFixture(), 2, {}, Level());  // passes and release at default
+  three.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(3));
+  Start(one, s);
+  Start(three, s);
+  ASSERT_TRUE(one.ArmLevelStart());
+  ASSERT_TRUE(three.ArmLevelStart());
+  bool first_done = false;
+  for (std::size_t k = kInitTicks; k < s.samples.size() && !first_done; ++k) {
+    ASSERT_EQ(Step(one, s, k), ContactFsmStatus::kOk);
+    ASSERT_EQ(Step(three, s, k), ContactFsmStatus::kOk);
+    first_done = one.level_state() == LevelStartState::kDone;
+    if (!first_done) {
+      ASSERT_TRUE(SameBits(State(one), State(three))) << k;
+    }
+  }
+  ASSERT_TRUE(first_done);
+  // The tick the first window ends: the same core, and the next window armed.
+  EXPECT_TRUE(SameBits(Capture(one.core()).values, Capture(three.core()).values));
+  EXPECT_EQ(one.level_pass(), 1);
+  EXPECT_EQ(three.level_state(), LevelStartState::kArmed);
+  EXPECT_EQ(three.level_pass(), 2);
+}
+
+TEST(ContactFsmLevel, LaterPassesEachSettleThenRunAndTheLastEndsTheStart) {
+  const Scenario sc{World::kStatic, Shift::kNone, 4.0};
+  const Stream s = MakeStream(sc, kSeed + 51);
+  ContactInekfSequencer seq;
+  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(3));
+  Start(seq, s);
+  EXPECT_EQ(seq.level_pass(), 0);
+  ASSERT_TRUE(seq.ArmLevelStart());
+  EXPECT_EQ(seq.level_pass(), 1);
+  std::array<int, 4> window{};  // ticks with updates, per pass
+  std::array<int, 4> quiet{};   // ticks without, per pass, while armed
+  for (std::size_t k = kInitTicks; k < s.samples.size(); ++k) {
+    const bool armed = seq.level_state() == LevelStartState::kArmed;
+    const int pass = seq.level_pass();
+    const int before = seq.level_updates_used();
+    ASSERT_EQ(Step(seq, s, k), ContactFsmStatus::kOk);
+    ASSERT_EQ(seq.core_status(), InekfStatus::kOk) << k;  // the release too
+    const int ran = seq.level_updates_used() - before;
+    if (!armed) {
+      ASSERT_EQ(ran, 0) << k;
+      continue;
+    }
+    ASSERT_TRUE(ran == 0 || ran == 2) << k;
+    (ran == 2 ? window : quiet)[static_cast<std::size_t>(pass)] += 1;
+  }
+  EXPECT_EQ(seq.level_state(), LevelStartState::kDone);
+  EXPECT_EQ(seq.level_pass(), 3);
+  EXPECT_EQ(seq.level_updates_used(), 3 * 2 * kWindowTicks);
+  for (int pass = 1; pass <= 3; ++pass) {
+    EXPECT_EQ(window[static_cast<std::size_t>(pass)], kWindowTicks) << pass;
+    EXPECT_GE(quiet[static_cast<std::size_t>(pass)], kSettleTicks) << pass;
+  }
+  // The later passes stand on a settled stance: their own wait, nothing more.
+  EXPECT_EQ(quiet[2], kSettleTicks);
+  EXPECT_EQ(quiet[3], kSettleTicks);
+  seq.Reset();
+  EXPECT_EQ(seq.level_pass(), 0);
+}
+
+/// The first window measures a sole leaning by kLean about the world's x (the
+/// stance a controller held on the tilt estimate before it); the second
+/// measures it level. Without the release (a negligible one) the second window
+/// pulls the tilt back only as fast as the gyro and its bias let the tilt move;
+/// with it, the second window replaces the first from its first updates.
+TEST(ContactFsmLevel, TheReleaseLetsTheNextWindowReplaceALeaningOneAtOnce) {
+  constexpr double kLean = 4e-3;  // [rad]
+  constexpr int kInto = 10;       // ticks into the second window
+  const Scenario sc{World::kStatic, Shift::kNone, 4.0};
+  double worst_released = 0.0;
+  double best_kept = 1.0;
+  for (int seed = 0; seed < 4; ++seed) {
+    const Stream s = MakeStream(sc, kSeed + 60 + static_cast<std::uint64_t>(seed));
+    Stream lean = s;
+    for (std::size_t i = 0; i < lean.normal.size(); ++i) {
+      const Mat3 Rt = ImuRot(static_cast<double>(i + 1) * kPeriod, sc);
+      lean.normal[i] = Rt.transpose() *
+                       (rtc::math::se3::exp3(Vec3(kLean, 0.0, 0.0)) * (Tilt(sc) * Vec3::UnitZ()));
+    }
+    ContactInekfSequencer released;
+    ContactInekfSequencer kept;
+    released.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(2));
+    kept.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(2, 1e-9));
+    Start(released, s);
+    Start(kept, s);
+    ASSERT_TRUE(released.ArmLevelStart());
+    ASSERT_TRUE(kept.ArmLevelStart());
+    bool seen = false;
+    for (std::size_t k = kInitTicks; k < s.samples.size() && !seen; ++k) {
+      const bool first = released.level_pass() == 1;
+      const Stream& in = first ? lean : s;
+      ASSERT_EQ(Step(released, in, k), ContactFsmStatus::kOk);
+      ASSERT_EQ(Step(kept, in, k), ContactFsmStatus::kOk);
+      if (first) {
+        // The same filter until the release: it is the only difference.
+        ASSERT_TRUE(SameBits(State(released), State(kept))) << k;
+        if (released.level_pass() == 2) {
+          EXPECT_GT(TiltError(released, sc, k), 0.75 * kLean);  // the lean, taken as level
+        }
+      }
+      if (released.level_updates_used() == 2 * (kWindowTicks + kInto)) {
+        seen = true;
+        worst_released = std::max(worst_released, TiltError(released, sc, k));
+        best_kept = std::min(best_kept, TiltError(kept, sc, k));
+      }
+    }
+    ASSERT_TRUE(seen);
+  }
+  EXPECT_LT(worst_released, 0.25 * kLean);
+  EXPECT_GT(best_kept, 0.5 * kLean);
+}
+
 // ── closes ───────────────────────────────────────────────────────────────────
 
 TEST(ContactFsmLevel, TheFirstLiftedSlotClosesTheWindowForGood) {
@@ -343,7 +477,17 @@ TEST(ContactFsmLevel, InitRefusesABadLevelAndChecksNoDisabledOne) {
     l.settle_s = window;
     EXPECT_TRUE(refused(l)) << window;
   }
+  for (int passes : {0, -1, ContactInekfSequencer::kMaxLevelPasses + 1}) {
+    EXPECT_TRUE(refused(Passes(passes))) << passes;
+  }
+  EXPECT_FALSE(refused(Passes(ContactInekfSequencer::kMaxLevelPasses)));
+  EXPECT_FALSE(refused(Passes(2, kMaxReleaseSigma)));
+  for (double release : {0.0, -1e-2, nan, inf, 1e-170, 1.0 + 1e-12}) {
+    EXPECT_TRUE(refused(Passes(2, release))) << release;
+    EXPECT_FALSE(refused(Passes(1, release))) << release;  // one pass releases nothing
+  }
   ContactInekfSequencer::LevelConfig off;
+  off.passes = 0;
   off.sigma = nan;
   off.window_s = -1.0;
   off.settle_s = 0.0;

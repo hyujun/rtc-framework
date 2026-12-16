@@ -6,11 +6,18 @@
 // leaving the tilt step unchanged, what the update tells the stationary
 // filter's accelerometer bias, the gate and every refusal leaving the filter
 // bit-identical, and a long run of updates keeping P positive definite.
+// ReleaseTilt: P widened by a rank-2 term along a direction that keeps the
+// stationary specific force −Rᵀg + b_a, the legs' kinematics and the anchors'
+// mean height (checked by moving the state along it, not by the formula), the
+// mean untouched, a later vertical replacing an earlier one at once with it
+// (and only at the gyro bias' pace without), and every refusal leaving the
+// filter bit-identical.
 #include "contact_inekf_testing.hpp"
 
 #include <Eigen/Eigenvalues>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -294,6 +301,159 @@ TEST(ContactInekfVertical, ALongRunKeepsTheCovariancePositiveDefinite) {
   const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(P);
   EXPECT_GT(es.eigenvalues().minCoeff(), 0.0);
   EXPECT_LT(MaxAbs(P - P.transpose()), 1e-300);
+}
+
+// ── Releasing the tilt ──────────────────────────────────────────────────────
+
+TEST(ContactInekfVertical, ReleaseTiltWidensOnlyWhatTheStandingAccelerometerCannotSee) {
+  constexpr double kRelease = 3e-3;  // [rad]
+  for (int seed = 0; seed < 8; ++seed) {
+    ContactInekf f;
+    Warm(f, 40 + static_cast<std::uint64_t>(seed), 2);
+    const Snapshot before = Capture(f);
+    const Cov P0 = f.covariance();
+    ASSERT_EQ(f.ReleaseTilt(kRelease), InekfStatus::kOk);
+    const Eigen::MatrixXd dP = (f.covariance() - P0) / (kRelease * kRelease);
+    // ΔP = J Jᵀ with J = I₂ on the tilt's x, y rows: J is ΔP's first two columns.
+    const Eigen::MatrixXd J = dP.leftCols(2);
+    EXPECT_LT(MaxAbs(dP - J * J.transpose()), 1e-9);
+    EXPECT_LT(MaxAbs(J.topRows(2) - Eigen::Matrix2d::Identity()), 1e-12);
+    // Nothing on yaw, velocity, inactive anchors or the gyro bias, exactly.
+    const int bg = f.BiasOffset();
+    std::vector<int> still{2, 3, 4, 5, bg, bg + 1, bg + 2};
+    for (int i = 0; i < f.num_slots(); ++i) {
+      if (!f.contact_active(i)) {
+        for (int r = 0; r < 3; ++r) {
+          still.push_back(ContactInekf::SlotOffset(i) + r);
+        }
+      }
+    }
+    for (int r : still) {
+      ASSERT_EQ(dP.row(r).cwiseAbs().maxCoeff(), 0.0) << seed << ' ' << r;
+    }
+    // Moving the state by ε J (the right-invariant error) keeps, to first order,
+    // the stationary specific force −Rᵀg + b_a, every leg's kinematics
+    // Rᵀ(d − p), and the active anchors' mean height.
+    const Vec3 g(0.0, 0.0, -kG0);
+    const Mat3 R = f.rotation();
+    constexpr double kStep = 1e-6;  // second order ~1e-12 per metre
+    for (int c = 0; c < 2; ++c) {
+      const Eigen::VectorXd e = kStep * J.col(c);
+      const Mat3 dR = rtc::math::se3::exp3(e.head<3>());
+      const Mat3 R1 = dR * R;
+      const Vec3 p1 = dR * f.position() + e.segment<3>(6);
+      const Vec3 f0 = -R.transpose() * g + f.accel_bias();
+      const Vec3 f1 = -R1.transpose() * g + f.accel_bias() + e.segment<3>(bg + 3);
+      EXPECT_LT((f1 - f0).norm(), 1e-9) << seed << ' ' << c;  // first order: ~1e-5
+      double mean_z0 = 0.0;
+      double mean_z1 = 0.0;
+      int n = 0;
+      for (int i = 0; i < f.num_slots(); ++i) {
+        if (!f.contact_active(i)) {
+          continue;
+        }
+        const Vec3 d0 = f.contact_position(i);
+        const Vec3 d1 = dR * d0 + e.segment<3>(ContactInekf::SlotOffset(i));
+        const Vec3 r0 = R.transpose() * (d0 - f.position());
+        const Vec3 r1 = R1.transpose() * (d1 - p1);
+        EXPECT_LT((r1 - r0).norm(), 1e-9) << seed << ' ' << c << ' ' << i;
+        mean_z0 += d0.z();
+        mean_z1 += d1.z();
+        ++n;
+      }
+      ASSERT_GT(n, 0);
+      EXPECT_LT(std::abs(mean_z1 - mean_z0) / n, 1e-9) << seed << ' ' << c;
+    }
+    // The mean is untouched.
+    Access::SetCovariance(f, P0);
+    EXPECT_TRUE(BitEqual(before, Capture(f)));
+  }
+}
+
+/// A standing filter whose gyro is as quiet as a real one (0.5 mrad/s per 2 ms
+/// sample). A first window measured a sole leaning by kLean, a second measures
+/// it level. With the release in between the second replaces the first from
+/// its first updates (and takes the bias with it); without it the tilt comes
+/// back only as fast as the gyro bias' uncertainty lets the tilt move.
+TEST(ContactInekfVertical, ReleaseTiltLetsALaterVerticalReplaceAnEarlierOne) {
+  constexpr double kLean = 4e-3;  // [rad]
+  constexpr int kWindow = 250;
+  constexpr int kEarly = 25;  // ticks into the second window
+  const double tick_sigma = 1e-4 * std::sqrt(static_cast<double>(kWindow));
+  ContactInekf::Config config = FixtureConfig();
+  config.gyro_noise_density = 5e-4 * std::sqrt(kDt);
+  config.accel_noise_density = 6e-4;
+  const Vec3 bias(0.04, -0.03, 0.0);              // true, [m/s²]
+  const Vec3 accel = Vec3(0.0, 0.0, kG0) + bias;  // level IMU
+  const Vec3 leaning = rtc::math::se3::exp3(Vec3(kLean, 0.0, 0.0)) * Vec3::UnitZ();
+  const Vec3 level = Vec3::UnitZ();
+  std::array<ContactInekf, 2> f;  // released, kept
+  std::array<ContactKinematics, 4> kin{};
+  std::array<ContactUpdateReport, 4> rep{};
+  for (ContactInekf& x : f) {
+    x.Init(config, 4);
+    ASSERT_EQ(x.Initialize(Vec3::Zero(), accel, 0.002, 0.0, {}), InekfStatus::kOk);
+    for (int j = 0; j < 2; ++j) {
+      kin[static_cast<std::size_t>(j)] = Kin(FootPoint(j));
+      ASSERT_EQ(x.InsertContact(j, kin[static_cast<std::size_t>(j)]), InekfStatus::kOk);
+    }
+  }
+  const auto stand = [&](ContactInekf& x, int ticks, const Vec3* up) {
+    for (int k = 0; k < ticks; ++k) {
+      ASSERT_EQ(x.Propagate(Vec3::Zero(), accel, kDt), InekfStatus::kOk);
+      ASSERT_EQ(x.UpdateContacts(kin, rep), InekfStatus::kOk);
+      if (up != nullptr) {
+        VerticalUpdateReport v;
+        ASSERT_EQ(x.UpdateVertical(*up, tick_sigma, kGate, v), InekfStatus::kOk);
+        ASSERT_TRUE(v.used);
+      }
+    }
+  };
+  const auto tilt = [](const ContactInekf& x) {
+    return rtc::math::se3::log3(x.rotation()).head<2>().norm();
+  };
+  std::array<double, 2> early{};
+  for (std::size_t i = 0; i < f.size(); ++i) {
+    stand(f[i], 500, nullptr);
+    stand(f[i], kWindow, &leaning);
+    EXPECT_NEAR(tilt(f[i]), kLean, 0.1 * kLean);  // the lean, taken as level
+    stand(f[i], 100, nullptr);
+    if (i == 0) {
+      ASSERT_EQ(f[i].ReleaseTilt(1e-2), InekfStatus::kOk);
+    }
+    stand(f[i], kEarly, &level);
+    early[i] = tilt(f[i]);
+    stand(f[i], kWindow - kEarly, &level);
+  }
+  EXPECT_LT(early[0], 0.05 * kLean);
+  EXPECT_GT(early[1], 0.5 * kLean);
+  EXPECT_LT(tilt(f[0]), 0.05 * kLean);
+  EXPECT_LT((f[0].accel_bias() - bias).head<2>().norm(), 0.1 * kG0 * kLean);
+}
+
+TEST(ContactInekfVertical, ReleaseTiltRefusalsLeaveTheFilterBitIdentical) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  ContactInekf raw;
+  EXPECT_EQ(raw.ReleaseTilt(kSigma), InekfStatus::kNotConfigured);
+  raw.Init(FixtureConfig(), 4);
+  EXPECT_EQ(raw.ReleaseTilt(kSigma), InekfStatus::kNotInitialized);
+
+  ContactInekf f;
+  Warm(f, 17, 2);
+  const Snapshot before = Capture(f);
+  for (double sigma : {0.0, -kSigma, nan, inf, 1e-170, kMaxReleaseSigma * (1.0 + 1e-12)}) {
+    EXPECT_EQ(f.ReleaseTilt(sigma), InekfStatus::kBadVerticalModel) << sigma;
+    EXPECT_TRUE(BitEqual(before, Capture(f))) << sigma;
+  }
+  // A non-finite covariance entry on the released rows is refused, not used.
+  Cov P = f.covariance();
+  P(1, 0) = nan;
+  P(0, 1) = nan;
+  Access::SetCovariance(f, P);
+  const Snapshot poisoned = Capture(f);
+  EXPECT_NE(f.ReleaseTilt(kSigma), InekfStatus::kOk);
+  EXPECT_TRUE(BitEqual(poisoned, Capture(f)));
 }
 
 }  // namespace

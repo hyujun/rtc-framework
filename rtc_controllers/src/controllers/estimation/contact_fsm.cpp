@@ -347,9 +347,13 @@ void ContactInekfSequencer::Init(const ContactInekf::Config& core, const Contact
     checked.Init(fsm, num_slots);
     const double periods = level.window_s / fsm.period;
     const double settle_periods = level.settle_s / fsm.period;
-    bool ok = std::isfinite(level.sigma) && level.sigma > 0.0 && level.gate_chi2 > 0.0 &&
-              level.window_s > 0.0 && periods <= 1e6 && level.settle_s > 0.0 &&
-              settle_periods <= 1e6;
+    const double release_var = level.repass_sigma * level.repass_sigma;
+    bool ok =
+        std::isfinite(level.sigma) && level.sigma > 0.0 && level.gate_chi2 > 0.0 &&
+        level.window_s > 0.0 && periods <= 1e6 && level.settle_s > 0.0 && settle_periods <= 1e6 &&
+        level.passes >= 1 && level.passes <= kMaxLevelPasses &&
+        (level.passes == 1 || (level.repass_sigma > 0.0 && level.repass_sigma <= kMaxReleaseSigma &&
+                               std::isnormal(release_var)));
     if (ok) {
       settle = std::max(1, static_cast<int>(std::ceil(settle_periods * (1.0 - 1e-12))));
       ticks = std::max(1, static_cast<int>(std::ceil(periods * (1.0 - 1e-12))));
@@ -360,8 +364,9 @@ void ContactInekfSequencer::Init(const ContactInekf::Config& core, const Contact
     if (!ok) {
       throw std::invalid_argument(
           "ContactInekfSequencer::Init: level needs a finite sigma > 0, gate_chi2 > 0, "
-          "0 < window_s <= 1e6 periods, 0 < settle_s <= 1e6 periods and a finite normal "
-          "per-tick variance (sigma^2 * window ticks * slots)");
+          "0 < window_s <= 1e6 periods, 0 < settle_s <= 1e6 periods, a finite normal "
+          "per-tick variance (sigma^2 * window ticks * slots), 1 <= passes <= 16 and, "
+          "with passes > 1, a repass_sigma in (0, 1] rad whose square is normal");
     }
   }
   Init(core, fsm, num_slots, ground);
@@ -380,6 +385,8 @@ bool ContactInekfSequencer::ArmLevelStart() noexcept {
   level_left_ = level_ticks_;
   level_used_ = 0;
   level_gated_ = 0;
+  level_pass_ = 1;
+  level_release_due_ = false;
   return true;
 }
 
@@ -389,6 +396,8 @@ void ContactInekfSequencer::Reset() noexcept {
   level_left_ = 0;
   level_used_ = 0;
   level_gated_ = 0;
+  level_pass_ = 0;
+  level_release_due_ = false;
   core_.Reset();
   fsm_.Reset();
   core_status_ = InekfStatus::kOk;
@@ -602,6 +611,13 @@ void ContactInekfSequencer::LevelStart(const ContactStepInput& in) noexcept {
     level_settled_ += std::min(in.periods, level_settle_ticks_ - level_settled_);
     return;  // the stance is still settling
   }
+  if (level_release_due_) {
+    level_release_due_ = false;  // once per later window, whatever the core says
+    const InekfStatus st = core_.ReleaseTilt(level_.repass_sigma);
+    if (st != InekfStatus::kOk) {
+      core_status_ = st;  // the window still runs, on top of what is settled
+    }
+  }
   for (int i = 0; i < n; ++i) {
     VerticalUpdateReport v;
     const InekfStatus st = core_.UpdateVertical(in.contact_normals[static_cast<std::size_t>(i)],
@@ -616,7 +632,14 @@ void ContactInekfSequencer::LevelStart(const ContactStepInput& in) noexcept {
   }
   level_left_ -= std::min(in.periods, level_left_);
   if (level_left_ == 0) {
-    level_state_ = LevelStartState::kDone;
+    if (level_pass_ < level_.passes) {
+      ++level_pass_;  // the next window, after its own settle
+      level_settled_ = 0;
+      level_left_ = level_ticks_;
+      level_release_due_ = true;
+    } else {
+      level_state_ = LevelStartState::kDone;
+    }
   }
 }
 
