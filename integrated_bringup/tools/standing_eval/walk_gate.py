@@ -400,7 +400,13 @@ def control_stop_window(
             tail = [s for s, x in zip(samples, sim_t, strict=True) if x >= sim_t[-1] - window_s]
         else:
             tail = [s for s in samples if s.t >= samples[-1].t - wall]
-        m = sm.compute(tail, settle_s=0.0, force_threshold_n=5.0, z_ref=z_ref)
+        m = sm.compute(
+            tail,
+            settle_s=0.0,
+            force_threshold_n=5.0,
+            z_ref=z_ref,
+            support_ref=sm.support_reference(samples, 5.0),
+        )
         _, diag = load_diag(run)
         t = diag["t_relative_s"]
         h = height_vs_plan(diag, t[-1] - window_s, t[-1] + 1.0)

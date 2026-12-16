@@ -18,6 +18,9 @@ from rtc_tools.analysis.stance_metrics import (
     from_row,
     read_csv,
     read_sim_t,
+    support_height,
+    support_reference,
+    support_rise,
     tilt_rad,
     to_row,
     write_csv,
@@ -152,6 +155,79 @@ def test_falling_is_dropping_past_the_height_or_tilting_past_the_angle():
     assert m.time_to_fall_s == pytest.approx((900 - 250) * DT, abs=1e-9)
     # The thresholds are the caller's to move.
     assert compute(rows, settle_s=0.5, force_threshold_n=5.0, fall_tilt_rad=0.7).fallen is False
+
+
+def on_terrain(n, drop_of, sink_of=lambda i: 0.0, loads_of=lambda i: (LOAD, LOAD)):
+    """A robot whose feet and base are `drop_of(i)` lower at sample i (the
+    terrain under it), the base a further `sink_of(i)` lower over its feet."""
+    return [
+        Sample(
+            t=i * DT,
+            pos=(0.0, 0.0, Z0 - drop_of(i) - sink_of(i)),
+            quat=(1.0, 0.0, 0.0, 0.0),
+            feet=((0.05, 0.12, 0.001 - drop_of(i)), (0.05, -0.12, 0.001 - drop_of(i))),
+            loads=loads_of(i),
+        )
+        for i in range(n)
+    ]
+
+
+def test_walking_down_a_slope_or_off_a_step_is_not_falling():
+    # 4 m down a 5 deg slope: the base ends 0.35 m under where it started.
+    slope = on_terrain(2000, lambda i: 4.0 * math.tan(math.radians(5.0)) * i / 1999)
+    m = compute(slope, settle_s=0.5, force_threshold_n=5.0, z_ref=Z0)
+    assert slope[-1].pos[2] < Z0 - 0.30 and m.fallen is False
+    assert m.base_height_dev_max == pytest.approx(0.35, abs=1e-3)  # the world height, as before
+    # Sinking 0.31 m over the feet on the same slope is a fall, at the sample it happens.
+    sunk = on_terrain(
+        2000,
+        lambda i: 4.0 * math.tan(math.radians(5.0)) * i / 1999,
+        lambda i: 0.31 if i >= 1500 else 0.0,
+    )
+    m = compute(sunk, settle_s=0.5, force_threshold_n=5.0, z_ref=Z0)
+    assert m.fallen is True
+    assert m.time_to_fall_s == pytest.approx((1500 - 250) * DT, abs=1e-9)
+    # A 3 cm step down, and a part of the recording judged against the whole's start.
+    step = on_terrain(2000, lambda i: 0.03 if i >= 1000 else 0.0, lambda i: 0.28)
+    assert compute(step, settle_s=0.5, force_threshold_n=5.0, z_ref=Z0 + 0.0).fallen is False
+    ref = support_reference(step, 5.0)
+    tail = compute(step[1200:], settle_s=0.0, force_threshold_n=5.0, z_ref=Z0, support_ref=ref)
+    assert tail.fallen is False
+    # (Without the whole recording's reference the part counts the step as a fall.)
+    assert compute(step[1200:], settle_s=0.0, force_threshold_n=5.0, z_ref=Z0).fallen is True
+    # A fall that leaves one foot loaded, or none, is still a fall: the support
+    # height is the loaded feet's, and holds its last value when none is.
+    for loads in ((LOAD, 0.0), (0.0, 0.0)):
+        down = on_terrain(
+            1000,
+            lambda i: 0.0,
+            lambda i: 0.31 if i >= 800 else 0.0,
+            lambda i, loads=loads: loads if i >= 800 else (LOAD, LOAD),
+        )
+        assert compute(down, settle_s=0.5, force_threshold_n=5.0, z_ref=Z0).fallen is True
+
+
+def test_the_support_height_is_the_loaded_feet_weighted_by_load():
+    def at(z_left, z_right, loads):
+        return Sample(
+            0.0, (0.0, 0.0, Z0), (1.0, 0.0, 0.0, 0.0), ((0, 0, z_left), (0, 0, z_right)), loads
+        )
+
+    assert support_height(at(0.001, 0.001, (37.0, 291.0)), 5.0) == 0.001  # exactly
+    assert support_height(at(0.0, 0.02, (100.0, 300.0)), 5.0) == pytest.approx(0.015)
+    assert support_height(at(0.0, 0.02, (100.0, 4.0)), 5.0) == 0.0
+    assert support_height(at(0.0, 0.02, (0.0, 4.0)), 5.0) is None
+    rows = [
+        at(0.0, 0.02, (0.0, 0.0)),
+        at(0.01, 0.01, (100.0, 100.0)),
+        at(0.0, 0.03, (0.0, 0.0)),
+        at(0.03, 0.03, (100.0, 100.0)),
+    ]
+    assert support_reference(rows, 5.0) == 0.01
+    assert support_rise(rows, 5.0) == pytest.approx([0.0, 0.0, 0.0, 0.02])
+    assert support_rise(rows, 5.0, support_ref=0.0) == pytest.approx([0.0, 0.01, 0.01, 0.03])
+    assert support_reference(rows[:1], 5.0) is None
+    assert support_rise(rows[:1], 5.0) == [0.0]
 
 
 def test_a_non_finite_base_sample_is_an_error_not_a_still_robot():

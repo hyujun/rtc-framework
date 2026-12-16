@@ -24,7 +24,11 @@ Three more say whether the robot stayed where it stood and stayed up:
   and 0.50 rad — a robot that far down has fallen, whatever its servos do).
   This one is a definition, not a gate: it says what "fell" means. Its height
   half needs an absolute ``z_ref`` — against the window's first sample, a robot
-  that sank during the settle time starts the window already down,
+  that sank during the settle time starts the window already down. The height
+  is taken **over the support surface**: the base z less how far the support
+  height (:func:`support_rise`) has moved since the recording's first loaded
+  sample, so a robot that walked down a slope or off a step has not fallen,
+  and one whose feet stayed at one height is judged on its base z as it is,
 * ``time_to_fall_s``       — from the window's first sample to the first fallen
   one, ``None`` when it did not fall.
 
@@ -121,6 +125,50 @@ def tilt_rad(quat: Sequence[float]) -> float:
     return math.acos(max(-1.0, min(1.0, cos_tilt)))
 
 
+def support_height(sample: Sample, force_threshold_n: float) -> float | None:
+    """The height of what the robot stands on at a sample [m]: the load-weighted
+    mean z of the feet carrying more than the threshold; None when none does.
+
+    Feet at one height give exactly that height (the mean is taken about the
+    first loaded foot), whatever their loads.
+    """
+    loaded = [
+        (centre[2], load)
+        for centre, load in zip(sample.feet, sample.loads, strict=False)
+        if load > force_threshold_n and math.isfinite(centre[2])
+    ]
+    if not loaded:
+        return None
+    z0 = loaded[0][0]
+    return z0 + sum((z - z0) * w for z, w in loaded) / sum(w for _, w in loaded)
+
+
+def support_reference(samples: Iterable[Sample], force_threshold_n: float) -> float | None:
+    """The support height at the recording's first loaded sample; None if no foot ever is."""
+    for s in samples:
+        height = support_height(s, force_threshold_n)
+        if height is not None:
+            return height
+    return None
+
+
+def support_rise(
+    samples: Sequence[Sample], force_threshold_n: float, support_ref: float | None = None
+) -> list[float]:
+    """How far the support height has moved from `support_ref` at each sample [m]
+    (default: :func:`support_reference` of these samples). A sample with no
+    loaded foot keeps the last value; before the first loaded one it is 0."""
+    ref = support_reference(samples, force_threshold_n) if support_ref is None else support_ref
+    out: list[float] = []
+    last = 0.0
+    for s in samples:
+        height = None if ref is None else support_height(s, force_threshold_n)
+        if height is not None:
+            last = height - ref
+        out.append(last)
+    return out
+
+
 def compute(
     samples: Iterable[Sample],
     *,
@@ -129,8 +177,13 @@ def compute(
     z_ref: float | None = None,
     fall_height_m: float = 0.30,
     fall_tilt_rad: float = 0.50,
+    support_ref: float | None = None,
 ) -> StanceMetrics:
     """Metrics over the samples whose ``t − t_first >= settle_s``.
+
+    `support_ref` is the support height the fall's height half counts from
+    (module docstring): give :func:`support_reference` of the whole recording
+    when `samples` is a part of it; the default takes it from `samples`.
 
     Raises ``ValueError`` when the window is empty — a recording shorter than
     its settle time has measured nothing, and a zero metric would read as a
@@ -151,6 +204,7 @@ def compute(
             raise ValueError(f"non-finite base sample at t = {s.t}")
     first = window[0]
     num_feet = len(first.feet)
+    rise = support_rise(rows, force_threshold_n, support_ref)[len(rows) - len(window) :]
     ref_z = first.pos[2] if z_ref is None else z_ref
     slip_max = 0.0
     height_dev_max = 0.0
@@ -158,7 +212,7 @@ def compute(
     without_all = 0
     drift_max = 0.0
     time_to_fall = None
-    for s in window:
+    for s, risen in zip(window, rise, strict=True):
         if len(s.feet) != num_feet or len(s.loads) != num_feet:
             raise ValueError("samples disagree on the number of feet")
         for k in range(num_feet):
@@ -169,7 +223,9 @@ def compute(
         tilt = tilt_rad(s.quat)
         tilt_max = max(tilt_max, tilt)
         drift_max = max(drift_max, math.hypot(s.pos[0] - first.pos[0], s.pos[1] - first.pos[1]))
-        if time_to_fall is None and (s.pos[2] < ref_z - fall_height_m or tilt > fall_tilt_rad):
+        if time_to_fall is None and (
+            s.pos[2] - risen < ref_z - fall_height_m or tilt > fall_tilt_rad
+        ):
             time_to_fall = s.t - first.t
         if not all(load > force_threshold_n for load in s.loads):
             without_all += 1

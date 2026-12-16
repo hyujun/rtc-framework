@@ -1069,3 +1069,71 @@ def test_a_command_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, *extra])
     assert e.value.code == 2
+
+
+PLANT = """<mujoco><worldbody>
+  <geom name="floor" type="plane" size="0 0 0.05"/>
+  <body name="base" pos="0 0 0.5"><freejoint/>
+    <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.03 0.04"/>
+    <geom name="foot" type="box" size="0.09 0.03 0.005" pos="0 0 -0.3"/>
+  </body></worldbody></mujoco>"""
+
+
+def test_a_terrain_is_a_checked_copy_of_the_plant_under_the_run_directory(tmp_path):
+    pytest.importorskip("mujoco")
+    source = tmp_path / "share" / "plant.xml"
+    source.parent.mkdir()
+    source.write_text(PLANT)
+    flat = run_arms.terrain_model("flat", "floor", source, tmp_path / "out" / "terrain")
+    assert flat["model"] == str(tmp_path / "out" / "terrain" / "terrain.xml")
+    assert flat["flat"] is True and flat["compiled_differences"] == []
+    assert flat["source_sha256"] == run_arms.file_sha256(source)
+    assert flat["sha256"] == run_arms.file_sha256(Path(flat["model"]))
+    step = run_arms.terrain_model("step:x0=1.5,h=-0.02", "floor", source, tmp_path / "o2")
+    assert step["flat"] is False and step["geoms_added"] == 1
+    assert step["compiled_height_error"] <= run_arms.TERRAIN_HEIGHT_TOL_M
+    assert source.read_text() == PLANT  # the plant itself is never written
+    with pytest.raises(ValueError, match="no plane geom"):
+        run_arms.terrain_model("flat", "ground", source, tmp_path / "o3")
+
+
+@pytest.mark.parametrize(
+    ("arm", "mpc_layout", "given", "merged_from"),
+    [
+        ("walk", True, {}, None),  # no overlay of its own: the plant piece as it is
+        ("loco", True, {}, "mpc_off"),  # its default overlay is kept
+        ("mpc_nofb", False, {}, "mpc_riccati_off"),
+    ],
+)
+def test_the_terrain_plant_is_one_more_overlay_piece(
+    tmp_path, arm, mpc_layout, given, merged_from
+):
+    model = tmp_path / "terrain" / "terrain.xml"
+    overlays = run_arms.terrain_overlays(
+        [arm], mpc_layout, given, model, tmp_path / "o", "g1_loco"
+    )
+    path = Path(overlays[arm])
+    tree = yaml.safe_load(path.read_text())
+    assert tree["mujoco_simulator"]["ros__parameters"]["model_path"] == str(model)
+    if merged_from is None:
+        assert path == tmp_path / "o" / "terrain.yaml" and list(tree) == ["mujoco_simulator"]
+    else:
+        assert path == tmp_path / "o" / f"{arm}_terrain.yaml"
+        assert "integrated_rt_controller" in tree  # the arm's own overlay, still there
+    assert run_arms.launch_args(arm, mpc_layout, overlays)[-1] == f"sim_overlay:={path}"
+
+
+def test_a_run_is_its_terrains_only_on_the_terrains_plant(tmp_path):
+    record = {"model": str(tmp_path / "terrain" / "terrain.xml")}
+    line = "[sim-2] [MuJoCoSimulator] Loaded '{}'  nq=7 nv=6\n"
+    assert run_arms.terrain_loaded(record, line.format(record["model"])) is True
+    assert run_arms.terrain_loaded(record, line.format("package://some/plant.xml")) is False
+    assert run_arms.terrain_loaded(record, "no plant line\n") is False
+
+
+def test_a_terrain_spec_it_cannot_read_is_refused_before_the_first_run(tmp_path, capsys):
+    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    with pytest.raises(SystemExit) as e:
+        run_arms.main([*argv, "--terrain", "hill:h=1"])
+    assert e.value.code == 2 and "the kind is one of" in capsys.readouterr().err
+    assert not (tmp_path / "terrain").exists()

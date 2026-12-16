@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""What each run of a run_arms output did on its terrain.
+
+  terrain_report.py <out> [--arm walk]
+
+For every ``<out>/<arm>_<k>/`` it reads run.json (the terrain's spec, the
+command script, ``z_ref``, the command's start on the simulator's time),
+stance.csv and the session's controller and truth logs, and writes
+rtc_tools.analysis.terrain_metrics' summary of each to
+``<out>/terrain_report.json``: whether the robot stood before the command,
+whether it walked the script to its end (no fault, no fall over the support
+surface), where it failed if it did not, and the support-relative numbers of
+the walk. A run without a terrain record is read on the flat floor.
+
+It reads any command script (walk_gate.py judges the walk script only) and
+judges nothing: one line per run, and exit 0 unless a run could not be read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+from rtc_tools.analysis import stance_metrics as sm, terrain_metrics, walk_metrics as wm
+from rtc_tools.validation.terrain_mjcf import parse_spec
+
+
+def _sibling(name: str):
+    """A tool of this directory (not installed, so not importable by package name)."""
+    path = Path(__file__).resolve().with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"standing_eval_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+walk_gate = _sibling("walk_gate")  # the session's file names, their readers, runs()
+
+
+def start_sim(note: dict) -> float | None:
+    """The command script's start on the simulator's time, from its own start record."""
+    for event in note.get("twist_events") or []:
+        if event.get("event") == "start" and event.get("start_sim") is not None:
+            return float(event["start_sim"])
+    return None
+
+
+def report(run: Path) -> dict:
+    """One run's terrain summary; ``error`` instead when the run cannot be read."""
+    out: dict = {"run": run.name}
+    try:
+        note = json.loads((run / "run.json").read_text())
+        out["terrain"] = (note.get("terrain") or {}).get("spec", "flat")
+        out["k"] = note.get("k")
+        if note.get("error"):
+            return {**out, "error": f"run.json: {note['error']}"}
+        t0 = start_sim(note)
+        if t0 is None:
+            return {**out, "error": "no sim-time start of the command script (lock-step runs)"}
+        csv = run / "stance.csv"
+        header, diag = walk_gate.load_diag(run)
+        summary = terrain_metrics.summarise(
+            sm.read_csv(csv),
+            sm.read_sim_t(csv),
+            header,
+            diag,
+            walk_gate.load_truth(run, diag),
+            parse_spec(out["terrain"]),
+            start_sim=t0,
+            z_ref=float(note["z_ref"]),
+            script=wm.run_script(note.get("script", "walk"), note),
+            stop_window_s=float(note.get("stop_window", 3.0)),
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        return {**out, "error": f"{type(exc).__name__}: {exc}"}
+    return {**out, **summary}
+
+
+def line(r: dict) -> str:
+    """One run on one line."""
+    if "error" in r:
+        return f"{r['run']:12s} {r.get('terrain', '?'):36s} ERROR {r['error']}"
+    if not r["stand"]["ok"]:
+        st = r["stand"]
+        state = (
+            f"NO-STAND (upright {st['upright']}, feet loaded {st['all_feet_loaded']}, "
+            f"moved {st['base_moved_max'] * 1e3:.1f} mm)"
+        )
+    elif r["completed"]:
+        state = "COMPLETED"
+    else:
+        f = r["failure"] or {}
+        state = (
+            f"FAILED {f.get('kind', 'short')} at {f.get('t_since_start_s', float('nan')):.2f} s, "
+            f"{f.get('distance', float('nan')):.2f} m, support {f.get('support_rise', 0.0):+.3f} m"
+            + (f" ({r['fault_cause']})" if r.get("fault_cause") else "")
+        )
+    return f"{r['run']:12s} {r['terrain']:36s} {state}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("out", type=Path, help="a run_arms --out directory")
+    p.add_argument("--arm", default="walk")
+    args = p.parse_args(argv)
+    reports = [report(run) for run in walk_gate.runs(args.out, args.arm)]
+    if not reports:
+        print(f"terrain_report: no {args.arm}_<k> run under {args.out}", file=sys.stderr)
+        return 2
+    (args.out / "terrain_report.json").write_text(
+        json.dumps(reports, indent=2, default=walk_gate._json) + "\n"
+    )
+    for r in reports:
+        print(line(r))
+    return 1 if any("error" in r for r in reports) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

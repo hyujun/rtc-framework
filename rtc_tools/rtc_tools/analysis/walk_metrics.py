@@ -132,6 +132,10 @@ def _line(vx: float, vy: float) -> tuple[Segment, ...]:
 # pre-registered fallback should the 0.4 rad/s turns not survive).
 COMMAND_SCRIPTS: dict[str, tuple[Segment, ...]] = {
     "walk": WALK_SCRIPT,
+    # Straight ahead at the walk script's speed, with no yaw step: a run on a
+    # terrain keeps its heading against the terrain's own axes (a slope along
+    # the heading stays one).
+    "forward": _line(0.5, 0.0),
     # Walking backwards and sideways (to the left), for the robustness
     # scenarios: slower than the forward walk, as the gait's reach that way is.
     "back": _line(-0.3, 0.0),
