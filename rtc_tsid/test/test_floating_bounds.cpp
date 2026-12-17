@@ -289,6 +289,64 @@ TEST_F(FloatingBounds, TheAnchorLatchesOnTheActivationEdgeAndStaysUntilResetOrRe
   EXPECT_TRUE(rig.contact_accel->Anchor(0).isApprox(rig.cache.contact_frames[0].oMf, 0.0));
 }
 
+// The two handles a caller that knows more about the contact has: the anchor
+// taken anew where the foot is, and the position gain scaled per axis.
+TEST_F(FloatingBounds, RelatchTakesTheAnchorAnewAndTheStiffnessScalesKpPerContact) {
+  const Sample& x = samples_[3];
+  Options o;
+  o.contact_accel = BaumgarteYaml();
+  Rig rig(o, x);
+  (void)rig.Solve();
+  const pinocchio::SE3 a0 = rig.contact_accel->Anchor(0);
+  const pinocchio::SE3 a1 = rig.contact_accel->Anchor(1);
+  Eigen::VectorXd q = x.q;
+  q(7 + 3) += 0.05;  // contact 0's leg
+  q(7 + 9) += 0.05;  // contact 1's leg
+  rig.cache.Update(q, x.v);
+  (void)rig.Solve();
+  using Vec6 = Eigen::Matrix<double, 6, 1>;
+  const Vec6 e0 = rig.contact_accel->AnchorError(0);
+  const Vec6 full0 = rig.contact_accel->TargetAcceleration(0);
+  const Vec6 full1 = rig.contact_accel->TargetAcceleration(1);
+  ASSERT_GT(e0.head<3>().norm(), 1e-4);
+  ASSERT_GT(e0.tail<3>().norm(), 1e-4);
+  EXPECT_EQ(rig.contact_accel->AnchorStiffness(0), Vec6::Ones());
+  // Scale 0 on the angular rows of contact 0: those rows ask only the damping,
+  // the linear ones and contact 1 are the bytes they were.
+  const Vec6 kp = Gains(/*kp=*/true);
+  Vec6 scale = Vec6::Ones();
+  scale.tail<3>().setZero();
+  rig.contact_accel->SetAnchorStiffness(0, scale);
+  (void)rig.Solve();
+  const Vec6 part0 = rig.contact_accel->TargetAcceleration(0);
+  for (Eigen::Index k = 0; k < 3; ++k) {
+    EXPECT_EQ(part0(k), full0(k)) << k;
+    EXPECT_NEAR(part0(3 + k) - full0(3 + k), kp(3 + k) * e0(3 + k), 1e-9) << k;
+  }
+  EXPECT_EQ(rig.contact_accel->TargetAcceleration(1), full1);
+  EXPECT_EQ(rig.contact_accel->AnchorError(0), e0) << "the error is still the anchor's";
+  // Scale 0 everywhere is the same request as an anchor taken at this pose.
+  rig.contact_accel->SetAnchorStiffness(0, Vec6::Zero());
+  (void)rig.Solve();
+  const Vec6 free0 = rig.contact_accel->TargetAcceleration(0);
+  rig.contact_accel->SetAnchorStiffness(0, Vec6::Ones());
+  rig.contact_accel->Relatch(0);
+  EXPECT_FALSE(rig.contact_accel->AnchorLatched(0));
+  EXPECT_TRUE(rig.contact_accel->AnchorLatched(1));
+  (void)rig.Solve();
+  ASSERT_TRUE(rig.contact_accel->AnchorLatched(0));
+  EXPECT_FALSE(rig.contact_accel->Anchor(0).isApprox(a0, 1e-9));
+  EXPECT_TRUE(rig.contact_accel->Anchor(0).isApprox(rig.cache.contact_frames[0].oMf, 0.0));
+  EXPECT_TRUE(rig.contact_accel->Anchor(1).isApprox(a1, 0.0)) << "contact 1 keeps its anchor";
+  EXPECT_LE((rig.contact_accel->TargetAcceleration(0) - free0).lpNorm<Eigen::Infinity>(), 1e-12);
+  // Past the slots: nothing. Reset puts the scales back.
+  rig.contact_accel->Relatch(99);
+  rig.contact_accel->SetAnchorStiffness(99, Vec6::Zero());
+  rig.contact_accel->SetAnchorStiffness(1, Vec6::Zero());
+  rig.ctrl.Reset();
+  EXPECT_EQ(rig.contact_accel->AnchorStiffness(1), Vec6::Ones());
+}
+
 // A non-finite pose on the edge tick is not an anchor: the latch waits.
 TEST_F(FloatingBounds, ANonFinitePoseIsNotLatched) {
   const Sample& x = samples_[8];

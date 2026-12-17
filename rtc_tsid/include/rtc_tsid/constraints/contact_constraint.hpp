@@ -34,7 +34,12 @@ namespace rtc::tsid {
 // on by a phase preset (while it was off nothing watched the contacts, so the
 // feet may have moved: every anchor is dropped and latched anew). A pose that
 // is not finite on the edge tick is not latched (the term is skipped that
-// tick; the latch waits for a finite pose). `terrain_height` (optional)
+// tick; the latch waits for a finite pose). Relatch(i) drops one contact's
+// anchor while it stays active (the next ComputeEquality latches the pose it
+// has then) and SetAnchorStiffness(i, s) scales that contact's Kp per axis
+// (a_c* = −(Kp ⊙ s) ⊙ e − Kd ⊙ v_c; s = 1, the default, is the plain term bit
+// for bit) — for an owner that knows better than the activation edge when the
+// contact really closed. Reset() puts every scale back to 1. `terrain_height` (optional)
 // replaces the latched z so the foot is held at the ground, not where it
 // touched. A point contact uses the first three rows (and gains). With every
 // gain zero (or no `baumgarte:` key) the term is skipped entirely — same
@@ -84,8 +89,31 @@ class ContactConstraint final : public ConstraintBase {
                          Eigen::Ref<Eigen::MatrixXd> C_block, Eigen::Ref<Eigen::VectorXd> l_block,
                          Eigen::Ref<Eigen::VectorXd> u_block) noexcept override;
 
-  // Drop every latched anchor: the next Compute latches each active contact anew.
+  // Drop every latched anchor (the next Compute latches each active contact
+  // anew) and put every anchor stiffness scale back to 1.
   void Reset() noexcept override;
+
+  // Drop contact `i`'s anchor: the next ComputeEquality that finds it active
+  // latches the pose it has then. Nothing without the Baumgarte term or for
+  // an `i` past the slots. RT-safe.
+  void Relatch(std::size_t i) noexcept {
+    if (i < slots_.size()) {
+      slots_[i].latched = false;
+    }
+  }
+
+  // The per-axis scale of contact `i`'s Kp ([lin; ang], world axes; header).
+  // Finite and ≥ 0 is the caller's to keep; kept across activations until
+  // changed or Reset(). Nothing for an `i` past the slots. RT-safe.
+  void SetAnchorStiffness(std::size_t i, const Eigen::Matrix<double, 6, 1>& scale) noexcept {
+    if (i < slots_.size()) {
+      slots_[i].kp_scale = scale;
+    }
+  }
+
+  [[nodiscard]] const Eigen::Matrix<double, 6, 1>& AnchorStiffness(std::size_t i) const noexcept {
+    return slots_[i].kp_scale;
+  }
 
   void OnEnabled() noexcept override { Reset(); }
 
@@ -142,6 +170,7 @@ class ContactConstraint final : public ConstraintBase {
     pinocchio::SE3 anchor{pinocchio::SE3::Identity()};
     Eigen::Matrix<double, 6, 1> a_star{Eigen::Matrix<double, 6, 1>::Zero()};
     Eigen::Matrix<double, 6, 1> error{Eigen::Matrix<double, 6, 1>::Zero()};
+    Eigen::Matrix<double, 6, 1> kp_scale{Eigen::Matrix<double, 6, 1>::Ones()};
     bool latched{false};
   };
 

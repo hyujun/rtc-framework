@@ -249,6 +249,50 @@ std::string LocomotionController::WireDevices() {
     contact_force_stride_ =
         body->sensor_layout ? body->sensor_layout->inference_values_per_group : 0;
     contact_moment_lane_ = body->sensor_layout && body->sensor_layout->has_native_moment;
+    // The observed contact (header): asked for, it is there or configure fails.
+    contact_observer_.reset();
+    contact_obs_ = loco::ContactObservation{};
+    if (const auto& co = cfg_.contact_observation; co.enabled) {
+      if (contact_force_stride_ < 4) {
+        return "contact_observation.source force_lane needs the contact force lane of devices." +
+               cfg_.model.body_group + " (sensor_layout.inference_values_per_group >= 4, got " +
+               std::to_string(contact_force_stride_) + ")";
+      }
+      if (!cfg_.mpc.enabled) {
+        return "contact_observation.source force_lane needs mpc.enabled (the gate works on "
+               "the plan's contact schedule)";
+      }
+      // The gate works through the contact rows' anchor: without the Baumgarte
+      // term `late` and the settle time would change nothing and say they did.
+      if (const auto* rows = qp_.ContactRows();
+          (co.late || co.settle_s > 0.0) && (rows == nullptr || !rows->BaumgarteEnabled())) {
+        return "contact_observation.late / settle_s need the contact rows' Baumgarte term "
+               "(whole_body_qp.constraints.contact.baumgarte)";
+      }
+      if (contact_frames_full_.size() > loco::kMaxGateContacts) {
+        return "contact_observation supports at most " + std::to_string(loco::kMaxGateContacts) +
+               " contacts";
+      }
+      const double dt = GetDefaultDt();
+      const auto ticks = [dt](double seconds) {
+        return static_cast<int>(std::lround(std::min(seconds / dt, 1e6)));
+      };
+      loco::ForceLaneContactObserver::Config oc;
+      oc.contacts = contact_frames_full_.size();
+      oc.stride = contact_force_stride_;
+      oc.threshold_n = co.load_threshold_n;
+      oc.confirm_ticks = co.confirm_ticks;
+      oc.max_age_ns = std::llround(cfg_.estimator.body_max_age_ms * 1e6);
+      contact_observer_ = std::make_unique<loco::ForceLaneContactObserver>(oc);
+      loco::ContactGateConfig gc;
+      gc.early = co.early;
+      gc.late = co.late;
+      gc.early_window_ticks = ticks(co.early_window_s);
+      gc.late_grace_ticks = ticks(co.late_grace_s);
+      gc.late_timeout_ticks = std::max(ticks(co.late_timeout_s), 1);
+      gc.settle_ticks = ticks(co.settle_s);
+      contact_gate_.Configure(gc, contact_frames_full_.size());
+    }
     if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {
       return "pd_feedforward.kp / kd and fault.damping_kd need one gain per body joint (" +
              std::to_string(nb_) + "), got " + std::to_string(cfg_.pd_kp.size()) + " / " +

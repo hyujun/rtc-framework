@@ -88,6 +88,11 @@ struct LocomotionControllerTestAccess {
     return c.contacts_;
   }
 
+  /// The per-axis scale of contact `i`'s anchor gain in the QP's contact rows.
+  static Eigen::Matrix<double, 6, 1> AnchorStiffness(const LocomotionController& c, std::size_t i) {
+    return c.qp_.ContactRows()->AnchorStiffness(i);
+  }
+
   /// The controller's model epoch moves on; the source keeps reporting the old
   /// one — the next tick's state is "of another model" (kModelEpoch).
   static void BumpModelEpoch(LocomotionController& c) { ++c.model_epoch_; }

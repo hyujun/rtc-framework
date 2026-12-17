@@ -90,6 +90,22 @@ locomotion_controller:
     topic: ""
     max_age_ms: 100.0
 
+  # The observed contact (controllers/locomotion/contact_gate.hpp) — off. The
+  # keys are g1_loco's and so are the values: nothing here was chosen for or
+  # evaluated on this robot (the load threshold scales with its weight). An
+  # overlay that sets `source: force_lane` needs the body group's contact
+  # force lane, or configure is refused.
+  contact_observation:
+    source: "none"            # none | force_lane
+    load_threshold_n: 20.0
+    confirm_ticks: 3
+    early: false
+    late: false
+    early_window_s: 0.12
+    late_grace_s: 0.02
+    late_timeout_s: 0.10
+    settle_s: 0.0
+
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;
   # this controller takes no goal (the reference is latched, the hands are

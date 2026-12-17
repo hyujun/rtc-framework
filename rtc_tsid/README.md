@@ -177,7 +177,7 @@ torque_limit:
   rate_max: 1000.0       # 선택 [N·m/s] scalar 또는 관절별 — 같은 행에 τ_prev ± rate·dt (τ_prev 는 tau_valid tick 의 τ, 첫 tick 은 effort 만)
   dt: 0.002              # rate 의 제어 주기 [s]
 contact_accel:
-  baumgarte: {kp: [..6], kd: [..6]}   # 선택 — a_c* = −Kp⊙e − Kd⊙v_c, anchor 는 접촉 활성화 edge 에 latch (Reset · preset 재활성에 재 latch, 헤더)
+  baumgarte: {kp: [..6], kd: [..6]}   # 선택 — a_c* = −Kp⊙e − Kd⊙v_c, anchor 는 접촉 활성화 edge 에 latch (Reset · preset 재활성 · `Relatch` 에 재 latch; 접촉별 Kp 배율 `SetAnchorStiffness`, 헤더)
   terrain_height: 0.0    # 선택 [m] — anchor z 를 이 값으로
   inactive_lambda: regularize   # | zero — 비활성 접촉의 예약 행에 I·λ = 0 (warm_start: previous_result_reset_mu 필요)
 ```
