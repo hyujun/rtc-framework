@@ -632,9 +632,20 @@ TEST(LocomotionFormulation, ARefusedReferenceSkipsTheSolveAndKeepsTheLastTorque)
   const CommandOutput& ok = r.Solve();
   ASSERT_TRUE(ok.tau_valid);  // the twin: a usable reference solves
   const Eigen::VectorXd tau = ok.tau;
+  // The solve assembled the rows; the skipped one below does not, and a
+  // reader of the rows' diagnostics sees that by the counts standing still.
+  const std::uint64_t contact_rows = r.b.ContactRows()->AssemblyCount();
+  EXPECT_GT(contact_rows, 0U);
+  const JointLimitConstraint* box = r.b.JointLimits();
+  const std::uint64_t box_rows = box != nullptr ? box->AssemblyCount() : 0U;
+  EXPECT_EQ(box != nullptr, box_rows > 0U);
   r.ref.q_des.segment<4>(3).setZero();  // a zero quaternion
   const CommandOutput& o = r.Solve();
   EXPECT_FALSE(o.tau_valid);
+  EXPECT_EQ(r.b.ContactRows()->AssemblyCount(), contact_rows);
+  if (box != nullptr) {
+    EXPECT_EQ(box->AssemblyCount(), box_rows);
+  }
   EXPECT_FALSE(o.qp_converged);
   EXPECT_EQ(o.qp_status, -1);
   EXPECT_EQ(o.tau, tau);

@@ -2,6 +2,8 @@
 
 #include "rtc_tsid/core/constraint_base.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace rtc::tsid {
@@ -98,12 +100,30 @@ class JointLimitConstraint final : public ConstraintBase {
 
   [[nodiscard]] bool AccelerationMaxEnabled() const noexcept { return has_a_max_; }
 
+  // The narrowest box of the last ComputeInequality, u_i − l_i after every
+  // repair [rad/s²], and its row (row i is actuated joint i; the first of
+  // equal rows). 0 is a collapsed or cut row: that joint's acceleration is
+  // dictated. Rows that are not finite are skipped; +inf and −1 when no row
+  // was finite or none was assembled yet. They are the rows the solve was
+  // given, so they exist on a tick whose solve failed. They stay as they are
+  // while the rows are not assembled (a skipped tick, the constraint off):
+  // AssemblyCount() tells the two apart.
+  [[nodiscard]] double MinBoxWidth() const noexcept { return min_width_; }
+
+  [[nodiscard]] int MinBoxWidthRow() const noexcept { return min_width_row_; }
+
+  // How many times ComputeInequality wrote the rows.
+  [[nodiscard]] std::uint64_t AssemblyCount() const noexcept { return assembly_count_; }
+
  private:
   int nv_{0};
   int n_base_{0};  // velocity rows without a limit: RobotModelInfo::n_base_v
   int n_rows_{0};  // nv − n_base
   int inverted_count_{0};
   int cut_count_{0};
+  double min_width_{std::numeric_limits<double>::infinity()};
+  int min_width_row_{-1};
+  std::uint64_t assembly_count_{0};
   bool has_a_max_{false};
   Eigen::VectorXd a_max_;     // [n_rows] when has_a_max_
   std::vector<int> q_index_;  // [n_rows] q entry of row i

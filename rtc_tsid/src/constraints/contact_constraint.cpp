@@ -97,6 +97,7 @@ void ContactConstraint::ComputeEquality(const PinocchioCache& cache, const Conta
                                         Eigen::Ref<Eigen::VectorXd> b_block) noexcept {
   if (!manager_ || slots_.size() < contacts.contacts.size())
     return;
+  ++assembly_count_;
 
   // Stage A-5a: fixed-dim equality block. Active contacts get the
   // Jc_i·a = -dotJc_i·v (+ a_c*) rows; inactive contacts get zero rows (left
@@ -150,6 +151,7 @@ void ContactConstraint::ComputeEquality(const PinocchioCache& cache, const Conta
       const se3::Vec6 e = -se3::computePoseError(se3::toIso3(fc.oMf), se3::toIso3(slot.anchor),
                                                  se3::ErrorType::SplitWorld);
       const Eigen::Matrix<double, 6, 1> v_c = fc.J * cache.v;
+      slot.error = e;
       slot.a_star = -(kp_.array() * e.array() + kd_.array() * v_c.array()).matrix();
       b_block.segment(row, cdim) += slot.a_star.head(cdim);
     }

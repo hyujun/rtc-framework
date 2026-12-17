@@ -828,6 +828,10 @@ class LocomotionController final : public rtc::RTControllerInterface {
   uint32_t hand_gravity_age_{0};    ///< ticks since the last evaluation (saturates)
   uint32_t hand_gravity_held_{0};   ///< the projection's consecutive held ticks
   double hand_ff_max_abs_{0.0};     ///< this tick's largest hand feedforward [N·m]
+  /// The contact and joint-box rows' assembly counts at the last log row: a
+  /// count that did not move means the rows are an earlier tick's (FillLogs).
+  std::uint64_t diag_anchor_assembly_{0};
+  std::uint64_t diag_box_assembly_{0};
   /// Standby (header): whether the source asks to be observed (an estimating
   /// source), whether the last RT tick was an observed one (RT thread only),
   /// and the last observed tick's verdict for the manager's switch.

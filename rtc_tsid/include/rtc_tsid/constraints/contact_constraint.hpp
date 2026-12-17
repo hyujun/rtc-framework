@@ -106,6 +106,19 @@ class ContactConstraint final : public ConstraintBase {
     return slots_[i].anchor;
   }
 
+  // e = [p − p*, log3(R R*ᵀ)] of contact `i` on the last ComputeEquality that
+  // had an anchor for it (world axes; exactly zero on the tick the anchor was
+  // latched). Meaningful only while AnchorLatched(i) — a contact that is
+  // inactive, or whose anchor is still waiting, keeps the last value.
+  [[nodiscard]] const Eigen::Matrix<double, 6, 1>& AnchorError(std::size_t i) const noexcept {
+    return slots_[i].error;
+  }
+
+  // How many times ComputeEquality wrote this constraint's rows. A reader of
+  // the accessors here tells "assembled on this solve" from "left from an
+  // earlier one" (a skipped tick, the constraint off) by whether it moved.
+  [[nodiscard]] std::uint64_t AssemblyCount() const noexcept { return assembly_count_; }
+
   // a_c* of contact `i` on the last ComputeEquality (zero when inactive or off).
   [[nodiscard]] const Eigen::Matrix<double, 6, 1>& TargetAcceleration(
       std::size_t i) const noexcept {
@@ -122,15 +135,18 @@ class ContactConstraint final : public ConstraintBase {
   Eigen::Matrix<double, 6, 1> kp_{Eigen::Matrix<double, 6, 1>::Zero()};
   Eigen::Matrix<double, 6, 1> kd_{Eigen::Matrix<double, 6, 1>::Zero()};
 
-  // Per contact slot [max_contacts]: the anchor latched while active and the
-  // last a_c* (zero when inactive, off, or waiting for a finite pose).
+  // Per contact slot [max_contacts]: the anchor latched while active, the
+  // last a_c* (zero when inactive, off, or waiting for a finite pose) and the
+  // pose error it was computed from.
   struct Slot {
     pinocchio::SE3 anchor{pinocchio::SE3::Identity()};
     Eigen::Matrix<double, 6, 1> a_star{Eigen::Matrix<double, 6, 1>::Zero()};
+    Eigen::Matrix<double, 6, 1> error{Eigen::Matrix<double, 6, 1>::Zero()};
     bool latched{false};
   };
 
   std::vector<Slot> slots_;
+  std::uint64_t assembly_count_{0};
 };
 
 }  // namespace rtc::tsid
