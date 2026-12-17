@@ -776,6 +776,9 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     d.contact_late = -1;
     d.contact_timeouts = -1;
   }
+  d.obs_fz.fill(kNaN);
+  d.obs_contact_touch = -1;
+  d.obs_seed_ticks = -1;
   // The command timer's last step (a new one when it published since the last
   // tick, else the one already held).
   static_cast<void>(command_log_.TryAcquireLatest());
