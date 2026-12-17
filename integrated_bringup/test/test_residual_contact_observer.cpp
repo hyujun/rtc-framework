@@ -345,6 +345,31 @@ TEST_F(ResidualObserverTest, ASkipWithinTheGapIsIntegratedAndARepeatIsNotStepped
   EXPECT_EQ(observer_->SeedTicks(), seeded + 3);
 }
 
+// A solve that fails (here: a contact frame's placement not finite) gives no
+// verdict on its tick, and the estimate goes on.
+TEST_F(ResidualObserverTest, AFailedSolveGivesNoVerdictAndKeepsTheEstimate) {
+  ASSERT_EQ(Ticks(50).loaded, 0b11U);
+  const std::int32_t seeded = observer_->SeedTicks();
+  cache_.Update(q_, v_);
+  pinocchio::SE3 bad = cache_.contact_frames[0].oMf;
+  bad.rotation()(2, 2) = std::numeric_limits<double>::quiet_NaN();
+  cache_.contact_frames[0].oMf = bad;
+  loco::ContactObserverInput in;
+  in.body = &body_;
+  in.model = &cache_;
+  in.sequence = ++sequence_;
+  in.state_epoch = epoch_;
+  const ContactObservation o = observer_->Update(in);
+  EXPECT_EQ(o.valid, 0U);
+  EXPECT_EQ(o.warming, 0U) << "not a fresh estimate";
+  EXPECT_EQ(observer_->SeedTicks(), seeded + 1) << "the estimate went on";
+  EXPECT_TRUE(std::isnan(observer_->NormalForce(0)));
+  const ContactObservation next = Tick();
+  EXPECT_EQ(next.valid, 0b11U);
+  EXPECT_EQ(next.loaded, 0U) << "the debounce starts over";
+  EXPECT_EQ(Ticks(Cfg().confirm_ticks).loaded, 0b11U);
+}
+
 // Reset (a restarted stream, a lost plan) clears the debounce, not the estimate.
 TEST_F(ResidualObserverTest, ResetKeepsTheEstimate) {
   ASSERT_EQ(Ticks(50).loaded, 0b11U);
@@ -427,6 +452,19 @@ TEST(ResidualObserverConfig, ConstructionRefusesWhatItCannotRun) {
   refused([](auto& c) { c.kin_hold_ticks = 0; }, "hold");
   refused([](auto& c) { c.joint_channel.pop_back(); }, "a joint without a channel");
   refused([](auto& c) { c.joint_channel[0] = kJoints; }, "a channel off the device");
+  refused([](auto& c) { c.body_channels = rtc::kMaxDeviceChannels + 1; }, "a roster past the lane");
+  refused([](auto& c) { c.observer_gain = 1e-9; }, "a warm-up past any run");
+  // Contacts on the pelvis: no leg rows, fewer rows than unknowns.
+  {
+    auto pelvis = Biped();
+    pelvis->addFrame(pinocchio::Frame("a", 1, pinocchio::SE3::Identity(), pinocchio::OP_FRAME));
+    pelvis->addFrame(pinocchio::Frame(
+        "b", 1, pinocchio::SE3(Eigen::Matrix3d::Identity(), Eigen::Vector3d(0.0, 0.2, 0.0)),
+        pinocchio::OP_FRAME));
+    EXPECT_THROW(
+        ResidualContactObserver(pelvis, {pelvis->getFrameId("a"), pelvis->getFrameId("b")}, Cfg()),
+        std::invalid_argument);
+  }
   EXPECT_THROW(ResidualContactObserver(model, {}, Cfg()), std::invalid_argument) << "no contact";
   EXPECT_THROW(ResidualContactObserver(nullptr, frames, Cfg()), std::invalid_argument);
   // A fixed-base model.

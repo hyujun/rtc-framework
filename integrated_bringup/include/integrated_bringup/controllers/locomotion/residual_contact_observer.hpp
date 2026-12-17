@@ -33,16 +33,30 @@
 //
 // No verdict (valid clear) on a tick without a state, with an effort lane that
 // cannot be read, with an estimating source not started, or with non-finite
-// inputs or solution; the momentum estimate starts anew on the next tick, as
+// inputs; the momentum estimate starts anew on the next tick, as
 // it does after the state source's epoch changes or the body sample sequence
 // goes back or skips more than kMaxSequenceGap samples (a skip within it is
 // integrated over its length). A repeated sample is not stepped: the last
 // verdict holds; sequence 0 is a source without one, every tick a new sample.
+// A solve that fails (non-finite) gives no verdict on its tick and keeps the
+// estimate.
 // For ceil(3 / (observer_gain · dt)) ticks after the estimate
 // starts anew it is still rising from zero: no verdict then either, the
 // contacts flagged `warming`. Reset() (a restarted stream, a lost plan) clears
 // the debounce and the touch history and keeps the estimate, which runs on the
 // state stream, not on the plan.
+//
+// Assumptions. The body sample sequence advances once per control tick: the
+// momentum is integrated over dt per sample step, and the debounce and the
+// warm-up count samples — a state stream slower than the tick would misstate
+// both. λ only keeps the factorization's pivots off zero (the weighted base
+// rows dominate H); it regularizes nothing at the shipped weights, and W mixes
+// N and N·m rows on an implied 1 m scale. The residual is K/(1 + K·dt) times
+// the momentum's error: velocity noise of the state (an estimated base) reaches
+// the forces at that gain, which the threshold and the debounce must absorb —
+// set them from the source's noise, not from a truth run. A swing leg near
+// straight cannot read a force along its line from its own rows: what the
+// stance rows leave unexplained can land there (the touch gates it).
 //
 // The model is the controller's dynamics model (its PinocchioCache, refreshed
 // this tick): M, g and the contact Jacobians are read from it, Cᵀv is computed

@@ -51,7 +51,8 @@ ResidualContactObserver::ResidualContactObserver(
           "the model has " + std::to_string(nv_) + " velocity rows, more than " +
               std::to_string(rtc::estimation::kMaxObserverDof));
   for (std::size_t j = 0; j < cfg_.joint_channel.size(); ++j) {
-    Require(cfg_.joint_channel[j] >= 0 && cfg_.joint_channel[j] < cfg_.body_channels,
+    Require(cfg_.body_channels <= rtc::kMaxDeviceChannels && cfg_.joint_channel[j] >= 0 &&
+                cfg_.joint_channel[j] < cfg_.body_channels,
             "body joint " + std::to_string(j) + " has no channel on the body device");
   }
   contacts_ = contact_frames.size();
@@ -99,15 +100,21 @@ ResidualContactObserver::ResidualContactObserver(
     }
   }
   Require(static_cast<int>(rows_.size()) <= kMaxRows, "the solve has too many rows");
+  // Fewer rows than unknowns: the damping alone would pick the wrenches.
+  Require(rows_.size() >= static_cast<std::size_t>(kWrench) * contacts_,
+          "the contacts' support paths hold " + std::to_string(rows_.size()) + " rows for " +
+              std::to_string(kWrench * static_cast<int>(contacts_)) + " unknowns");
 
   std::array<double, rtc::estimation::kMaxObserverDof> gains{};
   gains.fill(cfg_.observer_gain);
   momentum_.Init(nv_, std::span<const double>(gains.data(), static_cast<std::size_t>(nv_)));
   // ceil of the warm-up in ticks; the tolerance keeps an exact multiple exact.
   constexpr double kExact = 1e-9;
-  warmup_ticks_ = std::max(
-      1,
-      static_cast<int>(std::ceil(kWarmupTimeConstants / (cfg_.observer_gain * cfg_.dt) - kExact)));
+  constexpr double kMaxWarmupTicks = 1e6;
+  const double warmup = std::ceil(kWarmupTimeConstants / (cfg_.observer_gain * cfg_.dt) - kExact);
+  Require(warmup <= kMaxWarmupTicks,
+          "observer_gain · dt is too small (a warm-up of " + std::to_string(warmup) + " ticks)");
+  warmup_ticks_ = std::max(1, static_cast<int>(warmup));
 
   data_ = pinocchio::Data(m);
   p_ = Eigen::VectorXd::Zero(nv_);
@@ -177,6 +184,9 @@ std::uint32_t ResidualContactObserver::Touch(const rtc_urdf_bridge::PinocchioCac
       touch |= 1U << static_cast<std::uint32_t>(c);
     }
   }
+  // One head for every contact: a contact's history is read only once
+  // uz_count_ has seen `window` writes since it was cleared, by which time
+  // every slot holds one of them.
   uz_head_ = (uz_head_ + 1) % window;
   return touch;
 }
@@ -226,6 +236,9 @@ bool ResidualContactObserver::Solve(const rtc_urdf_bridge::PinocchioCache& m) no
     const auto o = static_cast<Eigen::Index>(kWrench * static_cast<int>(c));
     const Eigen::Vector3d f(x_(o), x_(o + 1), x_(o + 2));
     fz_[c] = m.contact_frames[c].oMf.rotation().col(2).dot(f);
+    if (!std::isfinite(fz_[c])) {
+      return false;  // a placement the solution was not checked against
+    }
   }
   return true;
 }
@@ -302,7 +315,13 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
     return out;
   }
   if (!Solve(m)) {
-    return Drop();
+    // No verdict on this tick only: the estimate is the state stream's and
+    // stays; the debounce starts over with the next verdict.
+    run_.fill(0);
+    loaded_ = 0;
+    fz_.fill(kNaN);
+    last_ = out;
+    return out;
   }
   for (std::size_t c = 0; c < contacts_; ++c) {
     const std::uint32_t bit = 1U << static_cast<std::uint32_t>(c);
