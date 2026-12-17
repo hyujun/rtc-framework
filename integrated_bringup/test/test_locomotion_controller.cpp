@@ -352,6 +352,42 @@ TEST_F(LocomotionControllerTest, ActivationDropsALatchFromTheLastSession) {
   EXPECT_EQ(ctrl_->LastDiag().tick_count, 1U);
 }
 
+// The rows the QP assembled, as the log records them: an anchor per contact
+// in support (latched at the foot, so no error on that tick) and the joint box.
+TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) {
+  BringUp();
+  Tick();
+  ASSERT_EQ(LastMode(), Mode::kNominal);
+  const auto& d = ctrl_->LastDiag();
+  const std::size_t nc = d.num_contacts;
+  ASSERT_GE(nc, 2U);
+  for (std::size_t i = 0; i < d.anchor_err.size(); ++i) {
+    if (i < nc * 6) {
+      EXPECT_LE(std::abs(d.anchor_err[i]), 1e-12) << "anchor_err " << i;
+      EXPECT_TRUE(std::isfinite(d.anchor_acc[i])) << "anchor_acc " << i;
+    } else {
+      EXPECT_TRUE(std::isnan(d.anchor_err[i])) << "anchor_err " << i;
+      EXPECT_TRUE(std::isnan(d.anchor_acc[i])) << "anchor_acc " << i;
+    }
+  }
+  EXPECT_GT(d.jbox_width_min, 0.0);
+  EXPECT_GE(d.jbox_width_joint, 0);
+  EXPECT_EQ(d.jbox_inverted, 0);
+  EXPECT_EQ(d.jbox_cut, 0);
+  // A tick the QP does not run on has no rows.
+  const int n = cfg_["fault"]["max_source_bad_ticks"].as<int>();
+  for (int k = 0; k <= n + 1; ++k) {
+    StaleTick();
+  }
+  ASSERT_TRUE(ctrl_->HasLatchedFault());
+  const auto& f = ctrl_->LastDiag();
+  EXPECT_TRUE(std::isnan(f.anchor_err[0]));
+  EXPECT_TRUE(std::isnan(f.jbox_width_min));
+  EXPECT_EQ(f.jbox_width_joint, -1);
+  EXPECT_EQ(f.jbox_inverted, -1);
+  EXPECT_EQ(f.jbox_cut, -1);
+}
+
 TEST_F(LocomotionControllerTest, ActivationWithTheCauseStillThereWaitsOnDamping) {
   BringUp();
   Tick();

@@ -213,6 +213,21 @@ struct LocomotionDiagLogPod {
   std::uint32_t hand_gravity_age{0};   ///< ticks since the hands' gravity was evaluated
   std::uint32_t hand_gravity_held{0};  ///< the loop projection's consecutive held ticks
   double hand_ff_max_abs{0.0};         ///< the largest hand feedforward this tick [N·m]
+  // ── Appended: what the QP's rows asked for, as assembled this tick — they
+  // exist on a tick whose solve failed, which the margin_* columns (a slack at
+  // the solution) do not. NaN / −1 on a tick the QP did not run. ──
+  /// The contact acceleration rows' anchor error per contact, [p − p*; log3(R R*ᵀ)]
+  /// in world axes [m, rad]; 0 on the tick the anchor was latched, NaN while the
+  /// contact has no anchor (released, or the rows carry no Baumgarte term).
+  std::array<double, kMaxContacts * 6> anchor_err{};
+  /// The acceleration those rows asked of the contact frame on top of the bias,
+  /// −Kp ⊙ e − Kd ⊙ v_c [m/s², rad/s²]; NaN as anchor_err.
+  std::array<double, kMaxContacts * 6> anchor_acc{};
+  /// The joint box (position / velocity / acceleration limits as one row a joint).
+  double jbox_width_min{0.0};         ///< the narrowest box, upper − lower [rad/s²]; NaN = none
+  std::int32_t jbox_width_joint{-1};  ///< its actuated joint (0-based); −1 = none
+  std::int32_t jbox_inverted{-1};     ///< rows whose box was empty and was collapsed
+  std::int32_t jbox_cut{-1};          ///< rows cut to the acceleration limit
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -306,6 +321,14 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   }
   os << ",est_gated_pins,est_level,est_level_used,est_level_gated";
   os << ",hand_ff_mask,hand_gravity_age,hand_gravity_held,hand_ff_max_abs";
+  for (const char* field : {"anchor_err", "anchor_acc"}) {
+    for (std::size_t c = 0; c < cols.contacts; ++c) {
+      for (const char* axis : {"x", "y", "z", "rx", "ry", "rz"}) {
+        os << ',' << field << '_' << contact_names[c] << '_' << axis;
+      }
+    }
+  }
+  os << ",jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -426,6 +449,13 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
      << e.level_gated;
   os << ',' << p.hand_ff_mask << ',' << p.hand_gravity_age << ',' << p.hand_gravity_held << ','
      << p.hand_ff_max_abs;
+  for (const auto* field : {&p.anchor_err, &p.anchor_acc}) {
+    for (std::size_t i = 0; i < nc * 6; ++i) {
+      os << ',' << (*field)[i];
+    }
+  }
+  os << ',' << p.jbox_width_min << ',' << p.jbox_width_joint << ',' << p.jbox_inverted << ','
+     << p.jbox_cut;
 }
 
 }  // namespace integrated_bringup

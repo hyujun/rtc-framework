@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -147,6 +148,8 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
 
   int inverted = 0;
   int cut = 0;
+  double min_width = std::numeric_limits<double>::infinity();
+  int min_width_row = -1;
 
   for (int i = 0; i < n_rows_; ++i) {
     const double vi = cache.v(n_base_ + i);
@@ -203,9 +206,17 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
         u_block(i) = edge;
       }
     }
+
+    const double width = u_block(i) - l_block(i);
+    if (std::isfinite(width) && width < min_width) {
+      min_width = width;
+      min_width_row = i;
+    }
   }
   inverted_count_ = inverted;
   cut_count_ = cut;
+  min_width_ = min_width;
+  min_width_row_ = min_width_row;
 }
 
 void JointLimitConstraint::MinSlack(const ContactState& /*contacts*/,

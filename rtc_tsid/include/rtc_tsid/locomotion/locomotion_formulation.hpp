@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtc_tsid/constraints/contact_constraint.hpp"
+#include "rtc_tsid/constraints/joint_limit_constraint.hpp"
 #include "rtc_tsid/controller/solve_health.hpp"
 #include "rtc_tsid/controller/tsid_controller.hpp"
 #include "rtc_tsid/locomotion/reference_kinematics.hpp"
@@ -148,6 +149,9 @@ class LocomotionFormulationBuilder {
 
   [[nodiscard]] ContactConstraint* ContactRows() const noexcept { return contact_rows_; }
 
+  // The joint box rows; nullptr without `constraints.joint_limit`.
+  [[nodiscard]] JointLimitConstraint* JointLimits() const noexcept { return joint_limits_; }
+
   [[nodiscard]] const ReferenceKinematics& Kinematics() const noexcept { return kinematics_; }
 
  private:
@@ -160,6 +164,7 @@ class LocomotionFormulationBuilder {
   ForceTask* force_{nullptr};
   CoMTask* com_{nullptr};
   ContactConstraint* contact_rows_{nullptr};
+  JointLimitConstraint* joint_limits_{nullptr};
   WbcMargins margins_;
   SolveHealth health_;
 };

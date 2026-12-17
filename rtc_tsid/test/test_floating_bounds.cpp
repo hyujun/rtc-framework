@@ -144,6 +144,10 @@ TEST_F(FloatingBounds, BaumgarteTargetMatchesPinocchioAndTheSolveReachesIt) {
     Rig rig(o, x);
     ASSERT_TRUE(rig.contact_accel->BaumgarteEnabled());
     (void)rig.Solve();  // latches both feet where they are
+    for (std::size_t c = 0; c < 2; ++c) {
+      // The latch tick: the foot is at its anchor (log3 of R Rᵀ rounds off 0).
+      ASSERT_LE(rig.contact_accel->AnchorError(c).lpNorm<Eigen::Infinity>(), 1e-12) << c;
+    }
     std::vector<pinocchio::SE3> anchor = {rig.contact_accel->Anchor(0),
                                           rig.contact_accel->Anchor(1)};
     // Move the base and keep the sample's velocity.
@@ -186,6 +190,11 @@ TEST_F(FloatingBounds, BaumgarteTargetMatchesPinocchioAndTheSolveReachesIt) {
       const Eigen::Matrix<double, 6, 1>& got =
           rig.contact_accel->TargetAcceleration(static_cast<size_t>(c));
       ASSERT_LE((got - expect).lpNorm<Eigen::Infinity>(), tol) << "contact " << c;
+      // The error the rows report is the one they were built from.
+      ASSERT_LE(
+          (rig.contact_accel->AnchorError(static_cast<size_t>(c)) - e).lpNorm<Eigen::Infinity>(),
+          1e-12)
+          << "contact " << c;
       // Every axis carries error (the displacement is three-axis, the yaw one).
       ASSERT_GT(e.head<3>().cwiseAbs().minCoeff(), 1e-6);
       ASSERT_GT(e.tail<3>().lpNorm<Eigen::Infinity>(), 1e-3);

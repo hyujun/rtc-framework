@@ -150,6 +150,7 @@ void ContactConstraint::ComputeEquality(const PinocchioCache& cache, const Conta
       const se3::Vec6 e = -se3::computePoseError(se3::toIso3(fc.oMf), se3::toIso3(slot.anchor),
                                                  se3::ErrorType::SplitWorld);
       const Eigen::Matrix<double, 6, 1> v_c = fc.J * cache.v;
+      slot.error = e;
       slot.a_star = -(kp_.array() * e.array() + kd_.array() * v_c.array()).matrix();
       b_block.segment(row, cdim) += slot.a_star.head(cdim);
     }

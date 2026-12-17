@@ -355,6 +355,42 @@ TEST_F(JointLimitConstraintTest, BoundaryFollowsVelocity) {
   }
 }
 
+// The narrowest box is read off the rows the solve is given.
+TEST_F(JointLimitConstraintTest, TheNarrowestBoxIsTheAssembledOne) {
+  JointLimitConstraint c;
+  InitDefault(c);
+  // Nothing assembled yet.
+  EXPECT_TRUE(std::isinf(c.MinBoxWidth()));
+  EXPECT_EQ(c.MinBoxWidthRow(), -1);
+
+  // Away from every limit: the minimum of u − l, on the row that has it.
+  Eigen::VectorXd q = MidConfig();
+  Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+  v(2) = 0.3;  // not every row alike
+  Box b = Assemble(c, q, v);
+  Eigen::Index row = 0;
+  const double narrowest = (b.u - b.l).minCoeff(&row);
+  EXPECT_GT(narrowest, 0.0);
+  EXPECT_EQ(c.MinBoxWidth(), narrowest);
+  EXPECT_EQ(c.MinBoxWidthRow(), static_cast<int>(row));
+
+  // A collapsed row: width 0 there, and it is the narrowest.
+  q(1) = robot_info_.q_lower(1) + 0.001;
+  v.setZero();
+  b = Assemble(c, q, v);
+  ASSERT_EQ(c.InvertedCount(), 1);
+  EXPECT_EQ(c.MinBoxWidth(), 0.0);
+  EXPECT_EQ(c.MinBoxWidthRow(), 1);
+
+  // A row that is not finite is not a width: the others still report.
+  q = MidConfig();
+  q(0) = std::numeric_limits<double>::quiet_NaN();
+  b = Assemble(c, q, v);
+  EXPECT_TRUE(std::isfinite(c.MinBoxWidth()));
+  EXPECT_GT(c.MinBoxWidthRow(), 0);
+  EXPECT_EQ(c.MinBoxWidth(), (b.u - b.l).tail(b.u.size() - 1).minCoeff());
+}
+
 TEST_F(JointLimitConstraintTest, NonFiniteInputBypassesGuard) {
   JointLimitConstraint c;
   InitDefault(c);

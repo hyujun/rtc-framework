@@ -264,6 +264,10 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
     com_ = static_cast<CoMTask*>(com->task);
   }
   contact_rows_ = static_cast<ContactConstraint*>(built_constraints.Find("contact")->constraint);
+  const BuiltEntry* joint_limit = built_constraints.Find("joint_limit");
+  joint_limits_ = joint_limit != nullptr
+                      ? static_cast<JointLimitConstraint*>(joint_limit->constraint)
+                      : nullptr;
 
   std::vector<pinocchio::FrameIndex> frames = contact_ids;
   frames.push_back(model.getFrameId(spec.torso_frame));
