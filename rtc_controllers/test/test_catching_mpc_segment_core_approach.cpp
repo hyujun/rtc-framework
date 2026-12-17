@@ -2891,11 +2891,15 @@ void RunGridTiming(const ArmModel& arm, const MpcSegmentCoreLimits& lim, const T
 
 // A warm solve from ANOTHER problem's iterates. Under ProxQP's approximate
 // infeasibility test about a quarter of these were called infeasible and
-// retried; without it (#880) none of these
-// 24 is — the stale start converges, to the cold solution. The retry stays for
-// a warm run that does not converge within max_iter (the timing fixture's
-// adv_stale, 5 – 10 %) and for a QP that really is infeasible, which fails
-// both runs (below).
+// retried; without it (#880) every one of them returns the cold solution —
+// from the stale start itself or, when that run does not converge within
+// max_iter, from the cold retry. HOW MANY take the retry is not asserted: a
+// stale start inherits μ at its floor, where one outer step that improves
+// neither residual makes ProxQP reset μ to 1/1.1 and stall, and whether that
+// step occurs flips with a 1e-14 change of the start (about 6 % of such
+// starts; which of the 24 depends on the host — Eigen's product blocking
+// follows the L1 size). The count is recorded. A QP that really is infeasible
+// fails both runs (below).
 TEST(MpcSegmentCoreApproach, AStaleWarmStartSolvesAndAnInfeasibleOneIsRetriedCold) {
   const ArmModel arm = RealArm7();
   const MpcSegmentCoreLimits lim = LimitsFromModel(*arm.model, 0.2);
@@ -2923,10 +2927,11 @@ TEST(MpcSegmentCoreApproach, AStaleWarmStartSolvesAndAnInfeasibleOneIsRetriedCol
     if (i == 0) {
       EXPECT_FALSE(r_stale.cold_retried) << "no iterates to be misled by yet";
     }
+    EXPECT_EQ(r_stale.qp_status, 0) << i << ": the returned run is a solved one";
     retried += r_stale.cold_retried ? 1 : 0;
     worst = std::max(worst, (r_stale.q - r_fresh.q).cwiseAbs().maxCoeff());
   }
-  EXPECT_EQ(retried, 0) << "a stale warm start called infeasible (#880: the test is exact)";
+  // Recorded, not asserted (above): the count is a rounding outcome.
   RecordProperty("cold_retried_of_24", retried);
   EXPECT_LE(worst, 1e-4) << "the same QP has one solution, however the solver was started [rad]";
 
