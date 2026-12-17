@@ -28,7 +28,7 @@
 // profile's control_rate) on the body's logged torques (<body_group>_state.csv
 // beside the other logs) and writes <obs.csv> (WriteObserverHeader). Each
 // --effort-set feeds another observer instance the torques of <csv> (the state
-// log's t_relative_s and effort_<j> columns, one run — e.g. the logged ones
+// log's t_relative_s and effort_<j> columns, one run, so the log's too — e.g. the logged ones
 // with a friction model added) on the same replayed state, written to
 // <obs>.<name>.csv. The observer's own verdict: the plan's fusion is the
 // analysis's (contact_mask, sample_mask are in every row).
@@ -355,6 +355,11 @@ int Run(const Args& a) {
   if (a.observer) {
     setup.observer = observer_cfg;
     setup.observers = 1 + a.effort_sets.size();
+    if (!a.effort_sets.empty() && a.run == loco::kAllRuns && log.runs > 1) {
+      // An effort set is joined on t_relative_s, which every run restarts.
+      throw std::runtime_error("--effort-set is one run's torques: the log holds " +
+                               std::to_string(log.runs) + " runs — pick one with --run");
+    }
     for (const auto& [name, path] : a.effort_sets) {
       sets.push_back(loco::LoadEffortSet(path, log.roster, log.ticks));
     }

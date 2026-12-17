@@ -35,7 +35,14 @@
 // same columns, e.g. the logged ones with a friction model added) give another
 // observer on the same replayed state. The observer's verdict is its own; how
 // the controller fuses it with the plan (ObservationForGate) is left to the
-// analysis, which gets the plan's and the applied mask of every tick.
+// analysis, which gets the plan's and the applied mask of every tick. The
+// controller's Reset() of it (ApplyContactMask) is replayed from the diag:
+// before a tick's reading where `mpc_state_epoch` moved (a restarted MPC
+// stream: an activation, an E-STOP edge, a fault reset, a new state epoch),
+// and right after the reading of one where `ref_source` fell to idle with that
+// epoch unmoved (a lost plan re-latched; the diag's obs_fz is then the reset's
+// NaN, as online). A log without the columns resets on activations only, and
+// a reset on a tick missing from the log is not seen (gap).
 #pragma once
 
 #include "integrated_bringup/controllers/locomotion/contact_gate.hpp"
@@ -109,6 +116,8 @@ struct ReplayInput {
     int32_t obs_loaded{-1};
     int32_t obs_touch{-1};
     int32_t obs_seed_ticks{-1};
+    int64_t mpc_state_epoch{-1};  ///< diag `mpc_state_epoch` (−1 = no column)
+    int32_t ref_source{-1};       ///< diag `ref_source` (−1 = no column)
   } online;
 };
 
@@ -216,6 +225,8 @@ class EstimatorReplay {
 
  private:
   void TruthVelocities(const ReplayInput& in, const ReplayTruth* truth);
+  /// The controller's Reset() of the observers this tick implies (header).
+  void ResetObservers(const ReplayInput& in);
 
   ReplaySetup setup_;
   DeviceIndices indices_;
@@ -243,7 +254,9 @@ class EstimatorReplay {
   Eigen::VectorXd cache_v_;
   std::vector<std::unique_ptr<ResidualContactObserver>> observers_;
   std::vector<ObserverReading> readings_;
-  rtc::DeviceState body_{};  ///< the rebuilt body device with an instance's torques
+  ReplayInput::Online prev_online_{};  ///< the last stepped tick's (reset replay)
+  bool plan_lost_{false};              ///< the last stepped tick lost its plan (Observe resets)
+  rtc::DeviceState body_{};            ///< the rebuilt body device with an instance's torques
 };
 
 /// @brief A run's recorded ticks, read from its logs (header).

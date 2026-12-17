@@ -34,6 +34,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -805,7 +806,8 @@ TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
   co["late"] = false;
   ConfigureWithDevices(cfg, loco_rig::ShippedLaneDevices(cfg));
   ExpectPrimaryIsFirstSite();
-  ASSERT_NE(loco_rig::SpawnStandingStub(*ctrl_), nullptr);
+  loco_rig::StandingStub* const stub = loco_rig::SpawnStandingStub(*ctrl_);
+  ASSERT_NE(stub, nullptr);
   Activate();
   MakeStanding();
   auto& body = state_.devices[loco_rig::kBody];
@@ -813,21 +815,43 @@ TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
   const std::vector<double> stand = loco_rig::StandPose();
   std::mt19937_64 rng(20261217U);
   std::normal_distribution<double> n(0.0, 1.0);
-  for (int t = 0; t < 600; ++t) {
-    for (std::size_t i = 0; i < 6; ++i) {
-      body.imu[0][i] = still[i] + (i < 3 ? 5e-4 : 1e-2) * n(rng);
+  int ticks = 0;
+  const auto run = [&](int count, const std::function<bool()>& until) {
+    for (int k = 0; k < count; ++k) {
+      for (std::size_t i = 0; i < 6; ++i) {
+        body.imu[0][i] = still[i] + (i < 3 ? 5e-4 : 1e-2) * n(rng);
+      }
+      for (std::size_t c = 0; c < stand.size(); ++c) {
+        body.positions[c] = stand[c] + 1e-4 * n(rng);
+        body.velocities[c] = 1e-3 * n(rng);
+        body.efforts[c] = 20.0 * std::sin(0.1 * static_cast<double>(c)) + 0.5 * n(rng);
+      }
+      state_.t_relative_s = 0.002 * static_cast<double>(state_.iteration + 1);
+      last_out_ = Tick();
+      if (++ticks % 128 == 0) {
+        LocomotionControllerTestAccess::DrainLogs(*ctrl_);
+      }
+      if (until && until()) {
+        return true;
+      }
     }
-    for (std::size_t c = 0; c < stand.size(); ++c) {
-      body.positions[c] = stand[c] + 1e-4 * n(rng);
-      body.velocities[c] = 1e-3 * n(rng);
-      body.efforts[c] = 20.0 * std::sin(0.1 * static_cast<double>(c)) + 0.5 * n(rng);
-    }
-    state_.t_relative_s = 0.002 * static_cast<double>(state_.iteration + 1);
-    last_out_ = Tick();
-    if (t % 128 == 127) {
-      LocomotionControllerTestAccess::DrainLogs(*ctrl_);
-    }
-  }
+    return !until;
+  };
+  using Source = integrated_bringup::LocomotionController::ReferenceSource;
+  // The observer's resets the replay takes from the diag: an E-STOP's edges
+  // (a restarted MPC stream, before the tick's reading) and a lost plan
+  // re-latched on a still stand (after it).
+  run(150, nullptr);
+  ctrl_->TriggerEstop();
+  run(20, nullptr);
+  ctrl_->ClearEstop();
+  ASSERT_TRUE(run(2000, [this] { return ctrl_->Source() == Source::kStand; }));
+  run(30, nullptr);
+  stub->fail = true;
+  ASSERT_TRUE(run(2000, [this] { return ctrl_->Source() == Source::kIdle; }));
+  ASSERT_FALSE(ctrl_->HasLatchedFault());
+  stub->fail = false;
+  run(100, nullptr);
   LocomotionControllerTestAccess::DrainLogs(*ctrl_);
   ASSERT_EQ(LocomotionControllerTestAccess::LogDrops(*ctrl_), 0U);
   const fs::path diag = LocomotionControllerTestAccess::LogPath(
@@ -840,8 +864,23 @@ TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
   loco::ReplaySetup setup = Setup(cfg);
   const loco::ReplayLog log = loco::LoadReplayLog(
       diag.string(), jff.string(), "", setup.contact_names, loco::kLastRun, state.string());
-  ASSERT_EQ(600U, log.ticks.size());
+  ASSERT_EQ(static_cast<std::size_t>(ticks), log.ticks.size());
   EXPECT_EQ(0U, log.effort_unmatched);
+  int restarts = 0;
+  int losses = 0;
+  for (std::size_t i = 1; i < log.ticks.size(); ++i) {
+    const auto& a = log.ticks[i - 1].online;
+    const auto& b = log.ticks[i].online;
+    ASSERT_GE(b.mpc_state_epoch, 0) << "the diag's mpc_state_epoch";
+    restarts += b.mpc_state_epoch != a.mpc_state_epoch ? 1 : 0;
+    losses += b.mpc_state_epoch == a.mpc_state_epoch &&
+                      b.ref_source == static_cast<int32_t>(Source::kIdle) &&
+                      a.ref_source == static_cast<int32_t>(Source::kStand)
+                  ? 1
+                  : 0;
+  }
+  EXPECT_EQ(restarts, 2) << "the E-STOP's two edges";
+  EXPECT_EQ(losses, 1) << "the lost plan";
   const auto parsed = integrated_bringup::ParseLocomotionControllerConfig(cfg);
   loco::ResidualContactObserver::Config oc;
   ASSERT_EQ("", integrated_bringup::ResidualObserverSettings(parsed.contact_observation.residual,

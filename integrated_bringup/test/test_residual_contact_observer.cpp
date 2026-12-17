@@ -346,7 +346,7 @@ TEST_F(ResidualObserverTest, ASkipWithinTheGapIsIntegratedAndARepeatIsNotStepped
 }
 
 // A solve that fails (here: a contact frame's placement not finite) gives no
-// verdict on its tick, and the estimate goes on.
+// verdict on its tick, and the estimate goes on; one tick of it is waited out.
 TEST_F(ResidualObserverTest, AFailedSolveGivesNoVerdictAndKeepsTheEstimate) {
   ASSERT_EQ(Ticks(50).loaded, 0b11U);
   const std::int32_t seeded = observer_->SeedTicks();
@@ -361,7 +361,7 @@ TEST_F(ResidualObserverTest, AFailedSolveGivesNoVerdictAndKeepsTheEstimate) {
   in.state_epoch = epoch_;
   const ContactObservation o = observer_->Update(in);
   EXPECT_EQ(o.valid, 0U);
-  EXPECT_EQ(o.warming, 0U) << "not a fresh estimate";
+  EXPECT_EQ(o.warming, 0b11U) << "a hole shorter than the warm-up";
   EXPECT_EQ(observer_->SeedTicks(), seeded + 1) << "the estimate went on";
   EXPECT_TRUE(std::isnan(observer_->NormalForce(0)));
   const ContactObservation next = Tick();
@@ -418,6 +418,46 @@ TEST_F(ResidualObserverTest, TheTouchIsASlowFootOrASlowedDescent) {
   }
   v_(2) = 0.2;
   EXPECT_EQ(Tick().touch, 0U);
+}
+
+// Ticks without a verdict in a row are `warming` as long as the warm-up is: a
+// hole of a few ticks is waited out, not taken as the observer gone (a waiting
+// contact would take its anchor on it, in the air or not); a longer one is.
+TEST_F(ResidualObserverTest, AHoleIsWaitedOutNoLongerThanTheWarmUp) {
+  ASSERT_EQ(Ticks(50).valid, 0b11U);
+  body_.effort_hole_mask = 1U;
+  for (int k = 0; k < observer_->WarmupTicks(); ++k) {
+    const ContactObservation o = Tick();
+    EXPECT_EQ(o.valid, 0U) << k;
+    EXPECT_EQ(o.warming, 0b11U) << k;
+  }
+  EXPECT_EQ(Tick().warming, 0U) << "longer than the warm-up: the observer is gone";
+  body_.effort_hole_mask = 0U;
+  EXPECT_EQ(Tick().warming, 0b11U) << "back: the warm-up";
+  ASSERT_EQ(Ticks(observer_->WarmupTicks()).valid, 0b11U);
+  // The run counts anew after a verdict.
+  body_.effort_hole_mask = 1U;
+  EXPECT_EQ(Tick().warming, 0b11U);
+}
+
+// A start anew (an epoch, a sequence jump) forgets the touch history with the
+// estimate: the window would span the jump.
+TEST_F(ResidualObserverTest, EveryStartAnewForgetsTheTouchHistory) {
+  const auto descending = [this] {
+    v_.setZero();
+    Ticks(20);
+    v_(2) = -0.5;
+    Ticks(10);
+    v_(2) = -0.3;  // slowed: a touch, had the window seen the descent
+  };
+  descending();
+  ++epoch_;
+  EXPECT_EQ(Tick().touch, 0U) << "epoch";
+  descending();
+  sequence_ += ResidualContactObserver::kMaxSequenceGap;
+  EXPECT_EQ(Tick().touch, 0U) << "long skip";
+  descending();
+  EXPECT_EQ(Tick().touch, 0b11U) << "no start anew: the slowed descent";
 }
 
 TEST_F(ResidualObserverTest, ResetForgetsTheTouchHistory) {

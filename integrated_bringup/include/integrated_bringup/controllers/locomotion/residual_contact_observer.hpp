@@ -38,13 +38,17 @@
 // goes back or skips more than kMaxSequenceGap samples (a skip within it is
 // integrated over its length). A repeated sample is not stepped: the last
 // verdict holds; sequence 0 is a source without one, every tick a new sample.
-// A solve that fails (non-finite) gives no verdict on its tick and keeps the
-// estimate.
+// Every start anew clears the touch history and the debounce with the
+// estimate. A solve that fails (non-finite) gives no verdict on its tick and
+// keeps the estimate.
 // For ceil(3 / (observer_gain · dt)) ticks after the estimate
 // starts anew it is still rising from zero: no verdict then either, the
-// contacts flagged `warming`. Reset() (a restarted stream, a lost plan) clears
-// the debounce and the touch history and keeps the estimate, which runs on the
-// state stream, not on the plan.
+// contacts flagged `warming`. So are they on the first ticks without a verdict
+// in a row, as many as the warm-up: a hole of a few ticks (an effort sample
+// lost) is waited out as the warm-up after it is, not taken as the observer
+// gone; a longer one is (contact_gate.hpp ContactObservation). Reset() (a
+// restarted stream, a lost plan) clears the debounce and the touch history and
+// keeps the estimate, which runs on the state stream, not on the plan.
 //
 // Assumptions. The body sample sequence advances once per control tick: the
 // momentum is integrated over dt per sample step, and the debounce and the
@@ -143,6 +147,9 @@ class ResidualContactObserver final : public ContactObserver {
   /// No verdict on this tick: the estimate starts anew next time, the
   /// histories are gone.
   ContactObservation Drop() noexcept;
+  /// One more tick without a verdict: `warming` for every contact while the
+  /// run of them is no longer than the warm-up (header), else none.
+  std::uint32_t Blind() noexcept;
   void ClearHistory() noexcept;
   /// The touch verdict of every contact from the model's state.
   std::uint32_t Touch(const rtc_urdf_bridge::PinocchioCache& m) noexcept;
@@ -184,6 +191,7 @@ class ResidualContactObserver final : public ContactObserver {
   std::array<double, kMaxGateContacts> speed_{};
   std::array<double, kMaxGateContacts> uz_now_{};
   ContactObservation last_{};
+  std::uint32_t blind_ticks_{0};  ///< ticks in a row without a verdict, warm-up aside
   bool have_sequence_{false};
   std::uint64_t sequence_{0};
   bool have_epoch_{false};

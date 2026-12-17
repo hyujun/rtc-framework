@@ -2,6 +2,7 @@
 #include "integrated_bringup/controllers/locomotion/estimator_replay.hpp"
 
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
+#include "integrated_bringup/logging/locomotion_diag_log_pod.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -203,6 +204,9 @@ const ObserverReading& EstimatorReplay::Observe(std::size_t k, bool valid,
   ResidualContactObserver& o = *observers_[k];
   ObserverReading& r = readings_[k];
   r.obs = o.Update(in);
+  if (plan_lost_) {
+    o.Reset();
+  }
   for (std::size_t c = 0; c < kMaxGateContacts; ++c) {
     r.fz[c] = o.NormalForce(c);
     r.speed[c] = o.Speed(c);
@@ -245,10 +249,31 @@ const MeasuredRobotState& EstimatorReplay::Step(const ReplayInput& in, const Rep
   }
   joint_exact_ = RebuildState(*source_in, setup_.params.imu_site, now, state_);
   source_ok_ = source_->Update(state_, indices_, SourceTickInput{in.planned_mask}, now, out_);
+  ResetObservers(in);
   now_ns_ = now;
   ++steps_;
   TruthVelocities(in, truth);
   return out_;
+}
+
+void EstimatorReplay::ResetObservers(const ReplayInput& in) {
+  using Source = LocomotionDiagLogPod::ReferenceSource;
+  const auto& o = in.online;
+  const auto& p = prev_online_;
+  const bool have_prev = steps_ > 0;
+  const bool moved = have_prev && o.mpc_state_epoch >= 0 && p.mpc_state_epoch >= 0 &&
+                     o.mpc_state_epoch != p.mpc_state_epoch;
+  // A lost plan resets after the tick's reading (Observe).
+  const bool reset = in.tick_count == 1 || moved;
+  plan_lost_ = have_prev && !moved && o.ref_source == static_cast<int32_t>(Source::kIdle) &&
+               (p.ref_source == static_cast<int32_t>(Source::kStand) ||
+                p.ref_source == static_cast<int32_t>(Source::kWalk));
+  prev_online_ = o;
+  if (reset) {
+    for (auto& obs : observers_) {
+      obs->Reset();
+    }
+  }
 }
 
 void EstimatorReplay::TruthVelocities(const ReplayInput& in, const ReplayTruth* truth) {
@@ -594,6 +619,8 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
   const auto c_obs_loaded = Maybe(diag, "obs_contact_loaded");
   const auto c_obs_touch = Maybe(diag, "obs_contact_touch");
   const auto c_obs_seed = Maybe(diag, "obs_seed_ticks");
+  const auto c_mpc_epoch = Maybe(diag, "mpc_state_epoch");
+  const auto c_ref_source = Maybe(diag, "ref_source");
   std::vector<std::optional<std::size_t>> c_obs_fz;
   for (const auto& c : contact_names) {
     c_obs_fz.push_back(Maybe(diag, "obs_fz_" + c));
@@ -659,6 +686,8 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
     o.obs_loaded = static_cast<int32_t>(as_int(c_obs_loaded, -1));
     o.obs_touch = static_cast<int32_t>(as_int(c_obs_touch, -1));
     o.obs_seed_ticks = static_cast<int32_t>(as_int(c_obs_seed, -1));
+    o.mpc_state_epoch = as_int(c_mpc_epoch, -1);
+    o.ref_source = static_cast<int32_t>(as_int(c_ref_source, -1));
     o.obs_fz.fill(kNaN);
     for (std::size_t c = 0; c < c_obs_fz.size() && c < kMaxEstimatorSlots; ++c) {
       if (c_obs_fz[c]) {

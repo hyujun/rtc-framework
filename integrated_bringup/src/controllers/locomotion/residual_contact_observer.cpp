@@ -125,7 +125,6 @@ ResidualContactObserver::ResidualContactObserver(
   h_.resize(n, n);
   rhs_.resize(n);
   x_.resize(n);
-  llt_ = Eigen::LLT<SquareMatrix>(n);
   fz_.fill(kNaN);
   speed_.fill(kNaN);
   uz_now_.fill(kNaN);
@@ -146,6 +145,14 @@ void ResidualContactObserver::Reset() noexcept {
   last_ = ContactObservation{};
 }
 
+std::uint32_t ResidualContactObserver::Blind() noexcept {
+  if (blind_ticks_ < std::numeric_limits<std::uint32_t>::max()) {
+    ++blind_ticks_;
+  }
+  const std::uint32_t all = (1U << static_cast<std::uint32_t>(contacts_)) - 1U;
+  return blind_ticks_ <= static_cast<std::uint32_t>(warmup_ticks_) ? all : 0U;
+}
+
 ContactObservation ResidualContactObserver::Drop() noexcept {
   momentum_.Hold();
   ClearHistory();
@@ -155,6 +162,7 @@ ContactObservation ResidualContactObserver::Drop() noexcept {
   have_sequence_ = false;
   last_ = ContactObservation{};
   last_.touch = 0;
+  last_.warming = Blind();
   return last_;
 }
 
@@ -252,6 +260,7 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
   // starts anew on it (this tick is still read).
   if (have_epoch_ && in.state_epoch != epoch_) {
     momentum_.ResetRtState();
+    ClearHistory();
     have_sequence_ = false;
   }
   epoch_ = in.state_epoch;
@@ -264,6 +273,7 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
     }
     if (in.sequence < sequence_ || in.sequence - sequence_ > kMaxSequenceGap) {
       momentum_.ResetRtState();
+      ClearHistory();  // the touch window would span the jump
     } else {
       steps = in.sequence - sequence_;
     }
@@ -311,6 +321,7 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
     loaded_ = 0;
     fz_.fill(kNaN);
     out.warming = all;
+    blind_ticks_ = 0;
     last_ = out;
     return out;
   }
@@ -320,9 +331,11 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
     run_.fill(0);
     loaded_ = 0;
     fz_.fill(kNaN);
+    out.warming = Blind();
     last_ = out;
     return out;
   }
+  blind_ticks_ = 0;
   for (std::size_t c = 0; c < contacts_; ++c) {
     const std::uint32_t bit = 1U << static_cast<std::uint32_t>(c);
     const bool above = fz_[c] > cfg_.threshold_n;

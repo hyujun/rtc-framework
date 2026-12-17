@@ -62,7 +62,8 @@ inline constexpr std::size_t kMaxGateContacts = 4;
 ///            holds takes it as it is. Every bit for an observer whose load
 ///            verdict needs nothing more (the force lane).
 ///   warming  bit c = no verdict only because the observer's estimate is
-///            starting anew (`valid` is clear). A contact the gate is waiting
+///            starting anew, or is out for no longer than it takes to start
+///            anew (`valid` is clear). A contact the gate is waiting
 ///            on is then given "valid, no load" — it goes on waiting, bounded
 ///            by the timeout — instead of "no verdict", which takes its anchor
 ///            at once where the foot is, in the air or not.
