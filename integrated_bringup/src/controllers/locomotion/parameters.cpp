@@ -328,6 +328,40 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     }
     out.external_wrench_max_age_ms = age;
   }
+  // `contact_observation:` — opt-in. Every key required once the section is
+  // there (a window nobody chose would decide which touch-downs count), also
+  // with `source: none`: the shipped section is the one an overlay switches on.
+  if (cfg["contact_observation"]) {
+    const std::string where = root + ".contact_observation";
+    const YAML::Node co = cfg["contact_observation"];
+    CheckKeys(co, where,
+              {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
+               "late_grace_s", "late_timeout_s", "settle_s"});
+    const YAML::Node src = co["source"];
+    const std::string source = src.IsScalar() ? src.Scalar() : std::string();
+    if (source != "none" && source != "force_lane") {
+      Refuse(where + ".source", "expected none or force_lane, got " + Spelling(src));
+    }
+    auto& o = out.contact_observation;
+    o.enabled = source == "force_lane";
+    o.load_threshold_n = ReadPositive(co, "load_threshold_n", where, /*zero_ok=*/false);
+    int ticks = 0;
+    try {
+      ticks = co["confirm_ticks"].as<int>();
+    } catch (const YAML::Exception&) {
+    }
+    if (ticks < 1) {
+      Refuse(where + ".confirm_ticks",
+             "expected a whole number >= 1, got " + Spelling(co["confirm_ticks"]));
+    }
+    o.confirm_ticks = ticks;
+    o.early = ReadBool(co, "early", where);
+    o.late = ReadBool(co, "late", where);
+    o.early_window_s = ReadPositive(co, "early_window_s", where, /*zero_ok=*/true);
+    o.late_grace_s = ReadPositive(co, "late_grace_s", where, /*zero_ok=*/true);
+    o.late_timeout_s = ReadPositive(co, "late_timeout_s", where, /*zero_ok=*/false);
+    o.settle_s = ReadPositive(co, "settle_s", where, /*zero_ok=*/true);
+  }
   return out;
 }
 

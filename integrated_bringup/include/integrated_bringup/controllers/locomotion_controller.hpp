@@ -261,6 +261,22 @@
 // arrived; the tick copies the latest into the truth log's truth_ext_* block,
 // fresh while younger than max_age_ms. Subscribed with or without the MPC.
 //
+// The observed contact (opt-in, an evaluation input — contact_gate.hpp):
+//   contact_observation: {source: none | force_lane, load_threshold_n, confirm_ticks,
+//                         early, late, early_window_s, late_grace_s, late_timeout_s,
+//                         settle_s}
+// Absent or `source: none`: the QP's contacts are the plan's mask, nothing
+// else runs. `force_lane`: the body group's contact force lane says which foot
+// carries load, and the gate closes a contact the plan still swings (`early`)
+// and keeps a planned contact's anchor from pulling until its load is seen
+// (`late`; seen within late_grace_s the touch-down was on time and nothing
+// else changes). Configure is refused when the body group declares no force lane
+// (inference stride < 4), mpc.enabled is false, or `late` / `settle_s` is asked
+// for without the contact rows' Baumgarte term — a profile that asks for the
+// observation never runs silently without it. With it on, the mask the state
+// source and the MPC snapshot get is the one the QP holds, not the plan's. A restarted MPC stream
+// and a lost plan put every contact back to "held as planned" with its full gains.
+//
 // linear.x / linear.y / angular.z = v_x / v_y / yaw rate, linear.z = the base
 // height RATE (rtc_mpc command_filter.hpp). The subscription (depth 1, the
 // node's default callback group) only stores the message with the steady time
@@ -304,6 +320,7 @@
 #ifndef INTEGRATED_BRINGUP_CONTROLLERS_LOCOMOTION_CONTROLLER_HPP_
 #define INTEGRATED_BRINGUP_CONTROLLERS_LOCOMOTION_CONTROLLER_HPP_
 
+#include "integrated_bringup/controllers/locomotion/contact_gate.hpp"
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/controllers/locomotion/inekf_state_source.hpp"
 #include "integrated_bringup/controllers/locomotion/joy_command.hpp"
@@ -394,6 +411,20 @@ struct LocomotionMpcConfig {
   YAML::Node node;                         ///< the whole section (factory and manager keys)
 };
 
+/// `contact_observation:` (header). Every key is required once the section is
+/// there; `source: none` reads the rest and uses none of it.
+struct LocomotionContactObservationConfig {
+  bool enabled{false};           ///< `source: force_lane`
+  double load_threshold_n{0.0};  ///< > 0 [N]
+  int confirm_ticks{1};          ///< >= 1
+  bool early{false};
+  bool late{false};
+  double early_window_s{0.0};  ///< >= 0
+  double late_grace_s{0.0};    ///< >= 0
+  double late_timeout_s{0.0};  ///< > 0
+  double settle_s{0.0};        ///< >= 0 (0 = none)
+};
+
 /// @brief The controller's own sections of its YAML (Pass 1, schema only).
 struct LocomotionControllerConfig {
   locomotion::HumanoidModelConfig model;
@@ -422,6 +453,7 @@ struct LocomotionControllerConfig {
   locomotion::JoyCommandMapping velocity_command_joy_map{};  ///< `velocity_command.joy` (type joy)
   std::string external_wrench_topic;       ///< `external_wrench.topic`; empty = no such lane
   double external_wrench_max_age_ms{0.0};  ///< `external_wrench.max_age_ms`, > 0 with a topic
+  LocomotionContactObservationConfig contact_observation;
 };
 
 /// The command timer's output with its source (one SeqLock: never torn apart).
@@ -706,7 +738,13 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// Idle follows nothing: no plan to go back to.
   void ForgetFollowedPlans() noexcept;
   void CopyPlan() noexcept;
+  /// Hold exactly `mask`, with every contact's gate state and anchor gain
+  /// back to "as planned" (a restarted stream, a lost plan).
   void ApplyContactMask(std::uint32_t mask) noexcept;
+  /// The followed plan's mask through the contact gate (the mask itself when
+  /// the observation is off).
+  void ApplyPlannedContacts(std::uint32_t planned) noexcept;
+  void WriteContactSet(std::uint32_t mask) noexcept;
   void LosePlan(const rtc::ControllerState& state) noexcept;
   /// The contact frames' world z from the tick's kinematics, in contact order;
   /// returns how many were written (the pose guard and the plausibility check).
@@ -934,6 +972,10 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::uint64_t mpc_t_ns_{0};   ///< this tick on the MPC's clock (iteration · dt)
   std::uint32_t mpc_state_epoch_{0};
   std::uint32_t contact_mask_{0};
+  /// The observed contact (header): null observer = off.
+  std::unique_ptr<locomotion::ContactObserver> contact_observer_;
+  locomotion::ContactGate contact_gate_;
+  locomotion::ContactObservation contact_obs_{};  ///< this tick's
   std::uint64_t rejected_plan_id_{0};
   std::uint64_t followed_id_{0};         ///< the plan followed last (0 = none since idle)
   std::uint64_t followed_before_id_{0};  ///< the one followed before it

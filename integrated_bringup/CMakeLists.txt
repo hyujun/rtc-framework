@@ -2242,6 +2242,13 @@ if(BUILD_TESTING)
     pinocchio
   )
 
+  # The observed contact's observer and gate (header-only, no node).
+  ament_add_gtest(test_contact_gate test/test_contact_gate.cpp)
+  target_include_directories(test_contact_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  ament_target_dependencies(test_contact_gate rtc_base)
+
   # locomotion_controller on the installed g1_loco profile and the CM's model:
   # configure, the standing tick, the fault latch and its exits, E-STOP, refusals.
   ament_add_gtest(test_locomotion_controller test/test_locomotion_controller.cpp

@@ -229,6 +229,13 @@ struct LocomotionDiagLogPod {
   std::int32_t jbox_width_joint{-1};  ///< its actuated joint (0-based); −1 = none
   std::int32_t jbox_inverted{-1};     ///< rows whose box was empty and was collapsed
   std::int32_t jbox_cut{-1};          ///< rows cut to the acceleration limit
+  /// The observed contact (contact_gate.hpp); −1 everywhere = the observation is off.
+  std::int32_t obs_contact_loaded{-1};  ///< bit c: contact c carries load (observer's verdict)
+  std::int32_t obs_contact_valid{-1};   ///< bit c: that verdict is this tick's
+  std::int32_t contact_phases{-1};      ///< 4 bits a contact: its ContactGatePhase
+  std::int32_t contact_early{-1};       ///< early contacts taken since configure
+  std::int32_t contact_late{-1};        ///< planned contacts anchored anew after the grace time
+  std::int32_t contact_timeouts{-1};    ///< planned contacts whose load never came in time
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -330,6 +337,11 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
     }
   }
   os << ",jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut";
+  os << ",obs_contact_loaded,obs_contact_valid";
+  for (std::size_t c = 0; c < cols.contacts; ++c) {
+    os << ",contact_phase_" << contact_names[c];
+  }
+  os << ",contact_early,contact_late,contact_timeouts";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -457,6 +469,11 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   }
   os << ',' << p.jbox_width_min << ',' << p.jbox_width_joint << ',' << p.jbox_inverted << ','
      << p.jbox_cut;
+  os << ',' << p.obs_contact_loaded << ',' << p.obs_contact_valid;
+  for (std::size_t c = 0; c < nc; ++c) {
+    os << ',' << (p.contact_phases < 0 ? -1 : (p.contact_phases >> static_cast<int>(4 * c)) & 0xF);
+  }
+  os << ',' << p.contact_early << ',' << p.contact_late << ',' << p.contact_timeouts;
 }
 
 }  // namespace integrated_bringup

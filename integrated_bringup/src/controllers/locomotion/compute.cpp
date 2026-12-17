@@ -224,6 +224,11 @@ void LocomotionController::ClearLatch() noexcept {
 
 void LocomotionController::ReadState(const ControllerState& state, int64_t now_ns) noexcept {
   hand_gravity_fresh_ = false;
+  if (contact_observer_) {
+    // Every tick, valid state or not: the debounce counts ticks.
+    contact_obs_ = contact_observer_->Update(
+        state.devices[static_cast<std::size_t>(indices_.body.device)], now_ns);
+  }
   loco::SourceTickInput tick;
   tick.planned_mask = contact_mask_;  // the last tick's mask (header)
   source_ok_ = source_ != nullptr && source_->Update(state, indices_, tick, now_ns, measured_);
@@ -752,6 +757,25 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   d.jbox_width_joint = boxed ? box->MinBoxWidthRow() : -1;
   d.jbox_inverted = box != nullptr ? box->InvertedCount() : -1;
   d.jbox_cut = box != nullptr ? box->CutCount() : -1;
+  if (contact_observer_) {
+    d.obs_contact_loaded = static_cast<std::int32_t>(contact_obs_.loaded);
+    d.obs_contact_valid = static_cast<std::int32_t>(contact_obs_.valid);
+    std::int32_t phases = 0;
+    for (std::size_t c = 0; c < contact_frames_full_.size(); ++c) {
+      phases |= static_cast<std::int32_t>(contact_gate_.Phase(c)) << static_cast<int>(4 * c);
+    }
+    d.contact_phases = phases;
+    d.contact_early = static_cast<std::int32_t>(contact_gate_.EarlyCount());
+    d.contact_late = static_cast<std::int32_t>(contact_gate_.LateCount());
+    d.contact_timeouts = static_cast<std::int32_t>(contact_gate_.TimeoutCount());
+  } else {
+    d.obs_contact_loaded = -1;
+    d.obs_contact_valid = -1;
+    d.contact_phases = -1;
+    d.contact_early = -1;
+    d.contact_late = -1;
+    d.contact_timeouts = -1;
+  }
   // The command timer's last step (a new one when it published since the last
   // tick, else the one already held).
   static_cast<void>(command_log_.TryAcquireLatest());

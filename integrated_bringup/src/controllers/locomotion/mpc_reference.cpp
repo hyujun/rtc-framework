@@ -637,7 +637,7 @@ void LocomotionController::FollowPlan(const ControllerState& state) noexcept {
     followed_id_ = wbc_ref_.plan_id;
   }
   CopyPlan();
-  ApplyContactMask(wbc_ref_.contact_mask);
+  ApplyPlannedContacts(wbc_ref_.contact_mask);
 }
 
 void LocomotionController::ForgetFollowedPlans() noexcept {
@@ -777,6 +777,50 @@ void LocomotionController::CopyPlan() noexcept {
 }
 
 void LocomotionController::ApplyContactMask(std::uint32_t mask) noexcept {
+  if (contact_observer_) {
+    // Not the plan's schedule any more: no contact is waited on, none is held
+    // early, and every anchor pulls with its full gains again.
+    contact_gate_.Reset();
+    contact_observer_->Reset();
+    if (rtc::tsid::ContactConstraint* rows = qp_.ContactRows()) {
+      for (std::size_t c = 0; c < contact_frames_full_.size(); ++c) {
+        rows->SetAnchorStiffness(c, Eigen::Matrix<double, 6, 1>::Ones());
+      }
+    }
+  }
+  WriteContactSet(mask);
+}
+
+void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept {
+  if (!contact_observer_) {
+    WriteContactSet(planned);
+    return;
+  }
+  const locomotion::ContactGateOutput g = contact_gate_.Step(planned, contact_obs_);
+  // Never a contact the model does not have, never fewer than the plan holds.
+  const std::uint32_t mask = (g.mask | planned) & all_contacts_mask_;
+  if (rtc::tsid::ContactConstraint* rows = qp_.ContactRows()) {
+    using Vec6 = Eigen::Matrix<double, 6, 1>;
+    // Roll / pitch free while the sole settles (rows 3, 4 of the 6D error).
+    const Vec6 settle = (Vec6() << 1.0, 1.0, 1.0, 0.0, 0.0, 1.0).finished();
+    for (std::size_t c = 0; c < contact_frames_full_.size(); ++c) {
+      const std::uint32_t bit = 1U << static_cast<std::uint32_t>(c);
+      if ((g.free & bit) != 0) {
+        rows->SetAnchorStiffness(c, Vec6::Zero());
+      } else if ((g.settle & bit) != 0) {
+        rows->SetAnchorStiffness(c, settle);
+      } else {
+        rows->SetAnchorStiffness(c, Vec6::Ones());
+      }
+      if ((g.relatch & bit) != 0) {
+        rows->Relatch(c);
+      }
+    }
+  }
+  WriteContactSet(mask);
+}
+
+void LocomotionController::WriteContactSet(std::uint32_t mask) noexcept {
   const int nc = static_cast<int>(contact_frames_full_.size());
   for (int i = 0; i < nc; ++i) {
     contacts_.SetActivationTarget(i, ((mask >> static_cast<unsigned>(i)) & 1U) != 0 ? 1.0 : 0.0,

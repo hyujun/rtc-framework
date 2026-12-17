@@ -139,6 +139,76 @@ TEST_F(LocomotionAlloc, TheMpcPathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
+// The observed contact on the tick: the observer, the gate, the anchor gains
+// and the re-latch, through a wait for the load and an early contact.
+TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
+  YAML::Node cfg = MpcConfig();
+  YAML::Node co = cfg["contact_observation"];
+  co["source"] = "force_lane";
+  co["confirm_ticks"] = 1;
+  co["early"] = true;
+  co["late"] = true;
+  co["early_window_s"] = 100.0;
+  co["late_grace_s"] = 0.0;
+  co["late_timeout_s"] = 100.0;
+  co["settle_s"] = 0.01;
+  const auto devices = ShippedLaneDevices(cfg);
+  const auto stride =
+      static_cast<std::size_t>(devices.at("g1").sensor_layout->inference_values_per_group);
+  ConfigureWithDevices(cfg, devices, rclcpp::NodeOptions{}, "test_locomotion_gate_alloc");
+  StandingStub* const s = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(s, nullptr);
+  Activate();
+  MakeStanding();
+  auto& body = state_.devices[kBody];
+  body.num_inference_groups = 2;
+  const auto force = [&body, stride](std::size_t c, double fz) {
+    body.inference_data[c * stride + 3] = static_cast<float>(-fz);
+  };
+  force(0, 150.0);
+  force(1, 150.0);
+  std::size_t worst = 0;
+  // Gated ticks with the force lane stamped, until `done` (3 s at most).
+  const auto until = [this, &body, &worst](const std::function<bool()>& done) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < end) {
+      const int64_t now = NowNs();
+      for (std::size_t c = 0; c < 2; ++c) {
+        body.inference_enable[c] = true;
+        body.inference_recv_steady_ns[c] = now;
+      }
+      worst = std::max(worst, GatedTick(false));
+      if (done()) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+  };
+  const auto applied = [this](std::uint32_t mask) {
+    return [this, mask] { return ctrl_->LastDiag().contact_mask == mask; };
+  };
+  const auto phase1 = [this] { return (ctrl_->LastDiag().contact_phases >> 4) & 0xF; };
+  ASSERT_TRUE(TickUntil(
+      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  s->mask = 0b01U;
+  force(1, 0.0);
+  ASSERT_TRUE(until(applied(0b01U)));
+  s->mask = 0b11U;  // planned on without load: the wait
+  ASSERT_TRUE(until([&] { return phase1() == 3; }));
+  force(1, 150.0);  // the load: re-latch, settle, re-latch
+  ASSERT_TRUE(until([&] { return phase1() == 0; }));
+  s->mask = 0b01U;
+  force(1, 0.0);
+  ASSERT_TRUE(until(applied(0b01U)));
+  force(1, 150.0);  // the early contact
+  ASSERT_TRUE(until(applied(0b11U)));
+  EXPECT_EQ(ctrl_->LastDiag().contact_early, 1);
+  ctrl_->TriggerEstop();  // the stream restarts: the gate's reset
+  ASSERT_TRUE(until([&] { return phase1() == 0; }));
+  EXPECT_EQ(worst, 0U);
+}
+
 // The MPC lock-step in the tick: the trigger (the state write, the request),
 // the delivery (the wait on the channel, the plan taken), the command filter's
 // step and the plain ticks between — all under the gate, on the stub.

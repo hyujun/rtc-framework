@@ -67,6 +67,7 @@ void ContactConstraint::SetContactManager(const ContactManagerConfig* manager) {
 void ContactConstraint::Reset() noexcept {
   for (Slot& s : slots_) {
     s.latched = false;
+    s.kp_scale.setOnes();
   }
 }
 
@@ -152,7 +153,9 @@ void ContactConstraint::ComputeEquality(const PinocchioCache& cache, const Conta
                                                  se3::ErrorType::SplitWorld);
       const Eigen::Matrix<double, 6, 1> v_c = fc.J * cache.v;
       slot.error = e;
-      slot.a_star = -(kp_.array() * e.array() + kd_.array() * v_c.array()).matrix();
+      // kp ⊙ scale first: a scale of 1 leaves kp, and the term, bit for bit.
+      slot.a_star =
+          -((kp_.array() * slot.kp_scale.array()) * e.array() + kd_.array() * v_c.array()).matrix();
       b_block.segment(row, cdim) += slot.a_star.head(cdim);
     }
 

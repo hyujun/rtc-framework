@@ -233,6 +233,32 @@ locomotion_controller:
     topic: ""
     max_age_ms: 100.0
 
+  # The observed contact (controllers/locomotion/contact_gate.hpp) — off as
+  # shipped. `source: force_lane` reads the body group's contact force lane,
+  # which on this profile is the simulator's truth: an evaluation input, set by
+  # an overlay (the keys have to exist here for an overlay to replace them),
+  # and configure is refused where that lane is not declared.
+  #   early  a swing foot under load inside early_window_s before its expected
+  #          touch-down closes the contact at once
+  #   late   a planned contact's anchor does not pull until the load is seen
+  #          (at most late_timeout_s; then it is taken where the foot is). A
+  #          load within late_grace_s is an on-time touch-down: the gains come
+  #          back and nothing else changes; later, the anchor is taken anew
+  #   settle_s  after an anchor is taken on an early or a late touch-down its
+  #          roll / pitch stay free this long, then it is taken anew (0 = none)
+  # Loaded: the normal force above load_threshold_n [N] for confirm_ticks
+  # control ticks in a row (and unloaded the same way).
+  contact_observation:
+    source: "none"            # none | force_lane
+    load_threshold_n: 20.0
+    confirm_ticks: 3
+    early: false
+    late: false
+    early_window_s: 0.12
+    late_grace_s: 0.02
+    late_timeout_s: 0.10
+    settle_s: 0.0
+
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;
   # this controller takes no goal (the reference is latched, the hands are

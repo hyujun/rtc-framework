@@ -1054,9 +1054,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
   // The lane's force is simulator truth: it is in the truth log, not here.
   EXPECT_EQ(header.str().find("meas_fz"), std::string::npos);
   // The replay inputs, then the MPC lock-step, then the support-height pin,
-  // then the hand feedforward, then the rows the QP assembled, appended last;
-  // an empty pod reads "no sample, never received, free-run, nothing waited,
-  // no pin, no hand on gravity, no joint box".
+  // then the hand feedforward, then the rows the QP assembled, then the
+  // observed contact, appended last; an empty pod reads "no sample, never
+  // received, free-run, nothing waited, no pin, no hand on gravity, no joint
+  // box, no contact observation".
   const std::string tail =
       ",cmd_input,cmd_deadman,est_imu_valid,est_imu_age_us,mpc_sync_lockstep,mpc_trigger_tick,"
       "mpc_wait_us,mpc_wait_count,mpc_pending_superseded,est_ground_a,est_ground_b,"
@@ -1068,13 +1069,16 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "anchor_err_b_ry,anchor_err_b_rz,anchor_acc_a_x,anchor_acc_a_y,anchor_acc_a_z,"
       "anchor_acc_a_rx,anchor_acc_a_ry,anchor_acc_a_rz,anchor_acc_b_x,anchor_acc_b_y,"
       "anchor_acc_b_z,anchor_acc_b_rx,anchor_acc_b_ry,anchor_acc_b_rz,"
-      "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut";
+      "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut,"
+      "obs_contact_loaded,obs_contact_valid,contact_phase_a,contact_phase_b,"
+      "contact_early,contact_late,contact_timeouts";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
       ",0,-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
-      ",0,-1,-1,-1";
+      ",0,-1,-1,-1"
+      ",-1,-1,-1,-1,-1,-1,-1";
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
@@ -1586,6 +1590,316 @@ TEST_F(LocomotionCommandTest, TheStatusTopicCarriesTheTwistSourceKeys) {
   last_out_ = Tick();
   EXPECT_EQ(ctrl_->LastDiag().cmd_input, 0U);
   EXPECT_EQ(ctrl_->LastDiag().cmd_deadman, -1);
+}
+
+// ── The observed contact (contact_observation) ───────────────────────────────
+
+// The gate on the rig: the stub's plan mask is the schedule, the body's force
+// lane the observation. The windows are far longer than any test, so a tick
+// count never decides an outcome here (test_contact_gate.cpp has the counts).
+class LocomotionContactGateTest : public LocomotionMpcTest {
+ protected:
+  static YAML::Node GateConfig(bool early, bool late) {
+    YAML::Node cfg = MpcConfig();
+    YAML::Node co = cfg["contact_observation"];
+    co["source"] = "force_lane";
+    co["load_threshold_n"] = 20.0;
+    co["confirm_ticks"] = 1;
+    co["early"] = early;
+    co["late"] = late;
+    co["early_window_s"] = 100.0;
+    co["late_grace_s"] = 0.0;
+    co["late_timeout_s"] = 100.0;
+    co["settle_s"] = 0.0;
+    return cfg;
+  }
+
+  void BringUpWithLane(const YAML::Node& cfg) {
+    const auto devices = ShippedLaneDevices(cfg);
+    stride_ = static_cast<std::size_t>(devices.at("g1").sensor_layout->inference_values_per_group);
+    ConfigureWithDevices(cfg, devices, rclcpp::NodeOptions{}, "test_locomotion_contact_gate");
+    ASSERT_TRUE(ctrl_->MpcEnabled());
+    stub_ = SpawnStandingStub(*ctrl_);
+    ASSERT_NE(stub_, nullptr);
+    Activate();
+    MakeStanding();
+    state_.devices[kBody].num_inference_groups = 2;
+    SetForce(0, 150.0);
+    SetForce(1, 150.0);
+  }
+
+  // The floor on sole `c` with `fz` [N] (the lane holds foot-on-floor).
+  void SetForce(std::size_t c, double fz) {
+    state_.devices[kBody].inference_data[c * stride_ + 3] = static_cast<float>(-fz);
+  }
+
+  // A tick with the force lane stamped now, like every other lane.
+  rtc::ControllerOutput LaneTick() {
+    auto& body = state_.devices[kBody];
+    const int64_t now = NowNs();
+    for (std::size_t c = 0; c < 2; ++c) {
+      body.inference_enable[c] = true;
+      body.inference_recv_steady_ns[c] = now;
+    }
+    return Tick();
+  }
+
+  bool LaneTickUntil(const std::function<bool()>& done) {
+    const auto end = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < end) {
+      last_out_ = LaneTick();
+      if (done()) {
+        return true;
+      }
+      std::this_thread::sleep_for(2ms);
+    }
+    return false;
+  }
+
+  bool Applied(std::uint32_t mask) {
+    return LaneTickUntil([this, mask] { return ctrl_->LastDiag().contact_mask == mask; });
+  }
+
+  int Phase(std::size_t c) const {
+    const std::int32_t p = ctrl_->LastDiag().contact_phases;
+    return p < 0 ? -1 : (p >> static_cast<int>(4 * c)) & 0xF;
+  }
+
+  Eigen::Matrix<double, 6, 1> Stiffness(std::size_t c) const {
+    return LocomotionControllerTestAccess::AnchorStiffness(*ctrl_, c);
+  }
+
+  // Sole 1 planned back into contact with no load on it: the wait.
+  void ReachTheWait() {
+    ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
+    stub_->mask = 0b01U;
+    SetForce(1, 0.0);
+    ASSERT_TRUE(Applied(0b01U)) << SourceName();
+    stub_->mask = 0b11U;
+    ASSERT_TRUE(Applied(0b11U)) << SourceName();
+    ASSERT_EQ(Phase(1), 3) << "waiting";
+    ASSERT_EQ(Stiffness(1), Vec6::Zero());
+  }
+
+  using Vec6 = Eigen::Matrix<double, 6, 1>;
+  std::size_t stride_{0};
+};
+
+// As shipped (`source: none`) nothing of it runs, whatever the lane says.
+TEST_F(LocomotionContactGateTest, AsShippedTheContactsAreThePlansMask) {
+  YAML::Node cfg = MpcConfig();
+  ASSERT_EQ(cfg["contact_observation"]["source"].as<std::string>(), "none");
+  BringUpWithLane(cfg);
+  ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
+  stub_->mask = 0b01U;  // both soles loaded, sole 1 planned off
+  ASSERT_TRUE(Applied(0b01U)) << SourceName();
+  stub_->mask = 0b11U;
+  SetForce(1, 0.0);  // planned on, no load
+  ASSERT_TRUE(Applied(0b11U)) << SourceName();
+  LaneTick();
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_EQ(d.obs_contact_loaded, -1);
+  EXPECT_EQ(d.obs_contact_valid, -1);
+  EXPECT_EQ(d.contact_phases, -1);
+  EXPECT_EQ(d.contact_early, -1);
+  EXPECT_EQ(d.contact_late, -1);
+  EXPECT_EQ(d.contact_timeouts, -1);
+  EXPECT_EQ(Stiffness(0), Vec6::Ones());
+  EXPECT_EQ(Stiffness(1), Vec6::Ones());
+}
+
+TEST_F(LocomotionContactGateTest, APlannedContactWaitsForItsLoadAndIsThenAnchoredAnew) {
+  BringUpWithLane(GateConfig(/*early=*/false, /*late=*/true));
+  ReachTheWait();
+  {
+    const auto& d = ctrl_->LastDiag();
+    EXPECT_EQ(d.obs_contact_valid, 0b11);
+    EXPECT_EQ(d.obs_contact_loaded, 0b01);
+    EXPECT_EQ(Phase(0), 0);
+    EXPECT_EQ(Stiffness(0), Vec6::Ones());
+    const auto& c = LocomotionControllerTestAccess::Contacts(*ctrl_);
+    EXPECT_TRUE(c.contacts[1].active) << "closed as planned";
+    EXPECT_EQ(c.active_count, 2);
+  }
+  // The robot moves while the anchor does not pull: both anchors are off the
+  // soles now, by the base's step.
+  state_.devices[kBody].base_pose[2] += 0.004;
+  ASSERT_TRUE(LaneTickUntil([this] {
+    const auto& d = ctrl_->LastDiag();
+    return std::abs(d.anchor_err[2]) > 1e-3 && std::abs(d.anchor_err[6 + 2]) > 1e-3;
+  })) << SourceName();
+  ASSERT_EQ(Phase(1), 3);
+  // The load: sole 1's anchor is taken where the foot is, sole 0's stays.
+  SetForce(1, 150.0);
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) == 0; })) << SourceName();
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_LE(std::abs(d.anchor_err[6 + 2]), 1e-12);
+  EXPECT_GT(std::abs(d.anchor_err[2]), 1e-3);
+  EXPECT_EQ(Stiffness(1), Vec6::Ones());
+  EXPECT_EQ(d.contact_timeouts, 0);
+  EXPECT_EQ(d.contact_late, 1);
+  EXPECT_EQ(d.contact_early, 0);
+  EXPECT_EQ(d.contact_mask, 0b11U);
+}
+
+TEST_F(LocomotionContactGateTest, ASwingFootUnderLoadClosesItsContactBeforeThePlanDoes) {
+  BringUpWithLane(GateConfig(/*early=*/true, /*late=*/false));
+  ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
+  // One whole swing first: the gate takes the swing's length from it.
+  stub_->mask = 0b01U;
+  SetForce(1, 0.0);
+  ASSERT_TRUE(Applied(0b01U)) << SourceName();
+  SetForce(1, 150.0);
+  LaneTick();
+  EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b01U) << "no early contact on a walk's first swing";
+  stub_->mask = 0b11U;
+  ASSERT_TRUE(Applied(0b11U)) << SourceName();
+  // The next one: lifted, then under load while the plan still swings it.
+  stub_->mask = 0b01U;
+  SetForce(1, 0.0);
+  ASSERT_TRUE(Applied(0b01U)) << SourceName();
+  ASSERT_EQ(Phase(1), 1) << "swing";
+  SetForce(1, 150.0);
+  ASSERT_TRUE(Applied(0b11U)) << SourceName();
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_EQ(ctrl_->LastPlanSample().contact_mask, 0b01U) << "the plan still swings it";
+  EXPECT_EQ(Phase(1), 2) << "early";
+  EXPECT_EQ(d.contact_early, 1);
+  EXPECT_EQ(ctrl_->Source(), Source::kWalk);
+  const auto& c = LocomotionControllerTestAccess::Contacts(*ctrl_);
+  EXPECT_TRUE(c.contacts[1].active);
+  EXPECT_EQ(c.active_count, 2);
+  // The plan's own touch-down takes it over.
+  stub_->mask = 0b11U;
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) == 0; })) << SourceName();
+  EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b11U);
+  EXPECT_EQ(ctrl_->LastDiag().contact_early, 1);
+}
+
+// Off the plan's schedule (a restarted stream, a lost plan) nothing is waited
+// on and every anchor pulls with its full gains.
+TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
+  BringUpWithLane(GateConfig(/*early=*/true, /*late=*/true));
+  ReachTheWait();
+  ctrl_->TriggerEstop();
+  last_out_ = LaneTick();
+  EXPECT_EQ(ctrl_->Source(), Source::kIdle);
+  EXPECT_EQ(Phase(1), 0);
+  EXPECT_EQ(Stiffness(0), Vec6::Ones());
+  EXPECT_EQ(Stiffness(1), Vec6::Ones());
+  EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b11U);
+  // Back on a plan with both soles planned and sole 1 still without load:
+  // held as planned — no swing came before it.
+  ctrl_->ClearEstop();
+  ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
+  EXPECT_EQ(Phase(1), 0);
+  EXPECT_EQ(Stiffness(1), Vec6::Ones());
+}
+
+TEST_F(LocomotionContactGateTest, ALostPlanEndsTheWait) {
+  BringUpWithLane(GateConfig(/*early=*/true, /*late=*/true));
+  ReachTheWait();
+  stub_->fail = true;  // the plan ages out on a still double support: re-latched
+  ASSERT_TRUE(LaneTickUntil([this] { return ctrl_->Source() == Source::kIdle; })) << SourceName();
+  EXPECT_FALSE(ctrl_->HasLatchedFault());
+  EXPECT_EQ(Phase(1), 0);
+  EXPECT_EQ(Stiffness(0), Vec6::Ones());
+  EXPECT_EQ(Stiffness(1), Vec6::Ones());
+  EXPECT_EQ(ctrl_->LastDiag().contact_timeouts, 0);
+}
+
+TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
+  YAML::Node base = YAML::Clone(ShippedConfig());
+  ASSERT_TRUE(base["contact_observation"]) << "the shipped section an overlay switches on";
+  EXPECT_FALSE(ParseLocomotionControllerConfig(base).contact_observation.enabled);
+  {
+    YAML::Node on = YAML::Clone(base);
+    on["contact_observation"]["source"] = "force_lane";
+    on["contact_observation"]["early"] = true;
+    on["contact_observation"]["settle_s"] = 0.1;
+    const auto co = ParseLocomotionControllerConfig(on).contact_observation;
+    EXPECT_TRUE(co.enabled);
+    EXPECT_TRUE(co.early);
+    EXPECT_FALSE(co.late);
+    EXPECT_EQ(co.settle_s, 0.1);
+    EXPECT_EQ(co.load_threshold_n, base["contact_observation"]["load_threshold_n"].as<double>());
+    EXPECT_EQ(co.confirm_ticks, base["contact_observation"]["confirm_ticks"].as<int>());
+  }
+  {
+    YAML::Node absent = YAML::Clone(base);
+    absent.remove("contact_observation");
+    EXPECT_FALSE(ParseLocomotionControllerConfig(absent).contact_observation.enabled);
+  }
+  const auto refused = [&base](const std::function<void(YAML::Node)>& spoil, const char* what) {
+    ExpectRefused(base, [&spoil](YAML::Node& c) { spoil(c["contact_observation"]); }, what);
+  };
+  refused([](YAML::Node co) { co["source"] = "torque"; }, "unknown source");
+  refused([](YAML::Node co) { co["extra"] = 1; }, "unknown key");
+  for (const char* key : {"source", "load_threshold_n", "confirm_ticks", "early", "late",
+                          "early_window_s", "late_grace_s", "late_timeout_s", "settle_s"}) {
+    refused([key](YAML::Node co) { co.remove(key); }, key);
+  }
+  refused([](YAML::Node co) { co["load_threshold_n"] = 0.0; }, "threshold 0");
+  refused([](YAML::Node co) { co["load_threshold_n"] = ".nan"; }, "threshold NaN");
+  refused([](YAML::Node co) { co["confirm_ticks"] = 0; }, "confirm 0");
+  refused([](YAML::Node co) { co["confirm_ticks"] = 1.5; }, "confirm not whole");
+  refused([](YAML::Node co) { co["early"] = 3; }, "early not a bool");
+  refused([](YAML::Node co) { co["early_window_s"] = -0.1; }, "negative window");
+  refused([](YAML::Node co) { co["late_grace_s"] = -0.01; }, "negative grace");
+  refused([](YAML::Node co) { co["late_timeout_s"] = 0.0; }, "timeout 0");
+  refused([](YAML::Node co) { co["settle_s"] = -1.0; }, "negative settle");
+}
+
+// Asked for, the observation is there or configure fails — never a silent run
+// without it.
+TEST_F(LocomotionContactGateTest, ConfigureIsRefusedWithoutTheLaneOrTheMpc) {
+  const auto configure = [this](const YAML::Node& cfg,
+                                const std::map<std::string, rtc::DeviceNameConfig>& devices,
+                                std::string* why) {
+    static int n = 0;
+    rclcpp::NodeOptions opts;
+    opts.use_global_arguments(false);
+    auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
+        "test_loco_contact_obs_" + std::to_string(n++), "", opts);
+    auto ctrl = MakeController();
+    EXPECT_EQ(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl->SetDeviceNameConfigs(devices);
+    const auto ret = ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg);
+    *why = ctrl->ConfigError();
+    return ret;
+  };
+  const YAML::Node on = GateConfig(true, true);
+  std::string why;
+  EXPECT_EQ(configure(on, ShippedLaneDevices(on), &why), CallbackReturn::SUCCESS) << why;
+  // The same devices without the body group's sensor_layout: no lane.
+  EXPECT_EQ(configure(on, ShippedDevices(on), &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("contact force lane"), std::string::npos) << why;
+  {
+    auto narrow = ShippedLaneDevices(on);
+    narrow.at("g1").sensor_layout->inference_values_per_group = 3;
+    EXPECT_EQ(configure(on, narrow, &why), CallbackReturn::FAILURE);
+    EXPECT_NE(why.find("contact force lane"), std::string::npos) << why;
+  }
+  YAML::Node no_mpc = YAML::Clone(on);
+  no_mpc["mpc"]["enabled"] = false;
+  EXPECT_EQ(configure(no_mpc, ShippedLaneDevices(no_mpc), &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("mpc.enabled"), std::string::npos) << why;
+  // The wait works through the anchor: no Baumgarte term, no `late`.
+  YAML::Node no_anchor = YAML::Clone(on);
+  no_anchor["whole_body_qp"]["constraints"]["contact"].remove("baumgarte");
+  EXPECT_EQ(configure(no_anchor, ShippedLaneDevices(no_anchor), &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("Baumgarte"), std::string::npos) << why;
+  no_anchor["contact_observation"]["late"] = false;
+  EXPECT_EQ(configure(no_anchor, ShippedLaneDevices(no_anchor), &why), CallbackReturn::SUCCESS)
+      << why;
+  // A duration far past any walk is the cap, not an overflowed tick count.
+  YAML::Node longest = YAML::Clone(on);
+  longest["contact_observation"]["late_timeout_s"] = 1e300;
+  EXPECT_EQ(configure(longest, ShippedLaneDevices(longest), &why), CallbackReturn::SUCCESS) << why;
+  // Off, neither is asked for.
+  YAML::Node off = YAML::Clone(no_mpc);
+  off["contact_observation"]["source"] = "none";
+  EXPECT_EQ(configure(off, ShippedDevices(off), &why), CallbackReturn::SUCCESS) << why;
 }
 
 }  // namespace
