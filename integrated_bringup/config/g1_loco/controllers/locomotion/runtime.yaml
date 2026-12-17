@@ -252,6 +252,9 @@ locomotion_controller:
   # torques (controllers/locomotion/residual_contact_observer.hpp) with the
   # `residual:` keys — its own threshold and debounce (the two above are the
   # force lane's). A foot the plan swings closes only on a load and a touch.
+  # kin_rise_mps sits above the slowdown a swinging foot shows in the air
+  # under sensor noise and joint friction; lower, that slowdown reads as a
+  # touch and closes the contact before the foot is down.
   contact_observation:
     source: "none"            # none | force_lane | residual
     load_threshold_n: 20.0
@@ -270,7 +273,7 @@ locomotion_controller:
       confirm_ticks: 3
       kin_speed_mps: 0.20       # touch: the foot slower than this [m/s]
       kin_descent_mps: 0.10     #   or its descent along gravity faster than this
-      kin_rise_mps: 0.10        #   within kin_window_s, slowed by more than this
+      kin_rise_mps: 0.15        #   within kin_window_s, slowed by more than this
       kin_window_s: 0.02        # whole control ticks
       kin_hold_s: 0.02          # whole control ticks
 

@@ -91,8 +91,10 @@ locomotion_controller:
     max_age_ms: 100.0
 
   # The observed contact (controllers/locomotion/contact_gate.hpp) — off. The
-  # keys are g1_loco's and so are the values: nothing here was chosen for or
-  # evaluated on this robot (the load threshold scales with its weight). An
+  # keys are g1_loco's and so are the values, but for residual.kin_rise_mps
+  # (g1_loco's earlier value; g1_loco raised it after an evaluation on that
+  # robot): nothing here was chosen for or evaluated on this robot (the load
+  # threshold scales with its weight). An
   # overlay that sets `source: force_lane` needs the body group's contact
   # force lane, or configure is refused; `source: residual` reads the joint
   # torques instead (residual_contact_observer.hpp).
