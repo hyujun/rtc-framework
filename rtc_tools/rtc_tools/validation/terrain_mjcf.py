@@ -44,6 +44,15 @@ Added geoms are children of the worldbody, named ``terrain_<i>``, and carry the
 floor's contact attributes, so a contact sensor that counts contacts with the
 world sees them as it sees the floor.
 
+``joints`` (``--joints FILE``, YAML ``{joint: {frictionloss: F, damping: D}}``)
+also sets those attributes on the named hinge / slide joints of the copy — a
+plant whose joints carry more friction than the shipped one, for an evaluation
+of what a joint-torque reading makes of it. The values are absolute (N·m,
+N·m·s/rad; a joint's class default is overridden, not added to), finite and
+≥ 0; a joint the source does not have exactly once, or one with more than one
+degree of freedom, is refused. The copy still differs from the source in
+nothing else: the floor and those joints.
+
 The copy can be written anywhere: its asset directories are made absolute. A
 source with ``<include>`` is refused (its relative paths would not survive).
 Generated models are run artefacts — write them into the run's output
@@ -88,6 +97,9 @@ BOX_FOOT_M = 0.05
 # How far a spec that builds the whole terrain from boxes lowers the floor plane [m].
 FLOOR_DROP_M = 50.0
 GEOM_PREFIX = "terrain_"
+# The joint attributes ``joints`` may set, and the compiled fields they land in.
+JOINT_ATTRIBUTES = ("frictionloss", "damping")
+JOINT_FIELDS = {"frictionloss": "dof_frictionloss", "damping": "dof_damping"}
 
 _KEYS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # kind: (required, optional)
@@ -311,6 +323,56 @@ def _absolute_assets(root: ET.Element, source_dir: Path) -> None:
             compilers[0].set(attribute, str(source_dir.resolve()))
 
 
+def load_joints(path: Path) -> dict[str, dict[str, float]]:
+    """The ``joints`` mapping of a YAML (or JSON) file (module docstring), checked."""
+    import yaml
+
+    try:
+        tree = yaml.safe_load(Path(path).read_text())
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path}: {e}") from e
+    if not isinstance(tree, dict) or not tree:
+        raise ValueError(f"{path}: not a mapping of joint names")
+    return check_joints(tree)
+
+
+def check_joints(joints: dict) -> dict[str, dict[str, float]]:
+    """`joints` as plain floats; ValueError on an unknown attribute or a bad value."""
+    out: dict[str, dict[str, float]] = {}
+    for name, attributes in joints.items():
+        if not isinstance(attributes, dict) or not attributes:
+            raise ValueError(f"joint {name!r}: not a mapping of {', '.join(JOINT_ATTRIBUTES)}")
+        unknown = sorted(set(attributes) - set(JOINT_ATTRIBUTES))
+        if unknown:
+            raise ValueError(f"joint {name!r}: unknown attribute {unknown[0]!r}")
+        values = {}
+        for key, value in attributes.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"joint {name!r}: {key} is not a number")
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f"joint {name!r}: {key} must be finite and >= 0, got {value}")
+            values[key] = float(value)
+        out[str(name)] = values
+    return out
+
+
+def set_joints(root: ET.Element, joints: dict[str, dict[str, float]]) -> None:
+    """Set `joints`' attributes on the model's joints of those names (absolute)."""
+    found: dict[str, list[ET.Element]] = {}
+    for joint in root.iter("joint"):
+        name = joint.get("name")
+        if name in joints:
+            found.setdefault(name, []).append(joint)
+    for name, attributes in joints.items():
+        matches = found.get(name, [])
+        if len(matches) != 1:
+            raise ValueError(f"joint {name!r}: the source has it {len(matches)} times, not once")
+        if matches[0].get("type", "hinge") not in ("hinge", "slide"):
+            raise ValueError(f"joint {name!r}: not a hinge or slide joint")
+        for key, value in attributes.items():
+            matches[0].set(key, repr(value))
+
+
 def _box(
     index: int, floor: ET.Element, centre: tuple[float, float], top: float, bottom: float,
     half: tuple[float, float], yaw: float = 0.0,
@@ -426,28 +488,42 @@ def apply(root: ET.Element, terrain: Terrain, floor: str = "floor") -> int:
     return len(boxes)
 
 
-def generate(source: Path, out: Path, terrain: Terrain, floor: str = "floor") -> dict:
-    """Write `source` with `terrain` as its floor to `out`; returns the copy's record
-    (``spec``, ``floor``, ``geoms_added``, ``sha256``)."""
+def generate(
+    source: Path,
+    out: Path,
+    terrain: Terrain,
+    floor: str = "floor",
+    joints: dict[str, dict[str, float]] | None = None,
+) -> dict:
+    """Write `source` with `terrain` as its floor (and `joints` set, when given) to
+    `out`; returns the copy's record (``spec``, ``floor``, ``geoms_added``,
+    ``sha256``, and ``joints`` when given)."""
     if out.resolve() == source.resolve():
         raise ValueError("the copy would overwrite its source")
+    joints = check_joints(joints) if joints else None
     tree = ET.parse(source)
     root = copy.deepcopy(tree.getroot())
     _absolute_assets(root, source.parent)
     added = apply(root, terrain, floor)
+    if joints:
+        set_joints(root, joints)
+    what = f"the terrain {terrain.text}" + (f", {len(joints)} joints set" if joints else "")
     text = (
-        f"<!-- {out.name}: {source.name} on the terrain {terrain.text} "
+        f"<!-- {out.name}: {source.name} on {what} "
         "(rtc_tools terrain_mjcf); a run artefact, do not edit or commit -->\n"
         + ET.tostring(root, "unicode")
         + "\n"
     )
     out.write_text(text)
-    return {
+    record = {
         "spec": terrain.text,
         "floor": floor,
         "geoms_added": added,
         "sha256": hashlib.sha256(text.encode()).hexdigest(),
     }
+    if joints:
+        record["joints"] = {k: dict(v) for k, v in sorted(joints.items())}
+    return record
 
 
 # ── checks on the compiled model (need mujoco) ────────────────────────────
@@ -474,6 +550,23 @@ def compiled_differences(a: Path, b: Path) -> list[str]:
                 if va != getattr(owner_b, name):
                     out.append(prefix + name)
     return out
+
+
+def compiled_joint_error(out: Path, joints: dict[str, dict[str, float]]) -> float:
+    """The largest |compiled − asked| over `joints`' attributes in the copy `out`."""
+    import mujoco
+
+    model = mujoco.MjModel.from_xml_path(str(out))
+    worst = 0.0
+    for name, attributes in joints.items():
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+        if jid < 0:
+            raise ValueError(f"joint {name!r}: not in the compiled copy")
+        dof = int(model.jnt_dofadr[jid])
+        for key, value in attributes.items():
+            got = float(getattr(model, JOINT_FIELDS[key])[dof])
+            worst = max(worst, abs(got - value))
+    return worst
 
 
 def surface_height(model, x: float, y: float, floor: str = "floor") -> float:
@@ -532,9 +625,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out", type=Path)
     p.add_argument("--terrain", required=True, metavar="SPEC")
     p.add_argument("--floor", default="floor", help="the floor plane geom's name")
+    p.add_argument(
+        "--joints",
+        type=Path,
+        metavar="FILE",
+        help="YAML {joint: {frictionloss: F, damping: D}} set on the copy's joints (absolute)",
+    )
     args = p.parse_args(argv)
     try:
-        record = generate(args.source, args.out, parse_spec(args.terrain), args.floor)
+        joints = load_joints(args.joints) if args.joints is not None else None
+        record = generate(args.source, args.out, parse_spec(args.terrain), args.floor, joints)
     except (ValueError, ET.ParseError, OSError) as exc:
         print(f"terrain_mjcf: {exc}", file=sys.stderr)
         return 2

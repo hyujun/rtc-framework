@@ -82,6 +82,7 @@ add_library(${PROJECT_NAME}_demo_controllers STATIC
   src/controllers/locomotion/measured_state_source.cpp
   src/controllers/locomotion/inekf_state_source.cpp
   src/controllers/locomotion/estimator_replay.cpp
+  src/controllers/locomotion/residual_contact_observer.cpp
   src/controllers/locomotion/controller.cpp
   src/controllers/locomotion/compute.cpp
   src/controllers/locomotion/lifecycle.cpp
@@ -2248,6 +2249,11 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
   ament_target_dependencies(test_contact_gate rtc_base)
+
+  # ResidualContactObserver on a synthetic free-flyer biped: the loads read back
+  # from equilibrium torques, the touch, warm-up and reseeds; the gate's input.
+  ament_add_gtest(test_residual_contact_observer test/test_residual_contact_observer.cpp)
+  target_link_libraries(test_residual_contact_observer ${PROJECT_NAME}_demo_controllers)
 
   # locomotion_controller on the installed g1_loco profile and the CM's model:
   # configure, the standing tick, the fault latch and its exits, E-STOP, refusals.

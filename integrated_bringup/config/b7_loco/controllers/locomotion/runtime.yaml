@@ -91,12 +91,15 @@ locomotion_controller:
     max_age_ms: 100.0
 
   # The observed contact (controllers/locomotion/contact_gate.hpp) — off. The
-  # keys are g1_loco's and so are the values: nothing here was chosen for or
-  # evaluated on this robot (the load threshold scales with its weight). An
+  # keys are g1_loco's and so are the values, but for residual.kin_rise_mps
+  # (g1_loco's earlier value; g1_loco raised it after an evaluation on that
+  # robot): nothing here was chosen for or evaluated on this robot (the load
+  # threshold scales with its weight). An
   # overlay that sets `source: force_lane` needs the body group's contact
-  # force lane, or configure is refused.
+  # force lane, or configure is refused; `source: residual` reads the joint
+  # torques instead (residual_contact_observer.hpp).
   contact_observation:
-    source: "none"            # none | force_lane
+    source: "none"            # none | force_lane | residual
     load_threshold_n: 20.0
     confirm_ticks: 3
     early: false
@@ -105,6 +108,17 @@ locomotion_controller:
     late_grace_s: 0.02
     late_timeout_s: 0.10
     settle_s: 0.0
+    residual:
+      observer_gain: 200.0      # K_I [1/s], every velocity row
+      base_row_weight: 10.0     # the six base rows' weight in the wrench solve
+      damping: 1.0e-3           # λ of the solve
+      load_threshold_n: 80.0    # [N] on the sole normal
+      confirm_ticks: 3
+      kin_speed_mps: 0.20       # touch: the foot slower than this [m/s]
+      kin_descent_mps: 0.10     #   or its descent along gravity faster than this
+      kin_rise_mps: 0.10        #   within kin_window_s, slowed by more than this
+      kin_window_s: 0.02        # whole control ticks
+      kin_hold_s: 0.02          # whole control ticks
 
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;

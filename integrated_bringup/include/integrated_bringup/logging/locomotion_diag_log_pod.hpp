@@ -236,6 +236,15 @@ struct LocomotionDiagLogPod {
   std::int32_t contact_early{-1};       ///< early contacts taken since configure
   std::int32_t contact_late{-1};        ///< planned contacts anchored anew after the grace time
   std::int32_t contact_timeouts{-1};    ///< planned contacts whose load never came in time
+  /// The observer's own reading of a contact's normal force, sole axes,
+  /// floor-on-foot [N]; NaN when the observer has none (off, the force lane,
+  /// a tick without a verdict).
+  std::array<double, kMaxContacts> obs_fz{};
+  /// bit c: contact c may close before the plan does (the observer's touch
+  /// verdict; every contact bit for an observer without one); −1 = off.
+  std::int32_t obs_contact_touch{-1};
+  /// Ticks since the observer last started its estimate anew; −1 = off or none.
+  std::int32_t obs_seed_ticks{-1};
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -342,6 +351,10 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
     os << ",contact_phase_" << contact_names[c];
   }
   os << ",contact_early,contact_late,contact_timeouts";
+  for (std::size_t c = 0; c < cols.contacts; ++c) {
+    os << ",obs_fz_" << contact_names[c];
+  }
+  os << ",obs_contact_touch,obs_seed_ticks";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -474,6 +487,10 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
     os << ',' << (p.contact_phases < 0 ? -1 : (p.contact_phases >> static_cast<int>(4 * c)) & 0xF);
   }
   os << ',' << p.contact_early << ',' << p.contact_late << ',' << p.contact_timeouts;
+  for (std::size_t c = 0; c < nc; ++c) {
+    os << ',' << p.obs_fz[c];
+  }
+  os << ',' << p.obs_contact_touch << ',' << p.obs_seed_ticks;
 }
 
 }  // namespace integrated_bringup

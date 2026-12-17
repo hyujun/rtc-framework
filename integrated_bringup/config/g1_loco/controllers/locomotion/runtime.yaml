@@ -248,8 +248,15 @@ locomotion_controller:
   #          roll / pitch stay free this long, then it is taken anew (0 = none)
   # Loaded: the normal force above load_threshold_n [N] for confirm_ticks
   # control ticks in a row (and unloaded the same way).
+  # `source: residual` needs no force sensor: the load is read off the joint
+  # torques (controllers/locomotion/residual_contact_observer.hpp) with the
+  # `residual:` keys — its own threshold and debounce (the two above are the
+  # force lane's). A foot the plan swings closes only on a load and a touch.
+  # kin_rise_mps sits above the slowdown a swinging foot shows in the air
+  # under sensor noise and joint friction; lower, that slowdown reads as a
+  # touch and closes the contact before the foot is down.
   contact_observation:
-    source: "none"            # none | force_lane
+    source: "none"            # none | force_lane | residual
     load_threshold_n: 20.0
     confirm_ticks: 3
     early: false
@@ -258,6 +265,17 @@ locomotion_controller:
     late_grace_s: 0.02
     late_timeout_s: 0.10
     settle_s: 0.0
+    residual:
+      observer_gain: 200.0      # K_I [1/s], every velocity row
+      base_row_weight: 10.0     # the six base rows' weight in the wrench solve
+      damping: 1.0e-3           # λ of the solve
+      load_threshold_n: 80.0    # [N] on the sole normal
+      confirm_ticks: 3
+      kin_speed_mps: 0.20       # touch: the foot slower than this [m/s]
+      kin_descent_mps: 0.10     #   or its descent along gravity faster than this
+      kin_rise_mps: 0.15        #   within kin_window_s, slowed by more than this
+      kin_window_s: 0.02        # whole control ticks
+      kin_hold_s: 0.02          # whole control ticks
 
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;

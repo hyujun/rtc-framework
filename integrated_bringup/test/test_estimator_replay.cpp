@@ -34,6 +34,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -344,6 +345,7 @@ void WriteLogs(const fs::path& dir, bool second_joint_run) {
       integrated_bringup::LocomotionDiagLogPod d{};
       d.tick = tick;
       d.tick_count = k + 1;
+      d.t_relative_s = 0.002 * static_cast<double>(tick);
       d.num_joints = 2;
       d.v = {};
       d.v[0] = 0.5;
@@ -437,6 +439,87 @@ TEST(LoadReplayLog, JoinsTheLogsPerRunAndCountsWhatIsMissing) {
 
   WriteLogs(dir, false);  // the joint log of the second sim is missing
   EXPECT_THROW(static_cast<void>(loco::LoadReplayLog(diag, ff, "", {})), std::runtime_error);
+}
+
+// The body's torques: the state log's rows joined on t_relative_s, per run.
+TEST(LoadReplayLog, JoinsTheTorquesOnTheTickTime) {
+  const fs::path dir = fs::path(::testing::TempDir()) / "replay_log_efforts";
+  fs::create_directories(dir);
+  WriteLogs(dir, true);
+  const auto diag = (dir / "locomotion_diag.csv").string();
+  const auto ff = (dir / "joint_ff.csv").string();
+  const auto state = (dir / "body_state.csv").string();
+  const auto write_state = [&state](bool two_pieces, bool drop) {
+    std::ofstream st(state);
+    st << "t_relative_s,actual_pos_j0,effort_j0,effort_j1\n";
+    const auto piece = [&st, drop](uint64_t first) {
+      for (uint64_t tick = first; tick < first + 10; ++tick) {
+        if (drop && first == 5 && tick == 9) {
+          continue;  // a state row lost
+        }
+        st << 0.002 * static_cast<double>(tick) << ",0," << 10.0 + static_cast<double>(tick)
+           << ",-1.5\n";
+      }
+    };
+    piece(10);
+    if (two_pieces) {
+      piece(5);
+    }
+  };
+  write_state(true, true);
+  const loco::ReplayLog log = loco::LoadReplayLog(diag, ff, "", {}, loco::kLastRun, state);
+  ASSERT_EQ(8U, log.ticks.size());
+  EXPECT_EQ(1U, log.effort_unmatched);
+  for (const auto& in : log.ticks) {
+    if (in.tick == 9) {
+      EXPECT_FALSE(in.effort_valid);
+      continue;
+    }
+    ASSERT_TRUE(in.effort_valid) << in.tick;
+    EXPECT_EQ(10.0 + static_cast<double>(in.tick), in.tau[0]) << "the run's own row";
+    EXPECT_EQ(-1.5, in.tau[1]);
+  }
+  const loco::ReplayLog first = loco::LoadReplayLog(diag, ff, "", {}, 0, state);
+  EXPECT_EQ(0U, first.effort_unmatched);
+  EXPECT_EQ(20.0, first.ticks.front().tau[0]);
+  const loco::ReplayLog none = loco::LoadReplayLog(diag, ff, "", {});
+  EXPECT_FALSE(none.ticks.front().effort_valid) << "no state log, no torques";
+  // One piece for two runs: the rows cannot be paired.
+  write_state(false, false);
+  EXPECT_THROW(static_cast<void>(loco::LoadReplayLog(diag, ff, "", {}, loco::kLastRun, state)),
+               std::runtime_error);
+  // An effort set: one run's rows, by time.
+  const auto set = loco::LoadEffortSet(state, log.roster, first.ticks);
+  ASSERT_EQ(first.ticks.size(), set.size());
+  ASSERT_TRUE(set[0].has_value());
+  EXPECT_EQ(20.0, (*set[0])[0]);
+  write_state(true, false);
+  EXPECT_THROW(static_cast<void>(loco::LoadEffortSet(state, log.roster, first.ticks)),
+               std::runtime_error)
+      << "two pieces";
+  {
+    std::ofstream st(state);
+    st << "t_relative_s,effort_j0\n0.02,1\n";
+  }
+  EXPECT_THROW(static_cast<void>(loco::LoadEffortSet(state, log.roster, first.ticks)),
+               std::runtime_error)
+      << "a roster joint without its column";
+}
+
+TEST(RebuildState, TheEffortLaneIsTheTorquesOrUnreadable) {
+  ReplayInput in;
+  in.num_joints = 2;
+  in.tau[0] = 3.0;
+  in.tau[1] = -4.0;
+  in.effort_valid = true;
+  rtc::ControllerState state;
+  static_cast<void>(loco::RebuildState(in, 0, loco::kReplayEpochNs, state));
+  EXPECT_EQ(3.0, state.devices[0].efforts[0]);
+  EXPECT_EQ(-4.0, state.devices[0].efforts[1]);
+  EXPECT_EQ(0U, state.devices[0].effort_hole_mask);
+  in.effort_valid = false;
+  static_cast<void>(loco::RebuildState(in, 0, loco::kReplayEpochNs, state));
+  EXPECT_NE(0U, state.devices[0].effort_hole_mask);
 }
 
 // ── in-process equivalence (i) ──────────────────────────────────────────────
@@ -709,6 +792,127 @@ TEST_F(EstimatorReplayCsvTest, TheReplayOfTheRigsLogsReproducesTheLoggedEstimate
   EXPECT_LE(worst_r, 1e-6);
   EXPECT_LE(worst_v, 1e-6);
   EXPECT_LE(worst_w, 1e-6);
+}
+
+// The residual observer replayed from the rig's logs (the body's torques from
+// its state log) gives the online observer's reading: the same verdicts and
+// seed ticks, the same normal forces to the logs' precision.
+TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
+  YAML::Node cfg = loco_rig::MpcConfig();
+  cfg["estimator"]["source"] = "inekf";
+  YAML::Node co = cfg["contact_observation"];
+  co["source"] = "residual";
+  co["early"] = false;
+  co["late"] = false;
+  ConfigureWithDevices(cfg, loco_rig::ShippedLaneDevices(cfg));
+  ExpectPrimaryIsFirstSite();
+  loco_rig::StandingStub* const stub = loco_rig::SpawnStandingStub(*ctrl_);
+  ASSERT_NE(stub, nullptr);
+  Activate();
+  MakeStanding();
+  auto& body = state_.devices[loco_rig::kBody];
+  const std::array<double, 6> still = body.imu[0];
+  const std::vector<double> stand = loco_rig::StandPose();
+  std::mt19937_64 rng(20261217U);
+  std::normal_distribution<double> n(0.0, 1.0);
+  int ticks = 0;
+  const auto run = [&](int count, const std::function<bool()>& until) {
+    for (int k = 0; k < count; ++k) {
+      for (std::size_t i = 0; i < 6; ++i) {
+        body.imu[0][i] = still[i] + (i < 3 ? 5e-4 : 1e-2) * n(rng);
+      }
+      for (std::size_t c = 0; c < stand.size(); ++c) {
+        body.positions[c] = stand[c] + 1e-4 * n(rng);
+        body.velocities[c] = 1e-3 * n(rng);
+        body.efforts[c] = 20.0 * std::sin(0.1 * static_cast<double>(c)) + 0.5 * n(rng);
+      }
+      state_.t_relative_s = 0.002 * static_cast<double>(state_.iteration + 1);
+      last_out_ = Tick();
+      if (++ticks % 128 == 0) {
+        LocomotionControllerTestAccess::DrainLogs(*ctrl_);
+      }
+      if (until && until()) {
+        return true;
+      }
+    }
+    return !until;
+  };
+  using Source = integrated_bringup::LocomotionController::ReferenceSource;
+  // The observer's resets the replay takes from the diag: an E-STOP's edges
+  // (a restarted MPC stream, before the tick's reading) and a lost plan
+  // re-latched on a still stand (after it).
+  run(150, nullptr);
+  ctrl_->TriggerEstop();
+  run(20, nullptr);
+  ctrl_->ClearEstop();
+  ASSERT_TRUE(run(2000, [this] { return ctrl_->Source() == Source::kStand; }));
+  run(30, nullptr);
+  stub->fail = true;
+  ASSERT_TRUE(run(2000, [this] { return ctrl_->Source() == Source::kIdle; }));
+  ASSERT_FALSE(ctrl_->HasLatchedFault());
+  stub->fail = false;
+  run(100, nullptr);
+  LocomotionControllerTestAccess::DrainLogs(*ctrl_);
+  ASSERT_EQ(LocomotionControllerTestAccess::LogDrops(*ctrl_), 0U);
+  const fs::path diag = LocomotionControllerTestAccess::LogPath(
+      *ctrl_, integrated_bringup::kLocomotionDiagLogInstance);
+  const fs::path jff = LocomotionControllerTestAccess::LogPath(
+      *ctrl_, integrated_bringup::kJointFeedforwardLogInstance);
+  const fs::path state = LocomotionControllerTestAccess::LogPath(*ctrl_, "g1_state");
+  ASSERT_FALSE(state.empty()) << "the body's device state log";
+
+  loco::ReplaySetup setup = Setup(cfg);
+  const loco::ReplayLog log = loco::LoadReplayLog(
+      diag.string(), jff.string(), "", setup.contact_names, loco::kLastRun, state.string());
+  ASSERT_EQ(static_cast<std::size_t>(ticks), log.ticks.size());
+  EXPECT_EQ(0U, log.effort_unmatched);
+  int restarts = 0;
+  int losses = 0;
+  for (std::size_t i = 1; i < log.ticks.size(); ++i) {
+    const auto& a = log.ticks[i - 1].online;
+    const auto& b = log.ticks[i].online;
+    ASSERT_GE(b.mpc_state_epoch, 0) << "the diag's mpc_state_epoch";
+    restarts += b.mpc_state_epoch != a.mpc_state_epoch ? 1 : 0;
+    losses += b.mpc_state_epoch == a.mpc_state_epoch &&
+                      b.ref_source == static_cast<int32_t>(Source::kIdle) &&
+                      a.ref_source == static_cast<int32_t>(Source::kStand)
+                  ? 1
+                  : 0;
+  }
+  EXPECT_EQ(restarts, 2) << "the E-STOP's two edges";
+  EXPECT_EQ(losses, 1) << "the lost plan";
+  const auto parsed = integrated_bringup::ParseLocomotionControllerConfig(cfg);
+  loco::ResidualContactObserver::Config oc;
+  ASSERT_EQ("", integrated_bringup::ResidualObserverSettings(parsed.contact_observation.residual,
+                                                             0.002, oc));
+  setup.observer = oc;
+  setup.observers = 2;
+  EstimatorReplay replay(setup);
+  int verdicts = 0;
+  double worst = 0.0;
+  for (const auto& in : log.ticks) {
+    static_cast<void>(replay.Step(in, nullptr));
+    const loco::ObserverReading& r = replay.Observe(0, in.effort_valid, in.tau);
+    const auto& o = in.online;
+    const auto t = in.tick;
+    ASSERT_EQ(o.obs_seed_ticks, r.seed_ticks) << t;
+    ASSERT_EQ(o.obs_valid, static_cast<int32_t>(r.obs.valid)) << t;
+    ASSERT_EQ(o.obs_loaded, static_cast<int32_t>(r.obs.loaded)) << t;
+    ASSERT_EQ(o.obs_touch, static_cast<int32_t>(r.obs.touch & 0b11U)) << t;
+    for (std::size_t c = 0; c < 2; ++c) {
+      ASSERT_EQ(std::isnan(o.obs_fz[c]), std::isnan(r.fz[c])) << t;
+      if (!std::isnan(r.fz[c])) {
+        worst = std::max(worst, std::abs(o.obs_fz[c] - r.fz[c]));
+      }
+    }
+    verdicts += r.obs.valid == 0b11U ? 1 : 0;
+    // Another instance on no torques: its own reading on the same state.
+    const loco::ObserverReading& z = replay.Observe(1, false, in.tau);
+    EXPECT_EQ(0U, z.obs.valid) << t;
+  }
+  EXPECT_GT(verdicts, 300) << "the observer gave verdicts for most of the run";
+  RecordProperty("worst_fz_n", Sci(worst));
+  EXPECT_LE(worst, 1e-3);
 }
 
 }  // namespace

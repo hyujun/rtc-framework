@@ -5,7 +5,9 @@
 // load (ContactObserver), and what the whole-body QP's contact set does with
 // it next to the plan's schedule (ContactGate). Opt-in (`contact_observation`
 // in the controller's YAML); without it the QP's contacts are the plan's mask
-// and none of this runs.
+// and none of this runs. Two observers: the simulator's sole force
+// (ForceLaneContactObserver, below — an evaluation input) and the joint-torque
+// residual (residual_contact_observer.hpp — no force sensor).
 //
 // The plan's schedule stays what it is — the gate changes only when the QP
 // holds a foot and where its anchor is:
@@ -38,6 +40,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+
+namespace rtc_urdf_bridge {
+struct PinocchioCache;
+}  // namespace rtc_urdf_bridge
 
 namespace integrated_bringup::locomotion {
 
@@ -46,13 +53,42 @@ inline constexpr std::size_t kMaxGateContacts = 4;
 /// What an observer saw on this tick: bit c of `loaded` = contact c carries
 /// load, bit c of `valid` = that verdict is this tick's (a stale or missing
 /// signal clears it, and the gate then follows the plan for that contact).
+///
+/// `touch` and `warming` are read where the observation meets the plan, before
+/// the gate (LocomotionController::ApplyPlannedContacts), never by the gate:
+///   touch    bit c = a load seen on contact c may close it before the plan
+///            does. The gate is given `loaded & (planned | touch)`: a contact
+///            the plan swings takes its load only with the touch, one the plan
+///            holds takes it as it is. Every bit for an observer whose load
+///            verdict needs nothing more (the force lane).
+///   warming  bit c = no verdict only because the observer's estimate is
+///            starting anew, or is out for no longer than it takes to start
+///            anew (`valid` is clear). A contact the gate is waiting
+///            on is then given "valid, no load" — it goes on waiting, bounded
+///            by the timeout — instead of "no verdict", which takes its anchor
+///            at once where the foot is, in the air or not.
 struct ContactObservation {
   std::uint32_t loaded{0};
   std::uint32_t valid{0};
+  std::uint32_t touch{~0U};
+  std::uint32_t warming{0};
 };
 
-/// Who says a contact carries load. One implementation today (the simulator's
-/// sole force); a detector without a force sensor is the second.
+/// One tick's inputs to an observer. `model` is the controller's dynamics model
+/// at this tick's measured state (q, v, M, g, the contact frames' placement and
+/// Jacobian) — null on a tick without a usable state, which an observer that
+/// reads it takes as "no verdict".
+struct ContactObserverInput {
+  const rtc::DeviceState* body{nullptr};  ///< the body device's state; null = none
+  std::int64_t now_steady_ns{0};
+  const rtc_urdf_bridge::PinocchioCache* model{nullptr};
+  std::uint64_t sequence{0};     ///< the state's body joint sample sequence
+  std::uint32_t state_epoch{0};  ///< the state source's epoch (bumped by its resets)
+  bool estimator_ready{true};    ///< false while an estimating source has not started
+};
+
+/// Who says a contact carries load: the simulator's sole force (below) or the
+/// joint-torque residual (residual_contact_observer.hpp).
 class ContactObserver {
  public:
   ContactObserver() = default;
@@ -62,11 +98,22 @@ class ContactObserver {
   ContactObserver& operator=(ContactObserver&&) = delete;
   virtual ~ContactObserver() = default;
 
-  /// Forget the debounce history (activation, a restarted reference).
+  /// Forget the debounce history (activation, a restarted reference). An
+  /// estimate that runs on the state stream itself (the residual's) is not
+  /// restarted by this — only by a break in that stream.
   virtual void Reset() noexcept = 0;
-  /// This tick's verdict from the body device's state. RT-safe.
-  [[nodiscard]] virtual ContactObservation Update(const rtc::DeviceState& body,
-                                                  std::int64_t now_steady_ns) noexcept = 0;
+  /// This tick's verdict. RT-safe; called on every tick, with a state or not.
+  [[nodiscard]] virtual ContactObservation Update(const ContactObserverInput& in) noexcept = 0;
+
+  /// The observer's own reading of contact c's normal force on the last tick
+  /// [N, floor-on-foot]; NaN when it has none (the log's obs_fz_<c>).
+  [[nodiscard]] virtual double NormalForce(std::size_t c) const noexcept {
+    static_cast<void>(c);
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+
+  /// Ticks since the observer last started its estimate anew; −1 = it has none.
+  [[nodiscard]] virtual std::int32_t SeedTicks() const noexcept { return -1; }
 };
 
 /// The body group's contact force lane (group c = contact c, value 3 = the
@@ -94,9 +141,14 @@ class ForceLaneContactObserver final : public ContactObserver {
     loaded_ = 0;
   }
 
-  [[nodiscard]] ContactObservation Update(const rtc::DeviceState& body,
-                                          std::int64_t now_steady_ns) noexcept override {
+  [[nodiscard]] ContactObservation Update(const ContactObserverInput& in) noexcept override {
     ContactObservation out;
+    if (in.body == nullptr) {
+      Reset();
+      return out;
+    }
+    const rtc::DeviceState& body = *in.body;
+    const std::int64_t now_steady_ns = in.now_steady_ns;
     const auto stride = static_cast<std::size_t>(std::max(cfg_.stride, 0));
     const bool lane = stride >= 4 && body.num_inference_groups == static_cast<int>(cfg_.contacts) &&
                       cfg_.contacts * stride <= body.inference_data.size();
@@ -290,6 +342,25 @@ class ContactGate {
   std::uint32_t late_count_{0};     ///< since Configure
   std::uint32_t timeout_count_{0};  ///< since Configure
 };
+
+/// What the gate is given on this tick (ContactObservation): a load on a
+/// contact the plan swings counts only with the touch, and a contact the gate
+/// waits on reads "valid, no load" while the observer warms up.
+[[nodiscard]] inline ContactObservation ObservationForGate(const ContactObservation& obs,
+                                                           std::uint32_t planned,
+                                                           const ContactGate& gate,
+                                                           std::size_t contacts) noexcept {
+  ContactObservation out = obs;
+  out.loaded &= planned | obs.touch;
+  for (std::size_t c = 0; c < contacts; ++c) {
+    const std::uint32_t bit = 1U << static_cast<std::uint32_t>(c);
+    if ((obs.warming & bit) != 0 && gate.Phase(c) == ContactGatePhase::kWaiting) {
+      out.valid |= bit;
+      out.loaded &= ~bit;
+    }
+  }
+  return out;
+}
 
 }  // namespace integrated_bringup::locomotion
 

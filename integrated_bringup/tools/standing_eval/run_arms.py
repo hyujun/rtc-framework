@@ -131,7 +131,11 @@ floor, a step, a grid of random heights; gravity as it is) written to
 (merged like ``--source``'s). The copy is checked as compiled before any run —
 ``flat`` must be the plant's own model, any other must have its surface where
 the spec says — and run.json's ``terrain`` records the spec, the copy's hash
-and whether the simulator loaded it (a run that did not is an error). A run on
+and whether the simulator loaded it (a run that did not is an error).
+``--terrain-joints FILE`` also sets joint friction / damping on that copy
+(terrain_mjcf ``joints``: absolute values per joint); the copy is then checked
+to differ from the plant in the floor and those joints' compiled values only,
+and the record carries the values. A run on
 a terrain is read by terrain_report.py; the stance windows count a fall over
 the support surface (stance_metrics), with or without a terrain. On a slope use
 ``--script forward``: the walk script's yaw step turns the heading against it.
@@ -654,26 +658,44 @@ def find_key(node, key: str):
     return None
 
 
-def terrain_model(spec: str, floor: str, source: Path, out_dir: Path) -> dict:
+def terrain_model(
+    spec: str,
+    floor: str,
+    source: Path,
+    out_dir: Path,
+    joints: dict[str, dict[str, float]] | None = None,
+) -> dict:
     """The terrain's copy of the plant `source` under `out_dir`, checked as compiled.
 
     A flat terrain's copy must compile to the source's own model (the baseline
-    is the shipped plant, not a look-alike); any other must have its surface
-    where the spec says. Returns the run's record of it (``model`` = the copy).
+    is the shipped plant, not a look-alike) — with `joints`, to it but for
+    those joints' compiled friction / damping, which must be the values asked
+    for; any other must have its surface where the spec says. Returns the run's
+    record of it (``model`` = the copy).
     """
     terrain = terrain_mjcf.parse_spec(spec)
     out_dir.mkdir(parents=True, exist_ok=True)
     model = out_dir / "terrain.xml"
     record = {
-        **terrain_mjcf.generate(source, model, terrain, floor),
+        **terrain_mjcf.generate(source, model, terrain, floor, joints),
         "model": str(model),
         "source": str(source),
         "source_sha256": file_sha256(source),
         "flat": terrain.is_flat,
     }
+    if joints:
+        allowed = {terrain_mjcf.JOINT_FIELDS[k] for v in joints.values() for k in v}
+        record["compiled_joint_error"] = terrain_mjcf.compiled_joint_error(model, joints)
+        if not record["compiled_joint_error"] <= TERRAIN_HEIGHT_TOL_M:
+            raise ValueError(
+                f"--terrain-joints: the compiled joints are {record['compiled_joint_error']} "
+                "off the values asked for"
+            )
+    else:
+        allowed = set()
     if terrain.is_flat:
         record["compiled_differences"] = terrain_mjcf.compiled_differences(source, model)
-        if record["compiled_differences"]:
+        if set(record["compiled_differences"]) - allowed:
             raise ValueError(
                 f"--terrain {spec}: the flat copy does not compile to its source "
                 f"({', '.join(record['compiled_differences'])})"
@@ -1449,6 +1471,13 @@ def main(argv: list[str] | None = None) -> int:
         help="--terrain: the name of the plant's floor plane geom",
     )
     p.add_argument(
+        "--terrain-joints",
+        type=Path,
+        metavar="FILE",
+        help="--terrain: YAML {joint: {frictionloss: F, damping: D}} set on the copy's "
+        "joints (absolute values; rtc_tools terrain_mjcf joints)",
+    )
+    p.add_argument(
         "--launch-arg",
         action="append",
         default=[],
@@ -1582,8 +1611,15 @@ def main(argv: list[str] | None = None) -> int:
             args.profile,
         )
         args.terrain_record = None
+        if args.terrain_joints is not None and args.terrain is None:
+            raise ValueError("--terrain-joints sets joints on --terrain's copy: give --terrain")
         if args.terrain is not None:
             terrain_mjcf.parse_spec(args.terrain)  # a spec it cannot read, before any file
+            joints = (
+                terrain_mjcf.load_joints(args.terrain_joints)
+                if args.terrain_joints is not None
+                else None
+            )
             from ament_index_python.packages import get_package_share_directory
 
             sim_yaml = (
@@ -1596,7 +1632,11 @@ def main(argv: list[str] | None = None) -> int:
             if not source:
                 raise ValueError(f"--terrain: {sim_yaml} names no model_path")
             args.terrain_record = terrain_model(
-                args.terrain, args.terrain_floor, plant_path(source), args.out / "terrain"
+                args.terrain,
+                args.terrain_floor,
+                plant_path(source),
+                args.out / "terrain",
+                joints,
             )
             args.overlay = terrain_overlays(
                 args.arms,

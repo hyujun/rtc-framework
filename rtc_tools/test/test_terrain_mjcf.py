@@ -259,3 +259,94 @@ def test_the_floor_name_is_the_callers(source, tmp_path, capsys):
     )
     assert "1 geoms added" in capsys.readouterr().out
     assert "terrain_0" in geoms(out)
+
+
+JOINTED = """<mujoco>
+  <default><joint damping="0.5"/></default>
+  <worldbody>
+    <geom name="floor" type="plane" size="0 0 0.05"/>
+    <body name="base" pos="0 0 0.5"><freejoint/>
+      <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.03 0.04"/>
+      <body name="leg" pos="0 0 -0.1">
+        <joint name="knee" type="hinge" axis="0 1 0"/>
+        <inertial pos="0 0 -0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+        <body name="shin" pos="0 0 -0.2">
+          <joint name="ankle" axis="1 0 0" frictionloss="0.1"/>
+          <joint name="ankle_ball" type="ball"/>
+          <inertial pos="0 0 -0.05" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"""
+
+
+@pytest.fixture
+def jointed(tmp_path):
+    path = tmp_path / "model" / "j.xml"
+    path.parent.mkdir()
+    path.write_text(JOINTED)
+    return path
+
+
+def test_joints_set_their_friction_and_nothing_else(jointed, tmp_path):
+    pytest.importorskip("mujoco")
+    out = tmp_path / "run" / "terrain.xml"
+    out.parent.mkdir()
+    joints = {"knee": {"frictionloss": 1.25, "damping": 0.0}, "ankle": {"damping": 2.0}}
+    record = tm.generate(jointed, out, tm.parse_spec("flat"), joints=joints)
+    assert record["joints"] == {
+        "ankle": {"damping": 2.0},
+        "knee": {"frictionloss": 1.25, "damping": 0.0},
+    }
+    # Absolute values: the class default is overridden, the source's own value kept
+    # where it was not asked for.
+    assert tm.compiled_joint_error(out, joints) == 0.0
+    import mujoco
+
+    model = mujoco.MjModel.from_xml_path(str(out))
+    ankle = int(model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "ankle")])
+    assert model.dof_frictionloss[ankle] == pytest.approx(0.1)
+    assert sorted(tm.compiled_differences(jointed, out)) == ["dof_damping", "dof_frictionloss"]
+    assert jointed.read_text() == JOINTED  # the source is never written
+
+
+def test_no_joints_is_the_copy_without_them(jointed, tmp_path):
+    out = tmp_path / "terrain.xml"
+    record = tm.generate(jointed, out, tm.parse_spec("flat"), joints=None)
+    assert "joints" not in record
+
+
+@pytest.mark.parametrize(
+    ("joints", "message"),
+    [
+        ({"hip": {"damping": 1.0}}, "0 times"),
+        ({"ankle_ball": {"damping": 1.0}}, "not a hinge or slide"),
+        ({"knee": {"armature": 1.0}}, "unknown attribute 'armature'"),
+        ({"knee": {"damping": -1.0}}, "finite and >= 0"),
+        ({"knee": {"damping": float("nan")}}, "finite and >= 0"),
+        ({"knee": {"damping": True}}, "not a number"),
+        ({"knee": {}}, "not a mapping"),
+    ],
+)
+def test_joints_it_cannot_set_are_refused(jointed, tmp_path, joints, message):
+    out = tmp_path / "terrain.xml"
+    with pytest.raises(ValueError, match=message):
+        tm.generate(jointed, out, tm.parse_spec("flat"), joints=joints)
+    assert not out.exists()
+
+
+def test_joints_come_from_a_yaml_file(jointed, tmp_path, capsys):
+    good = tmp_path / "j.yaml"
+    good.write_text("knee: {frictionloss: 0.5}\n")
+    assert tm.load_joints(good) == {"knee": {"frictionloss": 0.5}}
+    out = tmp_path / "run.xml"
+    assert tm.main([str(jointed), str(out), "--terrain", "flat", "--joints", str(good)]) == 0
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("knee: [1\n")
+    assert tm.main([str(jointed), str(out), "--terrain", "flat", "--joints", str(bad)]) == 2
+    assert "terrain_mjcf:" in capsys.readouterr().err
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("")
+    with pytest.raises(ValueError, match="not a mapping of joint names"):
+        tm.load_joints(empty)

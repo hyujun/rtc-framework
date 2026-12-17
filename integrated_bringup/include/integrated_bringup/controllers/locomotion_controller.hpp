@@ -262,20 +262,30 @@
 // fresh while younger than max_age_ms. Subscribed with or without the MPC.
 //
 // The observed contact (opt-in, an evaluation input — contact_gate.hpp):
-//   contact_observation: {source: none | force_lane, load_threshold_n, confirm_ticks,
-//                         early, late, early_window_s, late_grace_s, late_timeout_s,
-//                         settle_s}
+//   contact_observation: {source: none | force_lane | residual, load_threshold_n,
+//                         confirm_ticks, early, late, early_window_s, late_grace_s,
+//                         late_timeout_s, settle_s, residual: {observer_gain,
+//                         base_row_weight, damping, load_threshold_n, confirm_ticks,
+//                         kin_speed_mps, kin_descent_mps, kin_rise_mps, kin_window_s,
+//                         kin_hold_s}}
 // Absent or `source: none`: the QP's contacts are the plan's mask, nothing
 // else runs. `force_lane`: the body group's contact force lane says which foot
-// carries load, and the gate closes a contact the plan still swings (`early`)
-// and keeps a planned contact's anchor from pulling until its load is seen
-// (`late`; seen within late_grace_s the touch-down was on time and nothing
-// else changes). Configure is refused when the body group declares no force lane
-// (inference stride < 4), mpc.enabled is false, or `late` / `settle_s` is asked
-// for without the contact rows' Baumgarte term — a profile that asks for the
-// observation never runs silently without it. With it on, the mask the state
-// source and the MPC snapshot get is the one the QP holds, not the plan's. A restarted MPC stream
-// and a lost plan put every contact back to "held as planned" with its full gains.
+// carries load; `residual`: the joint torques do, with no force sensor
+// (residual_contact_observer.hpp, its own threshold and debounce in
+// `residual:`, required with that source). The gate closes a contact the plan
+// still swings (`early`) and keeps a planned contact's anchor from pulling
+// until its load is seen (`late`; seen within late_grace_s the touch-down was
+// on time and nothing else changes). Configure is refused when mpc.enabled is
+// false, `late` / `settle_s` is asked for without the contact rows' Baumgarte
+// term, `force_lane` finds no force lane on the body group (inference stride
+// < 4), or `residual` finds a contact that is not 6D, a reduced dynamics
+// provider, a body joint without a body channel, or a touch window / hold that
+// is not a whole number of ticks — a profile that asks for the observation
+// never runs silently without it. With it on, the mask the MPC snapshot gets
+// is the one the QP holds, not the plan's, and so is the state source's —
+// except under `residual`, whose estimator gets the plan's mask of the last
+// tick (EstimatorPrior). A restarted MPC stream and a lost plan put every
+// contact back to "held as planned" with its full gains.
 //
 // linear.x / linear.y / angular.z = v_x / v_y / yaw rate, linear.z = the base
 // height RATE (rtc_mpc command_filter.hpp). The subscription (depth 1, the
@@ -326,6 +336,7 @@
 #include "integrated_bringup/controllers/locomotion/joy_command.hpp"
 #include "integrated_bringup/controllers/locomotion/locomotion_status.hpp"
 #include "integrated_bringup/controllers/locomotion/measured_state_source.hpp"
+#include "integrated_bringup/controllers/locomotion/residual_contact_observer.hpp"
 #include "integrated_bringup/controllers/locomotion/truth_log.hpp"
 #include "integrated_bringup/logging/device_state_log_pod.hpp"
 #include "integrated_bringup/logging/joint_feedforward_log_pod.hpp"
@@ -411,18 +422,39 @@ struct LocomotionMpcConfig {
   YAML::Node node;                         ///< the whole section (factory and manager keys)
 };
 
+/// `contact_observation.source` (header).
+enum class ContactObservationSource : std::uint8_t { kNone, kForceLane, kResidual };
+
+/// `contact_observation.residual:` (header, residual_contact_observer.hpp).
+/// Every key is required once the section is there.
+struct LocomotionContactResidualConfig {
+  double observer_gain{0.0};     ///< > 0 [1/s]
+  double base_row_weight{0.0};   ///< > 0
+  double damping{0.0};           ///< > 0
+  double load_threshold_n{0.0};  ///< > 0 [N]
+  int confirm_ticks{1};          ///< >= 1
+  double kin_speed_mps{0.0};     ///< > 0 [m/s]
+  double kin_descent_mps{0.0};   ///< > 0 [m/s]
+  double kin_rise_mps{0.0};      ///< > 0 [m/s]
+  double kin_window_s{0.0};      ///< > 0 [s], a whole number of ticks (checked at configure)
+  double kin_hold_s{0.0};        ///< > 0 [s], a whole number of ticks (checked at configure)
+};
+
 /// `contact_observation:` (header). Every key is required once the section is
 /// there; `source: none` reads the rest and uses none of it.
 struct LocomotionContactObservationConfig {
-  bool enabled{false};           ///< `source: force_lane`
-  double load_threshold_n{0.0};  ///< > 0 [N]
-  int confirm_ticks{1};          ///< >= 1
+  ContactObservationSource source{ContactObservationSource::kNone};
+  bool enabled{false};           ///< source != none
+  double load_threshold_n{0.0};  ///< > 0 [N] (force_lane)
+  int confirm_ticks{1};          ///< >= 1 (force_lane)
   bool early{false};
   bool late{false};
   double early_window_s{0.0};  ///< >= 0
   double late_grace_s{0.0};    ///< >= 0
   double late_timeout_s{0.0};  ///< > 0
   double settle_s{0.0};        ///< >= 0 (0 = none)
+  bool has_residual{false};    ///< the `residual:` section is there
+  LocomotionContactResidualConfig residual;
 };
 
 /// @brief The controller's own sections of its YAML (Pass 1, schema only).
@@ -503,6 +535,15 @@ static_assert(std::is_trivially_copyable_v<LocomotionCommandLogSample>,
 ///         empty command topic, an external wrench age that is not finite and > 0, or a
 ///         model / estimator section its own parser refuses.
 [[nodiscard]] LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg);
+
+/// @brief The residual observer's settings from `contact_observation.residual`
+///        at the control tick `dt` [s] — everything but the channel map
+///        (joint_channel, body_channels), which is the caller's device layout.
+///        Shared by the controller and the offline replay (estimator_replay).
+/// @return "" or why not: kin_window_s / kin_hold_s not a whole number of ticks.
+[[nodiscard]] std::string ResidualObserverSettings(
+    const LocomotionContactResidualConfig& r, double dt,
+    locomotion::ResidualContactObserver::Config& out);
 
 class LocomotionController final : public rtc::RTControllerInterface {
  public:
@@ -674,6 +715,10 @@ class LocomotionController final : public rtc::RTControllerInterface {
   void InitModels();
   [[nodiscard]] std::vector<std::string> ContactFrameNames() const;
   [[nodiscard]] std::string WireDevices();
+  /// `contact_observation.source: residual`, once the device indices are built
+  /// (configure); "" or why not.
+  [[nodiscard]] std::string MakeResidualObserver(
+      const locomotion::ResidualContactObserver::Config& settings);
   void ResetLogState() noexcept;
 
   // The MPC (mpc_reference.cpp). Off the RT thread: BuildMpc (Pass 1),
@@ -755,6 +800,12 @@ class LocomotionController final : public rtc::RTControllerInterface {
   // Compute() pieces, in tick order.
   void ServiceRequests() noexcept;
   void ReadState(const rtc::ControllerState& state, int64_t now_ns) noexcept;
+  /// The contact observer's verdict of this tick (after ReadState: it reads the
+  /// dynamics model ReadState refreshed).
+  void ObserveContacts(const rtc::ControllerState& state, int64_t now_ns) noexcept;
+  /// The contact mask the state source's estimator is given (header): the last
+  /// tick's applied mask, or under `source: residual` the plan's.
+  [[nodiscard]] std::uint32_t EstimatorPrior() const noexcept;
   /// The pose guard on this tick's measured state (header); `stance` adds the
   /// contact-spread and base-speed checks of a lost plan. Logs the verdict.
   [[nodiscard]] std::uint32_t GuardPose(bool stance) noexcept;
@@ -972,6 +1023,9 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::uint64_t mpc_t_ns_{0};   ///< this tick on the MPC's clock (iteration · dt)
   std::uint32_t mpc_state_epoch_{0};
   std::uint32_t contact_mask_{0};
+  /// The plan's mask of the last tick (all = no plan): the estimator's prior
+  /// under `source: residual` (header).
+  std::uint32_t planned_mask_{0};
   /// The observed contact (header): null observer = off.
   std::unique_ptr<locomotion::ContactObserver> contact_observer_;
   locomotion::ContactGate contact_gate_;
