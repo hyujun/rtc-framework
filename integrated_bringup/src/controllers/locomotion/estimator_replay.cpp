@@ -66,6 +66,7 @@ bool RebuildState(const ReplayInput& in, int imu_site, int64_t now_ns,
     dev.velocities[c] = in.qd[c];
   }
   dev.joint_sequence = in.joint_sequence;
+  SetEffortLane(in.effort_valid, in.tau, dev);
   bool exact = false;
   if (imu_site >= 0 && imu_site < rtc::kMaxImuSites) {
     const auto s = static_cast<std::size_t>(imu_site);
@@ -89,6 +90,15 @@ bool RebuildState(const ReplayInput& in, int imu_site, int64_t now_ns,
     dev.joint_recv_steady_ns = in.source_age_us != -1.0 && age ? now_ns - *age : 0;
   }
   return exact;
+}
+
+void SetEffortLane(bool valid, const std::array<double, kMaxStateJoints>& tau,
+                   rtc::DeviceState& dev) noexcept {
+  const auto n = static_cast<std::size_t>(std::clamp(dev.num_channels, 0, rtc::kMaxDeviceChannels));
+  for (std::size_t c = 0; c < n && c < kMaxStateJoints; ++c) {
+    dev.efforts[c] = valid ? tau[c] : 0.0;
+  }
+  dev.effort_hole_mask = valid ? 0U : ~static_cast<uint64_t>(0);
 }
 
 // ── the driver ──────────────────────────────────────────────────────────────
@@ -133,9 +143,74 @@ EstimatorReplay::EstimatorReplay(const ReplaySetup& setup) : setup_(setup) {
   for (auto& v : truth_vel_) {
     v.fill(kNaN);
   }
+  if (setup_.observer) {
+    // The controller's channel map, from the replay's roster: model joint j's
+    // channel on the (rebuilt) body device.
+    ResidualContactObserver::Config oc = *setup_.observer;
+    oc.body_channels = static_cast<int>(setup_.roster.size());
+    oc.joint_channel.assign(order.size(), -1);
+    for (std::size_t c = 0; c < roster_to_model_.size(); ++c) {
+      const int j = roster_to_model_[c];
+      if (j >= 0 && static_cast<std::size_t>(j) < order.size()) {
+        oc.joint_channel[static_cast<std::size_t>(j)] = static_cast<int>(c);
+      }
+    }
+    std::vector<pinocchio::FrameIndex> ids(frames_.begin(), frames_.end());
+    cache_.Init(setup_.model, ids);
+    cache_q_ = Eigen::VectorXd::Zero(model.nq);
+    cache_v_ = Eigen::VectorXd::Zero(model.nv);
+    if (setup_.observers < 1) {
+      throw std::invalid_argument("estimator replay: observers must be >= 1");
+    }
+    for (std::size_t k = 0; k < setup_.observers; ++k) {
+      observers_.push_back(std::make_unique<ResidualContactObserver>(setup_.model, ids, oc));
+    }
+    readings_.resize(setup_.observers);
+  }
 }
 
 EstimatorReplay::~EstimatorReplay() = default;
+
+const ObserverReading& EstimatorReplay::Observe(std::size_t k, bool valid,
+                                                const std::array<double, kMaxStateJoints>& tau) {
+  if (k >= observers_.size()) {
+    throw std::logic_error("estimator replay: no observer " + std::to_string(k));
+  }
+  if (steps_ == 0) {
+    throw std::logic_error("estimator replay: Observe before Step");
+  }
+  // The dynamics model at this tick's replayed state, once per Step (the
+  // controller's ReadState: base, then the body joints).
+  if (source_ok_ && cache_step_ != steps_) {
+    for (Eigen::Index i = 0; i < cache_q_.size(); ++i) {
+      cache_q_(i) = out_.q[static_cast<std::size_t>(i)];
+    }
+    for (Eigen::Index i = 0; i < cache_v_.size(); ++i) {
+      cache_v_(i) = out_.v[static_cast<std::size_t>(i)];
+    }
+    cache_.Update(cache_q_, cache_v_);
+    cache_step_ = steps_;
+  }
+  body_ = state_.devices[0];
+  SetEffortLane(valid, tau, body_);
+  ContactObserverInput in;
+  in.body = &body_;
+  in.now_steady_ns = now_ns_;
+  in.model = source_ok_ ? &cache_ : nullptr;
+  in.sequence = out_.sequence;
+  in.state_epoch = out_.state_epoch;
+  in.estimator_ready = out_.estimator.initialized;
+  ResidualContactObserver& o = *observers_[k];
+  ObserverReading& r = readings_[k];
+  r.obs = o.Update(in);
+  for (std::size_t c = 0; c < kMaxGateContacts; ++c) {
+    r.fz[c] = o.NormalForce(c);
+    r.speed[c] = o.Speed(c);
+    r.uz[c] = o.UpwardSpeed(c);
+  }
+  r.seed_ticks = o.SeedTicks();
+  return r;
+}
 
 void AddJointNoise(ReplayInput& in, double sigma, std::mt19937_64& rng) {
   if (!(sigma > 0.0)) {
@@ -169,7 +244,9 @@ const MeasuredRobotState& EstimatorReplay::Step(const ReplayInput& in, const Rep
     source_in = &noisy_;
   }
   joint_exact_ = RebuildState(*source_in, setup_.params.imu_site, now, state_);
-  static_cast<void>(source_->Update(state_, indices_, SourceTickInput{in.planned_mask}, now, out_));
+  source_ok_ = source_->Update(state_, indices_, SourceTickInput{in.planned_mask}, now, out_);
+  now_ns_ = now;
+  ++steps_;
   TruthVelocities(in, truth);
   return out_;
 }
@@ -324,11 +401,60 @@ struct RunCounter {
 
 constexpr const char* kXyz[] = {"x", "y", "z"};
 
+// A tick's time as a join key [µs]: both logs write the same tick's
+// t_relative_s, so the keys of one tick are equal.
+int64_t TimeKey(double t_s) {
+  return std::llround(t_s * 1e6);
+}
+
+using Efforts = std::array<double, kMaxStateJoints>;
+
+// A state log's efforts per piece (a new one wherever t_relative_s goes back),
+// keyed by TimeKey.
+std::vector<std::unordered_map<int64_t, Efforts>> ReadEfforts(
+    const std::string& path, const std::vector<std::string>& roster) {
+  CsvReader st(path);
+  const std::size_t c_t = st.Column("t_relative_s");
+  std::vector<std::size_t> ec;
+  for (const auto& j : roster) {
+    ec.push_back(st.Column("effort_" + j));
+  }
+  std::vector<std::unordered_map<int64_t, Efforts>> out;
+  bool any = false;
+  int64_t last = 0;
+  std::vector<std::string> f;
+  while (st.Next(f)) {
+    const int64_t key = TimeKey(st.Double(f, c_t));
+    if (!any || key < last) {
+      out.emplace_back();
+    }
+    any = true;
+    last = key;
+    Efforts tau{};
+    for (std::size_t j = 0; j < ec.size(); ++j) {
+      tau[j] = st.Double(f, ec[j]);
+    }
+    out.back()[key] = tau;
+  }
+  return out;
+}
+
+// An optional column's index (absent: none).
+std::optional<std::size_t> Maybe(const CsvReader& csv, const std::string& name) {
+  const auto& h = csv.header();
+  const auto it = std::find(h.begin(), h.end(), name);
+  if (it == h.end()) {
+    return std::nullopt;
+  }
+  return static_cast<std::size_t>(it - h.begin());
+}
+
 }  // namespace
 
 ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_ff_path,
                         const std::string& truth_path,
-                        const std::vector<std::string>& contact_names, int run) {
+                        const std::vector<std::string>& contact_names, int run,
+                        const std::string& state_path) {
   ReplayLog log;
 
   // ── joint_ff: q per (run, tick) ───────────────────────────────────────────
@@ -408,6 +534,13 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
     }
   }
 
+  // ── the state log: efforts per (piece, time) ─────────────────────────────
+  const bool use_state = !state_path.empty();
+  std::vector<std::unordered_map<int64_t, Efforts>> tau_of;
+  if (use_state) {
+    tau_of = ReadEfforts(state_path, log.roster);
+  }
+
   // ── diag: the ticks, joined ───────────────────────────────────────────────
   const auto col = [&diag](const std::string& n) { return diag.Column(n); };
   const std::size_t c_tick = col("tick");
@@ -454,6 +587,17 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
       c_update.push_back(col("est_update_" + name.substr(9)));
     }
   }
+  // The masks and the online observer: columns a log of an older build lacks.
+  const auto c_applied = Maybe(diag, "contact_mask");
+  const auto c_sample = Maybe(diag, "sample_mask");
+  const auto c_obs_valid = Maybe(diag, "obs_contact_valid");
+  const auto c_obs_loaded = Maybe(diag, "obs_contact_loaded");
+  const auto c_obs_touch = Maybe(diag, "obs_contact_touch");
+  const auto c_obs_seed = Maybe(diag, "obs_seed_ticks");
+  std::vector<std::optional<std::size_t>> c_obs_fz;
+  for (const auto& c : contact_names) {
+    c_obs_fz.push_back(Maybe(diag, "obs_fz_" + c));
+  }
   const bool use_truth = !truth_of.empty();
   std::vector<std::size_t> run_of;
   RunCounter runs;
@@ -497,7 +641,30 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
     in.imu_age_us = diag.Double(f, c_iage);
     in.skew_us = diag.Double(f, c_skew);
     in.planned_mask = static_cast<uint32_t>(diag.Unsigned(f, c_planned));
+    // Signed columns (−1 = off) read through Double.
+    const auto as_int = [&diag, &f](const std::optional<std::size_t>& c, int64_t none) {
+      return c ? static_cast<int64_t>(diag.Double(f, *c)) : none;
+    };
+    in.contact_mask = static_cast<uint32_t>(std::max<int64_t>(as_int(c_applied, 0), 0));
+    in.sample_mask = static_cast<uint32_t>(std::max<int64_t>(as_int(c_sample, 0), 0));
+    if (use_state && r < tau_of.size()) {
+      const auto it = tau_of[r].find(TimeKey(in.t_relative_s));
+      if (it != tau_of[r].end()) {
+        in.effort_valid = true;
+        in.tau = it->second;
+      }
+    }
     auto& o = in.online;
+    o.obs_valid = static_cast<int32_t>(as_int(c_obs_valid, -1));
+    o.obs_loaded = static_cast<int32_t>(as_int(c_obs_loaded, -1));
+    o.obs_touch = static_cast<int32_t>(as_int(c_obs_touch, -1));
+    o.obs_seed_ticks = static_cast<int32_t>(as_int(c_obs_seed, -1));
+    o.obs_fz.fill(kNaN);
+    for (std::size_t c = 0; c < c_obs_fz.size() && c < kMaxEstimatorSlots; ++c) {
+      if (c_obs_fz[c]) {
+        o.obs_fz[c] = diag.Double(f, *c_obs_fz[c]);
+      }
+    }
     for (std::size_t i = 0; i < 7; ++i) {
       o.base_q[i] = diag.Double(f, c_base[i]);
     }
@@ -530,6 +697,11 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
     throw std::runtime_error(joint_ff_path + ": " + std::to_string(q_of.size()) +
                              " runs against the diagnostic's " + std::to_string(log.runs) +
                              " — the joint rows cannot be paired");
+  }
+  if (use_state && tau_of.size() != log.runs) {
+    throw std::runtime_error(state_path + ": " + std::to_string(tau_of.size()) +
+                             " pieces against the diagnostic's " + std::to_string(log.runs) +
+                             " runs — the effort rows cannot be paired");
   }
   if (use_truth && truth_of.size() != log.runs) {
     throw std::runtime_error(truth_path + ": " + std::to_string(truth_of.size()) +
@@ -567,7 +739,33 @@ ReplayLog LoadReplayLog(const std::string& diag_path, const std::string& joint_f
     log.ticks = std::move(ticks);
     log.truth = std::move(truth);
   }
+  if (use_state) {
+    for (const auto& in : log.ticks) {
+      log.effort_unmatched += in.effort_valid ? 0 : 1;
+    }
+  }
   return log;
+}
+
+std::vector<std::optional<std::array<double, kMaxStateJoints>>> LoadEffortSet(
+    const std::string& path, const std::vector<std::string>& roster,
+    const std::vector<ReplayInput>& ticks) {
+  const auto pieces = ReadEfforts(path, roster);
+  if (pieces.size() > 1) {
+    throw std::runtime_error(path + ": t_relative_s goes back (" + std::to_string(pieces.size()) +
+                             " pieces) — an effort set is one run's");
+  }
+  std::vector<std::optional<std::array<double, kMaxStateJoints>>> out(ticks.size());
+  if (pieces.empty()) {
+    return out;
+  }
+  for (std::size_t i = 0; i < ticks.size(); ++i) {
+    const auto it = pieces[0].find(TimeKey(ticks[i].t_relative_s));
+    if (it != pieces[0].end()) {
+      out[i] = it->second;
+    }
+  }
+  return out;
 }
 
 // ── the replay CSV ──────────────────────────────────────────────────────────
@@ -730,6 +928,29 @@ void WriteReplayRow(std::ostream& os, const ReplayInput& in, const ReplayTruth* 
     for (int j = std::max(6, i); j < 9; ++j) {
       os << ',' << (on ? P(i, j) : kNaN);
     }
+  }
+}
+
+// ── the observer CSV ────────────────────────────────────────────────────────
+
+void WriteObserverHeader(std::ostream& os, const std::vector<std::string>& contact_names) {
+  os << "tick,t_relative_s,contact_mask,sample_mask,est_initialized,seed_ticks";
+  for (const auto& c : contact_names) {
+    for (const char* field : {"valid", "warming", "fz", "speed", "uz", "touch", "loaded"}) {
+      os << ',' << field << '_' << c;
+    }
+  }
+}
+
+void WriteObserverRow(std::ostream& os, const ReplayInput& in, const MeasuredRobotState& state,
+                      const ObserverReading& reading, std::size_t contacts) {
+  os << in.tick << ',' << in.t_relative_s << ',' << in.contact_mask << ',' << in.sample_mask << ','
+     << (state.estimator.initialized ? 1 : 0) << ',' << reading.seed_ticks;
+  const auto bit = [](std::uint32_t m, std::size_t c) { return (m >> c) & 1U; };
+  for (std::size_t c = 0; c < contacts && c < kMaxGateContacts; ++c) {
+    os << ',' << bit(reading.obs.valid, c) << ',' << bit(reading.obs.warming, c) << ','
+       << reading.fz[c] << ',' << reading.speed[c] << ',' << reading.uz[c] << ','
+       << bit(reading.obs.touch, c) << ',' << bit(reading.obs.loaded, c);
   }
 }
 

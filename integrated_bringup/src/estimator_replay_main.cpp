@@ -4,6 +4,7 @@
 //   ros2 run integrated_bringup estimator_replay --session <dir> --out <replay.csv>
 //       [--profile g1_loco] [--config-dir <dir>] [--overlay <yaml>]... [--run <n>|all]
 //       [--no-truth] [--joint-sigma <rad> [--joint-seed <n>]]
+//       [--contact-observer --observer-out <obs.csv> [--effort-set <name>=<csv>]...]
 //
 // <dir> holds locomotion_diag.csv and joint_ff.csv (a session's
 // controllers/locomotion_controller/, or the session root above it);
@@ -21,9 +22,20 @@
 // seeded white noise to the joint positions the source reads (the truth
 // contact velocities keep the recorded ones; default 0 = the recorded values
 // bit for bit), named in the sidecar — the sim records exact encoders.
+//
+// --contact-observer replays the residual contact observer beside the source
+// (the config's contact_observation.residual, overlays included, at the
+// profile's control_rate) on the body's logged torques (<body_group>_state.csv
+// beside the other logs) and writes <obs.csv> (WriteObserverHeader). Each
+// --effort-set feeds another observer instance the torques of <csv> (the state
+// log's t_relative_s and effort_<j> columns, one run — e.g. the logged ones
+// with a friction model added) on the same replayed state, written to
+// <obs>.<name>.csv. The observer's own verdict: the plan's fusion is the
+// analysis's (contact_mask, sample_mask are in every row).
 #include "integrated_bringup/controllers/locomotion/estimator_replay.hpp"
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/controllers/locomotion/measured_state_source.hpp"
+#include "integrated_bringup/controllers/locomotion_controller.hpp"
 #include "integrated_bringup/support/profile_params.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_urdf_bridge/free_flyer_root.hpp"
@@ -56,6 +68,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -78,13 +91,18 @@ struct Args {
   int run{loco::kLastRun};
   double joint_sigma{0.0};
   uint64_t joint_seed{1};
+  bool observer{false};
+  std::string observer_out;
+  std::vector<std::pair<std::string, std::string>> effort_sets;  ///< name, path
 };
 
 void Usage() {
   std::cerr
       << "usage: estimator_replay --session <dir> --out <replay.csv> [--profile <name>]\n"
          "                        [--config-dir <dir>] [--overlay <yaml>]... [--run <n>|all]\n"
-         "                        [--no-truth] [--joint-sigma <rad> [--joint-seed <n>]]\n";
+         "                        [--no-truth] [--joint-sigma <rad> [--joint-seed <n>]]\n"
+         "                        [--contact-observer --observer-out <obs.csv>\n"
+         "                         [--effort-set <name>=<csv>]...]\n";
 }
 
 bool Parse(int argc, char** argv, Args& a) {
@@ -118,6 +136,26 @@ bool Parse(int argc, char** argv, Args& a) {
       }
     } else if (k == "--no-truth") {
       a.truth = false;
+    } else if (k == "--contact-observer") {
+      a.observer = true;
+    } else if (k == "--observer-out" && value(a.observer_out)) {
+    } else if (k == "--effort-set" && value(v)) {
+      const std::size_t eq = v.find('=');
+      if (eq == 0 || eq == std::string::npos || eq + 1 == v.size()) {
+        return false;
+      }
+      const std::string name = v.substr(0, eq);
+      for (const char ch : name) {
+        if (std::isalnum(static_cast<unsigned char>(ch)) == 0 && ch != '_' && ch != '-') {
+          return false;  // the name goes into a file name
+        }
+      }
+      for (const auto& [n, p] : a.effort_sets) {
+        if (n == name) {
+          return false;
+        }
+      }
+      a.effort_sets.emplace_back(name, v.substr(eq + 1));
     } else if (k == "--joint-sigma" && value(v)) {
       char* end = nullptr;
       a.joint_sigma = std::strtod(v.c_str(), &end);
@@ -138,8 +176,12 @@ bool Parse(int argc, char** argv, Args& a) {
       return false;
     }
   }
-  // A seed without a sigma would name a noise that is not there.
-  return !a.session.empty() && !a.out.empty() && !(seed_given && a.joint_sigma == 0.0);
+  // A seed without a sigma would name a noise that is not there; an observer
+  // output without the observer, or the observer without one, the same.
+  const bool observer_ok =
+      a.observer == !a.observer_out.empty() && (a.observer || a.effort_sets.empty());
+  return !a.session.empty() && !a.out.empty() && !(seed_given && a.joint_sigma == 0.0) &&
+         observer_ok;
 }
 
 std::string ShareFile(const std::string& package, const std::string& rel) {
@@ -267,6 +309,29 @@ int Run(const Args& a) {
   }
   const loco::BodyModel body = loco::BuildBodyModel(*full, *body_tree);
 
+  // ── the contact observer (optional) ──────────────────────────────────────
+  const fs::path state_log = dir / (model.body_group + "_state.csv");
+  loco::ResidualContactObserver::Config observer_cfg;
+  if (a.observer) {
+    const YAML::Node rate = params["control_rate"];
+    const double hz = rate ? rate.as<double>() : 0.0;
+    if (!(std::isfinite(hz) && hz > 0.0)) {
+      throw std::runtime_error(profile.string() + ": no control_rate");
+    }
+    const auto cc = integrated_bringup::ParseLocomotionControllerConfig(ctrl);
+    if (!cc.contact_observation.has_residual) {
+      throw std::runtime_error("the controller config has no contact_observation.residual");
+    }
+    if (auto why = integrated_bringup::ResidualObserverSettings(cc.contact_observation.residual,
+                                                                1.0 / hz, observer_cfg);
+        !why.empty()) {
+      throw std::invalid_argument("contact_observation.residual: " + why);
+    }
+    if (!fs::exists(state_log)) {
+      throw std::runtime_error(state_log.string() + ": no such file (the body's torques)");
+    }
+  }
+
   loco::ReplaySetup setup;
   setup.params.body_max_age_ns = static_cast<int64_t>(estimator.body_max_age_ms * 1e6);
   setup.params.hand_max_age_ns = static_cast<int64_t>(estimator.hand_max_age_ms * 1e6);
@@ -282,10 +347,18 @@ int Run(const Args& a) {
 
   const loco::ReplayLog log =
       loco::LoadReplayLog(diag.string(), joint_ff.string(), with_truth ? truth.string() : "",
-                          setup.contact_names, a.run);
+                          setup.contact_names, a.run, a.observer ? state_log.string() : "");
   setup.roster = log.roster;
   setup.joint_noise_sigma = a.joint_sigma;
   setup.joint_noise_seed = a.joint_seed;
+  std::vector<std::vector<std::optional<std::array<double, loco::kMaxStateJoints>>>> sets;
+  if (a.observer) {
+    setup.observer = observer_cfg;
+    setup.observers = 1 + a.effort_sets.size();
+    for (const auto& [name, path] : a.effort_sets) {
+      sets.push_back(loco::LoadEffortSet(path, log.roster, log.ticks));
+    }
+  }
   loco::EstimatorReplay replay(setup);
 
   // ── replay ────────────────────────────────────────────────────────────────
@@ -296,6 +369,28 @@ int Run(const Args& a) {
   os << std::setprecision(17);
   loco::WriteReplayHeader(os, setup.contact_names);
   os << '\n';
+  // One observer CSV per instance: the logged torques, then each effort set.
+  std::vector<std::string> obs_paths;
+  std::vector<std::ofstream> obs_os;
+  if (a.observer) {
+    obs_paths.push_back(a.observer_out);
+    fs::path stem = a.observer_out;
+    stem.replace_extension();
+    for (const auto& [name, path] : a.effort_sets) {
+      obs_paths.push_back(stem.string() + "." + name + ".csv");
+    }
+    for (const auto& p : obs_paths) {
+      obs_os.emplace_back(p);
+      if (!obs_os.back()) {
+        throw std::runtime_error(p + ": cannot write");
+      }
+      obs_os.back() << std::setprecision(17);
+      loco::WriteObserverHeader(obs_os.back(), setup.contact_names);
+      obs_os.back() << '\n';
+    }
+  }
+  const std::array<double, loco::kMaxStateJoints> no_tau{};
+  std::vector<std::size_t> set_unmatched(sets.size(), 0);
   std::vector<double> update_ns;
   update_ns.reserve(log.ticks.size());
   std::size_t approx = 0;
@@ -309,6 +404,20 @@ int Run(const Args& a) {
     approx += replay.last_joint_exact() ? 0 : 1;
     loco::WriteReplayRow(os, log.ticks[i], t, replay);
     os << '\n';
+    if (a.observer) {
+      const auto& in = log.ticks[i];
+      const auto nc = setup.contact_names.size();
+      loco::WriteObserverRow(obs_os[0], in, replay.last(),
+                             replay.Observe(0, in.effort_valid, in.tau), nc);
+      obs_os[0] << '\n';
+      for (std::size_t k = 0; k < sets.size(); ++k) {
+        const auto& tau = sets[k][i];
+        set_unmatched[k] += tau ? 0 : 1;
+        loco::WriteObserverRow(obs_os[k + 1], in, replay.last(),
+                               replay.Observe(k + 1, tau.has_value(), tau ? *tau : no_tau), nc);
+        obs_os[k + 1] << '\n';
+      }
+    }
   }
 
   // ── the sidecar ───────────────────────────────────────────────────────────
@@ -332,6 +441,14 @@ int Run(const Args& a) {
      << "  \"runs\": " << log.runs << ",\n"
      << "  \"run\": " << log.run << ",\n"
      << "  \"approx_joint_ticks\": " << approx << ",\n"
+     << "  \"observer\": " << (a.observer ? "true" : "false") << ",\n"
+     << "  \"observer_outputs\": ";
+  JsonStrings(js, obs_paths);
+  js << ",\n  \"effort_unmatched_ticks\": [" << log.effort_unmatched;
+  for (const std::size_t n : set_unmatched) {
+    js << ", " << n;
+  }
+  js << "],\n"
      << "  \"sample_period_s\": " << setup.params.config.imu.sample_period_s << ",\n"
      << "  \"gravity\": " << setup.params.config.core.gravity << ",\n"
      << "  \"weight_n\": " << pinocchio::computeTotalMass(*full) * full->gravity.linear().norm()

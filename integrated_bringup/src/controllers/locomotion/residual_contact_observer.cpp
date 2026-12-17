@@ -120,6 +120,8 @@ ResidualContactObserver::ResidualContactObserver(
   x_.resize(n);
   llt_ = Eigen::LLT<SquareMatrix>(n);
   fz_.fill(kNaN);
+  speed_.fill(kNaN);
+  uz_now_.fill(kNaN);
 }
 
 void ResidualContactObserver::ClearHistory() noexcept {
@@ -141,6 +143,8 @@ ContactObservation ResidualContactObserver::Drop() noexcept {
   momentum_.Hold();
   ClearHistory();
   fz_.fill(kNaN);
+  speed_.fill(kNaN);
+  uz_now_.fill(kNaN);
   have_sequence_ = false;
   last_ = ContactObservation{};
   last_.touch = 0;
@@ -155,6 +159,8 @@ std::uint32_t ResidualContactObserver::Touch(const rtc_urdf_bridge::PinocchioCac
     u.noalias() = m.contact_frames[c].J.topRows<3>() * m.v;
     const double speed = u.norm();
     const double uz = up_.dot(u);
+    speed_[c] = speed;
+    uz_now_[c] = uz;
     auto& ring = uz_[c];
     ring[static_cast<std::size_t>(uz_head_)] = uz;
     uz_count_[c] = std::min(uz_count_[c] + 1, window);
@@ -316,6 +322,14 @@ ContactObservation ResidualContactObserver::Update(const ContactObserverInput& i
 
 double ResidualContactObserver::NormalForce(std::size_t c) const noexcept {
   return c < contacts_ ? fz_[c] : kNaN;
+}
+
+double ResidualContactObserver::Speed(std::size_t c) const noexcept {
+  return c < contacts_ ? speed_[c] : kNaN;
+}
+
+double ResidualContactObserver::UpwardSpeed(std::size_t c) const noexcept {
+  return c < contacts_ ? uz_now_[c] : kNaN;
 }
 
 std::int32_t ResidualContactObserver::SeedTicks() const noexcept {

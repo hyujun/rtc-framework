@@ -219,6 +219,7 @@ ros2 run rtc_tools plot_locomotion_diag <session> --z-ref 0.764431 --stance-csv 
     - double 입력의 재생은 bit 동일하다 (`test_estimator_replay`).
     - rig 의 CSV 왕복은 base 차 ≤ 1e-6 이다.
   - `--joint-sigma σ [--joint-seed n]` 은 source 가 읽는 관절 위치에 seed 고정 white noise N(0, σ²) 를 더한다 (sim 의 encoder 는 정확하다). truth 접촉 속도는 기록된 관절로 계산한다. 기본 0 은 bit 동일이고, 값은 sidecar 에 남는다. 그 재생의 NIS 는 보고만 한다.
+  - `--contact-observer --observer-out obs.csv` 는 잔차 접촉 관측기 (`contact_observation.residual`, overlay 포함, profile 의 `control_rate`) 를 재생한 상태 · 컨트롤러의 동역학 모델 위에서 같이 돌린다. 본체 토크는 `<body_group>_state.csv` 의 `effort_<j>` 를 `t_relative_s` 로 이어 읽고 (행이 없는 tick 은 effort lane 없음), 열은 tick · `contact_mask` · `sample_mask` · 추정기 시작 · seed tick 과 접촉별 valid · warming · fz · speed · uz · touch · loaded 다. 관측기 자신의 판정이고, plan 과의 합치기는 분석이 한다. `--effort-set 이름=csv` (같은 열, run 하나) 마다 같은 상태에 다른 토크를 넣은 instance 를 하나 더 돌려 `obs.<이름>.csv` 에 쓴다. rig 의 CSV 왕복은 online 관측기와 판정 · seed tick 이 같고 fz 차 ≤ 1e-3 N 이다 (`test_estimator_replay`).
   - `--overlay` 는 여러 번 줄 수 있고, 순서대로 controller section 에 얹는다. 받는 형식은 셋이다.
     - ROS 파라미터 파일 (sim overlay): `integrated_rt_controller:` · `/integrated_rt_controller:` · `/**:` 블록의 `ros__parameters.locomotion_controller` 를 wildcard 먼저 합친다.
     - `locomotion_controller:` 키 파일.

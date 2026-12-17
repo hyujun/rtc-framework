@@ -258,8 +258,7 @@ std::string LocomotionController::WireDevices() {
     const bool residual = co.source == ContactObservationSource::kResidual;
     const std::string co_source =
         std::string("contact_observation.source ") + (residual ? "residual" : "force_lane");
-    int residual_window = 0;
-    int residual_hold = 0;
+    loco::ResidualContactObserver::Config residual_cfg;
     if (co.enabled) {
       if (!residual && contact_force_stride_ < 4) {
         return co_source + " needs the contact force lane of devices." + cfg_.model.body_group +
@@ -297,18 +296,8 @@ std::string LocomotionController::WireDevices() {
           return co_source +
                  " needs the open-chain dynamics model (a reduced dynamics provider is set)";
         }
-        // A window in seconds that is no whole number of ticks would be
-        // rounded to one nobody chose.
-        const auto whole = [dt](double seconds, int& out) {
-          const double t = seconds / dt;
-          out = static_cast<int>(std::lround(std::min(t, 1e6)));
-          return std::abs(t - static_cast<double>(out)) <= 1e-6 * std::max(1.0, t);
-        };
-        if (!whole(co.residual.kin_window_s, residual_window) ||
-            !whole(co.residual.kin_hold_s, residual_hold)) {
-          return "contact_observation.residual.kin_window_s / kin_hold_s must be whole numbers "
-                 "of the control tick (" +
-                 std::to_string(dt) + " s)";
+        if (auto why = ResidualObserverSettings(co.residual, dt, residual_cfg); !why.empty()) {
+          return "contact_observation.residual: " + why;
         }
       } else {
         loco::ForceLaneContactObserver::Config oc;
@@ -342,7 +331,7 @@ std::string LocomotionController::WireDevices() {
     }
     indices_ = loco::BuildDeviceIndices(full_joint_order_, /*body_device=*/0, roster, hands, ctx);
     if (co.enabled && residual) {
-      if (auto why = MakeResidualObserver(residual_window, residual_hold); !why.empty()) {
+      if (auto why = MakeResidualObserver(residual_cfg); !why.empty()) {
         return co_source + ": " + why;
       }
     }
@@ -433,20 +422,9 @@ std::string LocomotionController::WireDevices() {
   return {};
 }
 
-std::string LocomotionController::MakeResidualObserver(int window_ticks, int hold_ticks) {
-  const auto& r = cfg_.contact_observation.residual;
-  loco::ResidualContactObserver::Config oc;
-  oc.dt = GetDefaultDt();
-  oc.observer_gain = r.observer_gain;
-  oc.base_row_weight = r.base_row_weight;
-  oc.damping = r.damping;
-  oc.threshold_n = r.load_threshold_n;
-  oc.confirm_ticks = r.confirm_ticks;
-  oc.kin_speed_mps = r.kin_speed_mps;
-  oc.kin_descent_mps = r.kin_descent_mps;
-  oc.kin_rise_mps = r.kin_rise_mps;
-  oc.kin_window_ticks = window_ticks;
-  oc.kin_hold_ticks = hold_ticks;
+std::string LocomotionController::MakeResidualObserver(
+    const loco::ResidualContactObserver::Config& settings) {
+  loco::ResidualContactObserver::Config oc = settings;
   oc.body_channels = indices_.body.num_channels;
   // The body device's channel of every dynamics body joint (velocity row 6 + j).
   oc.joint_channel.assign(nb_, -1);

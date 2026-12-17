@@ -111,6 +111,11 @@ class ResidualContactObserver final : public ContactObserver {
   /// Ticks a fresh estimate stays without a verdict: ceil(3 / (gain · dt)).
   [[nodiscard]] int WarmupTicks() const noexcept { return warmup_ticks_; }
 
+  /// Contact c's linear speed and its upward (against gravity) component on
+  /// the last tick that read a state [m/s]; NaN when it had none.
+  [[nodiscard]] double Speed(std::size_t c) const noexcept;
+  [[nodiscard]] double UpwardSpeed(std::size_t c) const noexcept;
+
   /// Rows of the solve (6 base + the joints on the contacts' paths).
   [[nodiscard]] int SolveRows() const noexcept { return static_cast<int>(rows_.size()); }
 
@@ -162,6 +167,8 @@ class ResidualContactObserver final : public ContactObserver {
   std::uint32_t loaded_{0};
 
   std::array<double, kMaxGateContacts> fz_{};
+  std::array<double, kMaxGateContacts> speed_{};
+  std::array<double, kMaxGateContacts> uz_now_{};
   ContactObservation last_{};
   bool have_sequence_{false};
   std::uint64_t sequence_{0};

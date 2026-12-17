@@ -336,6 +336,7 @@
 #include "integrated_bringup/controllers/locomotion/joy_command.hpp"
 #include "integrated_bringup/controllers/locomotion/locomotion_status.hpp"
 #include "integrated_bringup/controllers/locomotion/measured_state_source.hpp"
+#include "integrated_bringup/controllers/locomotion/residual_contact_observer.hpp"
 #include "integrated_bringup/controllers/locomotion/truth_log.hpp"
 #include "integrated_bringup/logging/device_state_log_pod.hpp"
 #include "integrated_bringup/logging/joint_feedforward_log_pod.hpp"
@@ -535,6 +536,15 @@ static_assert(std::is_trivially_copyable_v<LocomotionCommandLogSample>,
 ///         model / estimator section its own parser refuses.
 [[nodiscard]] LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg);
 
+/// @brief The residual observer's settings from `contact_observation.residual`
+///        at the control tick `dt` [s] — everything but the channel map
+///        (joint_channel, body_channels), which is the caller's device layout.
+///        Shared by the controller and the offline replay (estimator_replay).
+/// @return "" or why not: kin_window_s / kin_hold_s not a whole number of ticks.
+[[nodiscard]] std::string ResidualObserverSettings(
+    const LocomotionContactResidualConfig& r, double dt,
+    locomotion::ResidualContactObserver::Config& out);
+
 class LocomotionController final : public rtc::RTControllerInterface {
  public:
   using Mode = LocomotionDiagLogPod::Mode;
@@ -707,7 +717,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   [[nodiscard]] std::string WireDevices();
   /// `contact_observation.source: residual`, once the device indices are built
   /// (configure); "" or why not.
-  [[nodiscard]] std::string MakeResidualObserver(int window_ticks, int hold_ticks);
+  [[nodiscard]] std::string MakeResidualObserver(
+      const locomotion::ResidualContactObserver::Config& settings);
   void ResetLogState() noexcept;
 
   // The MPC (mpc_reference.cpp). Off the RT thread: BuildMpc (Pass 1),

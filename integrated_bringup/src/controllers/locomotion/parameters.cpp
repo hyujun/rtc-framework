@@ -3,6 +3,7 @@
 #include "rtc_controllers/params/dynamics_feedforward_params.hpp"
 #include "rtc_controllers/params/yaml_read.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -397,6 +398,32 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     }
   }
   return out;
+}
+
+std::string ResidualObserverSettings(const LocomotionContactResidualConfig& r, double dt,
+                                     locomotion::ResidualContactObserver::Config& out) {
+  out.dt = dt;
+  out.observer_gain = r.observer_gain;
+  out.base_row_weight = r.base_row_weight;
+  out.damping = r.damping;
+  out.threshold_n = r.load_threshold_n;
+  out.confirm_ticks = r.confirm_ticks;
+  out.kin_speed_mps = r.kin_speed_mps;
+  out.kin_descent_mps = r.kin_descent_mps;
+  out.kin_rise_mps = r.kin_rise_mps;
+  // A window in seconds that is no whole number of ticks would be rounded to
+  // one nobody chose.
+  const auto whole = [dt](double seconds, int& ticks) {
+    const double t = seconds / dt;
+    ticks = static_cast<int>(std::lround(std::min(t, 1e6)));
+    return std::isfinite(t) && std::abs(t - static_cast<double>(ticks)) <= 1e-6 * std::max(1.0, t);
+  };
+  if (!(std::isfinite(dt) && dt > 0.0) || !whole(r.kin_window_s, out.kin_window_ticks) ||
+      !whole(r.kin_hold_s, out.kin_hold_ticks)) {
+    return "kin_window_s / kin_hold_s must be whole numbers of the control tick (" +
+           std::to_string(dt) + " s)";
+  }
+  return {};
 }
 
 }  // namespace integrated_bringup

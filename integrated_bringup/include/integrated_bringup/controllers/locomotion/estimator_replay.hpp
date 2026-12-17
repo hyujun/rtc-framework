@@ -25,11 +25,25 @@
 //
 // The log is 9 significant digits: a replay is not the online run bit for bit;
 // it is the same computation on inputs rounded to the log's precision.
+//
+// The contact observer replayed beside it (optional, `contact_observation.
+// residual` of the controller's config): the body's joint torques come from the
+// device state log (<body>_state.csv `effort_<j>`, joined on t_relative_s —
+// the same tick's time in both logs; a tick without its row has no effort
+// lane, as online), the model state is the replayed source's, the dynamics
+// model the controller's. Its own torques (an effort set: another file of the
+// same columns, e.g. the logged ones with a friction model added) give another
+// observer on the same replayed state. The observer's verdict is its own; how
+// the controller fuses it with the plan (ObservationForGate) is left to the
+// analysis, which gets the plan's and the applied mask of every tick.
 #pragma once
 
+#include "integrated_bringup/controllers/locomotion/contact_gate.hpp"
 #include "integrated_bringup/controllers/locomotion/inekf_state_source.hpp"
 #include "integrated_bringup/controllers/locomotion/measured_state_source.hpp"
+#include "integrated_bringup/controllers/locomotion/residual_contact_observer.hpp"
 #include "rtc_base/types/types.hpp"
+#include "rtc_urdf_bridge/pinocchio_cache.hpp"
 
 #include <pinocchio/multibody/fwd.hpp>
 
@@ -66,6 +80,12 @@ struct ReplayInput {
   double skew_us{0.0};                       ///< `est_skew_us`
   uint32_t planned_mask{0};                  ///< `est_planned_mask`
   uint64_t gap{0};  ///< ticks missing from the log right before this one (0 = contiguous)
+  /// The body's joint torques (the state log's `effort_<j>`, roster order);
+  /// effort_valid false = no row of this tick (the effort lane unreadable).
+  bool effort_valid{false};
+  std::array<double, kMaxStateJoints> tau{};
+  uint32_t contact_mask{0};  ///< diag `contact_mask`: the contacts the QP held
+  uint32_t sample_mask{0};   ///< diag `sample_mask`: the plan's (0 = no sample)
 
   /// What the online source reported on this tick (diag), for the comparison.
   struct Online {
@@ -83,6 +103,12 @@ struct ReplayInput {
     uint32_t estimated_mask{0};
     std::array<uint8_t, kMaxEstimatorSlots> mode{};
     std::array<uint8_t, kMaxEstimatorSlots> update{};
+    /// The online contact observer (diag `obs_*`; NaN / −1 without the columns).
+    std::array<double, kMaxEstimatorSlots> obs_fz{};
+    int32_t obs_valid{-1};
+    int32_t obs_loaded{-1};
+    int32_t obs_touch{-1};
+    int32_t obs_seed_ticks{-1};
   } online;
 };
 
@@ -102,6 +128,11 @@ struct ReplayTruth {
 bool RebuildState(const ReplayInput& in, int imu_site, int64_t now_ns,
                   rtc::ControllerState& state) noexcept;
 
+/// @brief The body device's effort lane of a rebuilt state: `tau` on every
+///        channel, or (`valid` false) the lane unreadable (every slot a hole).
+void SetEffortLane(bool valid, const std::array<double, kMaxStateJoints>& tau,
+                   rtc::DeviceState& dev) noexcept;
+
 /// @brief Add one draw of white noise N(0, σ²) from `rng` to each of the
 ///        tick's joint positions — `q[0 .. num_joints)` and nothing else.
 ///        σ = 0 draws nothing and leaves `in` bit for bit.
@@ -120,6 +151,20 @@ struct ReplaySetup {
   /// use the recorded joints. 0 = the recorded input bit for bit. [rad]
   double joint_noise_sigma{0.0};
   uint64_t joint_noise_seed{1};
+  /// The residual contact observer (ResidualObserverSettings; the channel map
+  /// is the replay's): none = not replayed. `observers` instances, each fed
+  /// its own torques (Observe).
+  std::optional<ResidualContactObserver::Config> observer;
+  std::size_t observers{1};
+};
+
+/// @brief One observer instance's reading of a replayed tick.
+struct ObserverReading {
+  ContactObservation obs{};
+  std::array<double, kMaxGateContacts> fz{};
+  std::array<double, kMaxGateContacts> speed{};
+  std::array<double, kMaxGateContacts> uz{};
+  int32_t seed_ticks{-1};
 };
 
 /// @brief Steps the inekf source through recorded ticks (header).
@@ -138,6 +183,15 @@ class EstimatorReplay {
   /// from the online run until its own next reset), rebuild,
   /// Update(). `truth` (optional) gives the contacts' true velocity.
   const MeasuredRobotState& Step(const ReplayInput& in, const ReplayTruth* truth);
+
+  /// Observer instance `k` on the tick Step() replayed last, with these
+  /// torques (`valid` false = no effort lane): the dynamics model at the
+  /// replayed state (none when the source gave no valid state), the source's
+  /// sequence, epoch and start — what the controller hands it.
+  /// @throws std::logic_error without an observer, `k` out of range, or
+  ///         before the first Step().
+  const ObserverReading& Observe(std::size_t k, bool valid,
+                                 const std::array<double, kMaxStateJoints>& tau);
 
   [[nodiscard]] const InekfStateSource& source() const noexcept { return *source_; }
 
@@ -179,6 +233,17 @@ class EstimatorReplay {
   std::vector<int> roster_to_model_;       ///< roster channel → model joint index
   std::unique_ptr<pinocchio::Data> data_;  ///< the model's data (truth FK)
   std::array<std::array<double, 3>, kMaxEstimatorSlots> truth_vel_{};
+  // The observer replay (setup.observer).
+  bool source_ok_{false};
+  uint64_t steps_{0};       ///< Step() calls
+  uint64_t cache_step_{0};  ///< the Step() the cache holds (0 = none)
+  int64_t now_ns_{0};
+  rtc_urdf_bridge::PinocchioCache cache_;
+  Eigen::VectorXd cache_q_;
+  Eigen::VectorXd cache_v_;
+  std::vector<std::unique_ptr<ResidualContactObserver>> observers_;
+  std::vector<ObserverReading> readings_;
+  rtc::DeviceState body_{};  ///< the rebuilt body device with an instance's torques
 };
 
 /// @brief A run's recorded ticks, read from its logs (header).
@@ -190,8 +255,9 @@ struct ReplayLog {
   std::size_t unmatched{0};  ///< diag rows with no joint_ff row of their tick (the file's)
   std::size_t gaps{0};       ///< places where ticks are missing inside a run
   std::size_t missing_ticks{0};
-  std::size_t runs{0};  ///< pieces where `tick` restarts (a new sim in one file)
-  int run{0};           ///< the piece kept (kAllRuns = all)
+  std::size_t runs{0};              ///< pieces where `tick` restarts (a new sim in one file)
+  int run{0};                       ///< the piece kept (kAllRuns = all)
+  std::size_t effort_unmatched{0};  ///< kept ticks with no state-log row (state_path given)
 };
 
 /// @brief Read and join a session's logs. A diag row whose joint_ff row is
@@ -204,10 +270,23 @@ struct ReplayLog {
 ///             kLastRun (default), kAllRuns, or its index
 /// @param contact_names  the model's contacts: the truth file's
 ///                       `truth_grf_<c>_fz` columns are read by these names
+/// @param state_path  the body's device state log (`t_relative_s`,
+///                    `effort_<j>` for the roster); empty = no torques. Its
+///                    pieces (t_relative_s going back) pair with the runs.
 [[nodiscard]] ReplayLog LoadReplayLog(const std::string& diag_path,
                                       const std::string& joint_ff_path,
                                       const std::string& truth_path,
-                                      const std::vector<std::string>& contact_names, int run = -1);
+                                      const std::vector<std::string>& contact_names, int run = -1,
+                                      const std::string& state_path = {});
+
+/// @brief An effort set: a file of the state log's columns (`t_relative_s`,
+///        `effort_<j>` for the roster), one piece, joined to `ticks` on
+///        t_relative_s. nullopt = no row of that tick.
+/// @throws std::runtime_error on a missing file or column, a malformed row,
+///         or a time that goes back (two pieces).
+[[nodiscard]] std::vector<std::optional<std::array<double, kMaxStateJoints>>> LoadEffortSet(
+    const std::string& path, const std::vector<std::string>& roster,
+    const std::vector<ReplayInput>& ticks);
 
 inline constexpr int kLastRun = -1;
 inline constexpr int kAllRuns = -2;
@@ -217,5 +296,13 @@ void WriteReplayHeader(std::ostream& os, const std::vector<std::string>& contact
 /// @param truth  the tick's truth row (nullptr = none)
 void WriteReplayRow(std::ostream& os, const ReplayInput& in, const ReplayTruth* truth,
                     const EstimatorReplay& replay);
+
+/// @brief The observer CSV (17 significant digits): tick, t_relative_s,
+///        contact_mask, sample_mask, est_initialized, seed_ticks, then per
+///        contact <c>: valid_<c>, warming_<c>, fz_<c> [N, sole normal,
+///        floor on foot], speed_<c>, uz_<c> [m/s], touch_<c>, loaded_<c>.
+void WriteObserverHeader(std::ostream& os, const std::vector<std::string>& contact_names);
+void WriteObserverRow(std::ostream& os, const ReplayInput& in, const MeasuredRobotState& state,
+                      const ObserverReading& reading, std::size_t contacts);
 
 }  // namespace integrated_bringup::locomotion
