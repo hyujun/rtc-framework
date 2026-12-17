@@ -326,7 +326,6 @@ TEST_F(LocomotionMpcConfig, TheWalkRtcMpcMeasuresOnIsTheInstalledOne) {
       {"gait", tu::kShippedGaitYaml},
       {"reference", tu::kShippedReferenceYaml},
       {"swing", tu::kShippedSwingYaml},
-      {"terrain", tu::kShippedTerrainYaml},
   };
   for (const auto& [key, copy] : sections) {
     ASSERT_TRUE(root_[key].IsDefined()) << "the installed profile has no " << key << " section";

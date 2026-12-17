@@ -115,7 +115,7 @@ TEST_F(LocomotionPhaseManagerTest, LoadsTheShippedSections) {
 }
 
 TEST_F(LocomotionPhaseManagerTest, EveryKeyIsRequiredAndAnUnknownOneRefused) {
-  for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "terrain", "reference"}) {
+  for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "reference"}) {
     YAML::Node n = tu::ShippedLocomotionYaml();
     n.remove(key);
     EXPECT_EQ(LoadWith(n), LocomotionPhaseError::kMissingKey) << key;
@@ -123,6 +123,10 @@ TEST_F(LocomotionPhaseManagerTest, EveryKeyIsRequiredAndAnUnknownOneRefused) {
   YAML::Node extra = tu::ShippedLocomotionYaml();
   extra["command"] = 1.0;
   EXPECT_EQ(LoadWith(extra), LocomotionPhaseError::kUnknownKey);
+  // No terrain is configured (heights are read off the soles): the old section is refused.
+  YAML::Node terrain = tu::ShippedLocomotionYaml();
+  terrain["terrain"] = YAML::Load("{height: 0.0}");
+  EXPECT_EQ(LoadWith(terrain), LocomotionPhaseError::kUnknownKey);
   EXPECT_EQ(LoadWith(YAML::Load("[1, 2]")), LocomotionPhaseError::kNotAMap);
 }
 
@@ -141,7 +145,6 @@ TEST_F(LocomotionPhaseManagerTest, ABadValueIsRefusedByItsSection) {
         Case{"dt", ".nan", LocomotionPhaseError::kInvalidHorizon},
         Case{"gait", "{sequence: []}", LocomotionPhaseError::kInvalidGait},
         Case{"swing", "{height: 0.08}", LocomotionPhaseError::kInvalidSwing},
-        Case{"terrain", "{depth: 0.0}", LocomotionPhaseError::kInvalidTerrain},
         Case{"reference", "{q_default: {}}", LocomotionPhaseError::kInvalidReference}}) {
     YAML::Node n = tu::ShippedLocomotionYaml();
     n[c.key] = YAML::Load(c.value);
@@ -670,6 +673,45 @@ TEST(LocomotionPhaseManagerVelocity, TheSnapshotVelocityOnTheYawAlignedAxes) {
   m = LocomotionPhaseManager::MeasuredPlanarVelocity(s);
   EXPECT_EQ(m.v_x, 0.0);
   EXPECT_EQ(m.omega_z, 0.0);
+}
+
+// Both soles on one surface (the shipped stand): the reference is the plan of
+// that one surface — every stance sole on it, the base the commanded height
+// over it, a swing from it to it. A flat floor needs no configured height.
+TEST_F(LocomotionPhaseManagerTest, SolesOnOneSurfaceGiveThatSurfacesPlan) {
+  const Eigen::VectorXd stand = tu::ShippedStand(model_);
+  pinocchio::Data data(model_);
+  pinocchio::framesForwardKinematics(model_, data, stand);
+  double sole[2];
+  for (std::size_t c = 0; c < 2; ++c) {
+    sole[c] = data.oMf[static_cast<pinocchio::FrameIndex>(handler_.contact_frames()[c].frame_id)]
+                  .translation()[2];
+  }
+  ASSERT_NEAR(sole[0], sole[1], 1e-12);
+  const double surface = 0.5 * (sole[0] + sole[1]);
+  const tu::ShippedWalkWindow window(model_, handler_, stand, 2.0, 0.5);
+  const rtc::mpc::HorizonReference& h = window.horizon();
+  const rtc::mpc::SwingConfig swing = tu::ShippedSwing();
+  double apex = -1.0;
+  int swing_nodes = 0;
+  for (std::uint32_t k = 0; k < h.n_stages; ++k) {
+    const rtc::mpc::StageReference& st = h.stages[k];
+    ASSERT_NEAR(st.q[2], surface + window.cmd.base_height, 1e-12) << k;
+    for (std::size_t c = 0; c < 2; ++c) {
+      const double z = st.contact_pose[7 * c + 2];
+      if ((st.mode & (1U << c)) != 0) {
+        ASSERT_NEAR(z, surface, 1e-12) << k << " " << c;
+      } else {
+        ASSERT_GE(z, surface + swing.touch_down_offset - 1e-12) << k << " " << c;
+        apex = std::max(apex, z - surface);
+        ++swing_nodes;
+      }
+    }
+  }
+  ASSERT_GT(swing_nodes, 0);
+  // The apex of the single-surface plan: the lower end + the swing height (a node may miss it).
+  EXPECT_LE(apex, swing.touch_down_offset + swing.height + 1e-12);
+  EXPECT_GT(apex, 0.5 * swing.height);
 }
 
 }  // namespace

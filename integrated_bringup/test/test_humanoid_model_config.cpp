@@ -440,9 +440,7 @@ TEST(HumanoidModelConfig, TheShippedReferenceCoversTheActuatedJointsAndInitsTheB
             rtc::mpc::ReferenceError::kNoError);
   rtc::mpc::SwingConfig swing;
   ASSERT_EQ(rtc::mpc::LoadSwingConfig(root["swing"], swing), rtc::mpc::SwingError::kNoError);
-  rtc::mpc::SurfaceFrame terrain;
-  ASSERT_EQ(rtc::mpc::LoadTerrainConfig(root["terrain"], terrain),
-            rtc::mpc::SurfaceFrameError::kNoError);
+  const rtc::mpc::SurfaceFrame terrain = rtc::mpc::FlatSurface(0.0);
 
   // The body model: lock the hand group's joints of the actuated model.
   std::vector<pinocchio::JointIndex> lock;

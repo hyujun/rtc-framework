@@ -106,6 +106,28 @@ double Lerp(double a, double b, double alpha) {
   return a + (b - a) * alpha;
 }
 
+// The support level of node k as the horizon itself states it: the mean height
+// of the node's stance contacts (a flight node keeps the node before's; before
+// any stance, the fixture has none).
+double SupportLevel(const HorizonReference& h, int k) {
+  for (int i = k; i >= 0; --i) {
+    const StageReference& st = h.stages[static_cast<std::size_t>(i)];
+    double sum = 0.0;
+    int n = 0;
+    for (std::size_t c = 0; c < h.n_contacts; ++c) {
+      if ((st.mode & (1U << c)) != 0) {
+        sum += st.contact_pose[7 * c + 2];
+        ++n;
+      }
+    }
+    if (n > 0) {
+      return sum / n;
+    }
+  }
+  ADD_FAILURE() << "no stance at or before node " << k;
+  return 0.0;
+}
+
 // The base knot at node k of the registered fixture (f = 0.7, H = 1).
 void RegisteredBase(int k, bool valid, double& x, double& y, double& psi) {
   const double t = k * kDt;
@@ -272,7 +294,7 @@ TEST(StageReferenceBuilder, NodeTimesModesAndTheRegisteredBaseKnots) {
     RegisteredBase(k, true, x, y, psi);
     ASSERT_NEAR(st.q[0], x, kTol);
     ASSERT_NEAR(st.q[1], y, kTol);
-    ASSERT_NEAR(st.q[2] - 0.75, 0.0, 1e-15);
+    ASSERT_NEAR(st.q[2] - 0.75, SupportLevel(h, k), kTol);  // over the soles
     ASSERT_EQ(st.q[3], 0.0);
     ASSERT_EQ(st.q[4], 0.0);
     const double norm =
@@ -333,7 +355,7 @@ TEST(StageReferenceBuilder, AnInvalidCommandIntegratesOnlyTheMeasuredVelocity) {
     RegisteredBase(k, false, x, y, psi);
     ASSERT_NEAR(h.stages[k].q[0], x, kTol) << k;
     ASSERT_NEAR(h.stages[k].q[1], y, kTol) << k;
-    ASSERT_NEAR(h.stages[k].q[2] - 0.75, 0.0, 1e-15);
+    ASSERT_NEAR(h.stages[k].q[2] - 0.75, SupportLevel(h, k), kTol);
     for (int i = 0; i < 6; ++i) {
       ASSERT_EQ(h.stages[k].v[i], 0.0) << k << " " << i;
     }
@@ -379,7 +401,7 @@ TEST(StageReferenceBuilder, BaseBelowTheTerrainIsRefusedAndTheActiveHorizonStays
             ReferenceError::kNoError);
   const auto before = std::make_unique<HorizonReference>(rig.builder.active());
   FilteredCommand low = tu::RegisteredCommand();
-  low.base_height = 0.0;  // == the flat terrain
+  low.base_height = 0.0;  // a height over the soles: not above them
   EXPECT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), low),
             ReferenceError::kBaseBelowTerrain);
   EXPECT_EQ(std::memcmp(before.get(), &rig.builder.active(), sizeof(HorizonReference)), 0);
@@ -434,6 +456,56 @@ TEST(StageReferenceBuilder, ContactPosesComeFromTheMeasuredKinematicsAndTheSwing
   const double yaw_b = std::atan2(oMb.rotation()(1, 0), oMb.rotation()(0, 0));
   const SwingConfig swing = tu::ShippedSwing();
   const ContactSchedule& w = rig.scheduler.schedule();
+  // The levels (header): a contact standing at node 0 stands on its measured
+  // height; one in the air (a first Build: nothing was seen) on the standing
+  // one's. Each swing lands on the level of the contact standing at its
+  // touch-down (the shipped `stance` rule), in time order; none standing: on
+  // the level it left.
+  const double measured[2] = {pa[2], oMb.translation()[2]};
+  ASSERT_GE(std::fabs(measured[0] - measured[1]), 0.01) << "the rig's contacts must not be level";
+  std::array<std::array<SwingInterval, kMaxSwingsPerContact>, 2> all{};
+  std::size_t count[2] = {SwingIntervals(w, 0, all[0]), SwingIntervals(w, 1, all[1])};
+  const auto swinging = [&](std::size_t c, double t) {
+    for (std::size_t i = 0; i < count[c]; ++i) {
+      if (t >= all[c][i].lift_off && (all[c][i].open_end || t < all[c][i].touch_down)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  double level0[2];
+  for (std::size_t c = 0; c < 2; ++c) {
+    const bool standing = (h.stages[0].mode & (1U << c)) != 0;
+    const bool other = (h.stages[0].mode & (1U << (1 - c))) != 0;
+    level0[c] = standing ? measured[c] : (other ? measured[1 - c] : measured[c]);
+  }
+  ASSERT_NE(h.stages[0].mode, 0U);
+  std::array<std::vector<double>, 2> land{std::vector<double>(count[0]),
+                                          std::vector<double>(count[1])};
+  std::vector<std::pair<double, std::pair<std::size_t, std::size_t>>> order;
+  for (std::size_t c = 0; c < 2; ++c) {
+    for (std::size_t i = 0; i < count[c]; ++i) {
+      order.push_back({all[c][i].touch_down, {c, i}});
+    }
+  }
+  std::sort(order.begin(), order.end());
+  const auto level_at = [&](std::size_t c, double t) {
+    double level = level0[c];
+    for (std::size_t i = 0; i < count[c]; ++i) {
+      if (!all[c][i].open_end && all[c][i].touch_down <= t) {
+        level = land[c][i];
+      }
+    }
+    return level;
+  };
+  for (const auto& [t_td, which] : order) {
+    const auto [c, i] = which;
+    const double lift = i == 0 ? level0[c] : land[c][i - 1];
+    land[c][i] = lift;
+    if (!all[c][i].open_end && !swinging(1 - c, t_td)) {
+      land[c][i] = level_at(1 - c, t_td);
+    }
+  }
   for (std::size_t c = 0; c < 2; ++c) {
     const double ox = c == 0 ? pa[0] : oMb.translation()[0];
     const double oy = c == 0 ? pa[1] : oMb.translation()[1];
@@ -454,7 +526,8 @@ TEST(StageReferenceBuilder, ContactPosesComeFromTheMeasuredKinematicsAndTheSwing
         iv.open_start = false;
       }
       SwingTrajectory s = SwingTrajectory::Stance(0.0);
-      ASSERT_EQ(BuildSwing(iv, swing, 0.0, s), SwingError::kNoError);
+      ASSERT_EQ(BuildSwing(iv, swing, i == 0 ? level0[c] : land[c][i - 1], land[c][i], s),
+                SwingError::kNoError);
       plans.push_back(s);
     }
     int swing_nodes = 0;
@@ -470,7 +543,10 @@ TEST(StageReferenceBuilder, ContactPosesComeFromTheMeasuredKinematicsAndTheSwing
       ASSERT_NEAR(pose[6], std::cos(0.5 * oyaw), kTol);
       const bool stance = (st.mode & (1U << c)) != 0;
       if (stance) {
-        ASSERT_EQ(pose[2], 0.0);  // the terrain, bitwise
+        ASSERT_NEAR(pose[2], level_at(c, st.time + 1e-9), kTol);
+        if (k == 0) {
+          ASSERT_EQ(pose[2], measured[c]);  // standing now: the measured sole, bitwise
+        }
         ASSERT_EQ(st.contact_twist[6 * c + 2], 0.0);
         ASSERT_EQ(st.contact_acceleration[6 * c + 2], 0.0);
         ASSERT_EQ(st.impact_proximity[c], 1.0);
@@ -487,7 +563,9 @@ TEST(StageReferenceBuilder, ContactPosesComeFromTheMeasuredKinematicsAndTheSwing
         ASSERT_NEAR(st.contact_twist[6 * c + 2], sample.z_dot, kTol);
         ASSERT_NEAR(st.contact_acceleration[6 * c + 2], sample.z_ddot, kTol);
         ASSERT_NEAR(st.impact_proximity[c], sample.impact, kTol);
-        ASSERT_GE(pose[2], -0.001 - kTol);  // never below the touch-down height
+        // Never below the lower of the two surfaces' touch-down height.
+        const double lift = pick == 0 ? level0[c] : land[c][pick - 1];
+        ASSERT_GE(pose[2], std::min(lift, land[c][pick]) - 0.001 - kTol);
       }
       for (int i = 0; i < 6; ++i) {
         if (i != 2) {
@@ -666,7 +744,16 @@ TEST(StageReferenceBuilder, AClampedSwingStartKeepsTheOpenStartPlan) {
             ReferenceError::kNoError);
   const StageReference& st = rig.builder.active().stages[0];
   ASSERT_EQ(st.mode & 0b10U, 0U);
-  EXPECT_NEAR(st.contact_pose[7 + 2], (0.0 - 0.001) + 0.08, kTol);  // z_td + h
+  // z_td + h over the surface it is taken to land on: where the horizon has it stand next.
+  double landing = std::numeric_limits<double>::quiet_NaN();
+  for (int k = 1; k < kNodes && std::isnan(landing); ++k) {
+    const StageReference& later = rig.builder.active().stages[k];
+    if ((later.mode & 0b10U) != 0) {
+      landing = later.contact_pose[7 + 2];
+    }
+  }
+  ASSERT_TRUE(std::isfinite(landing)) << "contact b never lands in the window";
+  EXPECT_NEAR(st.contact_pose[7 + 2], (landing - 0.001) + 0.08, kTol);
   EXPECT_NEAR(st.contact_twist[6 + 2], 0.0, kTol);
   EXPECT_NEAR(st.impact_proximity[1], 0.005, kTol);
 }
@@ -1011,6 +1098,212 @@ ReferenceConfig Sentinel() {
   ReferenceConfig c;
   c.intermediate_fraction = -1.0;
   return c;
+}
+
+// ── Levels: every height is read off the soles ────────────────────────────────
+
+// A Rig whose builder plans with `rule` on `nodes` at `dt`, the walk from `t0`.
+void WalkWithRule(Rig& rig, TouchDownReference rule, int nodes, double dt, double t0) {
+  SwingConfig swing = tu::ShippedSwing();
+  swing.touch_down_reference = rule;
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default, false, {}),
+                                tu::ActuatedJointNames(rig.model), rig.cfg),
+            ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Init(rig.handler, rig.cfg, swing, FlatSurface(0.0), nodes, dt),
+            ReferenceError::kNoError);
+  tu::WalkFrom(rig.scheduler, t0);
+}
+
+// The builder's first Build, on the first tick of the walk at which both
+// contacts stand (so both levels are measured ones). false if there is none.
+bool BuildOnBothStanding(Rig& rig) {
+  const double dt = 1.0 / 64.0;
+  const FilteredCommand cmd = tu::RegisteredCommand();
+  for (int tick = 0; tick <= 128; ++tick) {
+    if (rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError) {
+      return false;
+    }
+    if (ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9) == 0b11U) {
+      return rig.builder.Build(rig.scheduler, rig.Snapshot(), cmd) == ReferenceError::kNoError &&
+             rig.builder.active().stages[0].mode == 0b11U;
+    }
+  }
+  return false;
+}
+
+// `stance`: the first contact to swing lands on the level of the one standing
+// then, and the other, swinging next, on that same level — the whole horizon
+// settles on the level of the contact that swings second.
+TEST(StageReferenceLevels, TheStanceRuleLandsOnTheStandingContactsLevel) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  Rig rig;
+  WalkWithRule(rig, TouchDownReference::kStance, 65, 1.0 / 64.0, 0.0);
+  ASSERT_TRUE(BuildOnBothStanding(rig));
+  const HorizonReference& h = rig.builder.active();
+  const double level[2] = {h.stages[0].contact_pose[2], h.stages[0].contact_pose[7 + 2]};
+  ASSERT_GE(std::fabs(level[0] - level[1]), 0.01);
+  std::size_t first = 2;  // the contact that swings first
+  bool landed = false;
+  int after = 0;
+  for (std::uint32_t k = 0; k < h.n_stages; ++k) {
+    const StageReference& st = h.stages[k];
+    if (first == 2 && st.mode != 0b11U) {
+      ASSERT_TRUE(st.mode == 0b01U || st.mode == 0b10U) << k;
+      first = st.mode == 0b01U ? 1 : 0;
+    }
+    if (first == 2) {
+      ASSERT_NEAR(st.q[2], 0.5 * (level[0] + level[1]) + 0.75, kTol) << k;  // both, measured
+      continue;
+    }
+    const std::size_t second = 1 - first;
+    landed = landed || st.mode == 0b11U;
+    if ((st.mode & (1U << second)) != 0) {
+      ASSERT_EQ(st.contact_pose[7 * second + 2], level[second]) << k;
+    }
+    if (landed) {
+      if ((st.mode & (1U << first)) != 0) {
+        ASSERT_EQ(st.contact_pose[7 * first + 2], level[second]) << k;
+      }
+      if (st.mode != 0) {
+        ASSERT_NEAR(st.q[2], level[second] + 0.75, kTol) << k;
+        ++after;
+      }
+    }
+  }
+  ASSERT_NE(first, 2U);
+  EXPECT_GT(after, 0);
+}
+
+// Lifting the whole robot lifts every height of the horizon by as much and
+// changes nothing else: no world height is in the reference.
+TEST(StageReferenceLevels, ShiftingTheSnapshotShiftsEveryHeightAndNothingElse) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  for (const TouchDownReference rule :
+       {TouchDownReference::kStance, TouchDownReference::kLiftOff}) {
+    for (const double shift : {0.37, -1.2}) {
+      SCOPED_TRACE(shift);
+      Rig low;
+      Rig high;
+      WalkWithRule(low, rule, kNodes, kDt, kT0);
+      WalkWithRule(high, rule, kNodes, kDt, kT0);
+      MPCStateSnapshot lifted = high.Snapshot();
+      lifted.q[2] += shift;
+      ASSERT_EQ(low.builder.Build(low.scheduler, low.Snapshot(), tu::RegisteredCommand()),
+                ReferenceError::kNoError);
+      ASSERT_EQ(high.builder.Build(high.scheduler, lifted, tu::RegisteredCommand()),
+                ReferenceError::kNoError);
+      auto a = std::make_unique<HorizonReference>(low.builder.active());
+      const HorizonReference& b = high.builder.active();
+      int swing_nodes = 0;
+      for (int k = 0; k < kNodes; ++k) {
+        StageReference& sa = a->stages[k];
+        const StageReference& sb = b.stages[k];
+        ASSERT_NEAR(sb.q[2] - sa.q[2], shift, kTol) << k;
+        sa.q[2] = sb.q[2];
+        for (std::size_t c = 0; c < 2; ++c) {
+          ASSERT_NEAR(sb.contact_pose[7 * c + 2] - sa.contact_pose[7 * c + 2], shift, kTol)
+              << k << " " << c;
+          sa.contact_pose[7 * c + 2] = sb.contact_pose[7 * c + 2];
+          // ż · z̈ of a swing see the two surfaces only through their difference.
+          ASSERT_NEAR(sb.contact_twist[6 * c + 2], sa.contact_twist[6 * c + 2], 1e-9);
+          ASSERT_NEAR(sb.contact_acceleration[6 * c + 2], sa.contact_acceleration[6 * c + 2], 1e-7);
+          sa.contact_twist[6 * c + 2] = sb.contact_twist[6 * c + 2];
+          sa.contact_acceleration[6 * c + 2] = sb.contact_acceleration[6 * c + 2];
+          swing_nodes += (sb.mode & (1U << c)) == 0 ? 1 : 0;
+        }
+        ASSERT_EQ(std::memcmp(&sa, &sb, sizeof(StageReference)), 0) << k;
+      }
+      EXPECT_GT(swing_nodes, 0);
+    }
+  }
+}
+
+// `lift_off`: a swing lands on the level it left, so each contact keeps its
+// own level through the window; `stance` (the contact test above) moves it to
+// the standing contact's. The node's support is the mean of what stands.
+TEST(StageReferenceLevels, TheLiftOffRuleLandsEachContactWhereItLeft) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  Rig rig;
+  WalkWithRule(rig, TouchDownReference::kLiftOff, 65, 1.0 / 64.0, 0.0);
+  ASSERT_TRUE(BuildOnBothStanding(rig));
+  const HorizonReference& h = rig.builder.active();
+  const double level[2] = {h.stages[0].contact_pose[2], h.stages[0].contact_pose[7 + 2]};
+  ASSERT_GE(std::fabs(level[0] - level[1]), 0.01);
+  int single = 0;
+  int both = 0;
+  for (std::uint32_t k = 0; k < h.n_stages; ++k) {
+    const StageReference& st = h.stages[k];
+    for (std::size_t c = 0; c < 2; ++c) {
+      if ((st.mode & (1U << c)) != 0) {
+        ASSERT_EQ(st.contact_pose[7 * c + 2], level[c]) << k << " " << c;
+      } else {
+        ASSERT_GE(st.contact_pose[7 * c + 2], level[c] - 0.001 - kTol) << k << " " << c;
+      }
+    }
+    if (st.mode == 0b11U) {
+      ASSERT_NEAR(st.q[2], 0.5 * (level[0] + level[1]) + 0.75, kTol) << k;
+      ++both;
+    } else if (st.mode == 0b01U || st.mode == 0b10U) {
+      ASSERT_NEAR(st.q[2], level[st.mode == 0b01U ? 0 : 1] + 0.75, kTol) << k;
+      ++single;
+    }
+  }
+  EXPECT_GT(single, 0);
+  EXPECT_GT(both, 0);
+}
+
+// A contact in the air at node 0 lifted off from where a Build last measured
+// it standing — not from where it is now, and not from the other contact.
+TEST(StageReferenceLevels, AContactInTheAirLiftedOffFromWhereItLastStood) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  Rig rig;
+  const double dt = 1.0 / 64.0;
+  WalkWithRule(rig, TouchDownReference::kLiftOff, 65, dt, 0.0);
+  const FilteredCommand cmd = tu::RegisteredCommand();
+  const MPCStateSnapshot standing = rig.Snapshot();
+  MPCStateSnapshot lifted = standing;
+  lifted.q[2] += 0.2;  // the robot as measured later, the swinging contact with it
+  double stood[2] = {0.0, 0.0};
+  bool seen_standing = false;
+  int checked = 0;
+  for (int tick = 0; tick <= 128 && checked == 0; ++tick) {
+    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}),
+              GaitSchedulerError::kNoError);
+    const std::uint32_t mode = ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9);
+    const bool in_air = mode == 0b01U || mode == 0b10U;
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, in_air ? lifted : standing, cmd),
+              ReferenceError::kNoError);
+    const HorizonReference& h = rig.builder.active();
+    const StageReference& st = h.stages[0];
+    if (st.mode == 0b11U) {
+      stood[0] = st.contact_pose[2];
+      stood[1] = st.contact_pose[7 + 2];
+      seen_standing = true;
+    } else if (in_air && seen_standing) {
+      const std::size_t air = st.mode == 0b01U ? 1 : 0;
+      // The standing contact: measured now (the lifted snapshot). The one in
+      // the air lands, under lift_off, on the level it stood on before.
+      EXPECT_NEAR(st.contact_pose[7 * (1 - air) + 2], stood[1 - air] + 0.2, kTol);
+      double landing = std::numeric_limits<double>::quiet_NaN();
+      for (std::uint32_t k = 1; k < h.n_stages && std::isnan(landing); ++k) {
+        if ((h.stages[k].mode & (1U << air)) != 0) {
+          landing = h.stages[k].contact_pose[7 * air + 2];
+        }
+      }
+      ASSERT_TRUE(std::isfinite(landing));
+      EXPECT_NEAR(landing, stood[air], kTol);
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, 1);
 }
 
 TEST(ReferenceConfigYaml, TheTemplateAndTheRegisteredValuesLoad) {

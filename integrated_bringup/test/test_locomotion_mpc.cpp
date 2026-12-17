@@ -56,9 +56,9 @@ class LocomotionMpcTest : public LocomotionControllerTest {
 
   bool Standing() { return ctrl_->Source() == Source::kStand; }
 
-  /// The base height MakeStanding stands the rig at — what the shipped
-  /// profile's `mpc.activation_height: measured` puts the command at.
-  double StandHeight() const { return state_.devices[kBody].base_pose[2]; }
+  /// The base height over the soles MakeStanding stands the rig at — what the
+  /// shipped profile's `mpc.activation_height: measured` puts the command at.
+  double StandHeight() const { return HeightOverSoles(); }
 
   void ReachStand() {
     ASSERT_TRUE(TickUntil([this] { return Standing(); })) << SourceName();
@@ -891,7 +891,7 @@ TEST_F(LocomotionCommandTest, AMeasuredActivationHeightReachesTheFilterThroughTh
   YAML::Node cfg = MpcConfig();
   cfg["mpc"]["activation_height"] = "measured";
   BringUpSpinning(cfg);
-  const double stands = state_.devices[kBody].base_pose[2];
+  const double stands = HeightOverSoles();
   ASSERT_NE(stands, cfg["command"]["base_height"].as<double>());
   ReachStand();
   const auto twist = Twist(0.3);
@@ -909,7 +909,7 @@ TEST_F(LocomotionCommandTest, AMeasuredActivationHeightNeedsNoCommandTopic) {
   BringUpSpinning(cfg);
   EXPECT_FALSE(ctrl_->VelocityCommandSubscribed());
   SpinFor(300ms);
-  EXPECT_EQ(ctrl_->LastCommand().base_height, state_.devices[kBody].base_pose[2])
+  EXPECT_EQ(ctrl_->LastCommand().base_height, HeightOverSoles())
       << "the timer runs for the height alone";
 }
 

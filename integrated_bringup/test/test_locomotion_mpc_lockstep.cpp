@@ -425,6 +425,16 @@ TEST_F(LocomotionMpcLockstepTest, TheCommandFilterStepsOnTheTickClock) {
 
 // mpc.activation_height: measured — the activation's first latch puts the
 // command at the height the robot stands at; the planner plans at it.
+// Moving the rig's base moves its soles with it — the height over them is a
+// posture: both legs bent a little further at every joint, the rig standing
+// lower over its soles.
+void Crouch(rtc::ControllerState& state, double by) {
+  auto& body = state.devices[kBody];
+  for (int c = 0; c < 12; ++c) {
+    body.positions[static_cast<std::size_t>(c)] *= 1.0 + by;
+  }
+}
+
 YAML::Node MeasuredHeightConfig() {
   YAML::Node cfg = LockstepConfig();
   cfg["mpc"]["activation_height"] = "measured";
@@ -454,7 +464,7 @@ TEST_F(LocomotionMpcLockstepTest, AConfiguredActivationHeightIsTheCommandsBaseHe
   cfg["mpc"]["activation_height"] = "config";
   BringUpLockstep(cfg);
   const double configured = cfg["command"]["base_height"].as<double>();
-  ASSERT_NE(state_.devices[kBody].base_pose[2], configured) << "the rig stands elsewhere";
+  ASSERT_NE(HeightOverSoles(), configured) << "the rig stands elsewhere";
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
   EXPECT_EQ(ctrl_->LastCommand().base_height, configured);
   EXPECT_EQ(ctrl_->LastDiag().cmd_h, configured);
@@ -463,7 +473,7 @@ TEST_F(LocomotionMpcLockstepTest, AConfiguredActivationHeightIsTheCommandsBaseHe
 TEST_F(LocomotionMpcLockstepTest, AMeasuredActivationHeightIsWhereTheRobotStands) {
   const YAML::Node cfg = MeasuredHeightConfig();
   BringUpLockstep(cfg);
-  const double stands = state_.devices[kBody].base_pose[2];
+  const double stands = HeightOverSoles();
   ASSERT_NE(stands, cfg["command"]["base_height"].as<double>());
   ASSERT_GT(stands, cfg["command"]["h_min"].as<double>());
   ASSERT_LT(stands, cfg["command"]["h_max"].as<double>());
@@ -481,11 +491,12 @@ TEST_F(LocomotionMpcLockstepTest, AMeasuredActivationHeightIsWhereTheRobotStands
 // robot elsewhere and the commanded height stays.
 TEST_F(LocomotionMpcLockstepTest, ALaterLatchKeepsTheCommandedHeight) {
   BringUpLockstep(MeasuredHeightConfig());
-  const double stands = state_.devices[kBody].base_pose[2];
+  const double stands = HeightOverSoles();
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
   ctrl_->TriggerEstop();
   static_cast<void>(Tick());
-  state_.devices[kBody].base_pose[2] = stands - 0.004;
+  Crouch(state_, 0.05);
+  ASSERT_GT(std::abs(HeightOverSoles() - stands), 1e-3) << "the rig stands elsewhere now";
   ctrl_->ClearEstop();
   for (int i = 0; i < 2 * static_cast<int>(n_); ++i) {
     static_cast<void>(Tick());
@@ -494,25 +505,42 @@ TEST_F(LocomotionMpcLockstepTest, ALaterLatchKeepsTheCommandedHeight) {
 }
 
 TEST_F(LocomotionMpcLockstepTest, AMeasuredActivationHeightIsClampedIntoTheCommandRange) {
-  const YAML::Node cfg = MeasuredHeightConfig();
+  YAML::Node cfg = MeasuredHeightConfig();
+  cfg["command"]["h_max"] = 0.76;  // under where the rig stands over its soles
+  cfg["command"]["base_height"] = 0.75;
   BringUpLockstep(cfg);
-  const double h_max = cfg["command"]["h_max"].as<double>();
-  state_.devices[kBody].base_pose[2] = h_max + 0.2;
+  ASSERT_GT(HeightOverSoles(), 0.76);
   static_cast<void>(Tick());
-  EXPECT_EQ(ctrl_->LastCommand().base_height, h_max);
+  EXPECT_EQ(ctrl_->LastCommand().base_height, 0.76);
 }
 
 // A second activation latches again, at where the robot stands then.
 TEST_F(LocomotionMpcLockstepTest, EachActivationLatchesItsOwnHeight) {
   BringUpLockstep(MeasuredHeightConfig());
-  const double first = state_.devices[kBody].base_pose[2];
+  const double first = HeightOverSoles();
   static_cast<void>(Tick());
   ASSERT_EQ(ctrl_->LastCommand().base_height, first);
   Deactivate();
-  state_.devices[kBody].base_pose[2] = first - 0.006;
+  Crouch(state_, 0.05);
+  const double second = HeightOverSoles();
+  ASSERT_GT(std::abs(second - first), 1e-3);
   Activate();
   static_cast<void>(Tick());
-  EXPECT_EQ(ctrl_->LastCommand().base_height, first - 0.006);
+  EXPECT_NEAR(ctrl_->LastCommand().base_height, second, 1e-12);
+}
+
+// The height is one over the soles: the same posture standing on a surface
+// 0.3 m up (an estimator whose world origin is elsewhere reads the same)
+// latches the same command, not one 0.3 m taller.
+TEST_F(LocomotionMpcLockstepTest, AMeasuredActivationHeightIsOverTheSolesNotOverTheWorldOrigin) {
+  const YAML::Node cfg = MeasuredHeightConfig();
+  BringUpLockstep(cfg);
+  const double stands = HeightOverSoles();
+  state_.devices[kBody].base_pose[2] += 0.3;
+  ASSERT_GT(state_.devices[kBody].base_pose[2], cfg["command"]["h_max"].as<double>())
+      << "the world height alone would clamp";
+  static_cast<void>(Tick());
+  EXPECT_NEAR(ctrl_->LastCommand().base_height, stands, 1e-12);
 }
 
 TEST_F(LocomotionMpcLockstepTest, ACommandRateOffTheTickGridIsRefusedUnderLockstep) {

@@ -34,6 +34,7 @@ height: 0.08
 lift_off_velocity: 0.05
 touch_down_velocity: -0.03
 touch_down_offset: -0.001
+touch_down_reference: stance
 time_scale: 0.4
 impact_proximity:
   mid: 0.005
