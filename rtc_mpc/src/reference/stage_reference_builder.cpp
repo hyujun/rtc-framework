@@ -2,6 +2,7 @@
 
 #include "reference/internal/yaml_fields.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
+#include "rtc_mpc/reference/support_level.hpp"
 
 #include <Eigen/Geometry>
 
@@ -573,21 +574,19 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   // swing stretches is taken to land on.
   std::array<double, kMaxContacts> level0{};
   {
-    double sum = 0.0;
-    std::size_t n = 0;
+    std::array<double, kMaxContacts> measured{};
+    for (std::size_t c = 0; c < n_contacts; ++c) {
+      measured[c] = foot[c].z;
+    }
+    double standing = 0.0;
+    const bool stands = SupportLevel(measured.data(), n_contacts, modes_[0], standing);
     for (std::size_t c = 0; c < n_contacts; ++c) {
       if ((modes_[0] & (1U << c)) != 0) {
-        level0[c] = foot[c].z;
-        sum += foot[c].z;
-        ++n;
-      }
-    }
-    for (std::size_t c = 0; c < n_contacts; ++c) {
-      if ((modes_[0] & (1U << c)) == 0) {
+        level0[c] = measured[c];
+      } else {
         // In the air: where it lifted off, else the standing contacts' level,
         // else (nothing stands and nothing was seen) where it is.
-        level0[c] =
-            lift_known_[c] ? lift_z_[c] : (n > 0 ? sum / static_cast<double>(n) : foot[c].z);
+        level0[c] = lift_known_[c] ? lift_z_[c] : (stands ? standing : measured[c]);
       }
     }
   }
@@ -605,41 +604,59 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     std::array<std::size_t, kMaxContacts> next{};
     for (;;) {
       // The earliest touch-down not yet placed: a landing reads the levels of
-      // the contacts standing then, which earlier landings set.
-      std::size_t c = n_contacts;
+      // the contacts standing then, which earlier landings set. The contacts
+      // landing at that same time are placed as one group, each from the
+      // contacts outside it — none reads another's landing, so the result does
+      // not depend on the contacts' order.
+      double t_td = 0.0;
+      bool any = false;
       for (std::size_t j = 0; j < n_contacts; ++j) {
-        if (next[j] < n_swings[j] && (c == n_contacts || intervals[j][next[j]].touch_down <
-                                                             intervals[c][next[c]].touch_down)) {
-          c = j;
+        if (next[j] < n_swings[j] && (!any || intervals[j][next[j]].touch_down < t_td)) {
+          t_td = intervals[j][next[j]].touch_down;
+          any = true;
         }
       }
-      if (c == n_contacts) {
+      if (!any) {
         break;
       }
-      const std::size_t i = next[c]++;
-      const SwingInterval& iv = intervals[c][i];
-      const double lift = i == 0 ? level0[c] : land[c][i - 1];
-      land[c][i] = lift;
-      if (iv.open_end || swing_.touch_down_reference != TouchDownReference::kStance) {
-        continue;
+      std::array<bool, kMaxContacts> landing{};
+      std::array<double, kMaxContacts> placed{};
+      for (std::size_t c = 0; c < n_contacts; ++c) {
+        landing[c] = next[c] < n_swings[c] && intervals[c][next[c]].touch_down <= t_td + kEventSnap;
       }
-      double sum = 0.0;
-      std::size_t n = 0;
-      for (std::size_t j = 0; j < n_contacts; ++j) {
-        if (j == c || swinging_at(j, iv.touch_down)) {
+      for (std::size_t c = 0; c < n_contacts; ++c) {
+        if (!landing[c]) {
           continue;
         }
-        double level = level0[j];
-        for (std::size_t m = 0; m < next[j]; ++m) {
-          if (!intervals[j][m].open_end && intervals[j][m].touch_down <= iv.touch_down) {
-            level = land[j][m];
-          }
+        const std::size_t i = next[c];
+        const SwingInterval& iv = intervals[c][i];
+        placed[c] = i == 0 ? level0[c] : land[c][i - 1];
+        if (iv.open_end || swing_.touch_down_reference != TouchDownReference::kStance) {
+          continue;
         }
-        sum += level;
-        ++n;
+        double sum = 0.0;
+        std::size_t n = 0;
+        for (std::size_t j = 0; j < n_contacts; ++j) {
+          if (landing[j] || swinging_at(j, iv.touch_down)) {
+            continue;
+          }
+          double level = level0[j];
+          for (std::size_t m = 0; m < next[j]; ++m) {
+            if (!intervals[j][m].open_end && intervals[j][m].touch_down <= iv.touch_down) {
+              level = land[j][m];
+            }
+          }
+          sum += level;
+          ++n;
+        }
+        if (n > 0) {
+          placed[c] = sum / static_cast<double>(n);
+        }
       }
-      if (n > 0) {
-        land[c][i] = sum / static_cast<double>(n);
+      for (std::size_t c = 0; c < n_contacts; ++c) {
+        if (landing[c]) {
+          land[c][next[c]++] = placed[c];
+        }
       }
     }
   }
@@ -820,10 +837,10 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     }
     return level;
   };
+  // Before any stance node (a horizon that opens in flight): every contact's
+  // level at node 0.
   double support = 0.0;
-  for (std::size_t c = 0; c < n_contacts; ++c) {
-    support += level0[c] / static_cast<double>(n_contacts);
-  }
+  static_cast<void>(SupportLevel(level0.data(), n_contacts, (1U << n_contacts) - 1U, support));
 
   HorizonReference& out = *slots_[1 - active_];
   for (int k = 0; k < n_nodes_; ++k) {
@@ -841,17 +858,11 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     // Height: the commanded one over the node's support — the mean level of
     // its stance contacts (a flight node keeps the node before's).
     {
-      double sum = 0.0;
-      std::size_t n = 0;
+      std::array<double, kMaxContacts> levels{};
       for (std::size_t c = 0; c < n_contacts; ++c) {
-        if ((st.mode & (1U << c)) != 0) {
-          sum += LevelAt(c, st.time);
-          ++n;
-        }
+        levels[c] = LevelAt(c, st.time);
       }
-      if (n > 0) {
-        support = sum / static_cast<double>(n);
-      }
+      static_cast<void>(SupportLevel(levels.data(), n_contacts, st.mode, support));
     }
     st.q[2] = support + cmd.base_height;
     YawQuaternion(psi, &st.q[3]);

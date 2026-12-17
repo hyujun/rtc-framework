@@ -10,6 +10,7 @@
 #include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
+#include "rtc_mpc/reference/support_level.hpp"
 #include "rtc_mpc/reference/swing_trajectory.hpp"
 #include "test_utils/loco_reference_fixture.hpp"
 
@@ -1447,6 +1448,128 @@ TEST(StageReferenceBuilder, TheIntermediateFractionIsTheConfigs) {
   EXPECT_NEAR(b.active().stages[30].q[0], 0.3 + 0.6 * (kVmX + vcx) / 2.0, 1e-9);
   EXPECT_NEAR(b.active().stages[30].q[1], -0.2 + 0.6 * (kVmY + vcy) / 2.0, 1e-9);
   EXPECT_NEAR(b.active().stages[50].q[0], 0.3 + 0.6 * (kVmX + vcx) / 2.0 + 0.4 * vcx, 1e-9);
+}
+
+// The one definition of "the level the robot stands on": the mean over the
+// masked contacts, and no answer for a flight.
+TEST(SupportLevelTest, IsTheMeanOverTheMaskedContacts) {
+  const double z[3] = {0.10, 0.30, -0.50};
+  double level = 7.0;
+  EXPECT_TRUE(rtc::mpc::SupportLevel(z, 3, 0b011U, level));
+  EXPECT_DOUBLE_EQ(level, 0.20);
+  EXPECT_TRUE(rtc::mpc::SupportLevel(z, 3, 0b100U, level));
+  EXPECT_EQ(level, -0.50);
+  EXPECT_TRUE(rtc::mpc::SupportLevel(z, 2, 0b111U, level)) << "bits past n are not contacts";
+  EXPECT_DOUBLE_EQ(level, 0.20);
+  level = 7.0;
+  EXPECT_FALSE(rtc::mpc::SupportLevel(z, 3, 0U, level));
+  EXPECT_FALSE(rtc::mpc::SupportLevel(z, 2, 0b100U, level));
+  EXPECT_EQ(level, 7.0) << "a flight keeps the caller's level";
+}
+
+// Two contacts landing at the same time (a jump: both, then flight) read no
+// level off each other — nothing stands at their touch-down, so under
+// `stance` too each lands on the level it left, whichever comes first in the
+// contact list.
+TEST(StageReferenceLevels, ContactsLandingTogetherEachLandWhereTheyLeft) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  Rig rig;
+  ASSERT_EQ(LoadGaitTable(YAML::Load(R"(
+sequence: [stance, jump]
+min_dwell: 0.2
+switch_lead: 0.63
+gaits:
+  stance:
+    modes: [[contact_a, contact_b]]
+    switching_times: [0.0, 0.5]
+    faster_above: [0.1, 0.1]
+    slower_below: [0.0, 0.0]
+    measured_tolerance: [10.0, 10.0]
+  jump:
+    modes: [[contact_a, contact_b], []]
+    switching_times: [0.0, 0.3, 0.5]
+    faster_above: [0.5, 0.5]
+    slower_below: [0.05, 0.05]
+    measured_tolerance: [0.05, 0.05]
+)"),
+                          tu::LocoContactNames(), rig.table),
+            GaitTableError::kNoError);
+  ASSERT_EQ(rig.scheduler.Init(rig.table, 1.0), GaitSchedulerError::kNoError);
+  WalkWithRule(rig, TouchDownReference::kStance, 65, 1.0 / 64.0, 0.0);
+  ASSERT_TRUE(BuildOnBothStanding(rig));
+  const HorizonReference& h = rig.builder.active();
+  const double level[2] = {h.stages[0].contact_pose[2], h.stages[0].contact_pose[7 + 2]};
+  ASSERT_GE(std::fabs(level[0] - level[1]), 0.01);
+  bool flown = false;
+  int after = 0;
+  for (std::uint32_t k = 0; k < h.n_stages; ++k) {
+    const StageReference& st = h.stages[k];
+    ASSERT_TRUE(st.mode == 0U || st.mode == 0b11U) << k;
+    flown = flown || st.mode == 0U;
+    if (flown && st.mode == 0b11U) {
+      ASSERT_EQ(st.contact_pose[2], level[0]) << k;
+      ASSERT_EQ(st.contact_pose[7 + 2], level[1]) << k;
+      ASSERT_NEAR(st.q[2], 0.5 * (level[0] + level[1]) + 0.75, kTol) << k;
+      ++after;
+    }
+  }
+  EXPECT_TRUE(flown);
+  EXPECT_GT(after, 0);
+}
+
+// ForgetLevels drops the kept lift-off height: a contact in the air at node 0
+// is then read as lifted off from the level of the contact standing now —
+// what a restart of the reference needs, the kept heights being those of the
+// run before it.
+TEST(StageReferenceLevels, ForgetLevelsDropsTheKeptLiftOffHeight) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  Rig rig;
+  const double dt = 1.0 / 64.0;
+  WalkWithRule(rig, TouchDownReference::kLiftOff, 65, dt, 0.0);
+  const FilteredCommand cmd = tu::RegisteredCommand();
+  const MPCStateSnapshot standing = rig.Snapshot();
+  MPCStateSnapshot lifted = standing;
+  lifted.q[2] += 0.2;
+  double stood[2] = {0.0, 0.0};
+  bool seen_standing = false;
+  int checked = 0;
+  for (int tick = 0; tick <= 128 && checked == 0; ++tick) {
+    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}),
+              GaitSchedulerError::kNoError);
+    const std::uint32_t mode = ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9);
+    const bool in_air = mode == 0b01U || mode == 0b10U;
+    if (in_air && seen_standing) {
+      rig.builder.ForgetLevels();
+    }
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, in_air ? lifted : standing, cmd),
+              ReferenceError::kNoError);
+    const HorizonReference& h = rig.builder.active();
+    const StageReference& st = h.stages[0];
+    if (st.mode == 0b11U) {
+      stood[0] = st.contact_pose[2];
+      stood[1] = st.contact_pose[7 + 2];
+      seen_standing = true;
+    } else if (in_air && seen_standing) {
+      const std::size_t air = st.mode == 0b01U ? 1 : 0;
+      ASSERT_GE(std::fabs(stood[0] - stood[1]), 0.01);
+      double landing = std::numeric_limits<double>::quiet_NaN();
+      for (std::uint32_t k = 1; k < h.n_stages && std::isnan(landing); ++k) {
+        if ((h.stages[k].mode & (1U << air)) != 0) {
+          landing = h.stages[k].contact_pose[7 * air + 2];
+        }
+      }
+      ASSERT_TRUE(std::isfinite(landing));
+      // Not the height it stood at in the run before (stood[air]): the level
+      // of the contact standing in this snapshot.
+      EXPECT_NEAR(landing, stood[1 - air] + 0.2, kTol);
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, 1);
 }
 
 }  // namespace
