@@ -1097,6 +1097,37 @@ def test_a_terrain_is_a_checked_copy_of_the_plant_under_the_run_directory(tmp_pa
         run_arms.terrain_model("flat", "ground", source, tmp_path / "o3")
 
 
+JOINTED_PLANT = """<mujoco><worldbody>
+  <geom name="floor" type="plane" size="0 0 0.05"/>
+  <body name="base" pos="0 0 0.5"><freejoint/>
+    <inertial pos="0 0 0" mass="2" diaginertia="0.02 0.03 0.04"/>
+    <body name="leg" pos="0 0 -0.1"><joint name="knee" axis="0 1 0"/>
+      <inertial pos="0 0 -0.1" mass="1" diaginertia="0.01 0.01 0.01"/>
+      <geom name="foot" type="box" size="0.09 0.03 0.005" pos="0 0 -0.3"/>
+    </body>
+  </body></worldbody></mujoco>"""
+
+
+def test_terrain_joints_are_the_only_other_difference_and_are_recorded(tmp_path, capsys):
+    pytest.importorskip("mujoco")
+    source = tmp_path / "share" / "plant.xml"
+    source.parent.mkdir()
+    source.write_text(JOINTED_PLANT)
+    joints = {"knee": {"frictionloss": 0.8, "damping": 0.3}}
+    flat = run_arms.terrain_model("flat", "floor", source, tmp_path / "o1", joints)
+    assert flat["joints"] == joints and flat["compiled_joint_error"] == 0.0
+    assert sorted(flat["compiled_differences"]) == ["dof_damping", "dof_frictionloss"]
+    step = run_arms.terrain_model("step:x0=1.5,h=-0.02", "floor", source, tmp_path / "o2", joints)
+    assert step["joints"] == joints and step["compiled_joint_error"] == 0.0
+    assert step["compiled_height_error"] <= run_arms.TERRAIN_HEIGHT_TOL_M
+    assert source.read_text() == JOINTED_PLANT
+    # Joints without a terrain have no copy to go on: refused before any file.
+    argv = ["--out", str(tmp_path / "x"), "--runtime-yaml", "x", "--logging-root", "y"]
+    with pytest.raises(SystemExit) as e:
+        run_arms.main([*argv, "--arms", "walk", "--terrain-joints", str(tmp_path / "j.yaml")])
+    assert e.value.code == 2 and "give --terrain" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("arm", "mpc_layout", "given", "merged_from"),
     [

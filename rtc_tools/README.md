@@ -58,7 +58,7 @@ ros2 run rtc_tools plot_rtc_log logging_data/<YYMMDD_HHMMSS>/timing/cm_timing_lo
 | `walk_eval` | 보행 run 묶음의 tier 선언 지표 (`_truth` · `_est`, 없는 tier 는 거부) · run 유효성 · arm 통계 · 순위 비용 (정의는 모듈 docstring) | `walk_eval <batch> --spec spec.yaml --out eval.json` |
 | `model_match` | 제어 URDF 와 sim MJCF 가 같은 몸인지: 총질량 · CoM · 합성 관성의 차 (pinocchio · mujoco 필요) | `model_match robot.urdf.xacro scene.xml` |
 | `perturb_mjcf` | MJCF 사본에서 지정한 body 의 질량 · 관성만 같은 배율로 바꾼다 (강건성 run 의 섭동 plant — 구조는 그대로) | `perturb_mjcf scene.xml scene_heavy.xml --scale torso_link=1.1` |
-| `terrain_mjcf` | MJCF 사본의 바닥만 바꾼다 — 기울인 평면 · 단 · 높이 격자 (spec 과 `height_at` 은 모듈 docstring; 생성물은 커밋하지 않는다) | `terrain_mjcf scene.xml out/terrain.xml --terrain tilt:pitch=2` |
+| `terrain_mjcf` | MJCF 사본의 바닥 (`--joints`: 관절 마찰도) 만 바꾼다 — 경사 · 단 · 격자 (spec · `height_at` 은 docstring; 생성물 커밋 금지) | `terrain_mjcf scene.xml out/terrain.xml --terrain tilt:pitch=2` |
 | `analyze_hand_canfd_gate` | CAN FD 손 실기 run 의 G-3 게이트 판정 (D55) | `analyze_hand_canfd_gate <session> g3.log --node-log node.log` |
 | `analyze_hand_gravity_ff` | 손 중력 feedforward A/B/A run (`joint_ff.csv`) 의 PASS / FAIL 판정 | `analyze_hand_gravity_ff <session> --json-out ff.json` |
 | `joint_command_gui` | 손 관절 슬라이더 명령 GUI (`joint_state_publisher_gui` 류) | 아래 절 |
