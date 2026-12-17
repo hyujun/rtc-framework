@@ -76,7 +76,6 @@ add_library(rtc_mpc STATIC
   src/reference/contact_schedule.cpp
   src/reference/gait_scheduler.cpp
   src/reference/gait_table.cpp
-  src/reference/surface_frame.cpp
   src/reference/stage_reference_builder.cpp
   src/reference/swing_trajectory.cpp
 )

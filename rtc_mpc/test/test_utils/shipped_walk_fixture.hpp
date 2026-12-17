@@ -2,7 +2,7 @@
 
 /// @file shipped_walk_fixture.hpp
 /// @brief The g1_loco profile's walk as shipped — copies of its gait, swing,
-///        terrain and reference sections (this package reads no profile file)
+///        and reference sections (this package reads no profile file)
 ///        — the shipped stand, and a window of it on the public G1. Shared by
 ///        the kinodynamic OCP, receding-horizon and phase-manager suites. Not
 ///        installed — test-local by design.
@@ -102,14 +102,13 @@ inline std::vector<std::string> ShippedContactNames() {
 }
 
 /// The `LocomotionPhaseManager` section of the shipped profile: the OCP's
-/// horizon and the gait, swing, terrain and reference sections above.
+/// horizon and the gait, swing and reference sections above.
 inline YAML::Node ShippedLocomotionYaml() {
   YAML::Node n;
   n["horizon_nodes"] = kKinoNodes;
   n["dt"] = kKinoDt;
   n["gait"] = YAML::Load(kShippedGaitYaml);
   n["swing"] = YAML::Load(kShippedSwingYaml);
-  n["terrain"] = YAML::Load(kShippedTerrainYaml);
   n["reference"] = YAML::Load(kShippedReferenceYaml);
   return n;
 }

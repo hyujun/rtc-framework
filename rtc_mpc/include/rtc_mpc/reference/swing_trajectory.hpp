@@ -9,7 +9,9 @@
 /// business (it uses the measured foot pose). Two cubic Hermite segments meet
 /// at the apex, `t_mid = (t_lo + t_td) / 2`, with zero velocity there.
 ///
-/// Let `z_lo = terrain`, `z_td = terrain + touch_down_offset`, `h = height`
+/// Let `z_lo` = the surface height the foot lifts off from, `z_td` = the one
+/// it lands on `+ touch_down_offset` (one `terrain` for both in the
+/// single-height @ref BuildSwing), `h = height`
 /// and `s = min(1, (t_td − t_lo) / time_scale)` — short swings are scaled
 /// down. The four cases of an interval (@ref BuildSwing):
 ///  - **closed**: `(t_lo, z_lo, s·v_lo)` → apex `min(z_lo, z_td) + s·h` →
@@ -48,6 +50,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <cstdint>
+
 namespace rtc::mpc {
 
 /// @brief Shortest swing stretch @ref BuildSwing accepts [s] (NUM-2: each
@@ -57,17 +61,18 @@ inline constexpr double kMinSwingDuration = 1e-9;
 /// @brief Failure modes of @ref LoadSwingConfig, @ref ValidateSwingConfig and @ref BuildSwing.
 enum class SwingError {
   kNoError = 0,
-  kNotAMap,              ///< the section is absent or not a map
-  kUnknownKey,           ///< a key outside the schema (a misspelt key must not fall back)
-  kMissingKey,           ///< a schema key without a value — every key is required
-  kWrongType,            ///< a value of the wrong kind
-  kNonFinite,            ///< a NaN / ±inf value (config, interval or terrain)
-  kInvalidHeight,        ///< `height ≤ 0`
-  kInvalidTimeScale,     ///< `time_scale ≤ 0` (NUM-2)
-  kInvalidImpactMid,     ///< `impact_proximity.mid ∉ [0, 1]`
-  kDegenerateInterval,   ///< `touch_down − lift_off ≤ kMinSwingDuration`, or the midpoint
-                         ///< rounds onto an end (a 1-ulp stretch at a large `t`)
-  kCoefficientOverflow,  ///< finite inputs whose Hermite coefficients overflow
+  kNotAMap,                    ///< the section is absent or not a map
+  kUnknownKey,                 ///< a key outside the schema (a misspelt key must not fall back)
+  kMissingKey,                 ///< a schema key without a value — every key is required
+  kWrongType,                  ///< a value of the wrong kind
+  kNonFinite,                  ///< a NaN / ±inf value (config, interval or terrain)
+  kInvalidHeight,              ///< `height ≤ 0`
+  kInvalidTimeScale,           ///< `time_scale ≤ 0` (NUM-2)
+  kInvalidImpactMid,           ///< `impact_proximity.mid ∉ [0, 1]`
+  kDegenerateInterval,         ///< `touch_down − lift_off ≤ kMinSwingDuration`, or the midpoint
+                               ///< rounds onto an end (a 1-ulp stretch at a large `t`)
+  kCoefficientOverflow,        ///< finite inputs whose Hermite coefficients overflow
+  kUnknownTouchDownReference,  ///< `touch_down_reference` is neither `stance` nor `lift_off`
 };
 
 /// @brief The impact-proximity curve's end points (dimensionless weight in [0, 1]).
@@ -77,12 +82,22 @@ struct ImpactProximityConfig {
   double touch_down_velocity{0.0};  ///< [1/s] rate at touch-down (closed / open_start)
 };
 
+/// @brief Where an unmeasured landing surface is assumed to be (`touch_down_reference`).
+enum class TouchDownReference : std::uint8_t {
+  kStance = 0,  ///< at the height of the contacts in stance at touch-down
+  kLiftOff,     ///< at the height the swinging contact lifted off from
+};
+
 /// @brief Swing configuration. YAML schema (`swing:`, every key required):
 /// ```yaml
 /// height: 0.08              # [m] > 0 — apex above the lower of lift-off / touch-down
 /// lift_off_velocity: 0.05   # [m/s] ż at lift-off (scaled by s when closed)
 /// touch_down_velocity: 0.0  # [m/s] ż at touch-down (scaled by s when closed)
-/// touch_down_offset: -0.001 # [m] touch-down height relative to the terrain
+/// touch_down_offset: -0.001 # [m] touch-down height relative to the landing surface
+/// touch_down_reference: stance  # the landing surface's height when nothing measures it —
+///                           # stance: the contacts in stance at touch-down;
+///                           # lift_off: the height this contact lifted off from
+///                           # (read by the stage reference builder, not by BuildSwing)
 /// time_scale: 0.4           # [s] > 0 — swings shorter than this are scaled by T / time_scale
 /// impact_proximity:
 ///   mid: 0.005              # in [0, 1]
@@ -95,6 +110,7 @@ struct SwingConfig {
   double touch_down_velocity{0.0};
   double touch_down_offset{0.0};
   double time_scale{0.0};
+  TouchDownReference touch_down_reference{TouchDownReference::kStance};
   ImpactProximityConfig impact_proximity{};
 };
 
@@ -175,7 +191,7 @@ class SwingTrajectory {
   [[nodiscard]] double scaling() const noexcept { return scaling_; }  ///< `s` (1 when open)
 
  private:
-  friend SwingError BuildSwing(const SwingInterval&, const SwingConfig&, double,
+  friend SwingError BuildSwing(const SwingInterval&, const SwingConfig&, double, double,
                                SwingTrajectory&) noexcept;
   TwoSegmentCubic z_{};
   TwoSegmentCubic impact_{};
@@ -192,6 +208,13 @@ class SwingTrajectory {
 ///        height under that contact). `out` is written only on `kNoError`.
 [[nodiscard]] SwingError BuildSwing(const SwingInterval& interval, const SwingConfig& cfg,
                                     double terrain_z, SwingTrajectory& out) noexcept;
+
+/// @brief As above with the two surfaces told apart: lift-off from
+///        `lift_off_z`, touch-down on `touch_down_z` (`z_td = touch_down_z +
+///        touch_down_offset`). Stance outside the stretch reads `touch_down_z`.
+[[nodiscard]] SwingError BuildSwing(const SwingInterval& interval, const SwingConfig& cfg,
+                                    double lift_off_z, double touch_down_z,
+                                    SwingTrajectory& out) noexcept;
 
 }  // namespace rtc::mpc
 

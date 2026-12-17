@@ -1,4 +1,4 @@
-// locomotion_controller.command.* · gait.* · swing.* · terrain.* · reference.* of every profile
+// locomotion_controller.command.* · gait.* · swing.* · reference.* of every profile
 // that ships the planner (g1_loco, b7_loco): the installed files, composed by the CM's own loader
 // (rtc::LoadControllerConfig — the `include:` merge included), load through rtc_mpc's reference/
 // loaders and initialise the stage they configure. The schema and every refusal are rtc_mpc's own
@@ -77,25 +77,28 @@ TEST_P(LocomotionReferenceConfig, TheInstalledGaitSectionBitsFollowTheModelConta
   EXPECT_EQ(scheduler.Init(table, 1.0), rtc::mpc::GaitSchedulerError::kNoError);
 }
 
-TEST_P(LocomotionReferenceConfig, TheInstalledSwingAndTerrainSectionsLoadAndBuildASwing) {
+TEST_P(LocomotionReferenceConfig, TheInstalledSwingSectionLoadsAndBuildsASwing) {
   const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["swing"].IsMap()) << "the include: merge did not bring swing.* in";
-  ASSERT_TRUE(root["terrain"].IsMap()) << "the include: merge did not bring terrain.* in";
+  EXPECT_FALSE(root["terrain"].IsDefined()) << "heights come from the measured soles";
   rtc::mpc::SwingConfig swing;
   ASSERT_EQ(rtc::mpc::LoadSwingConfig(root["swing"], swing), rtc::mpc::SwingError::kNoError);
-  rtc::mpc::SurfaceFrame terrain;
-  ASSERT_EQ(rtc::mpc::LoadTerrainConfig(root["terrain"], terrain),
-            rtc::mpc::SurfaceFrameError::kNoError);
-  // The shipped values plan a walk-length swing above the shipped ground.
+  EXPECT_EQ(swing.touch_down_reference, rtc::mpc::TouchDownReference::kStance);
+  // The shipped values plan a walk-length swing between two surfaces: it
+  // leaves the one the contact stood on and lands over the other.
+  const double lift_off_z = 0.03;
+  const double touch_down_z = -0.02;
   rtc::mpc::SwingInterval stretch;
   stretch.lift_off = 0.0;
   stretch.touch_down = 0.6;
   rtc::mpc::SwingTrajectory s = rtc::mpc::SwingTrajectory::Stance(0.0);
-  ASSERT_EQ(rtc::mpc::BuildSwing(stretch, swing, rtc::mpc::HeightAt(terrain, 0.0, 0.0), s),
+  ASSERT_EQ(rtc::mpc::BuildSwing(stretch, swing, lift_off_z, touch_down_z, s),
             rtc::mpc::SwingError::kNoError);
-  EXPECT_NEAR(s.Evaluate(0.3).z,
-              rtc::mpc::HeightAt(terrain, 0.0, 0.0) + swing.touch_down_offset + swing.height,
-              1e-12);
+  EXPECT_NEAR(s.Evaluate(stretch.lift_off).z, lift_off_z, 1e-12);
+  EXPECT_NEAR(s.Evaluate(stretch.touch_down - 1e-9).z, touch_down_z + swing.touch_down_offset,
+              1e-6);
+  EXPECT_EQ(s.Evaluate(stretch.touch_down).z, touch_down_z) << "stance on the landing surface";
+  EXPECT_GT(s.Evaluate(0.3).z, lift_off_z);
 }
 
 // reference.* names exactly the actuated joints of the shipped rosters (the body

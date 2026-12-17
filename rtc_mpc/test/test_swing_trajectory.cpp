@@ -29,7 +29,6 @@ using rtc::mpc::BuildSwing;
 using rtc::mpc::FlatSurface;
 using rtc::mpc::HeightAt;
 using rtc::mpc::LoadSwingConfig;
-using rtc::mpc::LoadTerrainConfig;
 using rtc::mpc::SurfaceFrame;
 using rtc::mpc::SurfaceFrameError;
 using rtc::mpc::SwingConfig;
@@ -514,6 +513,7 @@ height: 0.08
 lift_off_velocity: 0.05
 touch_down_velocity: 0.0
 touch_down_offset: -0.001
+touch_down_reference: stance
 time_scale: 0.4
 impact_proximity:
   mid: 0.005
@@ -551,11 +551,6 @@ TEST(SwingConfigYaml, TheTemplateLoadsWithTheExpectedValues) {
   EXPECT_EQ(c.impact_proximity.mid, 0.005);
   EXPECT_EQ(c.impact_proximity.lift_off_velocity, -0.15);
   EXPECT_EQ(c.impact_proximity.touch_down_velocity, 0.3);
-  SurfaceFrame terrain;
-  terrain.point[2] = -1.0;
-  ASSERT_EQ(LoadTerrainConfig(YAML::Load("height: 0.137"), terrain), SurfaceFrameError::kNoError);
-  EXPECT_EQ(terrain.point[2], 0.137);
-  EXPECT_EQ(terrain.normal[2], 1.0);
 }
 
 TEST(SwingConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
@@ -621,25 +616,78 @@ TEST(SwingConfigYaml, TheConfigTemplateFileLoads) {
   SwingConfig swing = Sentinel();
   EXPECT_EQ(LoadSwingConfig(root["swing"], swing), SwingError::kNoError);
   EXPECT_EQ(swing.height, 0.08);
-  SurfaceFrame terrain = FlatSurface(-1.0);
-  EXPECT_EQ(LoadTerrainConfig(root["terrain"], terrain), SurfaceFrameError::kNoError);
-  EXPECT_EQ(rtc::mpc::ValidateSurfaceFrame(terrain), SurfaceFrameError::kNoError);
+  EXPECT_FALSE(root["terrain"].IsDefined());  // heights are read off the soles
 }
 
-TEST(SwingConfigYaml, TerrainRefusalsHaveAcceptedTwins) {
-  SurfaceFrame t = FlatSurface(-1.0);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: .nan"), t), SurfaceFrameError::kNonFinite);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: .inf"), t), SurfaceFrameError::kNonFinite);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: -.inf"), t), SurfaceFrameError::kNonFinite);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: 0.0\nslope: 0.1"), t),
-            SurfaceFrameError::kUnknownKey);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("slope: 0.1"), t), SurfaceFrameError::kUnknownKey);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("{}"), t), SurfaceFrameError::kMissingKey);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: [0.0]"), t), SurfaceFrameError::kWrongType);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("0.0"), t), SurfaceFrameError::kNotAMap);
-  EXPECT_EQ(t.point[2], -1.0);
-  EXPECT_EQ(LoadTerrainConfig(YAML::Load("height: -0.2"), t), SurfaceFrameError::kNoError);
-  EXPECT_EQ(t.point[2], -0.2);
+// Lift-off and touch-down on two surfaces: the curve runs from one to the
+// other, the apex clears the lower, and stance after the stretch is the
+// landing surface. Equal heights are the single-height plan, bit for bit.
+TEST(SwingTwoSurfaces, TheCurveRunsFromTheLiftOffSurfaceToTheLandingOne) {
+  const SwingConfig cfg = Config(-0.03);
+  const double td = kLo + 0.45;
+  for (const auto& [lift, land] :
+       std::vector<std::pair<double, double>>{{0.30, 0.33}, {0.30, 0.27}, {-0.02, 0.0}}) {
+    SCOPED_TRACE(land - lift);
+    SwingTrajectory s = SwingTrajectory::Stance(0.0);
+    ASSERT_EQ(BuildSwing(Interval(kLo, td), cfg, lift, land, s), SwingError::kNoError);
+    EXPECT_EQ(s.Evaluate(kLo).z, lift);
+    EXPECT_NEAR(s.Evaluate(Before(td)).z, land + cfg.touch_down_offset, 1e-9);
+    EXPECT_NEAR(s.Evaluate(0.5 * (kLo + td)).z,
+                std::min(lift, land + cfg.touch_down_offset) + cfg.height, kTol);
+    EXPECT_EQ(s.Evaluate(td).z, land);  // stance after it: the landing surface
+    EXPECT_EQ(s.Evaluate(td + 1.0).z, land);
+  }
+  SwingTrajectory one = SwingTrajectory::Stance(0.0);
+  SwingTrajectory two = SwingTrajectory::Stance(0.0);
+  ASSERT_EQ(BuildSwing(Interval(kLo, td), cfg, 0.137, one), SwingError::kNoError);
+  ASSERT_EQ(BuildSwing(Interval(kLo, td), cfg, 0.137, 0.137, two), SwingError::kNoError);
+  for (const double t : {kLo, kLo + 0.1, kLo + 0.3, Before(td), td}) {
+    const SwingSample a = one.Evaluate(t);
+    const SwingSample b = two.Evaluate(t);
+    EXPECT_EQ(std::memcmp(&a, &b, sizeof(SwingSample)), 0) << t;
+  }
+  // The open cases read one surface each: lift-off for an open end, landing for an open start.
+  SwingTrajectory open_end = SwingTrajectory::Stance(0.0);
+  ASSERT_EQ(BuildSwing(Interval(kLo, td, false, true), cfg, 0.30, 0.90, open_end),
+            SwingError::kNoError);
+  EXPECT_NEAR(open_end.Evaluate(td).z, 0.30 + cfg.height, kTol);
+  SwingTrajectory open_start = SwingTrajectory::Stance(0.0);
+  ASSERT_EQ(BuildSwing(Interval(kLo, td, true, false), cfg, 0.90, 0.30, open_start),
+            SwingError::kNoError);
+  EXPECT_NEAR(open_start.Evaluate(kLo).z, 0.30 + cfg.touch_down_offset + cfg.height, kTol);
+  for (const double bad : {kNaN, kInf}) {
+    SwingTrajectory s = SwingTrajectory::Stance(0.0);
+    EXPECT_EQ(BuildSwing(Interval(kLo, td), cfg, bad, 0.0, s), SwingError::kNonFinite);
+    EXPECT_EQ(BuildSwing(Interval(kLo, td), cfg, 0.0, bad, s), SwingError::kNonFinite);
+    EXPECT_EQ(BuildSwing(Interval(kLo, td, true, false), cfg, bad, 0.0, s), SwingError::kNonFinite);
+  }
+}
+
+TEST(SwingConfigYaml, TheTouchDownReferenceIsOneOfTwoNames) {
+  SwingConfig c = Sentinel();
+  ASSERT_EQ(LoadSwingConfig(YAML::Load(kSwingYaml), c), SwingError::kNoError);
+  EXPECT_EQ(c.touch_down_reference, rtc::mpc::TouchDownReference::kStance);
+  ASSERT_EQ(
+      LoadSwingConfig(
+          YAML::Load(With("touch_down_reference: stance", "touch_down_reference: lift_off")), c),
+      SwingError::kNoError);
+  EXPECT_EQ(c.touch_down_reference, rtc::mpc::TouchDownReference::kLiftOff);
+  for (const char* bad :
+       {"touch_down_reference: plane", "touch_down_reference: Stance", "touch_down_reference: 0"}) {
+    SwingConfig cfg = Sentinel();
+    EXPECT_EQ(LoadSwingConfig(YAML::Load(With("touch_down_reference: stance", bad)), cfg),
+              SwingError::kUnknownTouchDownReference)
+        << bad;
+    EXPECT_TRUE(Untouched(cfg));
+  }
+  SwingConfig cfg = Sentinel();
+  EXPECT_EQ(LoadSwingConfig(YAML::Load(With("touch_down_reference: stance", "")), cfg),
+            SwingError::kMissingKey);
+  EXPECT_EQ(
+      LoadSwingConfig(
+          YAML::Load(With("touch_down_reference: stance", "touch_down_reference: [stance]")), cfg),
+      SwingError::kWrongType);
+  EXPECT_TRUE(Untouched(cfg));
 }
 
 }  // namespace

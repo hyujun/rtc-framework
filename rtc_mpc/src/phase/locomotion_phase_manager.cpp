@@ -77,11 +77,10 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     if (!cfg.IsDefined() || !cfg.IsMap()) {
       return LocomotionPhaseError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(cfg,
-                               {"horizon_nodes", "dt", "gait", "swing", "terrain", "reference"})) {
+    if (!internal::HasOnlyKeys(cfg, {"horizon_nodes", "dt", "gait", "swing", "reference"})) {
       return LocomotionPhaseError::kUnknownKey;
     }
-    for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "terrain", "reference"}) {
+    for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "reference"}) {
       if (!internal::Present(internal::Child(cfg, key))) {
         return LocomotionPhaseError::kMissingKey;
       }
@@ -110,11 +109,9 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     if (LoadSwingConfig(internal::Child(cfg, "swing"), swing) != SwingError::kNoError) {
       return LocomotionPhaseError::kInvalidSwing;
     }
-    SurfaceFrame terrain;
-    if (LoadTerrainConfig(internal::Child(cfg, "terrain"), terrain) !=
-        SurfaceFrameError::kNoError) {
-      return LocomotionPhaseError::kInvalidTerrain;
-    }
+    // No terrain is configured: heights are read off the soles (the builder's
+    // file comment). The surface carries the sole's target normal only.
+    const SurfaceFrame terrain = FlatSurface(0.0);
     // The joints the reference names: every model joint after the root.
     const pinocchio::Model& model = model_->model();
     std::vector<std::string> joints;

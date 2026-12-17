@@ -6,6 +6,7 @@
 #include "rtc_base/types/types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -143,7 +144,15 @@ void LocomotionController::StepCommandOnTick() noexcept {
 
 void LocomotionController::LatchActivationHeight() noexcept {
   const auto& cfg = command_filter_.config();
-  const double z = qp_state_.q(2);
+  // The commanded height is one over the soles (the planner's reference adds
+  // the support level back): the base over the mean contact height.
+  std::array<double, LocomotionDiagLogPod::kMaxContacts> soles{};
+  const std::size_t nc = ContactHeights(soles);
+  double support = 0.0;
+  for (std::size_t c = 0; c < nc; ++c) {
+    support += soles[c] / static_cast<double>(nc);
+  }
+  const double z = qp_state_.q(2) - support;
   if (!std::isfinite(z)) {
     return;  // not reachable with a valid state; the configured height stands
   }

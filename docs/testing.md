@@ -127,7 +127,7 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
   - `test_humanoid_model_config` (`model.*` 거부 규칙마다 통과 쌍 · 설치된 g1_loco 조각 · `RobotModelHandler` 인계 · 설치된 `whole_body_qp.*` → 보행 QP 1 tick 수렴)
   - `test_g1_loco_qp_iteration_budget` (설치된 `whole_body_qp.solver` 상한: 정지 · 한 발 해제 · 복귀에 절반 여유 · miss 뒤 cold 수렴 · 모순 QP 는 Fault · 비정상 상태 300 개가 200 × 500 과 같은 수렴)
   - `test_original_layout_adapter` (원본 ZYX layout ↔ free-flyer · weight 순열)
-  - `test_locomotion_reference_config` (설치된 g1_loco · b7_loco 의 `command.*` · `gait.*` · `swing.*` · `terrain.*` · `reference.*` 조각 → `rtc_mpc` 로더, 접촉 이름 ↔ bit, q_default 가 출하 roster 전부 · 손 관절 0 · arm swing 관절의 한계 여유 — 모델 없이)
+  - `test_locomotion_reference_config` (설치된 g1_loco · b7_loco 의 `command.*` · `gait.*` · `swing.*` · `reference.*` 조각 → `rtc_mpc` 로더, 접촉 이름 ↔ bit, q_default 가 출하 roster 전부 · 손 관절 0 · arm swing 관절의 한계 여유 — 모델 없이)
   - `test_loco_profile_fragment_keys` (두 profile 조각의 키 대조 — 차이는 사유와 함께 목록에, 이름 키 map = 자기 roster, MPC 사각형 ⊂ QP patch, lock-step tick 비 정수)
   - `test_locomotion_mpc_config` (설치된 `mpc.*` 조각 → 손 잠근 부동 body 모델에 로드 · Q / Q_final / R 의 길이 = 모델 차원 · 유한 · 부호, `constraints:` 의 gain · 마찰 · CoP 사각형 · barrier 가 유한 · 양수 · 원점을 감쌈 (값은 고정하지 않음), 구 16 쌍을 원본 정의로 재구성 · solver 예산 · publish 규칙이 `rtc_mpc` 측정 사본과 같음 · `MPCFactory` 생성)
 

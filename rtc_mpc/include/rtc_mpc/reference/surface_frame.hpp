@@ -4,17 +4,14 @@
 /// @file surface_frame.hpp
 /// @brief The support surface a foot lands on: a plane in world coordinates.
 ///
-/// Today the surface is flat (a value, @ref FlatSurface) and the one reader
-/// is the stage reference builder, which asks @ref HeightAt for the terrain
-/// height under each contact's measured position. A terrain estimator would
-/// write a tilted plane here; the swing planner then also needs the lift-off
-/// and touch-down heights told apart (it takes one height per swing today) —
-/// that is the seam's second step, not a second implementation.
+/// The stage reference builder carries one into every horizon for the normal
+/// a sole is turned to (level today). Heights are not read from it: the
+/// builder takes every height off the measured soles (its file comment), so
+/// no terrain height is configured. A terrain estimator would write a tilted
+/// plane's normal here.
 ///
-/// Everything but the loader is constexpr / noexcept and heap-free.
-/// @ref HeightAt expects finite `x · y` (the builder checks its snapshot first).
-
-#include <yaml-cpp/yaml.h>
+/// Everything is constexpr / noexcept and heap-free. @ref HeightAt expects
+/// finite `x · y`.
 
 #include <array>
 #include <cmath>
@@ -34,16 +31,12 @@ inline constexpr double kMinSurfaceNormalZ = 1e-9;
 /// @brief Largest accepted `|‖normal‖² − 1|`.
 inline constexpr double kSurfaceNormalTolerance = 1e-9;
 
-/// @brief Failure modes of @ref ValidateSurfaceFrame and @ref LoadTerrainConfig.
+/// @brief Failure modes of @ref ValidateSurfaceFrame.
 enum class SurfaceFrameError {
   kNoError = 0,
-  kNonFinite,         ///< a NaN / ±inf component (or YAML value)
+  kNonFinite,         ///< a NaN / ±inf component
   kNotUnitNormal,     ///< `|‖normal‖² − 1| > kSurfaceNormalTolerance`
   kDegenerateNormal,  ///< `normal[2] ≤ kMinSurfaceNormalZ` (a wall, or facing down)
-  kNotAMap,           ///< the `terrain:` section is absent or not a map
-  kUnknownKey,        ///< a key outside the schema (a misspelt key must not fall back)
-  kMissingKey,        ///< a schema key without a value
-  kWrongType,         ///< a value of the wrong kind
 };
 
 /// @brief The horizontal plane `z = height`.
@@ -75,12 +68,6 @@ enum class SurfaceFrameError {
   return s.point[2] -
          (s.normal[0] * (x - s.point[0]) + s.normal[1] * (y - s.point[1])) / s.normal[2];
 }
-
-/// @brief Parse the `terrain:` map (`height: 0.0  # [m] finite`) into the
-///        flat surface `z = height`. `out` is written only on `kNoError`,
-///        which also implies @ref ValidateSurfaceFrame passed.
-[[nodiscard]] SurfaceFrameError LoadTerrainConfig(const YAML::Node& node,
-                                                  SurfaceFrame& out) noexcept;
 
 }  // namespace rtc::mpc
 

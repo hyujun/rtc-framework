@@ -46,7 +46,8 @@
 #                     launch sets the mode (mpc_sync).
 #   activation_height optional (absent = config). measured: the activation's
 #                     first reference latch puts the commanded base height at
-#                     the measured one (clamped into command.h_min..h_max), so
+#                     the measured one over the soles — the base less the mean
+#                     contact height (clamped into command.h_min..h_max), so
 #                     the robot keeps the height the controller before this one
 #                     stood it at — on this profile demo_joint_controller's
 #                     stand pose, which reference.q_default's legs are.

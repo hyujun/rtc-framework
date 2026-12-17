@@ -247,6 +247,30 @@ class LocomotionControllerTest : public ::testing::Test {
     hand.num_channels = idx.hands[0].num_channels;
   }
 
+  // The mean world height of the two soles at the rig's state (test-side
+  // forward kinematics on the controller's full model) — the support level a
+  // commanded base height is measured over.
+  double SoleLevel() const {
+    const pinocchio::Model& full = ctrl_->FullModel();
+    const auto& idx = ctrl_->Indices();
+    const auto& body = state_.devices[kBody];
+    Eigen::VectorXd q = pinocchio::neutral(full);
+    for (int i = 0; i < 7; ++i) {
+      q(i) = body.base_pose[static_cast<std::size_t>(i)];
+    }
+    for (int c = 0; c < idx.body.num_channels; ++c) {
+      q(7 + idx.body.joint[static_cast<std::size_t>(c)]) =
+          body.positions[static_cast<std::size_t>(c)];
+    }
+    pinocchio::Data data(full);
+    pinocchio::framesForwardKinematics(full, data, q);
+    return 0.5 * (data.oMf[full.getFrameId("left_sole")].translation().z() +
+                  data.oMf[full.getFrameId("right_sole")].translation().z());
+  }
+
+  // The base over the soles: what `mpc.activation_height: measured` latches.
+  double HeightOverSoles() const { return state_.devices[kBody].base_pose[2] - SoleLevel(); }
+
   // The IMU lane of this tick: every site a new sample stamped `now`.
   void StampImu(int64_t now) {
     auto& body = state_.devices[kBody];

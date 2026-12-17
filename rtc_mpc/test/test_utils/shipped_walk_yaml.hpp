@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file shipped_walk_yaml.hpp
-/// @brief The g1_loco profile's gait, reference, swing and terrain sections
+/// @brief The g1_loco profile's gait, reference and swing sections
 ///        and its online iteration cap as shipped — copies, since this
 ///        package reads no profile file. Text
 ///        only, with no dependency, so a suite that does read the installed
@@ -79,21 +79,18 @@ foothold: {enabled: true}
 stand_anchor: {enabled: true, still_below: [1.0e-3, 1.0e-3]}
 )";
 
-/// The shipped swing and terrain sections (the values of `ShippedSwing()`).
+/// The shipped swing section (the values of `ShippedSwing()`).
 inline constexpr const char* kShippedSwingYaml = R"(
 height: 0.08
 lift_off_velocity: 0.05
 touch_down_velocity: -0.15
 touch_down_offset: -0.001
+touch_down_reference: stance
 time_scale: 0.4
 impact_proximity:
   mid: 0.005
   lift_off_velocity: -0.15
   touch_down_velocity: 0.3
-)";
-
-inline constexpr const char* kShippedTerrainYaml = R"(
-height: 0.0
 )";
 
 /// The g1_loco profile's solve budget and period, as shipped — copies, held

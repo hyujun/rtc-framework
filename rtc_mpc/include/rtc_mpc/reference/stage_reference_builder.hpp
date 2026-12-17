@@ -27,8 +27,9 @@
 ///    the commanded `v_c = R_z(ψ)·[v_x, v_y]`, `ω_c = ω_z` (0 when the command
 ///    is not valid); knot 1 at `f·H`: `p + f·H·(v_m + v_c)/2`,
 ///    `ψ + f·H·(ω_m + ω_c)/2`; knot 2 at `H`: `+ (1 − f)·H·v_c`, `+ (1 − f)·H·ω_c`
-///    (`f` = `intermediate_fraction`). Height = the command's `base_height` at
-///    every node, roll · pitch 0, the yaw interpolated unwrapped and turned
+///    (`f` = `intermediate_fraction`). Height = the node's support level (below)
+///    `+` the command's `base_height` — a height over the soles, never a world
+///    height; roll · pitch 0, the yaw interpolated unwrapped and turned
 ///    into `(0, 0, sin ψ/2, cos ψ/2)`. Velocity reference in LOCAL:
 ///    `v_lin,k = R_z(ψ_0 − ψ_k)·[v_x, v_y, 0]`, `ω = [0, 0, ω_z]` — the
 ///    commanded world velocity seen from the node's own yaw, so the pose and
@@ -41,9 +42,23 @@
 ///    foot where it is), z from the swing plan (@ref BuildSwing on each swing
 ///    stretch of the window; a stretch already under way at `t0` is closed at
 ///    the lift-off @ref GaitScheduler::SwingStart reports — unless that is
-///    clamped at the gait's take-over, when the open-start plan stands) or the terrain
-///    height under that x · y in stance; twist · acceleration carry only ż · z̈.
+///    clamped at the gait's take-over, when the open-start plan stands) or the
+///    contact's level (below) in stance; twist · acceleration carry only ż · z̈.
 ///    With the foothold on (below) x · y · yaw are planned instead.
+///  - **levels** (no terrain is known: every height is read off the soles).
+///    A contact in stance at node 0 stands on its measured height (forward
+///    kinematics of the snapshot, read anew every Build). One in the air at
+///    node 0 lifted off from the height a successful Build last measured it
+///    standing at (before any such Build: the mean of the contacts standing at
+///    node 0, else its own height). A swing stretch runs from the level its
+///    contact stood on to the level it is taken to land on —
+///    `swing.touch_down_reference`: `stance` = the mean level of the other
+///    contacts standing at its touch-down (none: `lift_off`), `lift_off` = the
+///    level it left — and the contact stands on that level afterwards. Landings
+///    are placed in time order, so a later one reads the earlier ones. A node's
+///    support level is the mean level of its stance contacts (a flight node
+///    keeps the node before's). Shifting the snapshot's height shifts every
+///    height of the horizon by the same amount and nothing else.
 ///  - **wrench**: every stance contact `F_z = m·|g| / n_stance`, else 0; a
 ///    flight node is all zero.
 ///
@@ -184,7 +199,7 @@ enum class ReferenceError {
   kNonFiniteInput,    ///< a NaN / ±inf in the snapshot or the command, or a knot (or a foothold
                       ///< curve, or with the foothold on a contact velocity) that overflowed
   kWindowTooShort,    ///< a node falls outside the window (@ref SampleNodes)
-  kBaseBelowTerrain,  ///< `base_height ≤` the terrain height under the base
+  kBaseBelowTerrain,  ///< `base_height ≤ 0`: it is a height over the soles
   kSwingCapacity,     ///< more swing stretches than @ref kMaxSwingsPerContact
   kSwingFailed,       ///< @ref BuildSwing refused a stretch
   kOffGrid,           ///< the grid's spacing is not the builder's, or the window does not
@@ -309,6 +324,9 @@ class StageReferenceBuilder {
   /// The last successful Build's `footholds_` (a stretch under way continues its curve).
   std::array<std::array<Foothold, kMaxSwingsPerContact>, kMaxContacts> carried_{};
   std::array<std::size_t, kMaxContacts> n_carried_{};
+  /// The measured height of each contact when a successful Build last saw it in stance at node 0.
+  std::array<double, kMaxContacts> lift_z_{};
+  std::array<bool, kMaxContacts> lift_known_{};
   std::array<Nominal, kMaxContacts> nominal_{};
   std::array<std::uint32_t, kMaxHorizon + 1> modes_{};
   SwingConfig swing_{};

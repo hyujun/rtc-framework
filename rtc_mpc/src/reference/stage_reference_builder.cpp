@@ -419,6 +419,7 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   arm_joints_ = std::move(arm);
   nominal_ = nominal;
   n_carried_.fill(0);  // a re-Init continues no curve
+  lift_known_.fill(false);
   foothold_ = cfg.foothold_enabled;
   stand_anchor_ = cfg.stand_anchor_enabled;
   still_linear_ = cfg.stand_anchor_still_below[0];
@@ -508,8 +509,8 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   }
   const double p0x = snapshot.q[0];
   const double p0y = snapshot.q[1];
-  if (!(cmd.base_height > HeightAt(terrain_, p0x, p0y))) {
-    return ReferenceError::kBaseBelowTerrain;
+  if (!(cmd.base_height > 0.0)) {
+    return ReferenceError::kBaseBelowTerrain;  // a height over the soles
   }
 
   // Forward kinematics of the measured configuration: where each contact is.
@@ -522,7 +523,8 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   }
 
   struct Foot {
-    double x, y, psi, terrain;
+    double x, y, psi;
+    double z;           ///< measured height of the contact frame (world)
     double vx, vy, wz;  ///< world velocity of the frame origin, ω_z (foothold only)
   };
 
@@ -533,7 +535,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     foot[c].x = oMf.translation()[0];
     foot[c].y = oMf.translation()[1];
     foot[c].psi = Yaw(oMf.rotation());
-    foot[c].terrain = HeightAt(terrain_, foot[c].x, foot[c].y);
+    foot[c].z = oMf.translation()[2];
     if (foothold_) {
       const pinocchio::Motion vf =
           pinocchio::getFrameVelocity(model, *data_, fid, pinocchio::LOCAL_WORLD_ALIGNED);
@@ -564,6 +566,85 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       return ReferenceError::kSwingCapacity;
     }
     n_swings[c] = count;
+  }
+
+  // Support levels (file comment). level0: the surface a contact stands on,
+  // or stood on when it lifted off, at node 0. land: the surface each of its
+  // swing stretches is taken to land on.
+  std::array<double, kMaxContacts> level0{};
+  {
+    double sum = 0.0;
+    std::size_t n = 0;
+    for (std::size_t c = 0; c < n_contacts; ++c) {
+      if ((modes_[0] & (1U << c)) != 0) {
+        level0[c] = foot[c].z;
+        sum += foot[c].z;
+        ++n;
+      }
+    }
+    for (std::size_t c = 0; c < n_contacts; ++c) {
+      if ((modes_[0] & (1U << c)) == 0) {
+        // In the air: where it lifted off, else the standing contacts' level,
+        // else (nothing stands and nothing was seen) where it is.
+        level0[c] =
+            lift_known_[c] ? lift_z_[c] : (n > 0 ? sum / static_cast<double>(n) : foot[c].z);
+      }
+    }
+  }
+  std::array<std::array<double, kMaxSwingsPerContact>, kMaxContacts> land{};
+  {
+    const auto swinging_at = [&](std::size_t j, double t) noexcept {
+      for (std::size_t i = 0; i < n_swings[j]; ++i) {
+        const SwingInterval& iv = intervals[j][i];
+        if (t >= iv.lift_off && (iv.open_end || t < iv.touch_down)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    std::array<std::size_t, kMaxContacts> next{};
+    for (;;) {
+      // The earliest touch-down not yet placed: a landing reads the levels of
+      // the contacts standing then, which earlier landings set.
+      std::size_t c = n_contacts;
+      for (std::size_t j = 0; j < n_contacts; ++j) {
+        if (next[j] < n_swings[j] && (c == n_contacts || intervals[j][next[j]].touch_down <
+                                                             intervals[c][next[c]].touch_down)) {
+          c = j;
+        }
+      }
+      if (c == n_contacts) {
+        break;
+      }
+      const std::size_t i = next[c]++;
+      const SwingInterval& iv = intervals[c][i];
+      const double lift = i == 0 ? level0[c] : land[c][i - 1];
+      land[c][i] = lift;
+      if (iv.open_end || swing_.touch_down_reference != TouchDownReference::kStance) {
+        continue;
+      }
+      double sum = 0.0;
+      std::size_t n = 0;
+      for (std::size_t j = 0; j < n_contacts; ++j) {
+        if (j == c || swinging_at(j, iv.touch_down)) {
+          continue;
+        }
+        double level = level0[j];
+        for (std::size_t m = 0; m < next[j]; ++m) {
+          if (!intervals[j][m].open_end && intervals[j][m].touch_down <= iv.touch_down) {
+            level = land[j][m];
+          }
+        }
+        sum += level;
+        ++n;
+      }
+      if (n > 0) {
+        land[c][i] = sum / static_cast<double>(n);
+      }
+    }
+  }
+  for (std::size_t c = 0; c < n_contacts; ++c) {
+    const std::size_t count = n_swings[c];
     for (std::size_t i = 0; i < count; ++i) {
       SwingInterval iv = intervals[c][i];
       if (iv.lift_off > t_last) {
@@ -577,7 +658,8 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
           iv.open_start = false;
         }
       }
-      if (BuildSwing(iv, swing_, foot[c].terrain, swings_[c][i]) != SwingError::kNoError) {
+      const double lift = i == 0 ? level0[c] : land[c][i - 1];
+      if (BuildSwing(iv, swing_, lift, land[c][i], swings_[c][i]) != SwingError::kNoError) {
         return ReferenceError::kSwingFailed;
       }
     }
@@ -727,6 +809,22 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   const bool phased = !arm_joints_.empty() && scheduler.PhaseInfo(phase);
   const WbLayout& layout = handler_->layout();
 
+  // The level contact `c` stands on at `t`: its last landing at or before
+  // `t`, else its level at node 0.
+  const auto LevelAt = [&](std::size_t c, double t) noexcept {
+    double level = level0[c];
+    for (std::size_t i = 0; i < n_swings[c]; ++i) {
+      if (!intervals[c][i].open_end && intervals[c][i].touch_down <= t + kEventSnap) {
+        level = land[c][i];
+      }
+    }
+    return level;
+  };
+  double support = 0.0;
+  for (std::size_t c = 0; c < n_contacts; ++c) {
+    support += level0[c] / static_cast<double>(n_contacts);
+  }
+
   HorizonReference& out = *slots_[1 - active_];
   for (int k = 0; k < n_nodes_; ++k) {
     StageReference& st = out.stages[static_cast<std::size_t>(k)];
@@ -740,7 +838,22 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     knots.At(tk, px, py, psi);
     st.q[0] = px;
     st.q[1] = py;
-    st.q[2] = cmd.base_height;
+    // Height: the commanded one over the node's support — the mean level of
+    // its stance contacts (a flight node keeps the node before's).
+    {
+      double sum = 0.0;
+      std::size_t n = 0;
+      for (std::size_t c = 0; c < n_contacts; ++c) {
+        if ((st.mode & (1U << c)) != 0) {
+          sum += LevelAt(c, st.time);
+          ++n;
+        }
+      }
+      if (n > 0) {
+        support = sum / static_cast<double>(n);
+      }
+    }
+    st.q[2] = support + cmd.base_height;
     YawQuaternion(psi, &st.q[3]);
     const double cr = std::cos(psi0 - psi);
     const double sr = std::sin(psi0 - psi);
@@ -774,7 +887,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     for (std::size_t c = 0; c < n_contacts; ++c) {
       const bool stance = (st.mode & (1U << c)) != 0;
       SwingSample sample;
-      sample.z = foot[c].terrain;
+      sample.z = LevelAt(c, st.time);
       std::size_t pick = 0;
       const bool in_swing = !stance && n_swings[c] > 0;
       if (in_swing) {
@@ -854,6 +967,12 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   out.nv = static_cast<std::uint32_t>(nv);
   out.n_contact_vars = static_cast<std::uint32_t>(layout.n_contact_vars);
   active_ = 1 - active_;
+  for (std::size_t c = 0; c < n_contacts; ++c) {
+    if ((modes_[0] & (1U << c)) != 0) {
+      lift_z_[c] = foot[c].z;  // where it will have lifted off from
+      lift_known_[c] = true;
+    }
+  }
   for (std::size_t c = 0; foothold_ && c < n_contacts; ++c) {
     std::copy_n(footholds_[c].begin(), n_footholds[c], carried_[c].begin());
     n_carried_[c] = n_footholds[c];
