@@ -42,6 +42,8 @@ struct LocomotionControllerTestAccess {
 
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
 
+  static std::uint32_t EstimatorPrior(const LocomotionController& c) { return c.EstimatorPrior(); }
+
   // The MPC counters as the 1 Hz timer reads them, and the timer itself.
   static std::uint64_t Overruns(const LocomotionController& c) { return c.MpcOverruns(); }
 

@@ -1,5 +1,6 @@
 // locomotion_controller: construction, the two models and the QP (Pass 1), the
 // device layout (Pass 3), and the cross-thread hooks. See locomotion_controller.hpp.
+#include "integrated_bringup/controllers/locomotion/residual_contact_observer.hpp"
 #include "integrated_bringup/controllers/locomotion_controller.hpp"
 #include "integrated_bringup/support/cm_imu_site_names.hpp"
 #include "integrated_bringup/support/controller_log_registration.hpp"
@@ -197,6 +198,7 @@ void LocomotionController::InitModels() {
   spec.torso_frame = cfg_.model.torso_frame;
   all_contacts_mask_ = (1U << static_cast<unsigned>(contact_names_.size())) - 1U;
   contact_mask_ = all_contacts_mask_;
+  planned_mask_ = all_contacts_mask_;
   if (spec.contacts.size() > LocomotionDiagLogPod::kMaxContacts) {
     Fail("more contacts than the diagnostic log holds (" +
          std::to_string(LocomotionDiagLogPod::kMaxContacts) + ")");
@@ -252,15 +254,20 @@ std::string LocomotionController::WireDevices() {
     // The observed contact (header): asked for, it is there or configure fails.
     contact_observer_.reset();
     contact_obs_ = loco::ContactObservation{};
-    if (const auto& co = cfg_.contact_observation; co.enabled) {
-      if (contact_force_stride_ < 4) {
-        return "contact_observation.source force_lane needs the contact force lane of devices." +
-               cfg_.model.body_group + " (sensor_layout.inference_values_per_group >= 4, got " +
+    const auto& co = cfg_.contact_observation;
+    const bool residual = co.source == ContactObservationSource::kResidual;
+    const std::string co_source =
+        std::string("contact_observation.source ") + (residual ? "residual" : "force_lane");
+    int residual_window = 0;
+    int residual_hold = 0;
+    if (co.enabled) {
+      if (!residual && contact_force_stride_ < 4) {
+        return co_source + " needs the contact force lane of devices." + cfg_.model.body_group +
+               " (sensor_layout.inference_values_per_group >= 4, got " +
                std::to_string(contact_force_stride_) + ")";
       }
       if (!cfg_.mpc.enabled) {
-        return "contact_observation.source force_lane needs mpc.enabled (the gate works on "
-               "the plan's contact schedule)";
+        return co_source + " needs mpc.enabled (the gate works on the plan's contact schedule)";
       }
       // The gate works through the contact rows' anchor: without the Baumgarte
       // term `late` and the settle time would change nothing and say they did.
@@ -277,13 +284,41 @@ std::string LocomotionController::WireDevices() {
       const auto ticks = [dt](double seconds) {
         return static_cast<int>(std::lround(std::min(seconds / dt, 1e6)));
       };
-      loco::ForceLaneContactObserver::Config oc;
-      oc.contacts = contact_frames_full_.size();
-      oc.stride = contact_force_stride_;
-      oc.threshold_n = co.load_threshold_n;
-      oc.confirm_ticks = co.confirm_ticks;
-      oc.max_age_ns = std::llround(cfg_.estimator.body_max_age_ms * 1e6);
-      contact_observer_ = std::make_unique<loco::ForceLaneContactObserver>(oc);
+      if (residual) {
+        // The residual observer (residual_contact_observer.hpp) reads the
+        // dynamics model's own M, g and contact Jacobians.
+        for (const auto& c : cfg_.model.contacts) {
+          if (c.dim != 6) {
+            return co_source + " takes surface contacts (dim 6) only; '" + c.name + "' has dim " +
+                   std::to_string(c.dim);
+          }
+        }
+        if (cache_.reduced_provider != nullptr) {
+          return co_source +
+                 " needs the open-chain dynamics model (a reduced dynamics provider is set)";
+        }
+        // A window in seconds that is no whole number of ticks would be
+        // rounded to one nobody chose.
+        const auto whole = [dt](double seconds, int& out) {
+          const double t = seconds / dt;
+          out = static_cast<int>(std::lround(std::min(t, 1e6)));
+          return std::abs(t - static_cast<double>(out)) <= 1e-6 * std::max(1.0, t);
+        };
+        if (!whole(co.residual.kin_window_s, residual_window) ||
+            !whole(co.residual.kin_hold_s, residual_hold)) {
+          return "contact_observation.residual.kin_window_s / kin_hold_s must be whole numbers "
+                 "of the control tick (" +
+                 std::to_string(dt) + " s)";
+        }
+      } else {
+        loco::ForceLaneContactObserver::Config oc;
+        oc.contacts = contact_frames_full_.size();
+        oc.stride = contact_force_stride_;
+        oc.threshold_n = co.load_threshold_n;
+        oc.confirm_ticks = co.confirm_ticks;
+        oc.max_age_ns = std::llround(cfg_.estimator.body_max_age_ms * 1e6);
+        contact_observer_ = std::make_unique<loco::ForceLaneContactObserver>(oc);
+      }
       loco::ContactGateConfig gc;
       gc.early = co.early;
       gc.late = co.late;
@@ -306,6 +341,11 @@ std::string LocomotionController::WireDevices() {
       hand_joint_names_.push_back(hand->joint_state_names);
     }
     indices_ = loco::BuildDeviceIndices(full_joint_order_, /*body_device=*/0, roster, hands, ctx);
+    if (co.enabled && residual) {
+      if (auto why = MakeResidualObserver(residual_window, residual_hold); !why.empty()) {
+        return co_source + ": " + why;
+      }
+    }
     // The damping clamp: the roster's max_torque, one positive finite value per
     // joint, or none at all (then the damping is unclamped).
     tau_max_.fill(std::numeric_limits<double>::infinity());
@@ -388,6 +428,48 @@ std::string LocomotionController::WireDevices() {
       source_ = std::make_unique<loco::TruthStateSource>(p);
     }
   } catch (const std::exception& e) {
+    return e.what();
+  }
+  return {};
+}
+
+std::string LocomotionController::MakeResidualObserver(int window_ticks, int hold_ticks) {
+  const auto& r = cfg_.contact_observation.residual;
+  loco::ResidualContactObserver::Config oc;
+  oc.dt = GetDefaultDt();
+  oc.observer_gain = r.observer_gain;
+  oc.base_row_weight = r.base_row_weight;
+  oc.damping = r.damping;
+  oc.threshold_n = r.load_threshold_n;
+  oc.confirm_ticks = r.confirm_ticks;
+  oc.kin_speed_mps = r.kin_speed_mps;
+  oc.kin_descent_mps = r.kin_descent_mps;
+  oc.kin_rise_mps = r.kin_rise_mps;
+  oc.kin_window_ticks = window_ticks;
+  oc.kin_hold_ticks = hold_ticks;
+  oc.body_channels = indices_.body.num_channels;
+  // The body device's channel of every dynamics body joint (velocity row 6 + j).
+  oc.joint_channel.assign(nb_, -1);
+  for (std::size_t j = 0; j < nb_; ++j) {
+    for (int ch = 0; ch < indices_.body.num_channels; ++ch) {
+      if (indices_.body.joint[static_cast<std::size_t>(ch)] == reduced_to_full_[j]) {
+        oc.joint_channel[j] = ch;
+        break;
+      }
+    }
+    if (oc.joint_channel[j] < 0) {
+      return "body joint '" + body_joint_names_[j] + "' has no channel on devices." +
+             cfg_.model.body_group;
+    }
+  }
+  std::vector<pinocchio::FrameIndex> frames;
+  frames.reserve(cache_.contact_frames.size());
+  for (const auto& f : cache_.contact_frames) {
+    frames.push_back(f.frame_id);
+  }
+  try {
+    contact_observer_ = std::make_unique<loco::ResidualContactObserver>(reduced_model_, frames, oc);
+  } catch (const std::invalid_argument& e) {
     return e.what();
   }
   return {};

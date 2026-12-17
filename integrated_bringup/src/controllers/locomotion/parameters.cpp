@@ -336,31 +336,65 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     const YAML::Node co = cfg["contact_observation"];
     CheckKeys(co, where,
               {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
+               "late_grace_s", "late_timeout_s", "settle_s", "residual"},
+              {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
                "late_grace_s", "late_timeout_s", "settle_s"});
     const YAML::Node src = co["source"];
     const std::string source = src.IsScalar() ? src.Scalar() : std::string();
-    if (source != "none" && source != "force_lane") {
-      Refuse(where + ".source", "expected none or force_lane, got " + Spelling(src));
-    }
     auto& o = out.contact_observation;
-    o.enabled = source == "force_lane";
+    if (source == "none") {
+      o.source = ContactObservationSource::kNone;
+    } else if (source == "force_lane") {
+      o.source = ContactObservationSource::kForceLane;
+    } else if (source == "residual") {
+      o.source = ContactObservationSource::kResidual;
+    } else {
+      Refuse(where + ".source", "expected none, force_lane or residual, got " + Spelling(src));
+    }
+    o.enabled = o.source != ContactObservationSource::kNone;
+    const auto read_ticks = [](const YAML::Node& map, const char* key, const std::string& at) {
+      int ticks = 0;
+      try {
+        ticks = map[key].as<int>();
+      } catch (const YAML::Exception&) {
+      }
+      if (ticks < 1) {
+        Refuse(at + "." + key, "expected a whole number >= 1, got " + Spelling(map[key]));
+      }
+      return ticks;
+    };
     o.load_threshold_n = ReadPositive(co, "load_threshold_n", where, /*zero_ok=*/false);
-    int ticks = 0;
-    try {
-      ticks = co["confirm_ticks"].as<int>();
-    } catch (const YAML::Exception&) {
-    }
-    if (ticks < 1) {
-      Refuse(where + ".confirm_ticks",
-             "expected a whole number >= 1, got " + Spelling(co["confirm_ticks"]));
-    }
-    o.confirm_ticks = ticks;
+    o.confirm_ticks = read_ticks(co, "confirm_ticks", where);
     o.early = ReadBool(co, "early", where);
     o.late = ReadBool(co, "late", where);
     o.early_window_s = ReadPositive(co, "early_window_s", where, /*zero_ok=*/true);
     o.late_grace_s = ReadPositive(co, "late_grace_s", where, /*zero_ok=*/true);
     o.late_timeout_s = ReadPositive(co, "late_timeout_s", where, /*zero_ok=*/false);
     o.settle_s = ReadPositive(co, "settle_s", where, /*zero_ok=*/true);
+    // `residual:` — the sensorless observer's own keys; its threshold and
+    // debounce are its own (a residual is not a force sensor's reading).
+    if (co["residual"]) {
+      const std::string rw = where + ".residual";
+      const YAML::Node rn = co["residual"];
+      CheckKeys(rn, rw,
+                {"observer_gain", "base_row_weight", "damping", "load_threshold_n", "confirm_ticks",
+                 "kin_speed_mps", "kin_descent_mps", "kin_rise_mps", "kin_window_s", "kin_hold_s"});
+      auto& r = o.residual;
+      r.observer_gain = ReadPositive(rn, "observer_gain", rw, /*zero_ok=*/false);
+      r.base_row_weight = ReadPositive(rn, "base_row_weight", rw, /*zero_ok=*/false);
+      r.damping = ReadPositive(rn, "damping", rw, /*zero_ok=*/false);
+      r.load_threshold_n = ReadPositive(rn, "load_threshold_n", rw, /*zero_ok=*/false);
+      r.confirm_ticks = read_ticks(rn, "confirm_ticks", rw);
+      r.kin_speed_mps = ReadPositive(rn, "kin_speed_mps", rw, /*zero_ok=*/false);
+      r.kin_descent_mps = ReadPositive(rn, "kin_descent_mps", rw, /*zero_ok=*/false);
+      r.kin_rise_mps = ReadPositive(rn, "kin_rise_mps", rw, /*zero_ok=*/false);
+      r.kin_window_s = ReadPositive(rn, "kin_window_s", rw, /*zero_ok=*/false);
+      r.kin_hold_s = ReadPositive(rn, "kin_hold_s", rw, /*zero_ok=*/false);
+      o.has_residual = true;
+    }
+    if (o.source == ContactObservationSource::kResidual && !o.has_residual) {
+      Refuse(where + ".residual", "source residual needs the residual: section");
+    }
   }
   return out;
 }

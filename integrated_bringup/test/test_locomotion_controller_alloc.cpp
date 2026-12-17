@@ -209,6 +209,50 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
+// The residual observer on the tick: the momentum update, the touch, the
+// warm-up, the wrench solve and the debounce, through a stale tick (the
+// reseed), a swing and a restarted stream.
+TEST_F(LocomotionAlloc, TheResidualObserverPathAllocatesNothing) {
+  YAML::Node cfg = MpcConfig();
+  YAML::Node co = cfg["contact_observation"];
+  co["source"] = "residual";
+  co["early"] = true;
+  co["late"] = true;
+  co["early_window_s"] = 100.0;
+  co["late_grace_s"] = 0.0;
+  co["late_timeout_s"] = 100.0;
+  co["settle_s"] = 0.01;
+  Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_residual_alloc");
+  StandingStub* const s = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(s, nullptr);
+  Activate();
+  MakeStanding();
+  // Torques on every body joint, so the solve reads a load.
+  auto& body = state_.devices[kBody];
+  for (int c = 0; c < body.num_channels; ++c) {
+    body.efforts[static_cast<std::size_t>(c)] = 5.0 * std::sin(0.3 * c);
+  }
+  ASSERT_TRUE(TickUntil(
+      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  std::size_t worst = 0;
+  GatedTickUntil([this] { return ctrl_->LastDiag().obs_seed_ticks > 20; }, worst);
+  ASSERT_GT(ctrl_->LastDiag().obs_seed_ticks, 20);
+  EXPECT_TRUE(std::isfinite(ctrl_->LastDiag().obs_fz[0])) << "the solve ran";
+  worst = std::max(worst, GatedTick(/*stale=*/true));  // no state: the reseed
+  for (int k = 0; k < 20; ++k) {                       // the warm-up and the verdicts after
+    worst = std::max(worst, GatedTick(false));
+  }
+  s->mask = 0b01U;
+  GatedTickUntil([this] { return ctrl_->LastDiag().contact_mask == 0b01U; }, worst);
+  s->mask = 0b11U;
+  GatedTickUntil([this] { return ctrl_->LastDiag().contact_mask == 0b11U; }, worst);
+  ctrl_->TriggerEstop();  // the stream restarts: the gate's and the observer's reset
+  for (int k = 0; k < 10; ++k) {
+    worst = std::max(worst, GatedTick(false));
+  }
+  EXPECT_EQ(worst, 0U);
+}
+
 // The MPC lock-step in the tick: the trigger (the state write, the request),
 // the delivery (the wait on the channel, the plan taken), the command filter's
 // step and the plain ticks between — all under the gate, on the stub.

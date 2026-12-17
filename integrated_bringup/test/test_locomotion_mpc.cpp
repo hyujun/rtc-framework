@@ -1767,6 +1767,8 @@ TEST_F(LocomotionContactGateTest, ASwingFootUnderLoadClosesItsContactBeforeThePl
   EXPECT_EQ(ctrl_->LastPlanSample().contact_mask, 0b01U) << "the plan still swings it";
   EXPECT_EQ(Phase(1), 2) << "early";
   EXPECT_EQ(d.contact_early, 1);
+  EXPECT_EQ(LocomotionControllerTestAccess::EstimatorPrior(*ctrl_), 0b11U)
+      << "the force lane's estimator prior is the mask the QP held";
   EXPECT_EQ(ctrl_->Source(), Source::kWalk);
   const auto& c = LocomotionControllerTestAccess::Contacts(*ctrl_);
   EXPECT_TRUE(c.contacts[1].active);
@@ -1796,6 +1798,36 @@ TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
   ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
   EXPECT_EQ(Phase(1), 0);
   EXPECT_EQ(Stiffness(1), Vec6::Ones());
+}
+
+// The residual on the rig: it reads the body's torques (none here — the rig's
+// joints hold no effort, so the reading is the model's weight on nothing; the
+// unit test has the loads), warms up, then gives a verdict every tick, and the
+// estimator is given the plan's mask.
+TEST_F(LocomotionContactGateTest, TheResidualObserverRunsOnTheTickWithThePlansPrior) {
+  YAML::Node cfg = GateConfig(/*early=*/true, /*late=*/true);
+  cfg["contact_observation"]["source"] = "residual";
+  ConfigureWithDevices(cfg, ShippedDevices(cfg), rclcpp::NodeOptions{},
+                       "test_locomotion_contact_residual");
+  ASSERT_TRUE(ctrl_->MpcEnabled());
+  stub_ = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(stub_, nullptr);
+  Activate();
+  MakeStanding();
+  ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
+  ASSERT_TRUE(LaneTickUntil([this] { return ctrl_->LastDiag().obs_seed_ticks > 20; }))
+      << SourceName();
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_EQ(d.obs_contact_valid, 0b11);
+  EXPECT_TRUE(std::isfinite(d.obs_fz[0]));
+  EXPECT_TRUE(std::isfinite(d.obs_fz[1]));
+  EXPECT_EQ(d.obs_contact_touch, 0b11) << "at rest";
+  EXPECT_FALSE(ctrl_->HasLatchedFault());
+  stub_->mask = 0b01U;
+  ASSERT_TRUE(LaneTickUntil([this] { return ctrl_->LastPlanSample().contact_mask == 0b01U; }))
+      << SourceName();
+  LaneTick();
+  EXPECT_EQ(LocomotionControllerTestAccess::EstimatorPrior(*ctrl_), 0b01U) << "the plan's mask";
 }
 
 TEST_F(LocomotionContactGateTest, ALostPlanEndsTheWait) {
@@ -1852,6 +1884,46 @@ TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
   refused([](YAML::Node co) { co["settle_s"] = -1.0; }, "negative settle");
 }
 
+TEST(LocomotionContactObservationConfig, TheResidualSectionIsRequiredAndChecked) {
+  YAML::Node base = YAML::Clone(ShippedConfig());
+  ASSERT_TRUE(base["contact_observation"]["residual"]) << "shipped for an overlay to switch on";
+  {
+    YAML::Node on = YAML::Clone(base);
+    on["contact_observation"]["source"] = "residual";
+    const auto co = ParseLocomotionControllerConfig(on).contact_observation;
+    EXPECT_TRUE(co.enabled);
+    EXPECT_EQ(co.source, integrated_bringup::ContactObservationSource::kResidual);
+    ASSERT_TRUE(co.has_residual);
+    const YAML::Node r = base["contact_observation"]["residual"];
+    EXPECT_EQ(co.residual.observer_gain, r["observer_gain"].as<double>());
+    EXPECT_EQ(co.residual.load_threshold_n, r["load_threshold_n"].as<double>());
+    EXPECT_EQ(co.residual.confirm_ticks, r["confirm_ticks"].as<int>());
+    EXPECT_EQ(co.residual.kin_window_s, r["kin_window_s"].as<double>());
+  }
+  {
+    YAML::Node no_section = YAML::Clone(base);
+    no_section["contact_observation"].remove("residual");
+    EXPECT_FALSE(ParseLocomotionControllerConfig(no_section).contact_observation.has_residual)
+        << "optional while the source is not residual";
+    no_section["contact_observation"]["source"] = "residual";
+    ExpectRefused(no_section, [](YAML::Node&) {}, "residual without its section");
+  }
+  const auto refused = [&base](const std::function<void(YAML::Node)>& spoil, const char* what) {
+    ExpectRefused(
+        base, [&spoil](YAML::Node& c) { spoil(c["contact_observation"]["residual"]); }, what);
+  };
+  refused([](YAML::Node r) { r["extra"] = 1; }, "unknown key");
+  for (const char* key :
+       {"observer_gain", "base_row_weight", "damping", "load_threshold_n", "confirm_ticks",
+        "kin_speed_mps", "kin_descent_mps", "kin_rise_mps", "kin_window_s", "kin_hold_s"}) {
+    refused([key](YAML::Node r) { r.remove(key); }, key);
+    refused([key](YAML::Node r) { r[key] = 0.0; }, key);
+    refused([key](YAML::Node r) { r[key] = ".nan"; }, key);
+  }
+  refused([](YAML::Node r) { r["confirm_ticks"] = 2.5; }, "confirm not whole");
+  refused([](YAML::Node r) { r["damping"] = -1e-3; }, "negative damping");
+}
+
 // Asked for, the observation is there or configure fails — never a silent run
 // without it.
 TEST_F(LocomotionContactGateTest, ConfigureIsRefusedWithoutTheLaneOrTheMpc) {
@@ -1898,6 +1970,28 @@ TEST_F(LocomotionContactGateTest, ConfigureIsRefusedWithoutTheLaneOrTheMpc) {
   YAML::Node longest = YAML::Clone(on);
   longest["contact_observation"]["late_timeout_s"] = 1e300;
   EXPECT_EQ(configure(longest, ShippedLaneDevices(longest), &why), CallbackReturn::SUCCESS) << why;
+  // The residual needs no lane, but the MPC and whole ticks for its windows.
+  YAML::Node residual = YAML::Clone(on);
+  residual["contact_observation"]["source"] = "residual";
+  EXPECT_EQ(configure(residual, ShippedDevices(residual), &why), CallbackReturn::SUCCESS) << why;
+  {
+    YAML::Node r = YAML::Clone(residual);
+    r["mpc"]["enabled"] = false;
+    EXPECT_EQ(configure(r, ShippedDevices(r), &why), CallbackReturn::FAILURE);
+    EXPECT_NE(why.find("source residual needs mpc.enabled"), std::string::npos) << why;
+  }
+  {
+    YAML::Node r = YAML::Clone(residual);
+    r["contact_observation"]["residual"]["kin_window_s"] = 0.021;
+    EXPECT_EQ(configure(r, ShippedDevices(r), &why), CallbackReturn::FAILURE);
+    EXPECT_NE(why.find("whole numbers"), std::string::npos) << why;
+  }
+  {
+    YAML::Node r = YAML::Clone(residual);
+    r["contact_observation"]["residual"]["kin_hold_s"] = 1.0;  // past the history's capacity
+    EXPECT_EQ(configure(r, ShippedDevices(r), &why), CallbackReturn::FAILURE);
+    EXPECT_NE(why.find("kin_window / kin_hold"), std::string::npos) << why;
+  }
   // Off, neither is asked for.
   YAML::Node off = YAML::Clone(no_mpc);
   off["contact_observation"]["source"] = "none";

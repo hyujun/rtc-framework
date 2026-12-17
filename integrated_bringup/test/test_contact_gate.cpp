@@ -333,7 +333,7 @@ class ForceLaneObserver : public ::testing::Test {
       body_->inference_enable[c] = true;
       body_->inference_recv_steady_ns[c] = now_;
     }
-    return observer_->Update(*body_, now_);
+    return observer_->Update({.body = body_.get(), .now_steady_ns = now_});
   }
 
   std::unique_ptr<rtc::DeviceState> body_;
@@ -370,7 +370,7 @@ TEST_F(ForceLaneObserver, AStaleOrDisabledGroupHasNoVerdictAndStartsOver) {
   body_->inference_recv_steady_ns[0] = now_;
   body_->inference_recv_steady_ns[1] = now_;
   body_->inference_enable[1] = false;
-  ContactObservation o = observer_->Update(*body_, now_);
+  ContactObservation o = observer_->Update({.body = body_.get(), .now_steady_ns = now_});
   EXPECT_EQ(o.valid, 0b01U);
   EXPECT_EQ(o.loaded, 0b01U);
   // Back: valid at once, loaded only after the confirm ticks again.
@@ -380,7 +380,7 @@ TEST_F(ForceLaneObserver, AStaleOrDisabledGroupHasNoVerdictAndStartsOver) {
   static_cast<void>(Update(100.0, 100.0));
   EXPECT_EQ(Update(100.0, 100.0).loaded, 0b11U);
   // Both samples older than the bound.
-  o = observer_->Update(*body_, now_ + kMaxAgeNs + 1);
+  o = observer_->Update({.body = body_.get(), .now_steady_ns = now_ + kMaxAgeNs + 1});
   EXPECT_EQ(o.valid, 0U);
   EXPECT_EQ(o.loaded, 0U);
 }
@@ -390,7 +390,7 @@ TEST_F(ForceLaneObserver, ALaneThatIsNotTheContactsOrANaNForceIsNoLoad) {
     static_cast<void>(Update(100.0, 100.0));
   }
   body_->num_inference_groups = 3;  // not the model's two contacts
-  ContactObservation o = observer_->Update(*body_, now_);
+  ContactObservation o = observer_->Update({.body = body_.get(), .now_steady_ns = now_});
   EXPECT_EQ(o.valid, 0U);
   EXPECT_EQ(o.loaded, 0U);
   body_->num_inference_groups = 2;

@@ -63,6 +63,7 @@ ControllerOutput LocomotionController::Compute(const ControllerState& state) noe
   ++tick_count_;
   last_solve_ = nullptr;
   ReadState(state, now_ns);
+  ObserveContacts(state, now_ns);
   if (mpc_enabled_) {
     wbc_ref_.valid = false;  // a tick that does not sample the plan logs none
     sample_diag_ = LocomotionPlanSampleDiag{};
@@ -224,13 +225,8 @@ void LocomotionController::ClearLatch() noexcept {
 
 void LocomotionController::ReadState(const ControllerState& state, int64_t now_ns) noexcept {
   hand_gravity_fresh_ = false;
-  if (contact_observer_) {
-    // Every tick, valid state or not: the debounce counts ticks.
-    contact_obs_ = contact_observer_->Update(
-        state.devices[static_cast<std::size_t>(indices_.body.device)], now_ns);
-  }
   loco::SourceTickInput tick;
-  tick.planned_mask = contact_mask_;  // the last tick's mask (header)
+  tick.planned_mask = EstimatorPrior();
   source_ok_ = source_ != nullptr && source_->Update(state, indices_, tick, now_ns, measured_);
   if (source_ != nullptr) {
     // The state epoch is written on every tick, valid or not (the source's
@@ -275,6 +271,31 @@ void LocomotionController::ReadState(const ControllerState& state, int64_t now_n
   }
   UpdateModels();
   UpdateHandGravity();
+}
+
+std::uint32_t LocomotionController::EstimatorPrior() const noexcept {
+  // The last tick's mask (header): the one the QP held, or under `source:
+  // residual` the plan's — a contact that mask holds on the residual's word
+  // alone would let a friction-borne load move the estimator's anchor.
+  return cfg_.contact_observation.source == ContactObservationSource::kResidual ? planned_mask_
+                                                                                : contact_mask_;
+}
+
+void LocomotionController::ObserveContacts(const ControllerState& state, int64_t now_ns) noexcept {
+  if (!contact_observer_) {
+    return;
+  }
+  // Every tick, valid state or not: the debounce counts ticks. The model is
+  // this tick's only when the state was (ReadState refreshed it).
+  loco::ContactObserverInput in;
+  in.body = &state.devices[static_cast<std::size_t>(indices_.body.device)];
+  in.now_steady_ns = now_ns;
+  in.model = source_ok_ ? &cache_ : nullptr;
+  in.sequence = measured_.sequence;
+  in.state_epoch = measured_.state_epoch;
+  in.estimator_ready =
+      measured_.kind != loco::StateSourceKind::kEstimated || measured_.estimator.initialized;
+  contact_obs_ = contact_observer_->Update(in);
 }
 
 void LocomotionController::UpdateHandGravity() noexcept {
@@ -758,6 +779,11 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   d.jbox_inverted = box != nullptr ? box->InvertedCount() : -1;
   d.jbox_cut = box != nullptr ? box->CutCount() : -1;
   if (contact_observer_) {
+    for (std::size_t c = 0; c < d.obs_fz.size(); ++c) {
+      d.obs_fz[c] = contact_observer_->NormalForce(c);
+    }
+    d.obs_contact_touch = static_cast<std::int32_t>(contact_obs_.touch & all_contacts_mask_);
+    d.obs_seed_ticks = contact_observer_->SeedTicks();
     d.obs_contact_loaded = static_cast<std::int32_t>(contact_obs_.loaded);
     d.obs_contact_valid = static_cast<std::int32_t>(contact_obs_.valid);
     std::int32_t phases = 0;
@@ -775,10 +801,10 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     d.contact_early = -1;
     d.contact_late = -1;
     d.contact_timeouts = -1;
+    d.obs_fz.fill(kNaN);
+    d.obs_contact_touch = -1;
+    d.obs_seed_ticks = -1;
   }
-  d.obs_fz.fill(kNaN);
-  d.obs_contact_touch = -1;
-  d.obs_seed_ticks = -1;
   // The command timer's last step (a new one when it published since the last
   // tick, else the one already held).
   static_cast<void>(command_log_.TryAcquireLatest());

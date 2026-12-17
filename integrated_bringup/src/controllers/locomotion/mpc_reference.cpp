@@ -777,6 +777,7 @@ void LocomotionController::CopyPlan() noexcept {
 }
 
 void LocomotionController::ApplyContactMask(std::uint32_t mask) noexcept {
+  planned_mask_ = mask;
   if (contact_observer_) {
     // Not the plan's schedule any more: no contact is waited on, none is held
     // early, and every anchor pulls with its full gains again.
@@ -792,11 +793,15 @@ void LocomotionController::ApplyContactMask(std::uint32_t mask) noexcept {
 }
 
 void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept {
+  planned_mask_ = planned;
   if (!contact_observer_) {
     WriteContactSet(planned);
     return;
   }
-  const locomotion::ContactGateOutput g = contact_gate_.Step(planned, contact_obs_);
+  // The observation meets the plan before the gate (contact_gate.hpp).
+  const locomotion::ContactGateOutput g = contact_gate_.Step(
+      planned, locomotion::ObservationForGate(contact_obs_, planned, contact_gate_,
+                                              contact_frames_full_.size()));
   // Never a contact the model does not have, never fewer than the plan holds.
   const std::uint32_t mask = (g.mask | planned) & all_contacts_mask_;
   if (rtc::tsid::ContactConstraint* rows = qp_.ContactRows()) {
