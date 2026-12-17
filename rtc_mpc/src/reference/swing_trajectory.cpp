@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace rtc::mpc {
 namespace {
@@ -65,8 +66,9 @@ SwingError LoadSwingConfig(const YAML::Node& node, SwingConfig& out) noexcept {
     if (!node.IsDefined() || !node.IsMap()) {
       return SwingError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(node, {"height", "lift_off_velocity", "touch_down_velocity",
-                                      "touch_down_offset", "time_scale", "impact_proximity"})) {
+    if (!internal::HasOnlyKeys(
+            node, {"height", "lift_off_velocity", "touch_down_velocity", "touch_down_offset",
+                   "touch_down_reference", "time_scale", "impact_proximity"})) {
       return SwingError::kUnknownKey;
     }
     const YAML::Node impact = internal::Child(node, "impact_proximity");
@@ -96,6 +98,21 @@ SwingError LoadSwingConfig(const YAML::Node& node, SwingConfig& out) noexcept {
       if (r != FieldRead::kOk) {
         return internal::ToError<SwingError>(r);
       }
+    }
+    const YAML::Node reference = internal::Child(node, "touch_down_reference");
+    if (!internal::Present(reference)) {
+      return SwingError::kMissingKey;
+    }
+    if (!reference.IsScalar()) {
+      return SwingError::kWrongType;
+    }
+    const std::string rule = reference.Scalar();
+    if (rule == "stance") {
+      c.touch_down_reference = TouchDownReference::kStance;
+    } else if (rule == "lift_off") {
+      c.touch_down_reference = TouchDownReference::kLiftOff;
+    } else {
+      return SwingError::kUnknownTouchDownReference;
     }
     const SwingError e = ValidateSwingConfig(c);
     if (e == SwingError::kNoError) {
@@ -199,12 +216,20 @@ SwingSample SwingTrajectory::Evaluate(double t) const noexcept {
 
 SwingError BuildSwing(const SwingInterval& iv, const SwingConfig& cfg, double terrain_z,
                       SwingTrajectory& out) noexcept {
+  return BuildSwing(iv, cfg, terrain_z, terrain_z, out);
+}
+
+SwingError BuildSwing(const SwingInterval& iv, const SwingConfig& cfg, double lift_off_z,
+                      double touch_down_z, SwingTrajectory& out) noexcept {
   const SwingError e = ValidateSwingConfig(cfg);
   if (e != SwingError::kNoError) {
     return e;
   }
-  const double z_lo = terrain_z;
-  const double z_td = terrain_z + cfg.touch_down_offset;
+  if (!std::isfinite(lift_off_z) || !std::isfinite(touch_down_z)) {
+    return SwingError::kNonFinite;
+  }
+  const double z_lo = lift_off_z;
+  const double z_td = touch_down_z + cfg.touch_down_offset;
   const double h = cfg.height;
   const double s = std::min(1.0, (iv.touch_down - iv.lift_off) / cfg.time_scale);
   const ImpactProximityConfig& ip = cfg.impact_proximity;
@@ -239,7 +264,7 @@ SwingError BuildSwing(const SwingInterval& iv, const SwingConfig& cfg, double te
   if (ei != SwingError::kNoError) {
     return ei;
   }
-  r.terrain_z_ = terrain_z;
+  r.terrain_z_ = touch_down_z;
   r.t_lo_ = iv.lift_off;
   r.t_td_ = iv.touch_down;
   r.scaling_ = s;

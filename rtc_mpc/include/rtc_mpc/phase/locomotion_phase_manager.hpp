@@ -44,7 +44,6 @@
 /// dt: 0.035           # [s] the OCP's node spacing
 /// gait: { … }         # LoadGaitTable — contact names given at construction
 /// swing: { … }        # LoadSwingConfig
-/// terrain: { … }      # LoadTerrainConfig
 /// reference: { … }    # LoadReferenceConfig — the model's joints after the root
 /// ```
 ///
@@ -95,8 +94,8 @@ enum class LocomotionPhaseError {
   kContactNameMismatch,  ///< not one contact name per model contact
   kInvalidGait,          ///< `LoadGaitTable` refused `gait:`
   kInvalidSwing,         ///< `LoadSwingConfig` refused `swing:`
-  kInvalidTerrain,       ///< `LoadTerrainConfig` refused `terrain:`
-  kInvalidReference,     ///< `LoadReferenceConfig` refused `reference:`
+  kInvalidTerrain,    ///< retired (no `terrain:` section); kept so later codes keep their numbers
+  kInvalidReference,  ///< `LoadReferenceConfig` refused `reference:`
   kSchedulerInitFailed,  ///< `GaitScheduler::Init` refused the table or horizon
   kReferenceInitFailed,  ///< `StageReferenceBuilder::Init` refused
   // Update

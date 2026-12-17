@@ -235,7 +235,7 @@
 //                                   # the planner reads it on the trigger tick.
 // With mpc.enabled the planner's sections are read too: command.* (the
 // command filter: its base_height is the stance height), gait.*, swing.*,
-// terrain.*, and reference.* (its q_default names the body joints and the
+// and reference.* (its q_default names the body joints and the
 // hand joints; the hands are held at their q_default values, and the body
 // joints go to the MPC's stage reference).
 // The plausibility check of a sampled plan: a contact mask of at least one of

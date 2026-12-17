@@ -54,18 +54,17 @@ swing:
   height: 0.08                   # [m] > 0 — apex above the lower of lift-off / touch-down
   lift_off_velocity: 0.05        # [m/s] ż at lift-off
   touch_down_velocity: 0.0       # [m/s] ż at touch-down
-  touch_down_offset: -0.001      # [m] touch-down height relative to the terrain (≤ 0 presses the foot in)
+  touch_down_offset: -0.001      # [m] touch-down height relative to the landing surface (≤ 0 presses the foot in)
+  touch_down_reference: stance   # stance | lift_off — where an unmeasured landing surface is taken to be:
+                                 # at the contacts standing at touch-down, or where this contact lifted off
   time_scale: 0.4                # [s] > 0 — swings shorter than this are scaled down
   impact_proximity:              # the weight the foot cost ramps with: 1 at the ends, mid at the apex
     mid: 0.005                   # in [0, 1]
     lift_off_velocity: -0.15     # [1/s] rate at lift-off
     touch_down_velocity: 0.3     # [1/s] rate at touch-down
 
-# ── Support surface (LoadTerrainConfig) ──────────────────────────────────────
-# A flat world plane z = height (rtc_mpc/reference/surface_frame.hpp). A terrain
-# estimator would replace the value, not the schema.
-terrain:
-  height: 0.0                    # [m] finite — the ground under the feet
+# No terrain section: every height of the reference is read off the measured
+# soles (rtc_mpc/reference/stage_reference_builder.hpp, "levels").
 
 # ── Stage reference (LoadReferenceConfig) ────────────────────────────────────
 # What the locomotion OCP tracks at each node: the base from three knots (the

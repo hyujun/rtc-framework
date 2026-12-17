@@ -201,16 +201,20 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
   YAML::Node pm(YAML::NodeType::Map);
   pm["horizon_nodes"] = mpc_horizon_nodes_;
   pm["dt"] = mpc_dt_;
-  for (const char* key : {"gait", "swing", "terrain"}) {
+  for (const char* key : {"gait", "swing"}) {
     pm[key] = YAML::Clone(Section(cfg, key));
   }
   pm["reference"] = ref_out;
   phase_owned_ = std::make_unique<mpc::LocomotionPhaseManager>(*mpc_model_, contact_names_);
   if (const auto err = phase_owned_->Load(pm); err != mpc::LocomotionPhaseError::kNoError) {
-    Fail("the gait / swing / terrain / reference sections were refused (LocomotionPhaseError " +
+    Fail("the gait / swing / reference sections were refused (LocomotionPhaseError " +
          std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
+  // Which level a swing lands on is a behaviour switch an overlay can flip:
+  // the run's log says which one it ran (the load above accepted the name).
+  RCLCPP_INFO(logger_, "[locomotion] swing.touch_down_reference: %s",
+              Section(cfg, "swing")["touch_down_reference"].as<std::string>().c_str());
   if (!phase_->events_on_node_grid()) {
     RCLCPP_WARN(logger_,
                 "[locomotion] gait switching_times / switch_lead are not whole multiples of the "
