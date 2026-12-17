@@ -215,6 +215,9 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     return Context(nullptr);
   }
   current_gait_.store(scheduler_.current_gait(), std::memory_order_relaxed);
+  if (forget_levels_.exchange(false, std::memory_order_acq_rel)) {
+    builder_.ForgetLevels();
+  }
   if (builder_.Build(scheduler_, state, command_, grid_, m) != ReferenceError::kNoError) {
     SetLastError(LocomotionPhaseError::kReferenceBuildFailed);
     return Context(nullptr);

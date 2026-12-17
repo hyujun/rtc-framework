@@ -158,7 +158,14 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
 
   void SetPolicyEnabled(bool enabled) noexcept { scheduler_.SetPolicyEnabled(enabled); }
 
-  void RequestReset() noexcept { scheduler_.RequestReset(); }
+  /// @brief Forwarded to `GaitScheduler::RequestReset`; the `Update` that
+  ///        applies it also drops the builder's kept lift-off heights
+  ///        (`StageReferenceBuilder::ForgetLevels`). The flag is set before the
+  ///        scheduler's and read after its `Advance`, so it is never late.
+  void RequestReset() noexcept {
+    forget_levels_.store(true, std::memory_order_release);
+    scheduler_.RequestReset();
+  }
 
   /// @return the outcome of the last `Update` (`kNotInitialised` before one).
   [[nodiscard]] LocomotionPhaseError LastUpdateError() const noexcept {
@@ -231,6 +238,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   bool initialised_{false};
 
   std::atomic<std::uint32_t> current_gait_{0};
+  std::atomic<bool> forget_levels_{false};
   std::atomic<int> last_update_error_{static_cast<int>(LocomotionPhaseError::kNotInitialised)};
 };
 

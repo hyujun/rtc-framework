@@ -8,6 +8,7 @@
 #include "rtc_mpc/handler/mpc_factory.hpp"
 #include "rtc_mpc/model/wb_layout.hpp"
 #include "rtc_mpc/phase/phase_context.hpp"
+#include "rtc_mpc/reference/support_level.hpp"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wconversion"
@@ -729,11 +730,11 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r) const n
   const auto& cmd = command_filter_.config();
   std::array<double, LocomotionDiagLogPod::kMaxContacts> z{};
   const std::size_t nc = ContactHeights(z);
-  double z_lo = std::numeric_limits<double>::infinity();
-  for (std::size_t c = 0; c < nc; ++c) {
-    z_lo = std::min(z_lo, z[c]);
-  }
-  const double height = r.q_ref[2] - z_lo;
+  // Over the plan's own stance contacts, as the reference states the height
+  // (rtc_mpc SupportLevel); check 2 above left the mask with one at least.
+  double support = 0.0;
+  static_cast<void>(mpc::SupportLevel(z.data(), nc, r.contact_mask, support));
+  const double height = r.q_ref[2] - support;
   if (!(height >= cmd.h_min && height <= cmd.h_max)) {
     return 7;
   }

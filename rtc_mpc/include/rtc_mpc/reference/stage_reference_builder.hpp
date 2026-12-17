@@ -55,10 +55,16 @@
 ///    `swing.touch_down_reference`: `stance` = the mean level of the other
 ///    contacts standing at its touch-down (none: `lift_off`), `lift_off` = the
 ///    level it left — and the contact stands on that level afterwards. Landings
-///    are placed in time order, so a later one reads the earlier ones. A node's
-///    support level is the mean level of its stance contacts (a flight node
-///    keeps the node before's). Shifting the snapshot's height shifts every
-///    height of the horizon by the same amount and nothing else.
+///    are placed in time order, so a later one reads the earlier ones; contacts
+///    landing at the same time are placed together, each from the contacts
+///    outside that group (the result does not depend on the contacts' order).
+///    A node's support level is @ref SupportLevel of its stance contacts'
+///    levels (a flight node keeps the node before's). Shifting the snapshot's
+///    height shifts every height of the horizon by the same amount and nothing
+///    else — but for a contact in the air at node 0, whose kept lift-off
+///    height is a world height of an earlier Build: it is only as good as the
+///    state's height origin is steady over one swing, and @ref ForgetLevels
+///    drops it where that cannot be assumed (a restart of the reference).
 ///  - **wrench**: every stance contact `F_z = m·|g| / n_stance`, else 0; a
 ///    flight node is all zero.
 ///
@@ -270,6 +276,12 @@ class StageReferenceBuilder {
   [[nodiscard]] ReferenceError Build(const GaitScheduler& scheduler,
                                      const MPCStateSnapshot& snapshot, const FilteredCommand& cmd,
                                      const NodeGrid& grid, std::int64_t first_index) noexcept;
+
+  /// @brief Drops the kept lift-off heights ("levels"): the next Build reads a
+  ///        contact in the air at node 0 as lifted off from the level of the
+  ///        contacts standing then. For a restart of the reference — the
+  ///        heights kept are those of the run before it. Same thread as Build.
+  void ForgetLevels() noexcept { lift_known_.fill(false); }
 
   /// @brief The last successfully built horizon (zeroed before the first).
   ///        Valid until the next Build.

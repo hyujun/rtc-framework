@@ -4,6 +4,7 @@
 #include "integrated_bringup/controllers/locomotion_controller.hpp"
 #include "integrated_bringup/support/owned_topics.hpp"
 #include "rtc_base/types/types.hpp"
+#include "rtc_mpc/reference/support_level.hpp"
 
 #include <algorithm>
 #include <array>
@@ -145,12 +146,14 @@ void LocomotionController::StepCommandOnTick() noexcept {
 void LocomotionController::LatchActivationHeight() noexcept {
   const auto& cfg = command_filter_.config();
   // The commanded height is one over the soles (the planner's reference adds
-  // the support level back): the base over the mean contact height.
+  // the support level back): the base over the level of the contacts the
+  // controller holds in stance (rtc_mpc SupportLevel) — every one at an
+  // activation.
   std::array<double, LocomotionDiagLogPod::kMaxContacts> soles{};
   const std::size_t nc = ContactHeights(soles);
   double support = 0.0;
-  for (std::size_t c = 0; c < nc; ++c) {
-    support += soles[c] / static_cast<double>(nc);
+  if (!mpc::SupportLevel(soles.data(), nc, contact_mask_, support)) {
+    return;  // no stance contact: the configured height stands
   }
   const double z = qp_state_.q(2) - support;
   if (!std::isfinite(z)) {
