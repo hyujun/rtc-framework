@@ -362,6 +362,7 @@ TEST_F(JointLimitConstraintTest, TheNarrowestBoxIsTheAssembledOne) {
   // Nothing assembled yet.
   EXPECT_TRUE(std::isinf(c.MinBoxWidth()));
   EXPECT_EQ(c.MinBoxWidthRow(), -1);
+  EXPECT_EQ(c.AssemblyCount(), 0U);
 
   // Away from every limit: the minimum of u − l, on the row that has it.
   Eigen::VectorXd q = MidConfig();
@@ -373,6 +374,7 @@ TEST_F(JointLimitConstraintTest, TheNarrowestBoxIsTheAssembledOne) {
   EXPECT_GT(narrowest, 0.0);
   EXPECT_EQ(c.MinBoxWidth(), narrowest);
   EXPECT_EQ(c.MinBoxWidthRow(), static_cast<int>(row));
+  EXPECT_EQ(c.AssemblyCount(), 1U);
 
   // A collapsed row: width 0 there, and it is the narrowest.
   q(1) = robot_info_.q_lower(1) + 0.001;

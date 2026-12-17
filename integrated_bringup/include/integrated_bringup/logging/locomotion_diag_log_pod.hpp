@@ -215,7 +215,8 @@ struct LocomotionDiagLogPod {
   double hand_ff_max_abs{0.0};         ///< the largest hand feedforward this tick [N·m]
   // ── Appended: what the QP's rows asked for, as assembled this tick — they
   // exist on a tick whose solve failed, which the margin_* columns (a slack at
-  // the solution) do not. NaN / −1 on a tick the QP did not run. ──
+  // the solution) do not. NaN / −1 on a tick that did not assemble them (no
+  // QP, a refused reference's skipped solve, the constraint off). ──
   /// The contact acceleration rows' anchor error per contact, [p − p*; log3(R R*ᵀ)]
   /// in world axes [m, rad]; 0 on the tick the anchor was latched, NaN while the
   /// contact has no anchor (released, or the rows carry no Baumgarte term).

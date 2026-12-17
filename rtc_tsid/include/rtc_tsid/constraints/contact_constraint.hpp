@@ -114,6 +114,11 @@ class ContactConstraint final : public ConstraintBase {
     return slots_[i].error;
   }
 
+  // How many times ComputeEquality wrote this constraint's rows. A reader of
+  // the accessors here tells "assembled on this solve" from "left from an
+  // earlier one" (a skipped tick, the constraint off) by whether it moved.
+  [[nodiscard]] std::uint64_t AssemblyCount() const noexcept { return assembly_count_; }
+
   // a_c* of contact `i` on the last ComputeEquality (zero when inactive or off).
   [[nodiscard]] const Eigen::Matrix<double, 6, 1>& TargetAcceleration(
       std::size_t i) const noexcept {
@@ -141,6 +146,7 @@ class ContactConstraint final : public ConstraintBase {
   };
 
   std::vector<Slot> slots_;
+  std::uint64_t assembly_count_{0};
 };
 
 }  // namespace rtc::tsid

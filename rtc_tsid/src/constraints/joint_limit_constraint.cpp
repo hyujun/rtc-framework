@@ -217,6 +217,7 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
   cut_count_ = cut;
   min_width_ = min_width;
   min_width_row_ = min_width_row;
+  ++assembly_count_;
 }
 
 void JointLimitConstraint::MinSlack(const ContactState& /*contacts*/,

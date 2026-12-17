@@ -716,10 +716,18 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     }
     offset += dim;
   }
-  // The rows as assembled: only on a tick the QP ran, as wrench_des.
+  // The rows as assembled: only on a tick that assembled them (not one without
+  // the QP, a refused reference's skipped solve, or the constraint off).
   d.anchor_err.fill(kNaN);
   d.anchor_acc.fill(kNaN);
-  const rtc::tsid::ContactConstraint* anchors = s != nullptr ? qp_.ContactRows() : nullptr;
+  const rtc::tsid::ContactConstraint* anchors = qp_.ContactRows();
+  if (anchors != nullptr) {
+    const std::uint64_t count = anchors->AssemblyCount();
+    if (count == diag_anchor_assembly_) {
+      anchors = nullptr;
+    }
+    diag_anchor_assembly_ = count;
+  }
   for (std::size_t c = 0; anchors != nullptr && c < contact_frames_full_.size(); ++c) {
     if (!anchors->AnchorLatched(c)) {
       continue;
@@ -731,7 +739,14 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
       d.anchor_acc[c * 6 + k] = a(static_cast<Eigen::Index>(k));
     }
   }
-  const rtc::tsid::JointLimitConstraint* box = s != nullptr ? qp_.JointLimits() : nullptr;
+  const rtc::tsid::JointLimitConstraint* box = qp_.JointLimits();
+  if (box != nullptr) {
+    const std::uint64_t count = box->AssemblyCount();
+    if (count == diag_box_assembly_) {
+      box = nullptr;
+    }
+    diag_box_assembly_ = count;
+  }
   const bool boxed = box != nullptr && box->MinBoxWidthRow() >= 0;
   d.jbox_width_min = boxed ? box->MinBoxWidth() : kNaN;
   d.jbox_width_joint = boxed ? box->MinBoxWidthRow() : -1;
