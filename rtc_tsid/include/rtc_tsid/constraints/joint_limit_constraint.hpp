@@ -65,8 +65,9 @@ namespace rtc::tsid {
 // −v). A viable state also keeps the one-tick position bound (the condition says nothing once v⁺ <
 // 0, where a stop within the tick can still carry q past the limit under c = ½); a state past
 // viability takes the brake alone. The velocity bounds, the band collapse and acceleration_max
-// follow as above. ViabilityBoundCount() counts the rows whose box side this bound set (tighter
-// than the velocity bound). Without the key nothing changes.
+// follow as above. ViabilityBoundCount() counts the box sides this bound set (tighter than the
+// one-tick and velocity bounds, and left so by the collapse and acceleration_max);
+// ViabilityActiveCount() those a solution sits on. Without the key nothing changes.
 //
 // `acceleration_max` (optional, scalar or one value per row, > 0): a plain
 // |a_i| ≤ a_max_i cut into the same row — the box is intersected AFTER the
@@ -123,9 +124,16 @@ class JointLimitConstraint final : public ConstraintBase {
 
   [[nodiscard]] bool ViabilityEnabled() const noexcept { return has_viability_; }
 
-  // Rows of the last ComputeInequality whose box side the viability bound set
-  // (tighter than the velocity bound); 0 without `viability_acceleration`.
+  // Box sides of the last ComputeInequality the viability bound set (header);
+  // 0 without `viability_acceleration`. Far from the limits with a small D
+  // most rows count: the bound is set but not reached.
   [[nodiscard]] int ViabilityBoundCount() const noexcept { return viability_bound_count_; }
+
+  // Of those sides, the ones the acceleration `a` [nv] sits on: within
+  // tol · max(1, |side|) of it or beyond. Read after the solve with its
+  // a_opt; 0 without the key, before any assembly, or when a is shorter than nv.
+  [[nodiscard]] int ViabilityActiveCount(const Eigen::Ref<const Eigen::VectorXd>& a,
+                                         double tol) const noexcept;
 
   // Rows of the last ComputeInequality past viability (braking at D cannot
   // stop before the limit); 0 without the key.
@@ -160,6 +168,8 @@ class JointLimitConstraint final : public ConstraintBase {
   bool has_viability_{false};
   Eigen::VectorXd a_viab_;  // [n_rows] D when has_viability_
   int viability_bound_count_{0};
+  Eigen::VectorXd viab_ub_side_;  // [n_rows] upper side the viability bound set; +inf = none
+  Eigen::VectorXd viab_lb_side_;  // [n_rows] lower side; −inf = none
   int non_viable_count_{0};
   std::vector<int> q_index_;  // [n_rows] q entry of row i
 

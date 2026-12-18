@@ -579,6 +579,44 @@ TEST_F(JointLimitConstraintTest, ViabilityNeverAsksForMoreThanDOfAJointHeadingFo
   }
 }
 
+// The active count reads a solution against the sides the viability bound
+// set: a joint past viability, solved onto its −D side, counts; one inside
+// its box does not; a box without the key counts nothing.
+TEST_F(JointLimitConstraintTest, ViabilityActiveCountCountsTheSidesASolutionSitsOn) {
+  constexpr double kBrake = 100.0;
+  JointLimitConstraint c;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = kBrake;
+  c.Init(*model_, robot_info_, cache_, cfg);
+  Eigen::VectorXd a = Eigen::VectorXd::Zero(robot_info_.nv);
+  EXPECT_EQ(c.ViabilityActiveCount(a, 1.0e-5), 0);  // nothing assembled yet
+  Eigen::VectorXd q = MidConfig();
+  Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+  q(0) = QMax(0) - 0.001;
+  v(0) = 1.5;
+  const Box b = Assemble(c, q, v);
+  ASSERT_DOUBLE_EQ(b.u(0), -kBrake);
+  ASSERT_LT(b.l(0), b.u(0) - 1.0);
+  for (int i = 0; i < robot_info_.nv; ++i) {
+    a(i) = 0.5 * (b.l(i) + b.u(i));
+  }
+  EXPECT_EQ(c.ViabilityActiveCount(a, 1.0e-5), 0);
+  a(0) = b.u(0);
+  EXPECT_EQ(c.ViabilityActiveCount(a, 1.0e-5), 1);
+  a(0) = b.u(0) - 1.0;
+  EXPECT_EQ(c.ViabilityActiveCount(a, 1.0e-5), 0);
+  EXPECT_EQ(c.ViabilityActiveCount(a.head(robot_info_.nv - 1), 1.0e-5), 0);
+
+  JointLimitConstraint plain;
+  InitDefault(plain);
+  const Box p = Assemble(plain, q, v);
+  a(0) = p.u(0);
+  EXPECT_EQ(plain.ViabilityActiveCount(a, 1.0e-5), 0);
+}
+
 // Far from the limits the velocity bound decides: the box is the one without
 // the key, and no row is counted.
 TEST_F(JointLimitConstraintTest, ViabilityLeavesTheVelocityBoxAwayFromTheLimits) {

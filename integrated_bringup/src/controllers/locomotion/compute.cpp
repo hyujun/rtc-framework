@@ -779,7 +779,11 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   d.jbox_inverted = box != nullptr ? box->InvertedCount() : -1;
   d.jbox_cut = box != nullptr ? box->CutCount() : -1;
   const bool viab = box != nullptr && box->ViabilityEnabled();
-  d.jbox_viab = viab ? box->ViabilityBoundCount() : -1;
+  // Sides the solution sits on, within 1e-5 relative (10× the shipped eps_abs).
+  constexpr double kViabilityActiveTol = 1.0e-5;
+  d.jbox_viab = viab && s != nullptr && s->tau_valid
+                    ? box->ViabilityActiveCount(s->a_opt, kViabilityActiveTol)
+                    : -1;
   d.jbox_nonviable = viab ? box->NonViableCount() : -1;
   d.soft_res.fill(kNaN);
   const rtc::tsid::ContactSoftTask* soft = qp_.ContactSoft();

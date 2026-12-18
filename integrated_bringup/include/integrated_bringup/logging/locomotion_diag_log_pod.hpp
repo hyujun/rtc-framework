@@ -229,10 +229,12 @@ struct LocomotionDiagLogPod {
   std::int32_t jbox_width_joint{-1};  ///< its actuated joint (0-based); −1 = none
   std::int32_t jbox_inverted{-1};     ///< rows whose box was empty and was collapsed
   std::int32_t jbox_cut{-1};          ///< rows cut to the acceleration limit
-  /// Rows whose viability bound (joint_limit.viability_acceleration) was the
-  /// binding position bound; −1 = no box this tick or viability off.
+  /// Box sides the viability bound (joint_limit.viability_acceleration) set
+  /// that the solution sits on; −1 = no box this tick, viability off, or the
+  /// tick did not solve.
   std::int32_t jbox_viab{-1};
-  /// Rows already past their viability (their bound is braking at D); −1 as jbox_viab.
+  /// Rows already past their viability (their bound is braking at D); −1 = no
+  /// box this tick or viability off.
   std::int32_t jbox_nonviable{-1};
   /// The soft contact axes' residual at the solution per contact,
   /// ‖J_c a + J̇_c v − a_c*‖ over its soft axes [m/s², rad/s²]; NaN when the

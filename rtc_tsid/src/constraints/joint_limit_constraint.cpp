@@ -154,6 +154,28 @@ void JointLimitConstraint::Init(const pinocchio::Model& model, const RobotModelI
   a_pos_ub_.setZero(n_rows_);
   a_vel_lb_.setZero(n_rows_);
   a_vel_ub_.setZero(n_rows_);
+  viab_ub_side_.setConstant(n_rows_, std::numeric_limits<double>::infinity());
+  viab_lb_side_.setConstant(n_rows_, -std::numeric_limits<double>::infinity());
+}
+
+int JointLimitConstraint::ViabilityActiveCount(const Eigen::Ref<const Eigen::VectorXd>& a,
+                                               double tol) const noexcept {
+  if (!has_viability_ || a.size() < n_base_ + n_rows_) {
+    return 0;
+  }
+  int active = 0;
+  for (int i = 0; i < n_rows_; ++i) {
+    const double ai = a(n_base_ + i);
+    const double ub = viab_ub_side_(i);
+    const double lb = viab_lb_side_(i);
+    if (std::isfinite(ai) && std::isfinite(ub) && ai >= ub - tol * std::max(1.0, std::abs(ub))) {
+      ++active;
+    }
+    if (std::isfinite(ai) && std::isfinite(lb) && ai <= lb + tol * std::max(1.0, std::abs(lb))) {
+      ++active;
+    }
+  }
+  return active;
 }
 
 int JointLimitConstraint::EqDim(const ContactState& /*contacts*/) const noexcept {
@@ -217,6 +239,8 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
 
     // Viability (header): replaces the one-tick position bound. A non-finite
     // q or v keeps the NaN of the one-tick bound above (NUM-7).
+    bool ub_by_viab = false;
+    bool lb_by_viab = false;
     if (has_viability_ && std::isfinite(qi) && std::isfinite(vi)) {
       const double brake = a_viab_(i);
       bool past_ub = false;
@@ -226,10 +250,13 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
       // A viable state keeps the one-tick bound as well (the viability
       // condition says nothing once v⁺ < 0, where a one-tick stop may still
       // carry q past the limit); past viability the brake at D alone.
-      a_pos_ub_(i) = past_ub ? viab_ub : std::min(viab_ub, a_pos_ub_(i));
-      a_pos_lb_(i) = past_lb ? viab_lb : std::max(viab_lb, a_pos_lb_(i));
+      const double tick_ub = a_pos_ub_(i);
+      const double tick_lb = a_pos_lb_(i);
+      a_pos_ub_(i) = past_ub ? viab_ub : std::min(viab_ub, tick_ub);
+      a_pos_lb_(i) = past_lb ? viab_lb : std::max(viab_lb, tick_lb);
       non_viable += (past_ub ? 1 : 0) + (past_lb ? 1 : 0);
-      viab_bound += (a_pos_ub_(i) < a_vel_ub_(i) ? 1 : 0) + (a_pos_lb_(i) > a_vel_lb_(i) ? 1 : 0);
+      ub_by_viab = (past_ub || viab_ub <= tick_ub) && a_pos_ub_(i) < a_vel_ub_(i);
+      lb_by_viab = (past_lb || viab_lb >= tick_lb) && a_pos_lb_(i) > a_vel_lb_(i);
     }
 
     // 최종: tightening
@@ -272,6 +299,14 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
         u_block(i) = edge;
       }
     }
+
+    // The sides the viability bound set in the final box: a collapsed or cut
+    // row, or one acceleration_max tightened, was set by something else.
+    const bool ub_viab = ub_by_viab && u_block(i) == a_pos_ub_(i);
+    const bool lb_viab = lb_by_viab && l_block(i) == a_pos_lb_(i);
+    viab_ub_side_(i) = ub_viab ? u_block(i) : std::numeric_limits<double>::infinity();
+    viab_lb_side_(i) = lb_viab ? l_block(i) : -std::numeric_limits<double>::infinity();
+    viab_bound += (ub_viab ? 1 : 0) + (lb_viab ? 1 : 0);
 
     const double width = u_block(i) - l_block(i);
     if (std::isfinite(width) && width < min_width) {
