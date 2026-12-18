@@ -192,6 +192,15 @@ BuildReport BuildConstraints(const YAML::Node& constraints, const TaskFactoryCon
             "tsid.constraints." + key +
             ".inactive_lambda: zero needs solver.warm_start: previous_result_reset_mu");
       }
+      // The soft axes' cost is a task the caller wires (ContactSoftTask, the
+      // locomotion builder); without it those rows would be 0 = 0 with
+      // nothing in their place.
+      if (c->HasSoftAxes() && !ctx.poses_soft_contact_axes) {
+        throw std::invalid_argument(
+            "tsid.constraints." + key +
+            ".soft_axes: no soft contact task poses these axes (it is not a "
+            "factory type; the locomotion builder wires one)");
+      }
       c->SetContactManager(ctx.contacts);
       constraint = std::move(c);
     } else if (type == "joint_limit") {

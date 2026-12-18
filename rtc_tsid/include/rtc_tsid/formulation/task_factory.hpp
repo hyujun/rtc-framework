@@ -32,11 +32,11 @@ namespace rtc::tsid {
 // period (joint_limit, torque_limit) take it when their `dt` is missing and
 // throw std::invalid_argument when it disagrees (#1019); a contact_constraint
 // with inactive_lambda zero on a WQP / HQP whose solver.warm_start is
-// previous_result throws std::invalid_argument too. An unknown type is
-// skipped with an error message; the caller logs the messages (rtc_tsid has
-// no logger). The report lists what was built so the caller can post-process
-// (its own keys, pointers it keeps for diagnostics).
-// ────────────────────────────────────────────────
+// previous_result throws std::invalid_argument too, and so does one with
+// soft_axes unless the context's caller poses their cost (it is no factory type). An unknown type
+// is skipped with an error message; the caller logs the messages (rtc_tsid has no logger). The
+// report lists what was built so the caller can post-process (its own keys, pointers it keeps for
+// diagnostics). ────────────────────────────────────────────────
 
 struct TaskFactoryContext {
   const pinocchio::Model* model{nullptr};
@@ -49,6 +49,9 @@ struct TaskFactoryContext {
   const ObjectFrame* object_frame{nullptr};
   const ObjectStateProvider* object_state{nullptr};
   double control_period{0.0};  // [s] > 0: the period-integrating constraints' dt
+  // The caller poses the soft contact axes' cost itself (ContactSoftTask, the
+  // locomotion builder); otherwise a contact_constraint with soft_axes throws.
+  bool poses_soft_contact_axes{false};
 };
 
 struct FactoryMessage {

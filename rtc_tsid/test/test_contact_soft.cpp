@@ -4,6 +4,8 @@
 // bit for bit, a soft axis writes 0 = 0 and the task carries the same target,
 // and the soft solution approaches the hard one as the weight grows.
 #include "loco_wbc_fixture.hpp"
+#include "rtc_tsid/formulation/task_factory.hpp"
+#include "rtc_tsid/formulation/wqp_formulation.hpp"
 #include "rtc_tsid/tasks/contact_soft_task.hpp"
 
 #include <gtest/gtest.h>
@@ -221,6 +223,29 @@ TEST(ContactSoft, YamlRefusalsHaveAnAcceptedTwin) {
   YAML::Node scalar = WithSoftAxes(kRotation, 1.0e3);
   scalar["constraints"]["contact"]["soft_axes"] = 1;
   refused(scalar);
+}
+
+// The generic task factory has no soft task to put in the rows' place: a
+// contact_constraint entry with a soft axis is refused there, and the same
+// entry without one builds.
+TEST(ContactSoft, TheTaskFactoryRefusesSoftAxesItCannotPose) {
+  LocoRig rig;
+  const TaskFactoryContext ctx{rig.model.get(), &rig.info, &rig.cache, &rig.b.Contacts()};
+  auto build = [&](const char* entry) {
+    WQPFormulation f;
+    YAML::Node cfg;
+    cfg["formulation_type"] = "wqp";
+    f.Init(*rig.model, rig.info, rig.b.Contacts(), cfg);
+    YAML::Node constraints;
+    constraints["contact"] = YAML::Load(entry);
+    return BuildConstraints(constraints, ctx, f).built.size();
+  };
+  EXPECT_THROW(static_cast<void>(build("{type: contact_constraint, baumgarte: {kp: 1.0, kd: 2.0}, "
+                                       "soft_axes: [0, 0, 0, 1, 1, 0]}")),
+               std::invalid_argument);
+  EXPECT_EQ(build("{type: contact_constraint, baumgarte: {kp: 1.0, kd: 2.0}, "
+                  "soft_axes: [0, 0, 0, 0, 0, 0]}"),
+            1U);
 }
 
 }  // namespace

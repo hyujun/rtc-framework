@@ -246,6 +246,7 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
   ctx.cache = &cache;
   ctx.contacts = &contacts_;
   ctx.control_period = control_period;
+  ctx.poses_soft_contact_axes = true;  // ContactSoftTask below
   auto& f = controller_.Formulation();
   const BuildReport built_tasks = BuildTasks(task_entries, ctx, f);
   const BuildReport built_constraints = BuildConstraints(constraint_entries, ctx, f);
