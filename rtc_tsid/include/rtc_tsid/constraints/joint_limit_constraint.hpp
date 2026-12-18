@@ -57,16 +57,16 @@ namespace rtc::tsid {
 //   r_c = −v/dt − c·D + √Δ_c / (2·dt²),
 //   Δ_c = 8·D·dt²·d + 8·(c − 1)·D·dt³·v + 4·c²·D²·dt⁴.
 // The substep factor c ∈ [½, 1] (above) is taken at its worst: c = 1 when
-// r_1 ≥ 0, c = ½ otherwise. A state from which no braking at D stops in time
-// (Δ < 0) is past viability; its bound is max(−v/dt, −D) — brake at D and
-// let the joint run v²/2D into the margin band rather than ask for the
-// one-tick stop. The lower side mirrors (d = q − q_min, velocity −v). A
-// viable state also keeps the one-tick position bound (the condition says
-// nothing once v⁺ < 0, where a stop within the tick can still carry q past
-// the limit under c = ½); a state past viability takes the brake alone. The
-// velocity bounds, the band collapse and acceleration_max follow as above. ViabilityBoundCount()
-// counts the rows whose box side this bound set (tighter than the velocity bound). Without the key
-// nothing changes.
+// r_1 ≥ 0, c = ½ otherwise. A state from which braking at D no longer stops
+// in time (r_c < −D, or Δ < 0: a = −D itself breaks the condition) is past
+// viability; its bound is max(−v/dt, −D) — brake at D and let the joint run
+// about v²/2D into the margin band rather than ask for braking harder than D
+// (the bound is continuous there, at r_c = −D). The lower side mirrors (d = q − q_min, velocity
+// −v). A viable state also keeps the one-tick position bound (the condition says nothing once v⁺ <
+// 0, where a stop within the tick can still carry q past the limit under c = ½); a state past
+// viability takes the brake alone. The velocity bounds, the band collapse and acceleration_max
+// follow as above. ViabilityBoundCount() counts the rows whose box side this bound set (tighter
+// than the velocity bound). Without the key nothing changes.
 //
 // `acceleration_max` (optional, scalar or one value per row, > 0): a plain
 // |a_i| ≤ a_max_i cut into the same row — the box is intersected AFTER the

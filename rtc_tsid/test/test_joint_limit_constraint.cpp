@@ -546,6 +546,39 @@ TEST_F(JointLimitConstraintTest, ViabilityBrakesAtDOnceAJointIsPastIt) {
   EXPECT_LE(overshoot, speed * speed / (2.0 * kBrake) + speed * kDt);
 }
 
+// A joint heading for its limit is never asked to brake harder than D: as
+// the gap closes the bound falls to −D where braking at D stops just in time,
+// and from there (past viability) it stays at −D, counted as non-viable —
+// no harder braking before that point, no jump back at it.
+TEST_F(JointLimitConstraintTest, ViabilityNeverAsksForMoreThanDOfAJointHeadingForTheLimit) {
+  constexpr double kBrake = 50.0;
+  JointLimitConstraint c;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = kBrake;
+  c.Init(*model_, robot_info_, cache_, cfg);
+  for (const double speed : {0.5, 1.0, 1.5}) {
+    SCOPED_TRACE(speed);
+    const double reach = speed * speed / (2.0 * kBrake);
+    for (double gap = 0.2; gap > 2.0e-4; gap *= 0.97) {
+      Eigen::VectorXd q = MidConfig();
+      Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+      q(0) = QMax(0) - gap;
+      v(0) = speed;
+      const Box b = Assemble(c, q, v);
+      EXPECT_GE(b.u(0), -kBrake - 1e-9) << "gap " << gap;
+      if (gap >= reach + speed * kDt) {
+        EXPECT_EQ(c.NonViableCount(), 0) << "gap " << gap;
+      } else if (gap < reach - speed * kDt) {
+        EXPECT_EQ(c.NonViableCount(), 1) << "gap " << gap;
+        EXPECT_DOUBLE_EQ(b.u(0), -kBrake) << "gap " << gap;
+      }
+    }
+  }
+}
+
 // Far from the limits the velocity bound decides: the box is the one without
 // the key, and no row is counted.
 TEST_F(JointLimitConstraintTest, ViabilityLeavesTheVelocityBoxAwayFromTheLimits) {

@@ -13,8 +13,10 @@ namespace {
 
 // The upper acceleration bound of the viability condition (header) for a
 // joint at distance d below its limit, moving toward it at v: the largest a
-// after which braking at D still stops in time. `non_viable` is set when no
-// such a exists (the bound is then max(−v/dt, −brake)). Finite inputs only.
+// after which braking at D still stops in time. `non_viable` is set when the
+// state is past viability — braking at D itself (a = −D) no longer keeps the
+// next state viable (r_c < −D, or no root) — and the bound is then
+// max(−v/dt, −brake), continuous with r_c at r_c = −D. Finite inputs only.
 double ViabilityUpper(double d, double v, double brake, double dt, bool& non_viable) noexcept {
   const double dt2 = dt * dt;
   const auto root = [&](double c, double& r) {
@@ -32,7 +34,7 @@ double ViabilityUpper(double d, double v, double brake, double dt, bool& non_via
   if (root(1.0, r) && r >= 0.0) {  // c = 1 is the worst case for a ≥ 0
     return std::max(stop, r);
   }
-  if (root(0.5, r)) {  // c = ½ is the worst case for a < 0
+  if (root(0.5, r) && r >= -brake) {  // c = ½ is the worst case for a < 0
     return std::max(stop, r);
   }
   non_viable = true;
