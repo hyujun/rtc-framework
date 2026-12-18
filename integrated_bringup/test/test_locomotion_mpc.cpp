@@ -1069,8 +1069,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "anchor_err_b_ry,anchor_err_b_rz,anchor_acc_a_x,anchor_acc_a_y,anchor_acc_a_z,"
       "anchor_acc_a_rx,anchor_acc_a_ry,anchor_acc_a_rz,anchor_acc_b_x,anchor_acc_b_y,"
       "anchor_acc_b_z,anchor_acc_b_rx,anchor_acc_b_ry,anchor_acc_b_rz,"
-      "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut,"
-      "obs_contact_loaded,obs_contact_valid,contact_phase_a,contact_phase_b,"
+      "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut,jbox_viab,jbox_nonviable,"
+      "soft_res_a,soft_res_b,obs_contact_loaded,obs_contact_valid,contact_phase_a,contact_phase_b,"
       "contact_early,contact_late,contact_timeouts,"
       "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks";
   ASSERT_GE(header.str().size(), tail.size());
@@ -1078,7 +1078,7 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
   const std::string row_tail =
       ",0,-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
-      ",0,-1,-1,-1"
+      ",0,-1,-1,-1,-1,-1,0,0"
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1";
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
