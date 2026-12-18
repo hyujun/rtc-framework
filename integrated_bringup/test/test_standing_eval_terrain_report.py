@@ -131,3 +131,45 @@ def test_a_run_it_cannot_read_is_an_error_not_a_verdict(tmp_path, capsys):
     assert "FileNotFoundError" in reports[1]["error"]
     assert "did not load" in reports[2]["error"] and reports[2]["terrain"] == "tilt:pitch=2"
     assert capsys.readouterr().out.count("ERROR") == 3
+
+
+URDF = """<robot name="r">
+  <link name="base"/><link name="a"/><link name="b"/><link name="c"/><link name="d"/>
+  <joint name="ankle_roll" type="revolute"><parent link="base"/><child link="a"/>
+    <limit lower="-0.25" upper="0.25" effort="1" velocity="1"/></joint>
+  <joint name="knee" type="revolute"><parent link="a"/><child link="b"/>
+    <limit lower="0" upper="2" effort="1" velocity="1"/></joint>
+  <joint name="wheel" type="continuous"><parent link="b"/><child link="c"/></joint>
+  <joint name="mount" type="fixed"><parent link="c"/><child link="d"/></joint>
+</robot>
+"""
+
+
+def test_the_joints_margins_come_from_the_urdf_run_json_names(tmp_path):
+    urdf = tmp_path / "robot.urdf"
+    urdf.write_text(URDF)
+    run = make_run(tmp_path / "out", 0, None)
+    note = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(
+        json.dumps({**note, "provenance": {"model_match": {"urdf": str(urdf)}}})
+    )
+    t = np.arange(3.0, T0 + 30.0, DT)
+    _write(
+        (run / terrain_report.walk_gate.DIAG).with_name("body_state.csv"),
+        {
+            "t_relative_s": t - 2.0,
+            "actual_pos_ankle_roll": np.full(len(t), -0.21),
+            "actual_pos_knee": np.full(len(t), 0.5),
+            "actual_pos_wheel": t,  # no range: not read
+        },
+    )
+    assert terrain_report.joint_limits({}) is None
+    assert terrain_report.joint_limits(json.loads((run / "run.json").read_text())) == {
+        "ankle_roll": (-0.25, 0.25),
+        "knee": (0.0, 2.0),
+    }
+    m = terrain_report.report(run)["joint_limit_margin"]["walking_min"]
+    assert list(m) == ["ankle_roll", "knee"]
+    assert abs(m["ankle_roll"] - 0.04) < 1e-9 and abs(m["knee"] - 0.5) < 1e-9
+    bare = make_run(tmp_path / "bare", 0, None)  # no provenance: no margins, still a report
+    assert terrain_report.report(bare)["joint_limit_margin"] is None

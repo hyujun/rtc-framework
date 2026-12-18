@@ -25,7 +25,18 @@ the truth log — against the run's terrain
 * ``swing_clearance`` — the lowest height of a foot centre over the terrain in
   the middle of each swing, less that foot's standing value;
 * ``loaded_foot_residual`` — a loaded foot's height over the terrain less its
-  standing value: near 0 when the feet stand on the terrain the spec describes.
+  standing value: near 0 when the feet stand on the terrain the spec describes;
+* ``joint_limit_margin`` — with the joints' position log and their limits:
+  each joint's smallest distance to its nearer position limit while walking,
+  and (in ``failure``) the joints nearest their limits at the failure — how
+  much of its range the walk already uses and whether a joint ran out of it.
+  A joint that already stood at a limit before the command (within
+  ``STANDING_AT_LIMIT``: a pose held against its stop) has no range for the
+  walk to use; it is listed in ``standing_at_limit`` and read nowhere else;
+* ``wbc`` — from the controller's log: the ticks its QP returned unsolved
+  while walking (``qp_status`` > 0, by status) and each contact's largest
+  anchor error (rotation about the horizontal axes, height) — how far a
+  stance foot was from the pose its contact rows hold it to.
 
 Nothing here judges: the caller holds the thresholds. Times are simulator
 seconds; the controller's log is put on them by the command's start, which
@@ -45,6 +56,9 @@ from rtc_tools.validation.terrain_mjcf import Terrain, height_at
 
 SWING_MIDDLE = 0.6  # the fraction of a swing, about its middle, the clearance is read on
 SWING_MIN_SAMPLES = 5
+POSITION_PREFIX = "actual_pos_"  # a joint position log's column: the prefix and the joint
+FAILURE_NEAREST_JOINTS = 3  # the joints a failure records nearest their limits
+STANDING_AT_LIMIT = 1e-3  # a joint this close to a limit while standing stands at it [rad or m]
 
 
 def _stats(values: Sequence[float], scale: float = 1.0) -> dict:
@@ -68,6 +82,91 @@ def _edge_times(
     )
 
 
+def joint_margins(
+    logs: Sequence[dict],
+    limits: dict[str, tuple[float, float]] | None,
+    shift: float,
+    t0: float,
+    t1: float,
+    failed_at: float | None,
+    stand_s: float,
+) -> dict:
+    """Each limited joint's distance to its nearer position limit (negative =
+    past it): ``walking_min`` the smallest over [t0, t1], joints in ascending
+    order, and ``at_failure`` the FAILURE_NEAREST_JOINTS smallest at the last
+    log row at or before `failed_at`. A joint within STANDING_AT_LIMIT of a
+    limit in the `stand_s` before t0 is only listed (``standing_at_limit``).
+    Log times + `shift` are simulator time. None without logs or limits."""
+    if not logs or not limits:
+        return {"walking_min": None, "standing_at_limit": None, "at_failure": None}
+    walking: dict[str, float] = {}
+    failure: dict[str, float] = {}
+    held: list[str] = []
+    for log in logs:
+        t = np.asarray(log["t_relative_s"], dtype=float) + shift
+        window = (t >= t0) & (t <= t1)
+        standing = (t >= t0 - stand_s) & (t < t0)
+        last = np.flatnonzero(t <= failed_at) if failed_at is not None else np.empty(0, int)
+        for column, q in log.items():
+            name = column[len(POSITION_PREFIX) :]
+            if not column.startswith(POSITION_PREFIX) or name not in limits:
+                continue
+            lo, hi = limits[name]
+            margin = np.minimum(np.asarray(q, dtype=float) - lo, hi - np.asarray(q, dtype=float))
+            before = margin[standing]
+            before = before[np.isfinite(before)]
+            if before.size and before.min() <= STANDING_AT_LIMIT:
+                held.append(name)
+                continue
+            inside = margin[window]
+            inside = inside[np.isfinite(inside)]
+            if inside.size:
+                walking[name] = float(inside.min())
+            if last.size and math.isfinite(margin[last[-1]]):
+                failure[name] = float(margin[last[-1]])
+    order = sorted(walking, key=walking.__getitem__)
+    nearest = sorted(failure, key=failure.__getitem__)[:FAILURE_NEAREST_JOINTS]
+    return {
+        "walking_min": {k: walking[k] for k in order},
+        "standing_at_limit": sorted(held),
+        "at_failure": {k: failure[k] for k in nearest} if failed_at is not None else None,
+    }
+
+
+def wbc_health(header: Sequence[str], diag: dict, window: np.ndarray) -> dict:
+    """The QP's unsolved ticks and each contact's largest anchor error over
+    `window` (rows of the controller's log); a log without the status or the
+    anchor columns gives None for them."""
+    out: dict = {
+        "qp_unsolved_ticks": None,
+        "qp_unsolved_by_status": None,
+        "anchor_tilt_err_max_rad": None,
+        "anchor_height_err_max_m": None,
+    }
+    if "qp_status" in diag:
+        status = np.asarray(diag["qp_status"], dtype=float)[window]
+        bad = status[np.isfinite(status) & (status > 0)]
+        codes, counts = np.unique(bad.astype(int), return_counts=True)
+        out["qp_unsolved_ticks"] = int(bad.size)
+        out["qp_unsolved_by_status"] = {str(c): int(n) for c, n in zip(codes, counts, strict=True)}
+    names = wm.contact_names(header)
+    if not names or f"anchor_err_{names[0]}_rx" not in diag:
+        return out
+
+    def peak(values: np.ndarray) -> float | None:
+        values = values[np.isfinite(values)]
+        return float(values.max()) if values.size else None
+
+    out["anchor_tilt_err_max_rad"] = {
+        c: peak(np.hypot(diag[f"anchor_err_{c}_rx"], diag[f"anchor_err_{c}_ry"])[window])
+        for c in names
+    }
+    out["anchor_height_err_max_m"] = {
+        c: peak(np.abs(np.asarray(diag[f"anchor_err_{c}_z"]))[window]) for c in names
+    }
+    return out
+
+
 def summarise(
     samples: Sequence[sm.Sample],
     sim_t: Sequence[float] | None,
@@ -88,13 +187,18 @@ def summarise(
     contact_on: float = 0.05,
     contact_off: float = 0.02,
     edge_window_s: float = 0.2,
+    joint_logs: Sequence[dict] = (),
+    joint_limits: dict[str, tuple[float, float]] | None = None,
 ) -> dict:
     """The run's terrain summary (module docstring).
 
     `sim_t` is the recorder's simulator time per sample (its own ``t`` when
     None; a sample without one is left out), `start_sim` the command script's start on it, `header` / `diag` the
     controller's log, `truth` the truth log on the log's rows (None without
-    one), `script` the command script the run published.
+    one), `script` the command script the run published. `joint_logs` are
+    joint position logs on the controller log's clock (``t_relative_s`` and
+    ``actual_pos_<joint>`` columns) and `joint_limits` the joints' position
+    limits [rad or m]; without both there is no ``joint_limit_margin``.
     """
     if not samples:
         return {"error": "no recorder samples"}
@@ -215,6 +319,19 @@ def summarise(
             "terrain_at_base": height_at(terrain, pos[i, 0], pos[i, 1]),
         }
     until = min(failed_at, walk_end) if failed_at is not None else walk_end
+    shift = start_sim - float(diag["t_relative_s"][moving[0]])  # the log's clock to sim time
+    margins = joint_margins(joint_logs, joint_limits, shift, start_sim, until, failed_at, stand_s)
+    out["joint_limit_margin"] = (
+        None
+        if margins["walking_min"] is None
+        else {
+            "walking_min": margins["walking_min"],
+            "standing_at_limit": margins["standing_at_limit"],
+        }
+    )
+    if out["failure"] is not None:
+        out["failure"]["joint_limit_margin"] = margins["at_failure"]
+    out["wbc"] = wbc_health(header, diag, (t_diag >= start_sim) & (t_diag <= until))
     walking = (t >= start_sim) & (t <= until)
 
     # The base over the support surface.

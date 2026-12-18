@@ -22,6 +22,7 @@ MJCF = """<mujoco>
 </mujoco>"""
 FLOOR_Z = 0.01
 GRID = "grid:cell=0.3,amp=0.005,seed=7,x=-0.6/1.8,y=-0.6/0.6,clear=0.4"
+OBJECTS = "objects:n=6,h=0.015,size=0.05/0.04,x=0.5/1.5,y=-0.3/0.3,seed=3"
 
 
 @pytest.fixture
@@ -111,6 +112,8 @@ def test_a_tilt_turns_the_floor_about_its_pivot_and_nothing_else(
         "tilt:pitch=-5,from=0.5",
         "tilt:roll=5,from=0.5",
         "tilt:pitch=-3,roll=-4,from=0.7,length=10,width=8",
+        OBJECTS,
+        OBJECTS.replace("seed=3", "seed=4") + ",yaw=35",
     ],
 )
 def test_steps_and_tiles_are_world_geoms_at_the_spec_heights(source, tmp_path, spec):
@@ -204,6 +207,25 @@ def test_a_grid_is_named_by_its_seed_and_keeps_its_start_zone(source, tmp_path):
     assert first[2]["sha256"] == made(source, tmp_path, GRID)[2]["sha256"]
 
 
+def test_objects_are_named_by_their_seed_and_lie_in_their_rectangle(source, tmp_path):
+    a, b = tm.parse_spec(OBJECTS), tm.parse_spec(OBJECTS)
+    other = tm.parse_spec(OBJECTS.replace("seed=3", "seed=4"))
+    assert a.centres == b.centres != other.centres
+    assert len(a.centres) == 6
+    assert all(0.5 <= x <= 1.5 and -0.3 <= y <= 0.3 for x, y in a.centres)
+    for cx, cy in a.centres:  # the top of each box, and the floor just past its footprint
+        assert tm.height_at(a, cx + 0.024, cy - 0.019) == 0.015
+    assert tm.height_at(a, 0.0, 0.0) == 0.0 and tm.height_at(a, 3.0, 0.0) == 0.0
+    # LO == HI pins a coordinate: every box on the line y = 0.1.
+    line = tm.parse_spec(OBJECTS.replace("y=-0.3/0.3", "y=0.1/0.1"))
+    assert all(y == 0.1 for _, y in line.centres)
+    assert tm.height_at(line, line.centres[0][0], 0.1 + 0.021) == 0.0  # 0.02 half-width
+    # yaw turns each footprint about its own centre.
+    turned = tm.parse_spec("objects:n=1,h=0.01,size=0.2/0.02,x=1/1,y=0/0,seed=1,yaw=90")
+    assert tm.height_at(turned, 1.0, 0.09) == 0.01 and tm.height_at(turned, 1.09, 0.0) == 0.0
+    assert made(source, tmp_path, OBJECTS)[2]["geoms_added"] == 6
+
+
 @pytest.mark.parametrize(
     "spec",
     [
@@ -223,6 +245,15 @@ def test_a_grid_is_named_by_its_seed_and_keeps_its_start_zone(source, tmp_path):
         "grid:cell=0.3,amp=0.005,seed=1,x=1/0,y=0/1",
         "grid:cell=0.3,amp=0.005,seed=1,x=0,y=0/1",
         "step:x0=nan,h=0.02",
+        "objects:n=0,h=0.01,size=0.05/0.04,x=0/1,y=0/1,seed=1",
+        "objects:n=1.5,h=0.01,size=0.05/0.04,x=0/1,y=0/1,seed=1",
+        "objects:n=2,h=0,size=0.05/0.04,x=0/1,y=0/1,seed=1",
+        "objects:n=2,h=-0.01,size=0.05/0.04,x=0/1,y=0/1,seed=1",
+        "objects:n=2,h=0.01,size=0/0.04,x=0/1,y=0/1,seed=1",
+        "objects:n=2,h=0.01,size=0.05,x=0/1,y=0/1,seed=1",
+        "objects:n=2,h=0.01,size=0.05/0.04,x=1/0,y=0/1,seed=1",
+        "objects:n=2,h=0.01,size=0.05/0.04,x=0/1,y=0/1",
+        "objects:n=2,h=0.01,size=0.05/0.04,x=0/1,y=0/1,seed=1,clear=0.3",
     ],
 )
 def test_a_spec_it_does_not_understand_is_refused(spec):
