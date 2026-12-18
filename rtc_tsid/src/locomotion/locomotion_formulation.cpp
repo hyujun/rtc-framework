@@ -5,6 +5,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -184,12 +185,14 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
 
   // ── Tasks and constraints through the dispatch ──
   const YAML::Node tasks = wbq["tasks"];
-  RefuseUnknownKeys(tasks, {"posture", "feet", "torso", "force", "com"}, "whole_body_qp.tasks");
+  RefuseUnknownKeys(tasks, {"posture", "feet", "torso", "force", "com", "contact_soft"},
+                    "whole_body_qp.tasks");
   const YAML::Node constraints = wbq["constraints"];
   RefuseUnknownKeys(constraints, {"eom", "contact", "friction_cone", "joint_limit", "torque_limit"},
                     "whole_body_qp.constraints");
   if (constraints) {  // a map by now
-    RefuseUnknownKeys(constraints["contact"], {"baumgarte", "terrain_height", "inactive_lambda"},
+    RefuseUnknownKeys(constraints["contact"],
+                      {"baumgarte", "terrain_height", "inactive_lambda", "soft_axes"},
                       "whole_body_qp.constraints.contact");
   }
   if (!tasks || !tasks["posture"] || !tasks["feet"] || !tasks["torso"] || !tasks["force"]) {
@@ -264,6 +267,27 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
     com_ = static_cast<CoMTask*>(com->task);
   }
   contact_rows_ = static_cast<ContactConstraint*>(built_constraints.Find("contact")->constraint);
+  // The soft axes' cost reads the constraint's target, so it is built after
+  // it and wired here (it is not a task_factory type).
+  contact_soft_ = nullptr;
+  if (contact_rows_->HasSoftAxes()) {
+    if (!tasks["contact_soft"]) {
+      throw std::invalid_argument(
+          "whole_body_qp.tasks.contact_soft: required when constraints.contact.soft_axes has a "
+          "soft axis");
+    }
+    RefuseUnknownKeys(tasks["contact_soft"], {"weight", "priority"},
+                      "whole_body_qp.tasks.contact_soft");
+    auto soft = std::make_unique<ContactSoftTask>();
+    soft->Init(model, robot_info, cache,
+               Entry(tasks["contact_soft"], "contact_soft", "whole_body_qp.tasks.contact_soft"));
+    soft->SetContactConstraint(contact_rows_);
+    contact_soft_ = soft.get();
+    f.AddTask(std::move(soft));
+  } else if (tasks["contact_soft"]) {
+    throw std::invalid_argument(
+        "whole_body_qp.tasks.contact_soft: no axis of constraints.contact.soft_axes is soft");
+  }
   const BuiltEntry* joint_limit = built_constraints.Find("joint_limit");
   joint_limits_ = joint_limit != nullptr
                       ? static_cast<JointLimitConstraint*>(joint_limit->constraint)

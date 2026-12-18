@@ -172,17 +172,19 @@ joint_limit:
   position_margin: 0.05  # [rad]
   velocity_margin: 0.1   # [rad/s]
   acceleration_max: 50.0 # 선택 [rad/s²] scalar 또는 관절별 — 같은 행에 |a| ≤ a_max 를 교차 (collapse 뒤, 상한 밖 box 는 ±a_max 로 절단)
+  viability_acceleration: 30.0 # 선택 [rad/s²] (헤더)
 torque_limit:
   tau_scale: 1.0         # (0, 1] effort 한계 배율
   rate_max: 1000.0       # 선택 [N·m/s] scalar 또는 관절별 — 같은 행에 τ_prev ± rate·dt (τ_prev 는 tau_valid tick 의 τ, 첫 tick 은 effort 만)
   dt: 0.002              # rate 의 제어 주기 [s]
 contact_accel:
-  baumgarte: {kp: [..6], kd: [..6]}   # 선택 — a_c* = −Kp⊙e − Kd⊙v_c, anchor 는 접촉 활성화 edge 에 latch (Reset · preset 재활성 · `Relatch` 에 재 latch; 접촉별 Kp 배율 `SetAnchorStiffness`, 헤더)
+  baumgarte: {kp: [..6], kd: [..6]}   # 선택 — a_c* = −Kp⊙e − Kd⊙v_c, anchor 는 접촉 활성화 edge 에 latch (재 latch · 접촉별 Kp 배율: 헤더)
   terrain_height: 0.0    # 선택 [m] — anchor z 를 이 값으로
   inactive_lambda: regularize   # | zero — 비활성 접촉의 예약 행에 I·λ = 0 (warm_start: previous_result_reset_mu 필요)
+  soft_axes: [0, 0, 0, 0, 0, 0]  # 선택 (헤더)
 ```
 
-Free-flyer root 의 6 DoF 는 행이 없다. margin 은 관절별로 clamp 하므로 범위가 좁은 관절 (gripper finger) 에서도 안전하다. 선택 키는 키가 없으면 행을 더하지 않고 기존 바이트 그대로다; preset 으로 `torque_limit` 을 끄면 rate 도 꺼진다. 접촉 활성화 ramp 시간의 기본값 `tsid.contacts_default_ramp_sec` 은 rtc_tsid 가 아니라 소비 컨트롤러가 읽는다.
+Free-flyer root 의 6 DoF 는 행이 없다. margin 은 관절별로 clamp 한다. 선택 키는 키가 없으면 행을 더하지 않고 기존 바이트 그대로다; preset 으로 `torque_limit` 을 끄면 rate 도 꺼진다. 접촉 활성화 ramp 시간의 기본값 `tsid.contacts_default_ramp_sec` 은 rtc_tsid 가 아니라 소비 컨트롤러가 읽는다.
 
 ## 디렉토리
 

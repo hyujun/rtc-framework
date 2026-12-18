@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -470,6 +471,121 @@ TEST_F(JointLimitConstraintTest, InitRejectsNonPositiveDtAndNonFiniteMargin) {
     info.v_max(0) = -1.0;
     EXPECT_THROW(c.Init(*model_, info, cache_, cfg), std::invalid_argument);
   }
+}
+
+// ── Viability bound (Del Prete 2018, `viability_acceleration`) ───────────────
+
+// Commanded the box's upper (lower) bound on every tick from a viable state,
+// a joint integrated with either substep coefficient never passes its
+// (margined) limit and its box never empties: braking at D stays possible.
+TEST_F(JointLimitConstraintTest, ViabilityKeepsAJointDrivenAtItsBoundInsideTheLimit) {
+  constexpr double kBrake = 100.0;
+  JointLimitConstraint c;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = kBrake;
+  c.Init(*model_, robot_info_, cache_, cfg);
+  ASSERT_TRUE(c.ViabilityEnabled());
+  for (const double coeff : {0.5, 1.0}) {
+    for (const int side : {+1, -1}) {
+      for (const double gap : {0.002, 0.02, 0.2}) {
+        const double limit = side > 0 ? QMax(0) : QMin(0);
+        Eigen::VectorXd q = MidConfig();
+        Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+        q(0) = limit - side * gap;
+        // Toward the limit at 90 % of the speed braking at D can stop.
+        v(0) = side * std::min(0.9 * std::sqrt(2.0 * kBrake * gap), VLim(0));
+        double worst = -std::numeric_limits<double>::infinity();
+        for (int k = 0; k < 400; ++k) {
+          const Box b = Assemble(c, q, v);
+          ASSERT_LE(b.l(0), b.u(0)) << coeff << " " << side << " " << gap << " " << k;
+          const double a = side > 0 ? b.u(0) : b.l(0);
+          q(0) += v(0) * kDt + coeff * a * kDt * kDt;
+          v(0) += a * kDt;
+          worst = std::max(worst, side * (q(0) - limit));
+        }
+        EXPECT_LE(worst, 1e-9) << coeff << " " << side << " " << gap;
+        EXPECT_EQ(c.NonViableCount(), 0);
+      }
+    }
+  }
+}
+
+// Past viability the bound brakes at D (max(−v/dt, −D)) instead of asking for
+// the one-tick stop: the joint runs about v²/2D into the margin band, and the
+// rows are counted.
+TEST_F(JointLimitConstraintTest, ViabilityBrakesAtDOnceAJointIsPastIt) {
+  constexpr double kBrake = 100.0;
+  JointLimitConstraint c;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = kBrake;
+  c.Init(*model_, robot_info_, cache_, cfg);
+  Eigen::VectorXd q = MidConfig();
+  Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+  const double speed = 1.5;
+  q(0) = QMax(0) - 0.001;
+  v(0) = speed;
+  const Box first = Assemble(c, q, v);
+  EXPECT_EQ(c.NonViableCount(), 1);
+  EXPECT_GE(c.ViabilityBoundCount(), 1);
+  EXPECT_DOUBLE_EQ(first.u(0), -kBrake);
+  double overshoot = 0.0;
+  for (int k = 0; k < 400; ++k) {
+    const Box b = Assemble(c, q, v);
+    ASSERT_LE(b.l(0), b.u(0)) << k;
+    q(0) += v(0) * kDt + 0.5 * b.u(0) * kDt * kDt;
+    v(0) += b.u(0) * kDt;
+    overshoot = std::max(overshoot, q(0) - QMax(0));
+  }
+  EXPECT_GT(overshoot, 0.0);
+  EXPECT_LE(overshoot, speed * speed / (2.0 * kBrake) + speed * kDt);
+}
+
+// Far from the limits the velocity bound decides: the box is the one without
+// the key, and no row is counted.
+TEST_F(JointLimitConstraintTest, ViabilityLeavesTheVelocityBoxAwayFromTheLimits) {
+  JointLimitConstraint plain;
+  InitDefault(plain);
+  JointLimitConstraint viab;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = 1.0e4;
+  viab.Init(*model_, robot_info_, cache_, cfg);
+  const Eigen::VectorXd q = MidConfig();
+  const Eigen::VectorXd v = Eigen::VectorXd::Constant(robot_info_.nv, 0.1);
+  const Box a = Assemble(plain, q, v);
+  const Box b = Assemble(viab, q, v);
+  EXPECT_EQ(viab.ViabilityBoundCount(), 0);
+  for (int i = 0; i < robot_info_.nv; ++i) {
+    EXPECT_EQ(a.l(i), b.l(i)) << i;
+    EXPECT_EQ(a.u(i), b.u(i)) << i;
+  }
+}
+
+TEST_F(JointLimitConstraintTest, ViabilityAccelerationIsRefusedOutOfRange) {
+  for (const double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()}) {
+    JointLimitConstraint c;
+    YAML::Node cfg;
+    cfg["dt"] = kDt;
+    cfg["viability_acceleration"] = bad;
+    EXPECT_THROW(c.Init(*model_, robot_info_, cache_, cfg), std::invalid_argument) << bad;
+  }
+  JointLimitConstraint above;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["acceleration_max"] = 50.0;
+  cfg["viability_acceleration"] = 100.0;  // braking at D must stay allowed
+  EXPECT_THROW(above.Init(*model_, robot_info_, cache_, cfg), std::invalid_argument);
+  cfg["viability_acceleration"] = 50.0;
+  EXPECT_NO_THROW(above.Init(*model_, robot_info_, cache_, cfg));
 }
 
 // ── Floating base (G1 free-flyer) ────────────────────────────────────────────

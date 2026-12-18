@@ -60,10 +60,25 @@ namespace rtc::tsid {
 //                          the previous-result warm start these rows switching
 //                          on and off make ProxQP return non-optimal solutions.
 //
+// soft_axes (optional, six 0 / 1, [lin; ang] world axes, default all 0): an
+// axis set to 1 leaves its row of every contact out of the equality — the row
+// is written 0 = 0, so the row count, the λ pairing (λ_i at column nv + row)
+// and inactive_lambda's rows are what they were. The same target a_c* on that
+// axis is then a cost, `ContactSoftTask` (w · ‖J_c,k · a + J̇_c,k · v − a_c*,k‖²),
+// which reads the anchor, the gains and the stiffness scale from here: one
+// target, posed hard or soft per axis. With every axis 0 the rows are the
+// ones above, bit for bit. A point contact (3 rows) reads the first three.
+//
+// UpdateTargets() latches the anchors and computes a_c* for the tick; both
+// ComputeEquality and the soft task call it (the formulation assembles the
+// tasks before the constraints). Called again with the same cache and
+// contacts it leaves the same state, so the two calls agree.
+//
 // YAML (`contact_accel`, every key optional):
 //   baumgarte: {kp: <scalar | 6>, kd: <scalar | 6>}   # ≥ 0, finite
 //   terrain_height: 0.0                                # [m]
 //   inactive_lambda: regularize                        # regularize | zero
+//   soft_axes: [0, 0, 0, 0, 0, 0]                      # 0 = hard row, 1 = soft
 // ────────────────────────────────────────────────
 class ContactConstraint final : public ConstraintBase {
  public:
@@ -123,6 +138,32 @@ class ContactConstraint final : public ConstraintBase {
 
   [[nodiscard]] bool BaumgarteEnabled() const noexcept { return baumgarte_; }
 
+  // Latch the anchors and compute a_c* of every contact for this tick (header).
+  // Idempotent for one cache and contact state. RT-safe.
+  void UpdateTargets(const PinocchioCache& cache, const ContactState& contacts) noexcept;
+
+  // The soft_axes mask ([lin; ang]; 1 = the axis is a cost, not a row).
+  [[nodiscard]] const Eigen::Matrix<int, 6, 1>& SoftAxes() const noexcept { return soft_axes_; }
+
+  [[nodiscard]] bool HasSoftAxes() const noexcept { return has_soft_axes_; }
+
+  // Soft rows of a contact with `cdim` rows (the soft axes among its first cdim).
+  [[nodiscard]] int SoftRowCount(int cdim) const noexcept {
+    int n = 0;
+    for (int k = 0; k < cdim && k < 6; ++k) {
+      n += soft_axes_(k);
+    }
+    return n;
+  }
+
+  // Whether a_c* of contact `i` holds a Baumgarte term this tick (the term is
+  // on and the anchor is latched); false past the slots.
+  [[nodiscard]] bool HasTarget(std::size_t i) const noexcept {
+    return i < slots_.size() && slots_[i].has_target;
+  }
+
+  [[nodiscard]] const ContactManagerConfig* Manager() const noexcept { return manager_; }
+
   [[nodiscard]] InactiveLambda InactiveLambdaMode() const noexcept { return inactive_lambda_; }
 
   // The anchor of contact `i` and whether one is latched (diagnostics / tests).
@@ -162,6 +203,8 @@ class ContactConstraint final : public ConstraintBase {
   double terrain_height_{0.0};
   Eigen::Matrix<double, 6, 1> kp_{Eigen::Matrix<double, 6, 1>::Zero()};
   Eigen::Matrix<double, 6, 1> kd_{Eigen::Matrix<double, 6, 1>::Zero()};
+  Eigen::Matrix<int, 6, 1> soft_axes_{Eigen::Matrix<int, 6, 1>::Zero()};
+  bool has_soft_axes_{false};
 
   // Per contact slot [max_contacts]: the anchor latched while active, the
   // last a_c* (zero when inactive, off, or waiting for a finite pose) and the
@@ -172,6 +215,7 @@ class ContactConstraint final : public ConstraintBase {
     Eigen::Matrix<double, 6, 1> error{Eigen::Matrix<double, 6, 1>::Zero()};
     Eigen::Matrix<double, 6, 1> kp_scale{Eigen::Matrix<double, 6, 1>::Ones()};
     bool latched{false};
+    bool has_target{false};  // a_star holds the Baumgarte term this tick
   };
 
   std::vector<Slot> slots_;

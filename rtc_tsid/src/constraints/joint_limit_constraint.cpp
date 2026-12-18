@@ -9,6 +9,37 @@
 #include <string>
 
 namespace rtc::tsid {
+namespace {
+
+// The upper acceleration bound of the viability condition (header) for a
+// joint at distance d below its limit, moving toward it at v: the largest a
+// after which braking at D still stops in time. `non_viable` is set when no
+// such a exists (the bound is then max(−v/dt, −brake)). Finite inputs only.
+double ViabilityUpper(double d, double v, double brake, double dt, bool& non_viable) noexcept {
+  const double dt2 = dt * dt;
+  const auto root = [&](double c, double& r) {
+    const double disc = 8.0 * brake * dt2 * d + 8.0 * (c - 1.0) * brake * dt2 * dt * v +
+                        4.0 * c * c * brake * brake * dt2 * dt2;
+    if (disc < 0.0) {
+      return false;
+    }
+    r = -v / dt - c * brake + std::sqrt(disc) / (2.0 * dt2);
+    return true;
+  };
+  const double stop = -v / dt;  // v⁺ = 0: any a at or below it is allowed
+  double r = 0.0;
+  non_viable = false;
+  if (root(1.0, r) && r >= 0.0) {  // c = 1 is the worst case for a ≥ 0
+    return std::max(stop, r);
+  }
+  if (root(0.5, r)) {  // c = ½ is the worst case for a < 0
+    return std::max(stop, r);
+  }
+  non_viable = true;
+  return std::max(stop, -brake);
+}
+
+}  // namespace
 
 void JointLimitConstraint::Init(const pinocchio::Model& model, const RobotModelInfo& robot_info,
                                 PinocchioCache& /*cache*/, const YAML::Node& constraint_config) {
@@ -102,6 +133,20 @@ void JointLimitConstraint::Init(const pinocchio::Model& model, const RobotModelI
     has_a_max_ = true;
   }
 
+  // viability_acceleration: a scalar for every row or one value per row, > 0,
+  // and no larger than acceleration_max (braking at D must stay allowed).
+  has_viability_ = false;
+  a_viab_.setZero(n_rows_);
+  if (constraint_config && constraint_config["viability_acceleration"]) {
+    a_viab_ = ReadScalarOrVector(constraint_config, "viability_acceleration", n_rows_, 0.0,
+                                 /*strict=*/true, "joint_limit");
+    if (has_a_max_ && (a_viab_.array() > a_max_.array()).any()) {
+      throw std::invalid_argument(
+          "joint_limit: viability_acceleration must not exceed acceleration_max");
+    }
+    has_viability_ = true;
+  }
+
   // Workspace pre-allocate
   a_pos_lb_.setZero(n_rows_);
   a_pos_ub_.setZero(n_rows_);
@@ -148,6 +193,8 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
 
   int inverted = 0;
   int cut = 0;
+  int viab_bound = 0;
+  int non_viable = 0;
   double min_width = std::numeric_limits<double>::infinity();
   int min_width_row = -1;
 
@@ -165,6 +212,23 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
     // Velocity-based bounds: a ≥ (v_min - v) / dt
     a_vel_lb_(i) = (v_min_(i) - vi) / dt_;
     a_vel_ub_(i) = (v_max_limit_(i) - vi) / dt_;
+
+    // Viability (header): replaces the one-tick position bound. A non-finite
+    // q or v keeps the NaN of the one-tick bound above (NUM-7).
+    if (has_viability_ && std::isfinite(qi) && std::isfinite(vi)) {
+      const double brake = a_viab_(i);
+      bool past_ub = false;
+      bool past_lb = false;
+      const double viab_ub = ViabilityUpper(q_max_(i) - qi, vi, brake, dt_, past_ub);
+      const double viab_lb = -ViabilityUpper(qi - q_min_(i), -vi, brake, dt_, past_lb);
+      // A viable state keeps the one-tick bound as well (the viability
+      // condition says nothing once v⁺ < 0, where a one-tick stop may still
+      // carry q past the limit); past viability the brake at D alone.
+      a_pos_ub_(i) = past_ub ? viab_ub : std::min(viab_ub, a_pos_ub_(i));
+      a_pos_lb_(i) = past_lb ? viab_lb : std::max(viab_lb, a_pos_lb_(i));
+      non_viable += (past_ub ? 1 : 0) + (past_lb ? 1 : 0);
+      viab_bound += (a_pos_ub_(i) < a_vel_ub_(i) ? 1 : 0) + (a_pos_lb_(i) > a_vel_lb_(i) ? 1 : 0);
+    }
 
     // 최종: tightening
     l_block(i) = std::max(a_pos_lb_(i), a_vel_lb_(i));
@@ -215,6 +279,8 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
   }
   inverted_count_ = inverted;
   cut_count_ = cut;
+  viability_bound_count_ = viab_bound;
+  non_viable_count_ = non_viable;
   min_width_ = min_width;
   min_width_row_ = min_width_row;
   ++assembly_count_;

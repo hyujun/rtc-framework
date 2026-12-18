@@ -47,6 +47,7 @@ add_library(rtc_tsid STATIC
   src/tasks/com_task.cpp
   src/tasks/momentum_task.cpp
   src/tasks/contact_consistency_task.cpp
+  src/tasks/contact_soft_task.cpp
   src/constraints/eom_constraint.cpp
   src/constraints/contact_constraint.cpp
   src/constraints/friction_cone_constraint.cpp
@@ -198,6 +199,10 @@ if(BUILD_TESTING)
   # (W6-F01 PR B): stance, swing masking and tracking, ReferenceKinematics,
   # the contact set from the spec, the #1040 / #1041 guards.
   add_tsid_gtest(test_locomotion_formulation)
+
+  # Soft contact axes: the all-hard mask bit for bit, zero rows and the
+  # task's target, the weight limit, the ankle-braking case (#1300).
+  add_tsid_gtest(test_contact_soft)
 
   # The same QP over a walking-like contact schedule (test/loco_gait.hpp): the
   # default settings' trace digest, and the reset-mu warm start with zero
