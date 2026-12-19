@@ -209,8 +209,7 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   EXPECT_NE(0U, out.valid_mask & loco::kBaseBit);
   EXPECT_EQ(3U, out.model_epoch);
   // The still pelvis reads gravity on its z axis: the start is level, heading 0,
-  // and the base sits above the mean of the soles, which is put at (0, 0,
-  // ground.height) (the gauge's origin on the ground plane).
+  // and the base sits above the mean of the soles, which is put at the origin.
   const pinocchio::Model& full = ctrl_->FullModel();
   pinocchio::Data data(full);
   Eigen::VectorXd q = pinocchio::neutral(full);
@@ -222,7 +221,7 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   for (const auto& s : kSoles) {
     mean += 0.5 * data.oMf[full.getFrameId(s)].translation();
   }
-  const Eigen::Vector3d origin(0.0, 0.0, shipped_.ground.height);
+  const Eigen::Vector3d origin = Eigen::Vector3d::Zero();
   for (int i = 0; i < 3; ++i) {
     ExpectClose(out.q[static_cast<std::size_t>(i)], origin(i) - mean(i), 1e-12, "p_WB");
   }
@@ -444,8 +443,8 @@ TEST_F(InekfSourceTest, MissedSamplesStepOnTheNominalPeriodAndAGapResets) {
     const std::vector<double> qd(body_to_full_.size(), 0.0);
     o.Kinematics(BodyQ(out), qd);
     const std::array<Eigen::Vector3d, 2> stance = {o.k[0].position, o.k[1].position};
-    ASSERT_EQ(est::InekfStatus::kOk, o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw,
-                                                      stance, shipped_.ground.height));
+    ASSERT_EQ(est::InekfStatus::kOk,
+              o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw, stance));
     const Eigen::Vector3d still_accel = Accel();
     for (int t = 0; t < 4; ++t) {
       const uint64_t periods = t == 3 ? k : 1;

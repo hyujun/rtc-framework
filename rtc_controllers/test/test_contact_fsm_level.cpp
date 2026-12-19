@@ -119,8 +119,8 @@ TEST(ContactFsmLevel, ALevelStartNobodyArmedChangesNothingEvenOnASlope) {
     plain.Init(CoreFixture(), FsmFixture(), 2);
     ContactInekfSequencer::LevelConfig off = Level();
     off.enabled = false;
-    disabled.Init(CoreFixture(), FsmFixture(), 2, {}, off);
-    unarmed.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+    disabled.Init(CoreFixture(), FsmFixture(), 2, off);
+    unarmed.Init(CoreFixture(), FsmFixture(), 2, Level());
     Start(plain, s);
     Start(disabled, s);
     Start(unarmed, s);
@@ -148,7 +148,7 @@ TEST(ContactFsmLevel, TheWindowWaitsForASettledStanceThenRunsOnce) {
   const Scenario sc{World::kStatic, Shift::kNone, 4.0};
   const Stream s = MakeStream(sc, kSeed + 32);
   ContactInekfSequencer seq;
-  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+  seq.Init(CoreFixture(), FsmFixture(), 2, Level());
   EXPECT_FALSE(seq.ArmLevelStart());  // before Initialize
   Start(seq, s);
   ASSERT_TRUE(seq.ArmLevelStart());
@@ -198,7 +198,7 @@ TEST(ContactFsmLevel, AWindowWithoutNormalsWaits) {
   const Stream s = MakeStream(sc, kSeed + 33);
   ContactInekfSequencer seq;
   ContactInekfSequencer plain;
-  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+  seq.Init(CoreFixture(), FsmFixture(), 2, Level());
   plain.Init(CoreFixture(), FsmFixture(), 2);
   Start(seq, s);
   Start(plain, s);
@@ -222,7 +222,7 @@ TEST(ContactFsmLevel, AWindowOfNormalsIntoTheGroundRunsOutWithNothingApplied) {
   }
   ContactInekfSequencer seq;
   ContactInekfSequencer plain;
-  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+  seq.Init(CoreFixture(), FsmFixture(), 2, Level());
   plain.Init(CoreFixture(), FsmFixture(), 2);
   Start(seq, s);
   Start(plain, s);
@@ -252,7 +252,7 @@ TEST(ContactFsmLevel, ALevelStandSeparatesTheTiltFromTheAccelerometerBias) {
     const Stream s = MakeStream(sc, kSeed + 40 + static_cast<std::uint64_t>(seed));
     ContactInekfSequencer level;
     ContactInekfSequencer plain;
-    level.Init(CoreFixture(), FsmFixture(), 2, {}, Level());
+    level.Init(CoreFixture(), FsmFixture(), 2, Level());
     plain.Init(CoreFixture(), FsmFixture(), 2);
     Start(level, s);
     Start(plain, s);
@@ -297,8 +297,8 @@ TEST(ContactFsmLevel, TheFirstOfSeveralPassesIsTheSingleWindowBitForBit) {
   const Stream s = MakeStream(sc, kSeed + 50);
   ContactInekfSequencer one;
   ContactInekfSequencer three;
-  one.Init(CoreFixture(), FsmFixture(), 2, {}, Level());  // passes and release at default
-  three.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(3));
+  one.Init(CoreFixture(), FsmFixture(), 2, Level());  // passes and release at default
+  three.Init(CoreFixture(), FsmFixture(), 2, Passes(3));
   Start(one, s);
   Start(three, s);
   ASSERT_TRUE(one.ArmLevelStart());
@@ -324,7 +324,7 @@ TEST(ContactFsmLevel, LaterPassesEachSettleThenRunAndTheLastEndsTheStart) {
   const Scenario sc{World::kStatic, Shift::kNone, 4.0};
   const Stream s = MakeStream(sc, kSeed + 51);
   ContactInekfSequencer seq;
-  seq.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(3));
+  seq.Init(CoreFixture(), FsmFixture(), 2, Passes(3));
   Start(seq, s);
   EXPECT_EQ(seq.level_pass(), 0);
   ASSERT_TRUE(seq.ArmLevelStart());
@@ -380,8 +380,8 @@ TEST(ContactFsmLevel, TheReleaseLetsTheNextWindowReplaceALeaningOneAtOnce) {
     }
     ContactInekfSequencer released;
     ContactInekfSequencer kept;
-    released.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(2));
-    kept.Init(CoreFixture(), FsmFixture(), 2, {}, Passes(2, 1e-9));
+    released.Init(CoreFixture(), FsmFixture(), 2, Passes(2));
+    kept.Init(CoreFixture(), FsmFixture(), 2, Passes(2, 1e-9));
     Start(released, s);
     Start(kept, s);
     ASSERT_TRUE(released.ArmLevelStart());
@@ -419,7 +419,7 @@ TEST(ContactFsmLevel, TheFirstLiftedSlotClosesTheWindowForGood) {
   ContactInekfSequencer seq;
   ContactInekfSequencer::LevelConfig long_window = Level();
   long_window.window_s = 5.0;  // longer than the stand before the gait
-  seq.Init(CoreFixture(), FsmFixture(), 2, {}, long_window);
+  seq.Init(CoreFixture(), FsmFixture(), 2, long_window);
   Start(seq, s);
   ASSERT_TRUE(seq.ArmLevelStart());
   int used_at_end = -1;
@@ -454,7 +454,7 @@ TEST(ContactFsmLevel, InitRefusesABadLevelAndChecksNoDisabledOne) {
   auto refused = [](const ContactInekfSequencer::LevelConfig& l) {
     ContactInekfSequencer seq;
     try {
-      seq.Init(CoreFixture(), FsmFixture(), 2, {}, l);
+      seq.Init(CoreFixture(), FsmFixture(), 2, l);
     } catch (const std::invalid_argument&) {
       return true;
     }

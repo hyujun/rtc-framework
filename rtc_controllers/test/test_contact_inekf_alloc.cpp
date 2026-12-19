@@ -136,12 +136,7 @@ TEST(ContactInekfAlloc, ContactOperationsAllocateNothing) {
       }
       ok += f.UpdateContacts(kin, rep) == InekfStatus::kOk ? 1 : 0;
       (void)f.UpdateContacts(std::span<const ContactKinematics>(kin.data(), 3), rep);  // refused
-      if (k % 100 == 25) {  // the support-height pin: applied, inflated, gated, refused
-        GroundUpdateReport g;
-        ok += f.UpdateGroundHeight(0, 0.0, 2e-3, 10.83, false, g) == InekfStatus::kOk ? 1 : 0;
-        ok += f.UpdateGroundHeight(1, 0.0, 2e-3, 10.83, true, g) == InekfStatus::kOk ? 1 : 0;
-        ok += f.UpdateGroundHeight(1, 1.0, 2e-3, 10.83, false, g) == InekfStatus::kOk ? 1 : 0;
-        (void)f.UpdateGroundHeight(0, 0.0, 0.0, 10.83, false, g);  // refused
+      if (k % 100 == 25) {
         VerticalUpdateReport v;  // the vertical direction: applied, gated, refused
         const Eigen::Vector3d up = f.rotation().transpose() * Eigen::Vector3d::UnitZ();
         ok += f.UpdateVertical(up, 1e-3, 13.82, v) == InekfStatus::kOk ? 1 : 0;

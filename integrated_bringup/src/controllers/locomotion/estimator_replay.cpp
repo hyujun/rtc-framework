@@ -841,12 +841,7 @@ void WriteReplayHeader(std::ostream& os, const std::vector<std::string>& contact
       os << ",truth_v_" << c << '_' << a;
     }
   }
-  for (const char* field : {"ground", "ground_nu", "ground_nis"}) {
-    for (const auto& c : contact_names) {
-      os << ',' << field << '_' << c;
-    }
-  }
-  os << ",gated_pins,level,level_used,level_gated";
+  os << ",level,level_used,level_gated";
   // The position columns of P (rows φ, v, p; upper triangle in the p block),
   // for the height's NEES: var(δp_z) = h P hᵀ, h = [(p̂ × e_z)ᵀ, 0, e_zᵀ].
   for (int i = 0; i < 9; ++i) {
@@ -943,16 +938,7 @@ void WriteReplayRow(std::ostream& os, const ReplayInput& in, const ReplayTruth* 
       os << ',' << vel[c][a];
     }
   }
-  for (std::size_t c = 0; c < nc; ++c) {
-    os << ',' << static_cast<unsigned>(e.ground[c]);
-  }
-  for (const auto* field : {&e.ground_innovation, &e.ground_nis}) {
-    for (std::size_t c = 0; c < nc; ++c) {
-      os << ',' << (*field)[c];
-    }
-  }
-  os << ',' << e.gated_pins << ',' << static_cast<int>(e.level_state) << ',' << e.level_used << ','
-     << e.level_gated;
+  os << ',' << static_cast<int>(e.level_state) << ',' << e.level_used << ',' << e.level_gated;
   for (int i = 0; i < 9; ++i) {
     for (int j = std::max(6, i); j < 9; ++j) {
       os << ',' << (on ? P(i, j) : kNaN);

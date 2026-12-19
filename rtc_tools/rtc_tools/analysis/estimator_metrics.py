@@ -20,8 +20,7 @@ contact names, gravity). This module reads the pair and computes, per run:
   requested contact update (used or gated), 3 dof each; with the height,
   NEES on 6 dof (those 5 and the IMU point's world height error
   δz = (p̂ × e_z)ᵀ ξ_φ + ξ_p,z, its covariance from the ``Pp_*`` columns) when
-  the replay has them; NIS of every support-height pin (1 dof, applied or
-  gated — an inflated pin is not counted) and the pins' counts.
+  the replay has them.
 * **contact**: the truth contact (the normal force over a fraction of the
   weight, ``walk_metrics.measured_contact`` hysteresis, a dwell) against the
   estimate (``est_mask``: stance ∪ unknown) and the planned mask as a
@@ -93,9 +92,6 @@ UPDATE_GATED = 3
 NEES_DOF = 5
 NEES_Z_DOF = 6
 NIS_DOF = 3
-GROUND_USED = 1  # rtc::estimation::GroundUpdateResult
-GROUND_GATED = 2
-GROUND_INFLATED = 3
 BAND = 0.95
 
 # The truth contact (WE-F03's definition): on above 3 % of the weight, off
@@ -592,7 +588,6 @@ def run_metrics(cols: Table, meta: dict) -> dict:
         out[f"nees_{part}_mean_per_dof_truth"] = float(np.mean(v) / NEES_DOF) if v.size else None
     _height_nees(cols, out, nees_rows, walking, r_t, r_imu, v_t, v_imu, p_al, p_true, rz, r_bi,
                  p_bi)  # fmt: skip
-    _ground_pins(cols, names, out)
 
     # ── z gyro bias against the run's measured offset (a constant bias) ───
     out["gyro_bias_z_truth"] = out["gyro_bias_z_dev_max_truth"] = None
@@ -803,29 +798,6 @@ def _height_nees(cols, out, nees_rows, walking, r_t, r_imu, v_t, v_imu, p_al, p_
         out["nees_z_walk_mean_per_dof_truth"] = float(np.mean(nees_z[w]) / NEES_Z_DOF)
 
 
-def _ground_pins(cols, names, out) -> None:
-    """The support-height pins (ground_<c> columns): counts and the NIS of the plain ones."""
-    out["ground_pins"] = None
-    out["ground_nis_mean"] = None
-    out["ground_nis_count"] = 0
-    if not names or f"ground_{names[0]}" not in cols:
-        return
-    counts = {"used": 0, "gated": 0, "inflated": 0}
-    nis: list[float] = []
-    for c in names:
-        g = cols[f"ground_{c}"]
-        counts["used"] += int(np.sum(g == GROUND_USED))
-        counts["gated"] += int(np.sum(g == GROUND_GATED))
-        counts["inflated"] += int(np.sum(g == GROUND_INFLATED))
-        plain = (g == GROUND_USED) | (g == GROUND_GATED)
-        nis += list(cols[f"ground_nis_{c}"][plain])
-    out["ground_pins"] = counts
-    v = np.asarray(nis, dtype=float)
-    v = v[np.isfinite(v)]
-    out["ground_nis_mean"] = float(np.mean(v)) if v.size else None
-    out["ground_nis_count"] = int(v.size)
-
-
 def aggregate(runs: list[dict]) -> dict:
     """The K-run consistency verdict (module docstring).
 
@@ -848,18 +820,6 @@ def aggregate(runs: list[dict]) -> dict:
         mean = float(np.mean(vals))
         out[name] = {"value": mean, "band": [lo, hi], "k": k, "pass": bool(lo <= mean <= hi),
                      "below_upper": bool(mean <= hi)}  # fmt: skip
-    # The pins' NIS pooled: N pins of χ²(1) — the band of χ²(N)/N.
-    pins = [(r["ground_nis_mean"], r["ground_nis_count"]) for r in runs
-            if r.get("ground_nis_mean") is not None]  # fmt: skip
-    total = sum(k for _, k in pins)
-    if total:
-        mean = float(sum(m * k for m, k in pins) / total)
-        lo, hi = mean_band(total)
-        out["ground_nis"] = {"value": mean, "band": [lo, hi], "k": total,
-                             "pass": bool(lo <= mean <= hi),
-                             "below_upper": bool(mean <= hi)}  # fmt: skip
-    else:
-        out["ground_nis"] = None
     out["runs_cycling"] = sum(bool((r.get("slip_cycle") or {}).get("feet_cycling")) for r in runs)
     for key in ("tilt_rms_truth", "yaw_rms_truth", "vel_err_rms_truth", "pos_drift_per_step_truth",
                 "pos_drift_per_s_truth", "z_err_rms_truth", "z_err_max_truth",

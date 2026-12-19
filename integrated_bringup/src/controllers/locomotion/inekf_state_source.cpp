@@ -118,8 +118,7 @@ int TicksOf(double d, double period) {
 // ── estimator.inekf ─────────────────────────────────────────────────────────
 
 InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::string& context) {
-  CheckSection(inekf,
-               {"imu_frame", "imu", "core", "fsm", "ground", "level_start", "init", "policy"},
+  CheckSection(inekf, {"imu_frame", "imu", "core", "fsm", "level_start", "init", "policy"},
                context);
   InekfSourceConfig cfg;
   const YAML::Node frame = inekf["imu_frame"];
@@ -198,26 +197,6 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
     Refuse(fsm_at + ".unknown_noise_scale", "must be >= 1");
   }
 
-  // height: the stance's height in the estimate's world, whose z = 0 is the
-  // ground plane — Initialize() puts the activation stance there and the pin
-  // (when on) holds each anchor to it. Used whether or not the pin is on (it
-  // defines the world), and every field is checked either way. A contact
-  // penetration, not a terrain offset: |h| <= kMaxGroundHeight.
-  constexpr double kMaxGroundHeight = 0.01;  // [m]
-  const std::string ground_at = context + ".ground";
-  const YAML::Node ground =
-      CheckSection(inekf["ground"],
-                   {"enabled", "height", "sigma", "gate_chi2", "max_gated", "settle_s"}, ground_at);
-  cfg.ground.enabled = ReadBool(ground, "enabled", ground_at);
-  cfg.ground.height = ReadNumber(ground, "height", ground_at);
-  if (!(std::abs(cfg.ground.height) <= kMaxGroundHeight)) {
-    Refuse(ground_at + ".height", "must be within [-0.01, 0.01] m");
-  }
-  cfg.ground.sigma = ReadPositive(ground, "sigma", ground_at);
-  cfg.ground.gate_chi2 = ReadPositive(ground, "gate_chi2", ground_at);
-  cfg.ground.max_gated = ReadInt(ground, "max_gated", 1, ground_at);
-  cfg.ground.settle_s = ReadPositive(ground, "settle_s", ground_at);
-
   // The level start: every field is checked whether or not it is on.
   const std::string level_at = context + ".level_start";
   const YAML::Node level = CheckSection(
@@ -266,11 +245,9 @@ InekfSourceConfig ParseInekfSourceConfig(const YAML::Node& inekf, const std::str
   // The core and FSM keep the rest of their contracts (step range, dwell bounds).
   try {
     est::ContactInekfSequencer probe;
-    est::ContactInekfSequencer::GroundConfig checked = cfg.ground;
-    checked.enabled = true;  // its fields are checked even while it is off
     est::ContactInekfSequencer::LevelConfig level_checked = cfg.level;
     level_checked.enabled = true;
-    probe.Init(cfg.core, cfg.fsm, 1, checked, level_checked);
+    probe.Init(cfg.core, cfg.fsm, 1, level_checked);
   } catch (const std::invalid_argument& e) {
     Refuse(context, e.what());
   }
@@ -385,7 +362,7 @@ InekfStateSource::InekfStateSource(const Params& params,
   }
   const InekfSourceConfig& cfg = params_.config;
   num_slots_ = kin_model_->num_slots();
-  seq_.Init(cfg.core, cfg.fsm, num_slots_, cfg.ground, cfg.level);
+  seq_.Init(cfg.core, cfg.fsm, num_slots_, cfg.level);
   slot_mask_ = (1U << static_cast<uint32_t>(num_slots_)) - 1U;
   period_s_ = cfg.imu.sample_period_s;
   const double t_ns = period_s_ * 1e9;
@@ -455,8 +432,7 @@ void InekfStateSource::TryStart(bool kinematics_ok, const Eigen::Vector3d& gyro,
   }
   const est::InekfStatus st = seq_.Initialize(
       window_.MeanGyro(), window_.MeanAccel(), static_cast<double>(window_.count()) * period_s_,
-      cfg.init.yaw, std::span<const Eigen::Vector3d>(stance_.data(), static_cast<std::size_t>(n)),
-      cfg.ground.height);
+      cfg.init.yaw, std::span<const Eigen::Vector3d>(stance_.data(), static_cast<std::size_t>(n)));
   window_.Reset();
   if (st == est::InekfStatus::kOk) {
     started_ = true;
@@ -705,7 +681,6 @@ void InekfStateSource::FillTelemetry(MeasuredRobotState& out, bool stepped) noex
   tel.report_valid = stepped && seq_.report_valid();
   tel.no_anchor_ticks = seq_.ticks_without_confirmed_anchor();
   tel.gated_ticks = seq_.consecutive_gated_ticks();
-  tel.gated_pins = seq_.consecutive_gated_pins();
   tel.level_state = static_cast<uint8_t>(seq_.level_state());
   tel.level_used = seq_.level_updates_used();
   tel.level_gated = seq_.level_updates_gated();
@@ -721,12 +696,6 @@ void InekfStateSource::FillTelemetry(MeasuredRobotState& out, bool stepped) noex
     const est::ContactUpdateReport& r = seq_.report(c);
     tel.update[uc] = tel.report_valid ? static_cast<uint8_t>(r.result) : 0;
     tel.m2[uc] = tel.report_valid ? r.mahalanobis2 : 0.0;
-    // A pin is this Step's (a held tick steps nothing).
-    const est::GroundUpdateReport& g = seq_.ground_report(c);
-    const bool pinned = stepped && g.result != est::GroundUpdateResult::kNone;
-    tel.ground[uc] = pinned ? static_cast<uint8_t>(g.result) : 0;
-    tel.ground_innovation[uc] = pinned ? g.innovation : 0.0;
-    tel.ground_nis[uc] = pinned ? g.nis : 0.0;
     if (est::ContactFsm::Confirmed(m)) {
       tel.estimated_mask |= 1U << static_cast<uint32_t>(c);
     }

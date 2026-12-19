@@ -80,11 +80,10 @@
 // controller, which faults when the source has not started in time (whatever
 // the status of those ticks — a missing IMU never starts it either).
 //
-// The gauge: the mean of the stance points at the start is put at (0, 0,
-// ground.height) (the stance's height on the ground plane z = 0; a
-// sole that sinks into the ground sits below it), the heading init.yaw — the
-// horizontal origin and the heading are not observable afterwards (telemetry
-// `unobservable`); the height is, with the pin on.
+// The gauge: the mean of the stance points at the start is put at the origin
+// (W's z = 0 is the stance's mean height, wherever the ground is), the heading
+// init.yaw — the origin and the heading are not observable afterwards
+// (telemetry `unobservable`).
 //
 // ### Resets (each bumps state_epoch, records one reason)
 //
