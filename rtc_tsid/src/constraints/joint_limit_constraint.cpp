@@ -254,6 +254,15 @@ void JointLimitConstraint::ComputeInequality(const PinocchioCache& cache,
       const double tick_lb = a_pos_lb_(i);
       a_pos_ub_(i) = past_ub ? viab_ub : std::min(viab_ub, tick_ub);
       a_pos_lb_(i) = past_lb ? viab_lb : std::max(viab_lb, tick_lb);
+      // Past the (margined) limit itself braking alone would let a joint at
+      // rest stay there, or one already moving back stop in the band: it is
+      // taken back at the one-tick bound, never harder than D (header).
+      if (q_max_(i) - qi < 0.0) {
+        a_pos_ub_(i) = std::min(a_pos_ub_(i), std::max(tick_ub, -brake));
+      }
+      if (qi - q_min_(i) < 0.0) {
+        a_pos_lb_(i) = std::max(a_pos_lb_(i), std::min(tick_lb, brake));
+      }
       non_viable += (past_ub ? 1 : 0) + (past_lb ? 1 : 0);
       ub_by_viab = (past_ub || viab_ub <= tick_ub) && a_pos_ub_(i) < a_vel_ub_(i);
       lb_by_viab = (past_lb || viab_lb >= tick_lb) && a_pos_lb_(i) > a_vel_lb_(i);

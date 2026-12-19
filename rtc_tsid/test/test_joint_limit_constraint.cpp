@@ -579,6 +579,52 @@ TEST_F(JointLimitConstraintTest, ViabilityNeverAsksForMoreThanDOfAJointHeadingFo
   }
 }
 
+// Past the margined limit a joint is taken back into range at up to D: at
+// rest there the bound is −D (not 0, where it would stay), one already moving
+// back is not let stop in the band, and the bound is continuous at the limit.
+TEST_F(JointLimitConstraintTest, ViabilityTakesAJointPastItsLimitBackAtD) {
+  constexpr double kBrake = 100.0;
+  JointLimitConstraint c;
+  YAML::Node cfg;
+  cfg["dt"] = kDt;
+  cfg["position_margin"] = kMarginPos;
+  cfg["velocity_margin"] = kMarginVel;
+  cfg["viability_acceleration"] = kBrake;
+  c.Init(*model_, robot_info_, cache_, cfg);
+  Eigen::VectorXd q = MidConfig();
+  Eigen::VectorXd v = Eigen::VectorXd::Zero(robot_info_.nv);
+  q(0) = QMax(0) + 0.01;
+  Box b = Assemble(c, q, v);
+  EXPECT_DOUBLE_EQ(b.u(0), -kBrake);
+  ASSERT_LE(b.l(0), b.u(0));
+  v(0) = -0.2;
+  q(0) = QMax(0) + 0.001;
+  b = Assemble(c, q, v);
+  EXPECT_LE(b.u(0), -kBrake + 1e-9) << "moving back, it keeps coming back";
+  v(0) = 0.0;
+  q(0) = QMax(0) + 1.0e-7;  // just past: the one-tick bound, about −2·d/dt²
+  b = Assemble(c, q, v);
+  EXPECT_NEAR(b.u(0), -2.0e-7 / (kDt * kDt), 1e-6);
+  // At rest past the limit it returns into range (moving only as the bound
+  // makes it), never asked for more than D.
+  q(0) = QMax(0) + 0.01;
+  v(0) = 0.0;
+  for (int k = 0; k < 200; ++k) {
+    b = Assemble(c, q, v);
+    ASSERT_LE(b.l(0), b.u(0)) << k;
+    ASSERT_GE(b.u(0), -kBrake - 1e-9) << k;
+    const double a = std::min(b.u(0), 0.0);
+    q(0) += v(0) * kDt + 0.5 * a * kDt * kDt;
+    v(0) += a * kDt;
+  }
+  EXPECT_LT(q(0), QMax(0));
+  // The lower side mirrors.
+  q(0) = QMin(0) - 0.01;
+  v(0) = 0.0;
+  b = Assemble(c, q, v);
+  EXPECT_DOUBLE_EQ(b.l(0), kBrake);
+}
+
 // The active count reads a solution against the sides the viability bound
 // set: a joint past viability, solved onto its −D side, counts; one inside
 // its box does not; a box without the key counts nothing.
