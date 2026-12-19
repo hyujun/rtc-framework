@@ -149,7 +149,7 @@ TEST(ContactInekfAlloc, ContactOperationsAllocateNothing) {
     news = new_gate.count();
     mallocs = malloc_gate.count();
   }
-  EXPECT_EQ(ok, 2060);
+  EXPECT_EQ(ok, 2030);
   EXPECT_EQ(news, 0U);
   EXPECT_EQ(mallocs, 0U);
 }

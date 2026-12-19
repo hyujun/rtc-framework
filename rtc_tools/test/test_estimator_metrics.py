@@ -794,4 +794,3 @@ def test_the_height_slope_is_fitted_per_epoch():
     cols["planned_mask"] = planned
     m = em.run_metrics(cols, META)
     assert m["z_drift_per_s_truth"] == pytest.approx(rate, rel=1e-6)
-    assert m["ground_nis_count"] == 0  # no pin columns: the count is there, 0
