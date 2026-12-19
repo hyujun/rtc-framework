@@ -1150,9 +1150,11 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
   EXPECT_EQ(header.str().find("meas_fz"), std::string::npos);
   // The replay inputs, then the MPC lock-step, then the support-height pin,
   // then the hand feedforward, then the rows the QP assembled, then the
-  // observed contact, then the observer's own reading, appended last; an
-  // empty pod reads "no sample, never received, free-run, nothing waited, no
-  // pin, no hand on gravity, no joint box, no contact observation, no reading".
+  // observed contact, then the observer's own reading, then what the
+  // plausibility check measured, appended last; an empty pod reads "no
+  // sample, never received, free-run, nothing waited, no pin, no hand on
+  // gravity, no joint box, no contact observation, no reading, nothing
+  // checked".
   const std::string tail =
       ",cmd_input,cmd_deadman,est_imu_valid,est_imu_age_us,mpc_sync_lockstep,mpc_trigger_tick,"
       "mpc_wait_us,mpc_wait_count,mpc_pending_superseded,est_ground_a,est_ground_b,"
@@ -1167,7 +1169,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut,jbox_viab,jbox_nonviable,"
       "soft_res_a,soft_res_b,obs_contact_loaded,obs_contact_valid,contact_phase_a,contact_phase_b,"
       "contact_early,contact_late,contact_timeouts,"
-      "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks";
+      "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks,"
+      "sample_dq_max,sample_dq_joint,sample_quat_dist,sample_reject_joint,sample_reject_q,"
+      "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
+      "sample_hold_dq_max";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1175,7 +1180,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,-1,-1,-1,-1,-1,0,0"
       ",-1,-1,-1,-1,-1,-1,-1"
-      ",0,0,-1,-1";
+      ",0,0,-1,-1"
+      ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan";
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
