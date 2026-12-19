@@ -4,8 +4,9 @@
   terrain_report.py <out> [--arm walk]
 
 For every ``<out>/<arm>_<k>/`` it reads run.json (the terrain's spec, the
-command script, ``z_ref``, the command's start on the simulator's time),
-stance.csv and the session's controller and truth logs, and writes
+command script, ``z_ref``, the command's start on the simulator's time, the
+controller's URDF), stance.csv and the session's controller, truth and joint
+state logs (the URDF's position limits against the joints' positions), and writes
 rtc_tools.analysis.terrain_metrics' summary of each to
 ``<out>/terrain_report.json``: whether the robot stood before the command,
 whether it walked the script to its end (no fault, no fall over the support
@@ -24,7 +25,13 @@ import json
 import sys
 from pathlib import Path
 
-from rtc_tools.analysis import stance_metrics as sm, terrain_metrics, walk_metrics as wm
+from rtc_tools.analysis import (
+    locomotion_diag as ld,
+    stance_metrics as sm,
+    terrain_metrics,
+    walk_metrics as wm,
+)
+from rtc_tools.conversion.urdf_to_mjcf import classify_joints, is_xacro_file, process_xacro
 from rtc_tools.validation.terrain_mjcf import parse_spec
 
 
@@ -46,6 +53,36 @@ def start_sim(note: dict) -> float | None:
         if event.get("event") == "start" and event.get("start_sim") is not None:
             return float(event["start_sim"])
     return None
+
+
+def joint_limits(note: dict) -> dict[str, tuple[float, float]] | None:
+    """The position limits of the controller URDF's active joints that have a
+    range, from the path run.json's provenance records (a xacro is expanded
+    without arguments, as the controller loads it); None without one."""
+    urdf = ((note.get("provenance") or {}).get("model_match") or {}).get("urdf")
+    if not urdf or not Path(urdf).is_file():
+        return None
+    path = Path(urdf)
+    try:
+        joints = classify_joints(
+            process_xacro(path) if is_xacro_file(path) else path.read_text()
+        ).active
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — one run's model is not every run's report
+        # process_xacro exits without the xacro module and raises on a failed
+        # expansion; the URDF parser raises on bad XML: this run has no limits
+        print(f"terrain_report: {urdf}: no joint limits ({exc!r})", file=sys.stderr)
+        return None
+    return {
+        name: (j.lower_limit, j.upper_limit)
+        for name, j in joints.items()
+        if j.upper_limit > j.lower_limit
+    }
+
+
+def joint_logs(run: Path) -> list[dict]:
+    """The session's joint state logs beside the controller's log (one per
+    device group, ``*_state.csv``)."""
+    return [ld.read_table(p)[1] for p in sorted((run / walk_gate.DIAG).parent.glob("*_state.csv"))]
 
 
 def report(run: Path) -> dict:
@@ -73,6 +110,8 @@ def report(run: Path) -> dict:
             z_ref=float(note["z_ref"]),
             script=wm.run_script(note.get("script", "walk"), note),
             stop_window_s=float(note.get("stop_window", 3.0)),
+            joint_logs=joint_logs(run),
+            joint_limits=joint_limits(note),
         )
     except (OSError, ValueError, KeyError) as exc:
         return {**out, "error": f"{type(exc).__name__}: {exc}"}

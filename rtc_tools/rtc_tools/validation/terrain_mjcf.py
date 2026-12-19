@@ -39,6 +39,13 @@ SPEC is ``KIND`` or ``KIND:key=value,key=value`` (lengths [m], angles [deg]):
     uniformly from [0, A] (``random.Random(S)``, row by row, so a seed names
     one terrain). A tile that reaches within R (default 0) of the origin keeps
     height 0: the start zone.
+``objects:n=N,h=H,size=SX/SY,x=LO/HI,y=LO/HI,seed=S[,yaw=A]``
+    N small boxes, each SX long (along the heading ``yaw``, default 0 = +x),
+    SY wide and H high, put on the floor with their centres drawn uniformly
+    from the rectangle (``random.Random(S)``, x then y per box, so a seed
+    names one terrain; ``LO == HI`` pins that coordinate). Boxes may overlap.
+    Smaller than a sole, they are what a foot steps on in part: an object on
+    the path, not a step.
 
 Added geoms are children of the worldbody, named ``terrain_<i>``, and carry the
 floor's contact attributes, so a contact sensor that counts contacts with the
@@ -71,7 +78,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KINDS = ("flat", "tilt", "step", "grid")
+KINDS = ("flat", "tilt", "step", "grid", "objects")
 # The floor attributes an added geom copies: what a contact with it depends on
 # and how it is drawn.
 CONTACT_ATTRIBUTES = (
@@ -107,6 +114,7 @@ _KEYS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "tilt": ((), ("pitch", "roll", "pivot", "from", "length", "width")),
     "step": (("x0", "h"), ("yaw", "length", "width")),
     "grid": (("cell", "amp", "seed", "x", "y"), ("clear",)),
+    "objects": (("n", "h", "size", "x", "y", "seed"), ("yaw",)),
 }
 
 
@@ -133,6 +141,11 @@ class Terrain:
     clear: float = 0.0
     # grid only: heights[i][j] of the tile at column i (x), row j (y)
     heights: tuple[tuple[float, ...], ...] = field(default=(), repr=False)
+    # objects only: how many, their footprint (along, across the heading) and
+    # the drawn centres
+    n: int = 0
+    size: tuple[float, float] = (0.0, 0.0)
+    centres: tuple[tuple[float, float], ...] = field(default=(), repr=False)
 
     @property
     def is_flat(self) -> bool:
@@ -143,7 +156,8 @@ class Terrain:
             return self.h == 0.0
         if self.kind == "grid":
             return all(h == 0.0 for col in self.heights for h in col)
-        return True
+        # objects: never (parse_spec refuses h <= 0 and n < 1)
+        return self.kind != "objects"
 
 
 def _number(key: str, value: str) -> float:
@@ -217,15 +231,15 @@ def parse_spec(text: str) -> Terrain:
         )
     values: dict = {"kind": kind, "text": text.strip()}
     for key, value in given.items():
-        if key in ("pivot", "x", "y"):
+        if key in ("pivot", "x", "y", "size"):
             values[key] = _pair(key, value)
         elif key == "from":
             values["start"] = _number(key, value)
         elif key in ("pitch", "roll", "yaw"):
             values[key] = math.radians(_number(key, value))
-        elif key == "seed":
+        elif key in ("seed", "n"):
             if not value.lstrip("-").isdigit():
-                raise ValueError(f"seed={value}: not an integer")
+                raise ValueError(f"{key}={value}: not an integer")
             values[key] = int(value)
         else:
             values[key] = _number(key, value)
@@ -257,6 +271,22 @@ def parse_spec(text: str) -> Terrain:
             values["y"],
             values.get("clear", 0.0),
         )
+    if kind == "objects":
+        if values["n"] < 1:
+            raise ValueError(f"terrain {text!r}: n must be >= 1")
+        if not values["h"] > 0.0:
+            raise ValueError(f"terrain {text!r}: h must be > 0")
+        if not (values["size"][0] > 0.0 and values["size"][1] > 0.0):
+            raise ValueError(f"terrain {text!r}: size must be > 0")
+        for key in ("x", "y"):
+            if not values[key][0] <= values[key][1]:
+                raise ValueError(f"terrain {text!r}: {key} must be LO/HI with LO <= HI")
+        rng = random.Random(values["seed"])
+        (x_lo, x_hi), (y_lo, y_hi) = values["x"], values["y"]
+        values["centres"] = tuple(
+            (x_lo + rng.random() * (x_hi - x_lo), y_lo + rng.random() * (y_hi - y_lo))
+            for _ in range(values["n"])
+        )
     return Terrain(**values)
 
 
@@ -279,6 +309,14 @@ def height_at(terrain: Terrain, x: float, y: float) -> float:
         j = math.floor((y - terrain.y[0]) / terrain.cell)
         if 0 <= i < len(terrain.heights) and 0 <= j < len(terrain.heights[0]):
             return terrain.heights[i][j]
+        return 0.0
+    if terrain.kind == "objects":
+        c, s = math.cos(terrain.yaw), math.sin(terrain.yaw)
+        for cx, cy in terrain.centres:
+            along = (x - cx) * c + (y - cy) * s
+            across = -(x - cx) * s + (y - cy) * c
+            if abs(along) <= 0.5 * terrain.size[0] and abs(across) <= 0.5 * terrain.size[1]:
+                return terrain.h
         return 0.0
     return 0.0
 
@@ -482,6 +520,12 @@ def apply(root: ET.Element, terrain: Terrain, floor: str = "floor") -> int:
                     boxes.append(
                         _box(len(boxes), plane, centre, fz + height, fz - BOX_FOOT_M, half)
                     )
+    elif terrain.kind == "objects":
+        half = (0.5 * terrain.size[0], 0.5 * terrain.size[1])
+        for centre in terrain.centres:
+            boxes.append(
+                _box(len(boxes), plane, centre, fz + terrain.h, fz - BOX_FOOT_M, half, terrain.yaw)
+            )
     at = list(world).index(plane) + 1
     for offset, box in enumerate(boxes):
         world.insert(at + offset, box)

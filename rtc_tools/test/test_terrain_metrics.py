@@ -112,6 +112,109 @@ def summary(spec, **planted):
     )
 
 
+def _joint_log(t: np.ndarray, columns: dict) -> dict:
+    """A joint position log on the controller log's clock."""
+    return {"t_relative_s": t - ACTIVATION, **{f"actual_pos_{k}": v for k, v in columns.items()}}
+
+
+LIMITS = {
+    "knee": (0.0, 2.0),
+    "ankle_roll": (-0.25, 0.25),
+    "hip_roll": (-0.5, 0.5),
+    "finger": (0.0, 1.5),
+}
+
+
+def test_a_joint_near_its_limit_is_named_and_only_while_walking():
+    terrain, samples, sim_t, diag, truth = run("flat")
+    t = np.asarray(sim_t)
+    # The ankle swings to 0.23 (0.02 short of its limit) at T0 + 5 and past it
+    # long before the command, which no walking number may count; the knee
+    # keeps 0.3 of range; a joint without limits is not read; a finger stands
+    # against its stop and walks there: not a walking margin.
+    ankle = np.where(t < T0 - 2.5, 0.26, 0.23 * np.exp(-(((t - T0 - 5.0) / 0.3) ** 2)))
+    log = _joint_log(
+        t,
+        {"ankle_roll": ankle, "knee": np.full(t.size, 1.7), "free": t, "finger": np.zeros(t.size)},
+    )
+    hips = _joint_log(t[::2], {"hip_roll": np.full(t[::2].size, -0.45)})
+    s = tmx.summarise(
+        samples, sim_t, HEADER, diag, truth, terrain, start_sim=T0, z_ref=Z0, script=SCRIPT,
+        joint_logs=[log, hips], joint_limits=LIMITS,
+    )  # fmt: skip
+    assert s["joint_limit_margin"]["standing_at_limit"] == ["finger"]
+    m = s["joint_limit_margin"]["walking_min"]
+    assert list(m) == ["ankle_roll", "hip_roll", "knee"]  # nearest its limit first
+    assert m["ankle_roll"] == pytest.approx(0.02, abs=1e-6)
+    assert m["hip_roll"] == pytest.approx(0.05) and m["knee"] == pytest.approx(0.3)
+    assert s["failure"] is None
+    without = tmx.summarise(
+        samples, sim_t, HEADER, diag, truth, terrain, start_sim=T0, z_ref=Z0, script=SCRIPT
+    )
+    assert without["joint_limit_margin"] is None
+
+
+def test_a_failure_records_the_joints_nearest_their_limits_when_it_came():
+    fault = T0 + 6.0
+    terrain, samples, sim_t, diag, truth = run("flat", fault_at=fault)
+    t = np.asarray(sim_t)
+    ankle = np.clip(0.1 + 0.05 * (t - T0), 0.0, 0.248)  # 2 mrad short of its limit by the fault
+    log = _joint_log(t, {"ankle_roll": ankle, "knee": np.full(t.size, 1.7), "hip_roll": -ankle})
+    s = tmx.summarise(
+        samples, sim_t, HEADER, diag, truth, terrain, start_sim=T0, z_ref=Z0, script=SCRIPT,
+        joint_logs=[log], joint_limits=LIMITS,
+    )  # fmt: skip
+    at = s["failure"]["joint_limit_margin"]
+    assert list(at) == ["ankle_roll", "hip_roll", "knee"]  # 0.002, 0.252, 0.3 at the fault
+    assert at["ankle_roll"] == pytest.approx(0.002, abs=1e-9)
+    assert at["hip_roll"] == pytest.approx(0.252, abs=1e-9)
+
+
+def test_the_qps_unsolved_ticks_and_the_anchor_errors_are_read_while_walking():
+    fault = T0 + 6.0
+    terrain, samples, sim_t, diag, truth = run("flat", fault_at=fault)
+    t = np.asarray(sim_t)
+    status = np.zeros(t.size)
+    status[t < T0] = -1.0  # not run before the command: not a failure
+    status[(t >= fault - 0.012) & (t < fault)] = 2.0  # 6 primal-infeasible ticks
+    status[t > fault + 0.1] = 1.0  # after the run ended: not counted
+    header = [
+        *HEADER,
+        *(f"anchor_err_{c}_{a}" for c in ("left", "right") for a in ("z", "rx", "ry")),
+    ]
+    nan = np.full(t.size, math.nan)
+    roll = np.where(np.abs(t - T0 - 3.0) < 0.1, 0.08, 0.01)
+    anchors = {
+        "anchor_err_left_z": np.full(t.size, -0.004),
+        "anchor_err_left_rx": roll,
+        "anchor_err_left_ry": np.full(t.size, 0.06),
+        "anchor_err_right_z": nan,
+        "anchor_err_right_rx": nan,
+        "anchor_err_right_ry": nan,
+    }
+    anchors["anchor_err_left_rx"][t < T0] = 0.5  # before the command: not counted
+    s = tmx.summarise(
+        samples, sim_t, header, {**diag, "qp_status": status, **anchors}, truth, terrain,
+        start_sim=T0, z_ref=Z0, script=SCRIPT,
+    )  # fmt: skip
+    w = s["wbc"]
+    assert w["qp_unsolved_ticks"] == 6 and w["qp_unsolved_by_status"] == {"2": 6}
+    assert w["anchor_tilt_err_max_rad"]["left"] == pytest.approx(math.hypot(0.08, 0.06))
+    assert w["anchor_tilt_err_max_rad"]["right"] is None  # never anchored
+    assert w["anchor_height_err_max_m"] == {"left": pytest.approx(0.004), "right": None}
+    plain = summary("flat")["wbc"]  # a log without these columns
+    assert plain["qp_unsolved_ticks"] is None and plain["anchor_tilt_err_max_rad"] is None
+
+
+def test_every_status_that_did_not_solve_is_counted():
+    # 0 solved, -1 not attempted; the solver's failures and its refusals
+    # (-2 row budget, -3 non-finite problem) are unsolved.
+    status = np.array([0, -1, 1, 2, -2, -3, -3, 0, math.nan])
+    w = tmx.wbc_health([], {"qp_status": status}, np.arange(status.size))
+    assert w["qp_unsolved_ticks"] == 5
+    assert w["qp_unsolved_by_status"] == {"-3": 2, "-2": 1, "1": 1, "2": 1}
+
+
 def test_walking_down_a_slope_to_the_end_is_a_completed_run():
     s = summary("tilt:pitch=-5", delay=0.012)
     drop = 7.5 * math.tan(math.radians(5.0))
