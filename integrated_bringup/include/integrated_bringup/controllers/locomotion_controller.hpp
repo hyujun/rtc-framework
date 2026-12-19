@@ -772,7 +772,19 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// Lock-step: block until the outstanding solve is answered (or the timeout
   /// latches the fault, or the channel is disarmed).
   void WaitForSolve() noexcept;
-  [[nodiscard]] std::uint8_t Plausible(const rtc::mpc::WbcReference& r) const noexcept;
+  /// The plausibility check (header): 0 or the failed check's number. `detail`,
+  /// when given, gets the quantities of the checks it reached (the diag log);
+  /// the verdict does not depend on it.
+  [[nodiscard]] std::uint8_t Plausible(const rtc::mpc::WbcReference& r,
+                                       LocomotionPlanCheckDiag* detail = nullptr) const noexcept;
+  /// Check 5 refused `r`: the refused joints' count and the one past its bound
+  /// by the most, into `d` (diag only).
+  void DescribeJointRefusal(const rtc::mpc::WbcReference& r,
+                            LocomotionPlanCheckDiag& d) const noexcept;
+  /// max |q_plan − q_measured| over the body joints and its joint; NaN / −1
+  /// when `r` is of another layout (diag only).
+  void MaxJointDelta(const rtc::mpc::WbcReference& r, double& dq,
+                     std::int32_t& joint) const noexcept;
   /// Record the sampled plan for the diag log, before the check.
   void RecordSample(bool sampled) noexcept;
   /// Count the plausibility refusal of wbc_ref_'s plan (refused for good).
