@@ -230,6 +230,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
         q[static_cast<std::size_t>(i)] = state.q[static_cast<std::size_t>(i)];
       }
       q[7] += joint_offset.load();
+      q[kNq - 1] += joint_offset_last.load();
       q[2] += base_dz.load();
       if (const double tilt = base_tilt.load(); tilt != 0.0) {  // about x, from upright
         q[3] = std::sin(0.5 * tilt);
@@ -298,6 +299,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<bool> fail{false};
   std::atomic<std::uint32_t> mask{0b11U};
   std::atomic<double> joint_offset{0.0};
+  std::atomic<double> joint_offset_last{0.0};  ///< [rad] the last body joint's offset
   std::atomic<bool> zero_quaternion{false};
   std::atomic<double> fz_scale{1.0};
   std::atomic<double> base_tilt{0.0};   ///< [rad] the plan's base rolled from upright

@@ -267,10 +267,40 @@ TEST_F(LocomotionMpcHoldTest, ARefusedFreshPlanKeepsThePlanBeforeItAndTheNextPla
   EXPECT_EQ(d.plan_id, held_) << "the plan before it is followed";
   EXPECT_EQ(ctrl_->Source(), Source::kStand);
   EXPECT_FALSE(ctrl_->HasLatchedFault());
+  // The diag's check quantities: the refused joint (the stub moves the first),
+  // its bound, and the plan before it checked again and held.
+  {
+    const auto& k = d.sample.checked;
+    const double q_now = LocomotionControllerTestAccess::QpState(*ctrl_).q(7);
+    EXPECT_EQ(k.reject_joint, 0);
+    EXPECT_EQ(k.reject_kind, 3U) << "past joint_delta_rad from the measured angle";
+    EXPECT_EQ(k.reject_n, 1);
+    EXPECT_EQ(d.sample.dq_joint, 0);
+    EXPECT_NEAR(d.sample.dq_max, std::abs(k.reject_q - q_now), 1e-12);
+    EXPECT_NEAR(d.sample.dq_max, 1e3, 1e-9);
+    EXPECT_NEAR(k.quat_dist, 0.0, 1e-9) << "check 4 was reached";
+    EXPECT_TRUE(std::isnan(k.height)) << "check 7 was not";
+    EXPECT_EQ(d.sample.hold_check, 0) << "the plan before it was checked again and held";
+    EXPECT_EQ(d.sample.hold_joint, -1);
+    EXPECT_NEAR(d.sample.hold_dq_max, 0.0, 1e-9);
+  }
   const std::uint64_t refused = d.sample.plan_id;
   TickFor(20);
   EXPECT_EQ(ctrl_->LastDiag().plan_id, held_) << "the refused plan stays refused";
   EXPECT_FALSE(ctrl_->HasLatchedFault());
+  {
+    // The held plan is sampled and passes: no refusal, no second check, and
+    // check 7's height is the base's over the soles (the stub plans the
+    // measured state).
+    const auto& s = ctrl_->LastDiag().sample;
+    EXPECT_EQ(s.check, 0U);
+    EXPECT_EQ(s.checked.reject_joint, -1);
+    EXPECT_EQ(s.checked.reject_n, 0);
+    EXPECT_EQ(s.hold_check, -1);
+    EXPECT_TRUE(std::isnan(s.hold_dq_max));
+    EXPECT_NEAR(s.checked.height, HeightOverSoles(), 1e-9);
+    EXPECT_NEAR(s.dq_max, 0.0, 1e-9);
+  }
 
   stub_->joint_offset = 0.0;
   ReleaseOnePlan();
@@ -302,6 +332,38 @@ TEST_F(LocomotionMpcHoldTest, APlanRefusedAfterItWasFollowedGivesWayToThePlanBef
   EXPECT_EQ(d.plan_id, held_);
   EXPECT_EQ(ctrl_->Source(), Source::kStand);
   EXPECT_FALSE(ctrl_->HasLatchedFault()) << SourceName();
+  const auto& k = d.sample.checked;
+  EXPECT_EQ(k.reject_joint, 0);
+  EXPECT_EQ(k.reject_kind, 3U);
+  EXPECT_EQ(k.reject_n, 1);
+  EXPECT_EQ(d.sample.dq_joint, 0);
+  EXPECT_NEAR(d.sample.dq_max,
+              std::abs(k.reject_q - LocomotionControllerTestAccess::QpState(*ctrl_).q(7)), 1e-12);
+  EXPECT_NEAR(d.sample.dq_max, 0.6, 1e-9);
+  EXPECT_EQ(d.sample.hold_check, 0);
+  EXPECT_NEAR(d.sample.hold_dq_max, 0.2, 1e-9) << "the plan before it, 0.2 from the measurement";
+}
+
+// Check 5 stops at the first joint past a bound in body order; the diag
+// names the joint past its bound by the most (in joint_delta_rad), wherever
+// it is in that order.
+TEST_F(LocomotionMpcHoldTest, TheDiagNamesTheJointPastItsBoundByTheMost) {
+  StandOnAClosedStub();
+  state_.devices[kBody].base_twist[0] = 0.3;
+  const int last = static_cast<int>(LocomotionControllerTestAccess::QpState(*ctrl_).q.size()) - 8;
+  ASSERT_GT(last, 0);
+  stub_->joint_offset = 0.6;       // [rad] first in body order, 0.2 past
+  stub_->joint_offset_last = 0.9;  // [rad] last, 0.8 past
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  const auto& d = ctrl_->LastDiag();
+  ASSERT_EQ(d.sample.check, 5U);
+  EXPECT_EQ(d.sample.checked.reject_joint, last);
+  EXPECT_EQ(d.sample.checked.reject_kind, 3U);
+  EXPECT_EQ(d.sample.checked.reject_n, 2);
+  EXPECT_EQ(d.sample.dq_joint, last);
+  EXPECT_NEAR(d.sample.dq_max, 0.9, 1e-9);
+  EXPECT_EQ(d.sample.hold_check, 0);
 }
 
 // Only a plan this controller followed is held: a stand entered from idle on
@@ -335,6 +397,9 @@ TEST_F(LocomotionMpcHoldTest, APlanIdleOnlySampledIsNotHeld) {
   EXPECT_TRUE(ctrl_->HasLatchedFault()) << SourceName();
   EXPECT_EQ(static_cast<Cause>(ctrl_->LastDiag().fault_cause), Cause::kPlanLoss);
   EXPECT_EQ(ctrl_->LastDiag().plan_holds, 0U);
+  EXPECT_EQ(ctrl_->LastDiag().sample.check, 5U);
+  EXPECT_EQ(ctrl_->LastDiag().sample.hold_check, -1) << "no plan to check again";
+  EXPECT_TRUE(std::isnan(ctrl_->LastDiag().sample.hold_dq_max));
 }
 
 // The plan before it is checked again on that tick: if the measurement moved
@@ -349,6 +414,36 @@ TEST_F(LocomotionMpcHoldTest, ThePlanBeforeARefusedOneIsCheckedAgainBeforeItIsHe
   EXPECT_TRUE(ctrl_->HasLatchedFault()) << SourceName();
   EXPECT_EQ(static_cast<Cause>(ctrl_->LastDiag().fault_cause), Cause::kPlanLoss);
   EXPECT_EQ(ctrl_->LastDiag().plan_holds, holds);
+  const auto& s = ctrl_->LastDiag().sample;
+  EXPECT_EQ(s.check, 5U);
+  EXPECT_EQ(s.checked.reject_n, 1);
+  ASSERT_GE(s.checked.reject_joint, 0);
+  EXPECT_EQ(s.hold_check, 5) << "the plan before it, checked again, is refused too";
+  EXPECT_EQ(s.hold_joint, s.checked.reject_joint);
+  EXPECT_NEAR(s.dq_max, 0.6, 1e-9);
+  EXPECT_NEAR(s.hold_dq_max, 0.6, 1e-9);
+}
+
+// A tick that samples no plan logs none of the check's quantities.
+TEST_F(LocomotionMpcHoldTest, ATickWithoutASampleLogsNoCheckQuantity) {
+  YAML::Node cfg = MpcConfig();
+  Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_mpc");
+  stub_ = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(stub_, nullptr);
+  stub_->gate = 0;  // no solve is let through: nothing to sample
+  Activate();
+  MakeStanding();
+  TickFor(5);
+  ASSERT_EQ(ctrl_->MpcManager().ActivePlanId(), 0U);
+  const auto& s = ctrl_->LastDiag().sample;
+  EXPECT_EQ(s.plan_id, 0U);
+  EXPECT_TRUE(std::isnan(s.dq_max));
+  EXPECT_EQ(s.dq_joint, -1);
+  EXPECT_TRUE(std::isnan(s.checked.quat_dist));
+  EXPECT_TRUE(std::isnan(s.checked.height));
+  EXPECT_EQ(s.checked.reject_joint, -1);
+  EXPECT_EQ(s.checked.reject_n, 0);
+  EXPECT_EQ(s.hold_check, -1);
 }
 
 // Refusals in a row: the plan before them is held until it ages out, then the
@@ -1055,9 +1150,11 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
   EXPECT_EQ(header.str().find("meas_fz"), std::string::npos);
   // The replay inputs, then the MPC lock-step, then the support-height pin,
   // then the hand feedforward, then the rows the QP assembled, then the
-  // observed contact, then the observer's own reading, appended last; an
-  // empty pod reads "no sample, never received, free-run, nothing waited, no
-  // pin, no hand on gravity, no joint box, no contact observation, no reading".
+  // observed contact, then the observer's own reading, then what the
+  // plausibility check measured, appended last; an empty pod reads "no
+  // sample, never received, free-run, nothing waited, no pin, no hand on
+  // gravity, no joint box, no contact observation, no reading, nothing
+  // checked".
   const std::string tail =
       ",cmd_input,cmd_deadman,est_imu_valid,est_imu_age_us,mpc_sync_lockstep,mpc_trigger_tick,"
       "mpc_wait_us,mpc_wait_count,mpc_pending_superseded,est_ground_a,est_ground_b,"
@@ -1072,7 +1169,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut,jbox_viab,jbox_nonviable,"
       "soft_res_a,soft_res_b,obs_contact_loaded,obs_contact_valid,contact_phase_a,contact_phase_b,"
       "contact_early,contact_late,contact_timeouts,"
-      "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks";
+      "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks,"
+      "sample_dq_max,sample_dq_joint,sample_quat_dist,sample_reject_joint,sample_reject_q,"
+      "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
+      "sample_hold_dq_max";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1080,7 +1180,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,-1,-1,-1,-1,-1,0,0"
       ",-1,-1,-1,-1,-1,-1,-1"
-      ",0,0,-1,-1";
+      ",0,0,-1,-1"
+      ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan";
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

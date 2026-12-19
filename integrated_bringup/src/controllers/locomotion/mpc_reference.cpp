@@ -21,6 +21,7 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -609,7 +610,7 @@ void LocomotionController::FollowPlan(const ControllerState& state) noexcept {
   RecordSample(sampled);
   bool usable = sampled && wbc_ref_.plan_id != rejected_plan_id_;
   if (usable) {
-    if (const std::uint8_t check = Plausible(wbc_ref_); check != 0) {
+    if (const std::uint8_t check = Plausible(wbc_ref_, &sample_diag_.checked); check != 0) {
       sample_diag_.check = check;
       NoteRefusal(check);
       usable = HoldEarlierPlan();
@@ -673,6 +674,54 @@ void LocomotionController::RecordSample(bool sampled) noexcept {
       s.a_joint_idx = static_cast<std::int32_t>(j);
     }
   }
+  MaxJointDelta(r, s.dq_max, s.dq_joint);
+}
+
+void LocomotionController::MaxJointDelta(const mpc::WbcReference& r, double& dq,
+                                         std::int32_t& joint) const noexcept {
+  dq = std::numeric_limits<double>::quiet_NaN();
+  joint = -1;
+  if (r.nq != info_.nq || r.nv != info_.nv) {
+    return;  // another layout: q_ref's slots are not this model's joints
+  }
+  for (std::size_t j = 0; j < nb_; ++j) {
+    const double d = std::abs(r.q_ref[7 + j] - qp_state_.q(static_cast<Eigen::Index>(7 + j)));
+    if (joint < 0 || d > dq) {
+      dq = d;
+      joint = static_cast<std::int32_t>(j);
+    }
+  }
+}
+
+void LocomotionController::DescribeJointRefusal(const mpc::WbcReference& r,
+                                                LocomotionPlanCheckDiag& d) const noexcept {
+  const double delta = cfg_.mpc.sanity_joint_delta_rad;  // > 0 (the schema)
+  double worst = 0.0;
+  for (std::size_t j = 0; j < nb_; ++j) {
+    const double q = r.q_ref[7 + j];
+    const double q_now = qp_state_.q(static_cast<Eigen::Index>(7 + j));
+    // Check 5's own condition says which joints it refuses (a NaN is refused).
+    if (q >= joint_lo_[j] - delta && q <= joint_hi_[j] + delta && std::abs(q - q_now) <= delta) {
+      continue;
+    }
+    ++d.reject_n;
+    const std::array<double, 3> past{(joint_lo_[j] - delta) - q, q - (joint_hi_[j] + delta),
+                                     std::abs(q - q_now) - delta};
+    std::size_t k = 0;
+    for (std::size_t i = 1; i < past.size(); ++i) {
+      if (past[i] > past[k]) {
+        k = i;
+      }
+    }
+    const double excess = past[k] / delta;
+    if (d.reject_joint < 0 ||
+        excess > worst) {  // the first refused joint unless one is past by more
+      worst = excess;
+      d.reject_joint = static_cast<std::int32_t>(j);
+      d.reject_q = q;
+      d.reject_kind = static_cast<std::uint8_t>(k + 1);
+    }
+  }
 }
 
 bool LocomotionController::HoldEarlierPlan() noexcept {
@@ -685,7 +734,14 @@ bool LocomotionController::HoldEarlierPlan() noexcept {
     return false;
   }
   // Followed before, but it is checked again on this tick (a refusal like any other).
-  if (const std::uint8_t check = Plausible(wbc_ref_); check != 0) {
+  LocomotionPlanCheckDiag held{};
+  const std::uint8_t check = Plausible(wbc_ref_, &held);
+  auto& s = sample_diag_;
+  s.hold_check = static_cast<std::int8_t>(check);
+  s.hold_joint = held.reject_joint;
+  std::int32_t unused = -1;
+  MaxJointDelta(wbc_ref_, s.hold_dq_max, unused);
+  if (check != 0) {
     NoteRefusal(check);
     return false;
   }
@@ -693,7 +749,8 @@ bool LocomotionController::HoldEarlierPlan() noexcept {
   return true;
 }
 
-std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r) const noexcept {
+std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
+                                             LocomotionPlanCheckDiag* detail) const noexcept {
   // 0 = plausible; otherwise the number of the check that failed (logged).
   // Every comparison is written so that a NaN fails it. The plan's
   // accelerations are not judged: neither the original whole-body MPC's joint
@@ -715,7 +772,11 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r) const n
     return 3;
   }
   const Eigen::Quaterniond q_meas(qp_state_.q(6), qp_state_.q(3), qp_state_.q(4), qp_state_.q(5));
-  if (!(q_ref.angularDistance(q_meas) <= s.sanity_joint_delta_rad)) {
+  const double quat_dist = q_ref.angularDistance(q_meas);
+  if (detail != nullptr) {
+    detail->quat_dist = quat_dist;
+  }
+  if (!(quat_dist <= s.sanity_joint_delta_rad)) {
     return 4;
   }
   for (std::size_t j = 0; j < nb_; ++j) {
@@ -724,6 +785,9 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r) const n
     if (!(q >= joint_lo_[j] - s.sanity_joint_delta_rad &&
           q <= joint_hi_[j] + s.sanity_joint_delta_rad &&
           std::abs(q - q_now) <= s.sanity_joint_delta_rad)) {
+      if (detail != nullptr) {
+        DescribeJointRefusal(r, *detail);  // the loop stops here, at the first in body order
+      }
       return 5;
     }
   }
@@ -735,6 +799,9 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r) const n
   double support = 0.0;
   static_cast<void>(mpc::SupportLevel(z.data(), nc, r.contact_mask, support));
   const double height = r.q_ref[2] - support;
+  if (detail != nullptr) {
+    detail->height = height;
+  }
   if (!(height >= cmd.h_min && height <= cmd.h_max)) {
     return 7;
   }

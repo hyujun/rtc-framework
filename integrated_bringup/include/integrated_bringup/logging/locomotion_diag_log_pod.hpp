@@ -19,6 +19,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -30,6 +31,27 @@ namespace integrated_bringup {
 inline constexpr std::string_view kLocomotionDiagLogMsgType =
     "integrated_bringup/LocomotionDiagLog";
 inline constexpr std::string_view kLocomotionDiagLogInstance = "locomotion_diag";
+
+/// What the plausibility check (LocomotionController::Plausible) measured of
+/// one plan, as far as it got: a quantity of a check not reached stays at its
+/// "none" value. The check's verdict does not read these.
+struct LocomotionPlanCheckDiag {
+  /// Check 4's quantity: the plan's base orientation from the measured one [rad]; NaN = not reached
+  double quat_dist{std::numeric_limits<double>::quiet_NaN()};
+  /// Check 5 refused: of the joints it refuses, the one past its bound by the most
+  /// (each joint's excess over its three bounds, in units of sanity.joint_delta_rad) —
+  /// not the first in body order, where the check stops. Body order; −1 = check 5 passed
+  /// or not reached.
+  std::int32_t reject_joint{-1};
+  double reject_q{std::numeric_limits<double>::quiet_NaN()};  ///< its planned angle [rad]
+  /// Its bound passed by the most: 1 below the widened range, 2 above it, 3 farther than
+  /// joint_delta_rad from the measured angle; 0 = none.
+  std::uint8_t reject_kind{0};
+  std::int32_t reject_n{0};  ///< the joints check 5 refuses
+  /// Check 7's quantity: the plan's base height over its stance contacts' support [m];
+  /// NaN = not reached
+  double height{std::numeric_limits<double>::quiet_NaN()};
+};
 
 /// The plan the tick sampled, as it was before the plausibility check — a
 /// refused plan is here although `plan_id` (the followed one) is not.
@@ -47,6 +69,21 @@ struct LocomotionPlanSampleDiag {
   std::int32_t a_joint_idx{-1};  ///< its body joint (body order); −1 = none
   std::uint8_t check{
       0};  ///< the check it failed; 0 = passed or not checked (not the earlier plan's)
+  // ── Appended (the columns sample_dq_max … sample_hold_dq_max, at the row's end)
+  /// max |q_plan − q_measured| over the body joints [rad], every sample; NaN = none
+  /// (nothing sampled, or a plan of another layout)
+  double dq_max{std::numeric_limits<double>::quiet_NaN()};
+  std::int32_t dq_joint{-1};  ///< its body joint; −1 = none
+  /// What the check measured of this plan (not checked: a plan refused before, every
+  /// quantity at its "none" value).
+  LocomotionPlanCheckDiag checked{};
+  /// The plan followed before it, checked again on the refusal's tick (HoldEarlierPlan):
+  /// the check it failed, 0 = it passed and is held; −1 = not checked again (no refusal,
+  /// or no such plan to hold).
+  std::int8_t hold_check{-1};
+  std::int32_t hold_joint{-1};  ///< its check-5 joint, as reject_joint; −1 = none
+  /// Its max |q_plan − q_measured| over the body joints [rad]; NaN = not checked again
+  double hold_dq_max{std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct LocomotionDiagLogPod {
@@ -370,6 +407,9 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
     os << ",obs_fz_" << contact_names[c];
   }
   os << ",obs_contact_touch,obs_seed_ticks";
+  os << ",sample_dq_max,sample_dq_joint,sample_quat_dist,sample_reject_joint,sample_reject_q,"
+        "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
+        "sample_hold_dq_max";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -510,6 +550,11 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
     os << ',' << p.obs_fz[c];
   }
   os << ',' << p.obs_contact_touch << ',' << p.obs_seed_ticks;
+  const auto& k = s.checked;
+  os << ',' << s.dq_max << ',' << s.dq_joint << ',' << k.quat_dist << ',' << k.reject_joint << ','
+     << k.reject_q << ',' << static_cast<unsigned>(k.reject_kind) << ',' << k.reject_n << ','
+     << k.height << ',' << static_cast<int>(s.hold_check) << ',' << s.hold_joint << ','
+     << s.hold_dq_max;
 }
 
 }  // namespace integrated_bringup
