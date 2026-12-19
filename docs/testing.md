@@ -29,7 +29,7 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
 | `rtc_math/` | `rtc_math` 전체 (Pinocchio 가 있으면 `test_se3_module` 교차검증 포함) | `se3_error_compare` 실험 + `plot_se3_compare.py` (선택) |
 | `rtc_msgs/` | 위 + `./build.sh --tests full` (msg 생성 전파) | downstream pub/sub 테스트 |
 | `rtc_controller_interface/` | 패키지 전체 (registry · interface · mailbox · output-validation) | downstream controller 빌드 |
-| `rtc_controllers/` RT path | `test_*_core` + `test_dls_convergence` + `test_contact_inekf_*` · `test_contact_fsm_*` (할당 게이트 무장; 지지 높이 pin 은 `*_ground` — 시작 · pin 높이 h 의 z 평행이동 대칭 포함) + grasp 관련 gtest; 접촉 FSM 은 `rtc_mujoco_sim` 의 `test_contact_fsm_sim` 도 (sim 접촉 truth) | `ps -eLo cls,rtprio` 로 RT scheduling 확인 |
+| `rtc_controllers/` RT path | `test_*_core` + `test_dls_convergence` + `test_contact_inekf_*` · `test_contact_fsm_*` (할당 게이트 무장) + grasp 관련 gtest; 접촉 FSM 은 `rtc_mujoco_sim` 의 `test_contact_fsm_sim` 도 (sim 접촉 truth) | `ps -eLo cls,rtprio` 로 RT scheduling 확인 |
 | `rtc_controllers/` gains · config | 위 + controller YAML 로드 smoke · `test_yaml_read` (`params/yaml_read.hpp`) | `ros2 topic echo /rtc_cm/active_controller_name` |
 | `rtc_controllers/` catching core | `--ctest-args -R test_catching` | ASan/UBSan 은 별도 build base (rationale 참조) |
 | `rtc_controller_manager/` | RT loop timing · `test_rt_loop_pipeline` · `test_cm_config_pipeline` · `test_trigger_estop_service` · `test_estop_hold_latch` · `test_on_configure` · teardown — [세부](#rtc_controller_manager) | `cm_timing_log.csv` p99 |
@@ -170,7 +170,7 @@ colcon 의 pytest 는 시스템 python 이라 `.venv` 에만 있는 의존성 (m
 - 필수:
   - `test_estimator_replay`: 공유 본체 모델이 컨트롤러의 동역학 모델과 bit 동일 · profile `urdf` 절 → `ModelConfig` 와 거부 · 로그의 나이 · skew → 수신 시각 · 기록 입력을 그대로 넣은 재생이 online source 와 2000 tick bit 동일 (두 번) · 관절 noise 는 source 입력의 q 에만 (truth 접촉 속도 bit 불변 · 같은 seed 재현 · σ 통계 · σ = 0 은 draw 없음 · 거부) · rig 를 inekf 로 돌려 실제 writer 가 쓴 diag · `joint_ff` 의 재생이 기록된 이산 telemetry 와 일치, base 차 ≤ 1e-6 · 상태 로그 토크의 시각 결합 (run 별 · 누락 · 조각 불일치 거부 · effort set) · rig 를 잔차 관측기로 돌린 로그의 관측기 재생이 online 판정 · seed tick 과 같고 fz 차 ≤ 1e-3 N
   - `test_measured_state_source` · `test_inekf_state_source` 의 기록 입력 test 도 여기에 든다
-  - `rtc_tools` `test_estimator_metrics`: 알려진 오차 · gauge 를 넣은 합성 궤적의 tilt · yaw · 속도 · 위치 drift · NEES · NIS · 접촉 지표 · accel 잔차 · online 비교가 해석값과 1e-9, χ² 분위수 표, 보행 · 정지 부분의 NEES · 높이 오차와 보행 구간 기울기 · 높이 포함 6-dof NEES · 지지 높이 pin 의 수와 NIS (K run 묶음 χ² 구간) · gyro bias · 활성화 뒤 reset (cut 전만) · slip 순환 (0.5 s 창 경계 · 12 회 1.0 s 대 0.99 s · 11 회 · cut 뒤 포화) · online 추정의 같은 수
+  - `rtc_tools` `test_estimator_metrics`: 알려진 오차 · gauge 를 넣은 합성 궤적의 tilt · yaw · 속도 · 위치 drift · NEES · NIS · 접촉 지표 · accel 잔차 · online 비교가 해석값과 1e-9, χ² 분위수 표, 보행 · 정지 부분의 NEES · 높이 오차와 보행 구간 기울기 · 높이 포함 6-dof NEES · gyro bias · 활성화 뒤 reset (cut 전만) · slip 순환 (0.5 s 창 경계 · 12 회 1.0 s 대 0.99 s · 11 회 · cut 뒤 포화) · online 추정의 같은 수
 
 #### integrated_bringup p2 손 단독 profile
 

@@ -56,11 +56,6 @@ struct ContactFsmTestAccess {
     std::vector<double> out = SlotState(s.fsm_);
     out.push_back(static_cast<double>(s.no_anchor_ticks_));
     out.push_back(static_cast<double>(s.gated_ticks_));
-    out.push_back(static_cast<double>(s.gated_pins_));
-    for (std::size_t i = 0; i < kInekfMaxContacts; ++i) {
-      out.push_back(static_cast<double>(s.anchor_age_[i]));
-      out.push_back(static_cast<double>(s.pinned_[i]));
-    }
     out.push_back(static_cast<double>(s.level_state_));
     out.push_back(static_cast<double>(s.level_settled_));
     out.push_back(static_cast<double>(s.level_left_));

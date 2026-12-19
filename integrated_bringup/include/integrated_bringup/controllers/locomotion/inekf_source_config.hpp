@@ -20,15 +20,6 @@
 //         enter_speed, slip_speed, nis_low, nis_high, enter_dwell, confirm_dwell,
 //         release_dwell, slip_dwell, nis_dwell, recover_dwell,
 //         evidence_time_constant, unknown_noise_scale
-//       ground:                      # the support-height pin (ContactInekfSequencer::GroundConfig)
-//         enabled: bool              # only on flat ground of known height
-//         height: m                  # |h| <= 0.01: the stance's height in W (z 0 = the ground
-//                                    # plane) — the start puts it there, the pin holds to it;
-//                                    # used with the pin off too (it defines W)
-//         sigma: σ                   # > 0, the plane's error at a lift-off [m]
-//         gate_chi2: χ²              # > 0, the pin's NIS gate (1 dof)
-//         max_gated: n               # ≥ 1 gated pins in a row before an inflated one
-//         settle_s: s                # > 0 after an anchor's insertion: its pin, once in stance
 //       level_start:                 # the level start (ContactInekfSequencer::LevelConfig)
 //         enabled: bool              # the floor the controller is activated on is level
 //         sigma: rad                 # > 0: the whole window's vertical
@@ -96,10 +87,9 @@ struct InekfPolicyConfig {
 struct InekfSourceConfig {
   std::string imu_frame;
   InekfImuNoise imu;
-  rtc::estimation::ContactInekf::Config core;                   ///< densities already σ·√T
-  rtc::estimation::ContactFsm::Config fsm;                      ///< period = imu.sample_period_s
-  rtc::estimation::ContactInekfSequencer::GroundConfig ground;  ///< height: also the start's
-  rtc::estimation::ContactInekfSequencer::LevelConfig level;    ///< `level_start`
+  rtc::estimation::ContactInekf::Config core;                 ///< densities already σ·√T
+  rtc::estimation::ContactFsm::Config fsm;                    ///< period = imu.sample_period_s
+  rtc::estimation::ContactInekfSequencer::LevelConfig level;  ///< `level_start`
   InekfInitConfig init;
   InekfPolicyConfig policy;
 };

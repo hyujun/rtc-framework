@@ -95,15 +95,9 @@
 //             ‖ω̄‖ ≤ stationary_gyro_tolerance (two independent tests)
 //   roll  = atan2(ā_y, ā_z),  pitch = atan2(−ā_x, √(ā_y² + ā_z²)),
 //   R₀    = Rz(yaw) Ry(pitch) Rx(roll),  so R₀ᵀ e_z = ā/‖ā‖
-//   v = 0, θ̂ = 0, p = −R₀ · mean(r_i) + h e_z over the given stance points (IMU
-//   frame), i.e. the mean of the anchors those points would make is (0, 0, h):
-//   h = 0 unless the caller names the stance's height in W (a sole that sinks
-//   into the ground by |h| puts W's z = 0 on the ground, not on the sole).
-//   A z translation of the whole estimate is a symmetry of the mean (uniform
-//   gravity; the ground update's H uses d̂'s x and y only), so h moves the mean
-//   by h e_z. P changes at rounding level only (the noise enters through the
-//   adjoint, which holds the absolute positions); over a gait that walks the
-//   unobserved x, y apart by micrometres.
+//   v = 0, θ̂ = 0, p = −R₀ · mean(r_i) over the given stance points (IMU
+//   frame), i.e. the mean of the anchors those points would make is the
+//   origin: W's z = 0 is the stance's mean height, wherever the ground is.
 //
 // A horizontal accel bias is indistinguishable from tilt, so the attitude
 // error is correlated with ζ_a. Writing the truth as R₀ evaluated at
@@ -160,34 +154,6 @@
 // N is block diagonal: contacts driven by shared joints are treated as
 // independent (their encoder-noise cross terms are not modelled).
 //
-// ### Support height on flat known ground (optional)
-//
-// Where the ground is flat and its height h in W is known (an environment
-// assumption, not a sensor — off unless the caller asks), an active anchor's
-// height can be held to it with one scalar measurement y = e_zᵀ d_i − h = n,
-// n ~ N(0, σ²). With d = exp(ξ_φ) d̂ + J_l ξ_d ≈ d̂ + ξ_φ × d̂ + ξ_d:
-//
-//   ν = h − e_zᵀ d̂_i = H e,   H = [(d̂_i × e_z)ᵀ  0  0 … e_zᵀ(d_i) … 0  0],
-//   d̂ × e_z = (d̂_y, −d̂_x, 0)
-//
-// H has no yaw entry and H u = 0 for a horizontal translation u: the update
-// makes z observable and leaves x, y and yaw unobserved (under a horizontal
-// gauge change He is invariant). The linearisation's second-order term is
-// ½ ψ (θ · d̂_h) for a yaw error ψ and a tilt error θ — it grows with the
-// anchor's horizontal distance from the world origin.
-//
-//   s = H P Hᵀ + σ²,   NIS = ν² / s
-//   NIS > gate → not applied, reported (the state is untouched)
-//   inflate     → applied with σ² + ν² in place of σ² and no gate: a
-//                 partial step back to the plane after a run of gated pins
-//   K = P Hᵀ / s,   X̂⁺ = Exp(δ_X) X̂ and θ̂⁺ = θ̂ + δ_θ with δ = K ν,
-//   P⁺ = P − K (P Hᵀ)ᵀ − (P Hᵀ) Kᵀ + s K Kᵀ   (the Joseph form expanded for
-//        one row: a rounding error δ in K enters as s δ δᵀ only)
-//
-// The caller chooses when — one draw of the ground's error per anchor life;
-// repeating a white measurement of a static anchor height would be
-// over-confident.
-//
 // ### Vertical direction (optional)
 //
 // Where a direction u in I is known to be the world vertical — a contact
@@ -222,7 +188,7 @@
 //
 // with σ in rad per horizontal axis, at most kMaxReleaseSigma (the error is a
 // small angle). Each anchor's own height moves with the tilt by its lever from
-// c — a ground height pin sees that. The mean is not touched.
+// c. The mean is not touched.
 //
 // ### IMU → base
 //
@@ -285,9 +251,6 @@ enum class InekfStatus : std::uint8_t {
   kSlotActive = 16,           ///< InsertContact on a slot that is already active.
   kSlotInactive = 17,         ///< RemoveContact, or a requested update, on an inactive slot.
   kSizeMismatch = 18,         ///< UpdateContacts spans not num_slots() long.
-  /// UpdateGroundHeight: height non-finite, σ not > 0 or σ² not finite and
-  /// normal, or gate not > 0 (+∞ is a gate that never refuses).
-  kBadGroundModel = 19,
   /// UpdateVertical: direction non-finite or shorter than 1e-6, σ not > 0 or
   /// σ² not finite and normal, gate not > 0, or the direction not above the
   /// estimate's horizontal ((R̂ û)_z ≤ 0: it must point up, not into the ground).
@@ -359,21 +322,6 @@ struct ContactUpdateReport {
   ContactUpdateResult result{ContactUpdateResult::kInactive};
 };
 
-/// What UpdateGroundHeight() did; written only when it returns kOk.
-enum class GroundUpdateResult : std::uint8_t {
-  kNone = 0,      ///< No ground update.
-  kUsed = 1,      ///< Applied with σ².
-  kGated = 2,     ///< NIS above the gate: not applied.
-  kInflated = 3,  ///< Applied with σ² + ν², ungated (re-acquisition).
-};
-
-/// Outcome of one UpdateGroundHeight().
-struct GroundUpdateReport {
-  double innovation{0.0};  ///< ν = h − e_zᵀ d̂_i [m], before the update
-  double nis{0.0};         ///< ν² / (H P Hᵀ + σ²), on the prior P
-  GroundUpdateResult result{GroundUpdateResult::kNone};
-};
-
 /// Outcome of one UpdateVertical(); written only when it returns kOk.
 struct VerticalUpdateReport {
   Eigen::Vector2d innovation{Eigen::Vector2d::Zero()};  ///< ν = −(R̂ û)_xy [rad], prior
@@ -432,19 +380,11 @@ class ContactInekf {
   ///   yaw                  — configured ZYX heading of R_WI [rad]
   ///   stance_points        — contact points in I [m] that fix the origin;
   ///                          no anchors are created here
-  /// Their mean is put at the origin (the overload below with height 0).
+  /// Their mean is put at the origin.
   [[nodiscard]] InekfStatus Initialize(const Eigen::Vector3d& mean_gyro,
                                        const Eigen::Vector3d& mean_accel, double window_duration,
                                        double yaw,
                                        std::span<const Eigen::Vector3d> stance_points) noexcept;
-
-  /// As above, with the stance points' mean put at (0, 0, stance_height) [m in W]
-  /// (no stance points: the IMU at the origin, the height unused). A non-finite
-  /// height is kNonFiniteInput.
-  [[nodiscard]] InekfStatus Initialize(const Eigen::Vector3d& mean_gyro,
-                                       const Eigen::Vector3d& mean_accel, double window_duration,
-                                       double yaw, std::span<const Eigen::Vector3d> stance_points,
-                                       double stance_height) noexcept;
 
   /// One exact-ZOH step with raw IMU samples in I and the nominal step Δt [s].
   [[nodiscard]] InekfStatus Propagate(const Eigen::Vector3d& gyro, const Eigen::Vector3d& accel,
@@ -468,15 +408,6 @@ class ContactInekf {
   /// state is unchanged and the call still returns kOk.
   [[nodiscard]] InekfStatus UpdateContacts(std::span<const ContactKinematics> kinematics,
                                            std::span<ContactUpdateReport> report) noexcept;
-
-  /// Hold active slot `slot`'s anchor height to the ground height `height` [m,
-  /// W] with standard deviation `sigma` [m] (preamble §Support height):
-  /// gated by NIS ≤ `gate_chi2` unless `inflate`, which applies it with
-  /// σ² + ν² instead. Writes `report` on kOk; a gated update leaves the state
-  /// untouched and still returns kOk.
-  [[nodiscard]] InekfStatus UpdateGroundHeight(int slot, double height, double sigma,
-                                               double gate_chi2, bool inflate,
-                                               GroundUpdateReport& report) noexcept;
 
   /// Observe that `direction` (in I, any length ≥ 1e-6) is the world vertical,
   /// pointing up — one that the estimate puts at or below the horizontal is

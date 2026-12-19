@@ -37,8 +37,8 @@ NAME_KEYED = (*BODY_JOINT_MAPS, ALL_JOINT_MAP, GROUP_MAP)
 # prefix covers everything under it.
 ONLY_IN: dict[str, dict[str, str]] = {
     "g1_loco": {
-        "estimator.inekf": "the base estimator is configured per robot (IMU frame, noise, "
-        "ground height); b7_loco runs on the simulator's base lane until its own is fitted",
+        "estimator.inekf": "the base estimator is configured per robot (IMU frame, noise); "
+        "b7_loco runs on the simulator's base lane until its own is fitted",
         "whole_body_qp.constraints.friction_cone.zero_torsion_equality": "optional (absent = "
         "the inequality pair); b7_loco's whole-body QP is an earlier set, not retuned yet",
         # #1300 A: measured on g1_loco only; absent = hard six-axis contact rows and
