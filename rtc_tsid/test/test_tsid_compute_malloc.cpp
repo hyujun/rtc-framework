@@ -47,6 +47,7 @@
 #include "rtc_tsid/controller/tsid_controller.hpp"
 #include "rtc_tsid/tasks/posture_task.hpp"
 
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <string>
@@ -448,6 +449,86 @@ TEST(TsidComputeMallocTest, TheResetMuWarmStartAddsNothingOnAnyKindOfTick) {
     EXPECT_EQ(compute, solve_only);
     const char* names[] = {"steady", "lift_off", "after_miss"};
     RecordProperty(std::string("proxqp_solve_mallocs_reset_mu_") + names[static_cast<int>(kind)],
+                   std::to_string(solve_only));
+  }
+}
+
+// Soft contact rotation rows (their cost task re-latching the anchor) and the
+// viability joint box add nothing: on a steady tick, the tick a foot leaves
+// the ground and the tick it lands again (the task latches the anchor),
+// UpdateReferences allocates nothing and Compute adds nothing to ProxQP's own
+// count, measured on a twin's Solve alone.
+TEST(TsidComputeMallocTest, SoftContactRowsAndTheViabilityBoxAddNothingOnAnyKindOfTick) {
+  YAML::Node wbq = YAML::Load(test::kLocoWbq);
+  wbq["constraints"]["contact"]["soft_axes"] = YAML::Load("[0, 0, 0, 1, 1, 0]");
+  wbq["tasks"]["contact_soft"]["weight"] = 1.0e3;
+  wbq["constraints"]["joint_limit"]["viability_acceleration"] = 50.0;
+  enum class Kind { kSteady, kLiftOff, kTouchDown };
+  for (const Kind kind : {Kind::kSteady, Kind::kLiftOff, Kind::kTouchDown}) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    test::LocoRig a(wbq);
+    test::LocoRig b(wbq);
+    const Eigen::VectorXd q = test::QStand(*a.model);
+    for (test::LocoRig* r : {&a, &b}) {
+      r->Set(q, Eigen::VectorXd::Zero(r->model->nv));
+      r->WeightOn({0, 1});
+      if (kind == Kind::kTouchDown) {
+        r->Release(1);
+        r->WeightOn({0});
+      }
+      for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(r->Solve().tau_valid);
+      }
+      if (kind == Kind::kLiftOff) {
+        r->Release(1);
+        r->WeightOn({0});
+      } else if (kind == Kind::kTouchDown) {
+        r->contacts.contacts[1].active = true;
+        r->contacts.contacts[1].activation = 1.0;
+        r->contacts.contacts[1].activation_target = 1.0;
+        r->contacts.RecomputeActive(r->b.Contacts());
+        r->WeightOn({0, 1});
+      }
+    }
+    ASSERT_NE(a.b.ContactSoft(), nullptr);
+    ASSERT_TRUE(a.b.JointLimits()->ViabilityEnabled());
+    std::size_t update = 0;
+    std::size_t solve_only = 0;
+    {
+      rtc::testing::ScopedMallocGate gate;
+      EXPECT_TRUE(a.b.UpdateReferences(a.ref, a.contacts));
+      update = gate.count();
+    }
+    {
+      rtc::testing::ScopedMallocGate gate;
+      (void)a.b.Controller().Formulation().Solve(a.cache, a.ref, a.contacts, a.info);
+      solve_only = gate.count();
+    }
+    std::size_t compute = 0;
+    std::size_t residual = 0;
+    const CommandOutput* out = nullptr;
+    double res = 0.0;
+    {
+      rtc::testing::ScopedMallocGate gate;
+      out = &b.Solve();
+      compute = gate.count();
+    }
+    const bool valid = out->tau_valid;
+    {
+      rtc::testing::ScopedMallocGate gate;
+      res = b.b.ContactSoft()->ResidualNorm(b.cache, b.contacts, out->a_opt, 0);
+      residual = gate.count();
+    }
+    if (kind == Kind::kTouchDown) {
+      EXPECT_TRUE(b.b.ContactRows()->AnchorLatched(1)) << "premise: the tick latched the anchor";
+    }
+    EXPECT_EQ(update, 0U);
+    EXPECT_TRUE(valid);
+    EXPECT_EQ(compute, solve_only);
+    EXPECT_TRUE(std::isfinite(res));
+    EXPECT_EQ(residual, 0U);
+    const char* names[] = {"steady", "lift_off", "touch_down"};
+    RecordProperty(std::string("proxqp_solve_mallocs_soft_") + names[static_cast<int>(kind)],
                    std::to_string(solve_only));
   }
 }

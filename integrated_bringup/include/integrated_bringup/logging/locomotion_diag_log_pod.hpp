@@ -229,6 +229,17 @@ struct LocomotionDiagLogPod {
   std::int32_t jbox_width_joint{-1};  ///< its actuated joint (0-based); −1 = none
   std::int32_t jbox_inverted{-1};     ///< rows whose box was empty and was collapsed
   std::int32_t jbox_cut{-1};          ///< rows cut to the acceleration limit
+  /// Box sides the viability bound (joint_limit.viability_acceleration) set
+  /// that the solution sits on; −1 = no box this tick, viability off, or the
+  /// tick did not solve.
+  std::int32_t jbox_viab{-1};
+  /// Rows already past their viability (their bound is braking at D); −1 = no
+  /// box this tick or viability off.
+  std::int32_t jbox_nonviable{-1};
+  /// The soft contact axes' residual at the solution per contact,
+  /// ‖J_c a + J̇_c v − a_c*‖ over its soft axes [m/s², rad/s²]; NaN when the
+  /// contact is inactive, no axis is soft, or the tick did not solve.
+  std::array<double, kMaxContacts> soft_res{};
   /// The observed contact (contact_gate.hpp); −1 everywhere = the observation is off.
   std::int32_t obs_contact_loaded{-1};  ///< bit c: contact c carries load (observer's verdict)
   std::int32_t obs_contact_valid{-1};   ///< bit c: that verdict is this tick's
@@ -346,6 +357,10 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
     }
   }
   os << ",jbox_width_min,jbox_width_joint,jbox_inverted,jbox_cut";
+  os << ",jbox_viab,jbox_nonviable";
+  for (std::size_t c = 0; c < cols.contacts; ++c) {
+    os << ",soft_res_" << contact_names[c];
+  }
   os << ",obs_contact_loaded,obs_contact_valid";
   for (std::size_t c = 0; c < cols.contacts; ++c) {
     os << ",contact_phase_" << contact_names[c];
@@ -482,6 +497,10 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   }
   os << ',' << p.jbox_width_min << ',' << p.jbox_width_joint << ',' << p.jbox_inverted << ','
      << p.jbox_cut;
+  os << ',' << p.jbox_viab << ',' << p.jbox_nonviable;
+  for (std::size_t c = 0; c < nc; ++c) {
+    os << ',' << p.soft_res[c];
+  }
   os << ',' << p.obs_contact_loaded << ',' << p.obs_contact_valid;
   for (std::size_t c = 0; c < nc; ++c) {
     os << ',' << (p.contact_phases < 0 ? -1 : (p.contact_phases >> static_cast<int>(4 * c)) & 0xF);

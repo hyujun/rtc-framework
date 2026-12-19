@@ -374,6 +374,19 @@ TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) 
   EXPECT_GE(d.jbox_width_joint, 0);
   EXPECT_EQ(d.jbox_inverted, 0);
   EXPECT_EQ(d.jbox_cut, 0);
+  // The shipped rows have viability bounds (none of them reached, no joint
+  // past one, standing) and soft roll / pitch rows: a residual per contact in
+  // support, none past them.
+  EXPECT_EQ(d.jbox_viab, 0);
+  EXPECT_EQ(d.jbox_nonviable, 0);
+  for (std::size_t c = 0; c < d.soft_res.size(); ++c) {
+    if (c < nc) {
+      EXPECT_TRUE(std::isfinite(d.soft_res[c])) << "soft_res " << c;
+      EXPECT_GE(d.soft_res[c], 0.0) << "soft_res " << c;
+    } else {
+      EXPECT_TRUE(std::isnan(d.soft_res[c])) << "soft_res " << c;
+    }
+  }
   // A tick the QP does not run on has no rows.
   const int n = cfg_["fault"]["max_source_bad_ticks"].as<int>();
   for (int k = 0; k <= n + 1; ++k) {
@@ -386,6 +399,25 @@ TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) 
   EXPECT_EQ(f.jbox_width_joint, -1);
   EXPECT_EQ(f.jbox_inverted, -1);
   EXPECT_EQ(f.jbox_cut, -1);
+}
+
+// Hard contact rows and the one-tick joint box (the keys' absence), as the
+// log records them: no soft residual and no viability count.
+TEST_F(LocomotionControllerTest, TheDiagRecordsNoSoftResidualOrViabilityWithoutTheKeys) {
+  YAML::Node cfg = ShippedConfig();
+  YAML::Node qp = cfg["whole_body_qp"];
+  qp["constraints"]["contact"].remove("soft_axes");
+  qp["tasks"].remove("contact_soft");
+  qp["constraints"]["joint_limit"].remove("viability_acceleration");
+  BringUp(cfg);
+  Tick();
+  ASSERT_EQ(LastMode(), Mode::kNominal);
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_EQ(d.jbox_viab, -1);
+  EXPECT_EQ(d.jbox_nonviable, -1);
+  for (const double r : d.soft_res) {
+    EXPECT_TRUE(std::isnan(r));
+  }
 }
 
 TEST_F(LocomotionControllerTest, ActivationWithTheCauseStillThereWaitsOnDamping) {

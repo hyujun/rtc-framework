@@ -778,6 +778,20 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   d.jbox_width_joint = boxed ? box->MinBoxWidthRow() : -1;
   d.jbox_inverted = box != nullptr ? box->InvertedCount() : -1;
   d.jbox_cut = box != nullptr ? box->CutCount() : -1;
+  const bool viab = box != nullptr && box->ViabilityEnabled();
+  // Sides the solution sits on, within 1e-5 relative (10× the shipped eps_abs).
+  constexpr double kViabilityActiveTol = 1.0e-5;
+  d.jbox_viab = viab && s != nullptr && s->tau_valid
+                    ? box->ViabilityActiveCount(s->a_opt, kViabilityActiveTol)
+                    : -1;
+  d.jbox_nonviable = viab ? box->NonViableCount() : -1;
+  d.soft_res.fill(kNaN);
+  const rtc::tsid::ContactSoftTask* soft = qp_.ContactSoft();
+  if (soft != nullptr && anchors != nullptr && s != nullptr && s->tau_valid) {
+    for (std::size_t c = 0; c < contact_frames_full_.size() && c < d.soft_res.size(); ++c) {
+      d.soft_res[c] = soft->ResidualNorm(cache_, contacts_, s->a_opt, c);
+    }
+  }
   if (contact_observer_) {
     for (std::size_t c = 0; c < d.obs_fz.size(); ++c) {
       d.obs_fz[c] = contact_observer_->NormalForce(c);

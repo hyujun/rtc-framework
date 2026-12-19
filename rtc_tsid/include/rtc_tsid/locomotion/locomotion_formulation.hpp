@@ -6,6 +6,7 @@
 #include "rtc_tsid/controller/tsid_controller.hpp"
 #include "rtc_tsid/locomotion/reference_kinematics.hpp"
 #include "rtc_tsid/tasks/com_task.hpp"
+#include "rtc_tsid/tasks/contact_soft_task.hpp"
 #include "rtc_tsid/tasks/force_task.hpp"
 #include "rtc_tsid/tasks/posture_task.hpp"
 #include "rtc_tsid/tasks/se3_task.hpp"
@@ -34,6 +35,8 @@ namespace rtc::tsid {
 //   torso         SE3Task on spec.torso_frame (world axes, `mask` selects axes)
 //   force         ForceTask toward ControlReference::lambda_des
 //   com           CoMTask (optional key)
+//   contact_soft  ContactSoftTask on the contact constraint's soft_axes —
+//                 required when an axis is soft, refused when none is
 //   eom · contact (ContactConstraint, Baumgarte keys) · friction_cone ·
 //   joint_limit · torque_limit — the rtc_tsid constraints with their keys
 //
@@ -53,12 +56,13 @@ namespace rtc::tsid {
 //             normal_force_min, normal_force_max, t_ramp}   # every contact
 //                                   # t_ramp must be 0 (instant switching)
 //   contact_overrides: {<contact name>: {…same keys but t_ramp}}  # optional
-//   tasks:       {posture: {…}, feet: {…}, torso: {…}, force: {…}, com: {…}?}
+//   tasks:       {posture: {…}, feet: {…}, torso: {…}, force: {…}, com: {…}?,
+//                 contact_soft: {weight, priority?}?}
 //   constraints: {eom: {}, contact: {…}, friction_cone: {zero_torsion_equality?},
 //                 joint_limit: {…}, torque_limit: {…}}
 //   health: {…}                       # ParseSolveHealthConfig keys, optional
 // Each task / constraint map takes its rtc_tsid keys (kp, kd, weight,
-// priority, mask; baumgarte, terrain_height, inactive_lambda; position_margin,
+// priority, mask; baumgarte, terrain_height, inactive_lambda, soft_axes; position_margin,
 // …), never type /
 // name / frame / base_frame (the builder sets those). eom and contact are
 // required; the other constraints are optional.
@@ -149,6 +153,9 @@ class LocomotionFormulationBuilder {
 
   [[nodiscard]] ContactConstraint* ContactRows() const noexcept { return contact_rows_; }
 
+  // The soft contact axes' cost; nullptr without soft axes.
+  [[nodiscard]] ContactSoftTask* ContactSoft() const noexcept { return contact_soft_; }
+
   // The joint box rows; nullptr without `constraints.joint_limit`.
   [[nodiscard]] JointLimitConstraint* JointLimits() const noexcept { return joint_limits_; }
 
@@ -164,6 +171,7 @@ class LocomotionFormulationBuilder {
   ForceTask* force_{nullptr};
   CoMTask* com_{nullptr};
   ContactConstraint* contact_rows_{nullptr};
+  ContactSoftTask* contact_soft_{nullptr};
   JointLimitConstraint* joint_limits_{nullptr};
   WbcMargins margins_;
   SolveHealth health_;

@@ -232,17 +232,43 @@ TEST_F(LocomotionMpcLockstepTest, APlanArrivesExactlyLTicksAfterItsStateAndTrigg
   EXPECT_EQ(ctrl_->MpcManager().SupersededPendingCount(), 0U);
 }
 
+// The delivery tick holds the loop until the plan is there: from the start of
+// a trigger tick to the end of its delivery tick (L ticks later) at least the
+// solve's own time passes, and the delivery tick reports the wait. Wall time
+// on both sides of the bound, so a slower tick (a heavier QP, a loaded host)
+// only lengthens the span; a delivery that did not wait ends it after the L
+// ticks' own compute, far short of the solve.
 TEST_F(LocomotionMpcLockstepTest, ASlowSolveChangesTheWaitNotTheTiming) {
   BringUpLockstep();
-  stub_->sleep_us = 30000;  // 15 ticks of solve: the tick waits for it
+  constexpr int kSolveUs = 30000;  // 15 ticks of solve: the tick waits for it
+  stub_->sleep_us = kSolveUs;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
-  const std::vector<Row> rows = Ticks(static_cast<int>(3 * n_));
-  ExpectLockstepInvariants(rows);
-  double waited = 0.0;
-  for (const Row& r : rows) {
-    waited += r.wait_us;
+  plan_before_ = ctrl_->LastDiag().plan_id;
+  std::vector<Row> rows;
+  std::vector<std::chrono::steady_clock::time_point> begin;
+  std::vector<std::chrono::steady_clock::time_point> end;
+  for (int i = 0; i < 3 * n_; ++i) {
+    begin.push_back(std::chrono::steady_clock::now());
+    rows.push_back(Record());
+    end.push_back(std::chrono::steady_clock::now());
   }
-  EXPECT_GT(waited, 3 * 25000.0) << "the delivery ticks waited for the solve";
+  ExpectLockstepInvariants(rows);
+  int judged = 0;
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].trigger_tick != rows[i].tick) {
+      continue;  // not a trigger tick
+    }
+    for (std::size_t j = i + 1; j < rows.size(); ++j) {
+      if (rows[j].tick != rows[i].tick + static_cast<std::uint64_t>(l_)) {
+        continue;
+      }
+      const double span_us = std::chrono::duration<double, std::micro>(end[j] - begin[i]).count();
+      EXPECT_GE(span_us, static_cast<double>(kSolveUs)) << "trigger tick " << rows[i].tick;
+      EXPECT_GT(rows[j].wait_us, 0.0) << "delivery tick " << rows[j].tick;
+      ++judged;
+    }
+  }
+  EXPECT_GE(judged, 2) << "the delivery ticks waited for the solve";
   EXPECT_EQ(ctrl_->LastDiag().fault_count, 0U);
   EXPECT_EQ(ctrl_->Source(), Source::kStand);
 }

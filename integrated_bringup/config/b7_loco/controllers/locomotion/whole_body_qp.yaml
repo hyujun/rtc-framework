@@ -62,7 +62,11 @@ locomotion_controller:
         # the estimated world, whose heading is not observable.
         baumgarte: {kp: [0, 0, 100, 80, 80, 0], kd: [20, 20, 10, 20, 20, 20]}
         inactive_lambda: zero
+        # soft_axes: [0, 0, 0, 0, 0, 0]  # 1 = that axis's row becomes the
+        #   cost tasks.contact_soft (required then: {weight}); all 0 = hard rows
       friction_cone: {}
+      # viability_acceleration [rad/s²] (optional): position rows by the
+      #   viability condition, braking at that rate; absent = one-tick rows
       joint_limit: {position_margin: 0.05, velocity_margin: 0.1}
       torque_limit: {tau_scale: 1.0}
     # Solve health: a run of more than 5 ticks without a valid torque (or with
