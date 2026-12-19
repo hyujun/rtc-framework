@@ -41,6 +41,14 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "ground height); b7_loco runs on the simulator's base lane until its own is fitted",
         "whole_body_qp.constraints.friction_cone.zero_torsion_equality": "optional (absent = "
         "the inequality pair); b7_loco's whole-body QP is an earlier set, not retuned yet",
+        # #1300 A: measured on g1_loco only; absent = hard six-axis contact rows and
+        # the one-tick joint box, which b7_loco keeps until it is measured
+        "whole_body_qp.constraints.contact.soft_axes": "optional (absent = hard rows); "
+        "soft roll / pitch contact rows were evaluated on g1_loco only (#1300)",
+        "whole_body_qp.tasks.contact_soft": "the cost the soft contact rows move to; "
+        "set with constraints.contact.soft_axes (g1_loco only, #1300)",
+        "whole_body_qp.constraints.joint_limit.viability_acceleration": "optional (absent = "
+        "the one-tick joint box); evaluated on g1_loco only (#1300)",
     },
     "b7_loco": {},
 }

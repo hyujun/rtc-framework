@@ -97,6 +97,10 @@ locomotion_controller:
       # against the plant: on the sim the stance rocked from foot to foot at
       # ~5.6 Hz and the feet slid ~0.1 m in 10 s.
       com: {kp: [14, 14, 0], kd: [5.2, 5.2, 0], weight: 100.0}
+      # The contact rows constraints.contact.soft_axes moves out of the hard
+      # equality (#1300). 1e3 leaves them about 0.004 m/s² off on flat ground
+      # and small objects (1e2: 0.035); 1e2 and 1e3 completed the same.
+      contact_soft: {weight: 1000.0}
     constraints:
       eom: {}
       contact:                         # Baumgarte on the stance feet, [lin; ang]
@@ -113,12 +117,25 @@ locomotion_controller:
         # stepping in place and ±15 N·m yaw moments end no farther off.
         baumgarte: {kp: [0, 0, 100, 100, 100, 0], kd: [20, 20, 20, 20, 20, 20]}
         inactive_lambda: zero
-        # soft_axes: [0, 0, 0, 0, 0, 0]  # 1 = that axis's row becomes the
-        #   cost tasks.contact_soft (required then: {weight}); all 0 = hard rows
+        # 1 = that axis's row becomes the cost tasks.contact_soft; all 0 = hard
+        # rows. Roll and pitch are soft (#1300): a hard rotation row locks a
+        # stance foot the ground tilts (a 1 – 2 cm object, a side slope), and
+        # with the joint box and the CoP bound the QP had no solution. Sim
+        # (lock-step, 48 terrain units, with the viability rows below; #1300
+        # 7858326060): solve-health faults 13 → 2, completed 32 → 41, push
+        # levels 6 → 10; side slopes of 3 – 5° the hard rows could not walk.
+        # Where both walk the stance slip is the same (7858581131).
+        # Translation and yaw stay hard.
+        soft_axes: [0, 0, 0, 1, 1, 0]
       friction_cone: {zero_torsion_equality: true}
-      # viability_acceleration [rad/s²] (optional): position rows by the
-      #   viability condition, braking at that rate; absent = one-tick rows
-      joint_limit: {position_margin: 0.05, velocity_margin: 0.1}
+      # viability_acceleration [rad/s²]: the position rows ask that the joint
+      # can still stop before its limit braking at this rate, instead of
+      # stopping within one tick (#1300): an ankle reaching the margin band
+      # fast no longer asks for v / dt of braking. Alone it removed the
+      # solve-health faults of the A stage-1 sweep (7848298003). 100 lies
+      # between a flat walk's p99 joint acceleration of the ankle roll (about
+      # 30 rad/s²) and of the knee (about 110); 50 completed one unit fewer.
+      joint_limit: {position_margin: 0.05, velocity_margin: 0.1, viability_acceleration: 100.0}
       torque_limit: {tau_scale: 1.0}
     # Solve health: a run of more than 5 ticks without a valid torque (or with
     # the margins below their floors) is a Fault and latches the controller;
