@@ -136,7 +136,10 @@ def joint_margins(
 def wbc_health(header: Sequence[str], diag: dict, window: np.ndarray) -> dict:
     """The QP's unsolved ticks and each contact's largest anchor error over
     `window` (rows of the controller's log); a log without the status or the
-    anchor columns gives None for them."""
+    anchor columns gives None for them. Unsolved is every status but 0
+    (solved) and -1 (nothing attempted): the solver's own failures and the
+    refusals before it (-2 row budget, -3 non-finite problem, rtc_tsid
+    wbc_types.hpp)."""
     out: dict = {
         "qp_unsolved_ticks": None,
         "qp_unsolved_by_status": None,
@@ -145,7 +148,7 @@ def wbc_health(header: Sequence[str], diag: dict, window: np.ndarray) -> dict:
     }
     if "qp_status" in diag:
         status = np.asarray(diag["qp_status"], dtype=float)[window]
-        bad = status[np.isfinite(status) & (status > 0)]
+        bad = status[np.isfinite(status) & (status != 0) & (status != -1)]
         codes, counts = np.unique(bad.astype(int), return_counts=True)
         out["qp_unsolved_ticks"] = int(bad.size)
         out["qp_unsolved_by_status"] = {str(c): int(n) for c, n in zip(codes, counts, strict=True)}

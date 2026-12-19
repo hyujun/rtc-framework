@@ -164,6 +164,11 @@ def test_the_joints_margins_come_from_the_urdf_run_json_names(tmp_path):
         },
     )
     assert terrain_report.joint_limits({}) is None
+    broken = tmp_path / "broken.urdf"
+    broken.write_text("<robot name='b'><joint")  # a model that does not parse: no limits
+    assert (
+        terrain_report.joint_limits({"provenance": {"model_match": {"urdf": str(broken)}}}) is None
+    )
     assert terrain_report.joint_limits(json.loads((run / "run.json").read_text())) == {
         "ankle_roll": (-0.25, 0.25),
         "knee": (0.0, 2.0),

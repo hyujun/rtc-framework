@@ -206,6 +206,15 @@ def test_the_qps_unsolved_ticks_and_the_anchor_errors_are_read_while_walking():
     assert plain["qp_unsolved_ticks"] is None and plain["anchor_tilt_err_max_rad"] is None
 
 
+def test_every_status_that_did_not_solve_is_counted():
+    # 0 solved, -1 not attempted; the solver's failures and its refusals
+    # (-2 row budget, -3 non-finite problem) are unsolved.
+    status = np.array([0, -1, 1, 2, -2, -3, -3, 0, math.nan])
+    w = tmx.wbc_health([], {"qp_status": status}, np.arange(status.size))
+    assert w["qp_unsolved_ticks"] == 5
+    assert w["qp_unsolved_by_status"] == {"-3": 2, "-2": 1, "1": 1, "2": 1}
+
+
 def test_walking_down_a_slope_to_the_end_is_a_completed_run():
     s = summary("tilt:pitch=-5", delay=0.012)
     drop = 7.5 * math.tan(math.radians(5.0))

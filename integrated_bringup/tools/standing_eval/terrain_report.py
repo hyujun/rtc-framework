@@ -63,9 +63,15 @@ def joint_limits(note: dict) -> dict[str, tuple[float, float]] | None:
     if not urdf or not Path(urdf).is_file():
         return None
     path = Path(urdf)
-    joints = classify_joints(
-        process_xacro(path) if is_xacro_file(path) else path.read_text()
-    ).active
+    try:
+        joints = classify_joints(
+            process_xacro(path) if is_xacro_file(path) else path.read_text()
+        ).active
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — one run's model is not every run's report
+        # process_xacro exits without the xacro module and raises on a failed
+        # expansion; the URDF parser raises on bad XML: this run has no limits
+        print(f"terrain_report: {urdf}: no joint limits ({exc!r})", file=sys.stderr)
+        return None
     return {
         name: (j.lower_limit, j.upper_limit)
         for name, j in joints.items()
