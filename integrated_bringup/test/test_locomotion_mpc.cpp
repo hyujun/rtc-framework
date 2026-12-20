@@ -1787,8 +1787,9 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
   std::size_t stride_{0};
 };
 
-// As shipped (`source: none`) nothing of it runs, whatever the lane says.
-TEST_F(LocomotionContactGateTest, AsShippedTheContactsAreThePlansMask) {
+// Without an observation (`source: none`, the rig's) nothing of it runs,
+// whatever the lane says.
+TEST_F(LocomotionContactGateTest, WithoutAnObservationTheContactsAreThePlansMask) {
   YAML::Node cfg = MpcConfig();
   ASSERT_EQ(cfg["contact_observation"]["source"].as<std::string>(), "none");
   BringUpWithLane(cfg);
@@ -1961,7 +1962,7 @@ TEST_F(LocomotionContactGateTest, ALostPlanEndsTheWait) {
 
 TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
   YAML::Node base = YAML::Clone(ShippedConfig());
-  ASSERT_TRUE(base["contact_observation"]) << "the shipped section an overlay switches on";
+  ASSERT_TRUE(base["contact_observation"]) << "the shipped section (the rig turns it off)";
   EXPECT_FALSE(ParseLocomotionControllerConfig(base).contact_observation.enabled);
   {
     YAML::Node on = YAML::Clone(base);
@@ -1971,7 +1972,7 @@ TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
     const auto co = ParseLocomotionControllerConfig(on).contact_observation;
     EXPECT_TRUE(co.enabled);
     EXPECT_TRUE(co.early);
-    EXPECT_FALSE(co.late);
+    EXPECT_EQ(co.late, base["contact_observation"]["late"].as<bool>());  // the section's own
     EXPECT_EQ(co.settle_s, 0.1);
     EXPECT_EQ(co.load_threshold_n, base["contact_observation"]["load_threshold_n"].as<double>());
     EXPECT_EQ(co.confirm_ticks, base["contact_observation"]["confirm_ticks"].as<int>());

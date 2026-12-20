@@ -39,11 +39,15 @@ def test_default_layers_are_the_previous_list():
         {"locomotion_controller.mpc.enabled": True},
         OVERLAY,
     ]
+    # enable_mpc:=false also turns the observed contact off (it needs the MPC)
     assert controller_param_layers(BASE, CTRL, SIM, False, None, None) == [
         BASE,
         CTRL,
         SIM,
-        {"locomotion_controller.mpc.enabled": False},
+        {
+            "locomotion_controller.mpc.enabled": False,
+            "locomotion_controller.contact_observation.source": "none",
+        },
     ]
 
 

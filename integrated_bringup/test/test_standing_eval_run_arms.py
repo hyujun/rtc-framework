@@ -86,7 +86,14 @@ def test_the_inekf_source_puts_its_overlay_on_every_arm():
         "enable_mpc:=true",
         "sim_overlay:=estimator_inekf",
     ]
-    assert run_arms.source_overlays(["mpc", "walk"], False, {"x": "y"}, "truth") == {"x": "y"}
+    # truth is named too, whatever the profile ships (g1_loco ships inekf).
+    assert run_arms.source_overlays(["mpc", "walk"], False, {"x": "y"}, "truth") == {
+        "x": "y",
+        "mpc": "estimator_truth",
+        "walk": "estimator_truth",
+    }
+    with pytest.raises(ValueError, match="--source"):
+        run_arms.source_overlays(["walk"], False, {}, "none")
 
 
 @pytest.mark.parametrize(
