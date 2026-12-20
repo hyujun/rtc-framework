@@ -158,14 +158,14 @@ integrated_rt_controller:
               waist_yaw_joint: 0.0008
               waist_roll_joint: 0.0008
               waist_pitch_joint: 0.0008
-              left_shoulder_pitch_joint: 5.0e-05
-              left_shoulder_roll_joint: 5.0e-05
-              left_shoulder_yaw_joint: 5.0e-05
-              left_elbow_joint: 5.0e-05
-              right_shoulder_pitch_joint: 5.0e-05
-              right_shoulder_roll_joint: 5.0e-05
-              right_shoulder_yaw_joint: 5.0e-05
-              right_elbow_joint: 5.0e-05
+              left_shoulder_pitch_joint: 0.001
+              left_shoulder_roll_joint: 0.001
+              left_shoulder_yaw_joint: 0.001
+              left_elbow_joint: 0.001
+              right_shoulder_pitch_joint: 0.001
+              right_shoulder_roll_joint: 0.001
+              right_shoulder_yaw_joint: 0.001
+              right_elbow_joint: 0.001
           contact_tracking:
             swing:
               position:
