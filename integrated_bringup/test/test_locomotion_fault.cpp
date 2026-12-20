@@ -964,10 +964,11 @@ TEST_F(LocomotionFaultTest, ALostPlanOnALevelStillStandIsReLatchedWithAPassingMa
   EXPECT_EQ(LastMode(), Mode::kNominal);
 }
 
-TEST_F(LocomotionFaultTest, ALostPlanWithAFootLiftedLatchesPlanLossOnTheSpreadBit) {
+TEST_F(LocomotionFaultTest, ALostPlanWithAKneeBentLatchesPlanLossOnTheSpreadAndNormalsBits) {
   BringUpWithStub();
   ReachStand();
-  // Bend one knee: that sole lifts off the other's height.
+  // Bend one knee: that sole lifts off the other's height and pitches with
+  // the shin, past the normals angle (#1300 S4).
   state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel("left_knee_joint"))] += 0.5;
   Tick();
   const auto& d = ctrl_->LastDiag();
@@ -976,7 +977,7 @@ TEST_F(LocomotionFaultTest, ALostPlanWithAFootLiftedLatchesPlanLossOnTheSpreadBi
   stub_->fail = true;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }));
   EXPECT_EQ(LastCause(), Cause::kPlanLoss);
-  EXPECT_EQ(GuardMask(), loco::kPoseGuardSpread);
+  EXPECT_EQ(GuardMask(), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
   ExpectDamping(last_out_);
 }
 

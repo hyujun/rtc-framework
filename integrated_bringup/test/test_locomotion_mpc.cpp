@@ -5,6 +5,7 @@
 // the layout-profile refusal, and the `mpc:` schema. The plans come from a stub
 // handler on the real MPC thread (one producer, as in the run); one smoke test
 // runs the installed MPC itself.
+#include "integrated_bringup/controllers/locomotion/pose_guard.hpp"
 #include "locomotion_mpc_stub.hpp"
 #include "rtc_controllers/testing/bit_compare.hpp"
 
@@ -1948,16 +1949,17 @@ TEST_F(LocomotionContactGateTest, TheResidualObserverRunsOnTheTickWithThePlansPr
   EXPECT_EQ(LocomotionControllerTestAccess::EstimatorPrior(*ctrl_), 0b01U) << "the plan's mask";
 }
 
-TEST_F(LocomotionContactGateTest, ALostPlanEndsTheWait) {
+// The lost plan's stance checks read the observation (#1300 S4): sole 1 is
+// seen without load while the gate waits on it, so the pose is not re-latched
+// — the unloaded bit alone refuses it. (A lost plan that re-latches resets the
+// gate as a restarted stream does: ARestartedStreamEndsTheWait.)
+TEST_F(LocomotionContactGateTest, ALostPlanDuringTheWaitLatchesPlanLossOnTheUnloadedBit) {
   BringUpWithLane(GateConfig(/*early=*/true, /*late=*/true));
   ReachTheWait();
-  stub_->fail = true;  // the plan ages out on a still double support: re-latched
-  ASSERT_TRUE(LaneTickUntil([this] { return ctrl_->Source() == Source::kIdle; })) << SourceName();
-  EXPECT_FALSE(ctrl_->HasLatchedFault());
-  EXPECT_EQ(Phase(1), 0);
-  EXPECT_EQ(Stiffness(0), Vec6::Ones());
-  EXPECT_EQ(Stiffness(1), Vec6::Ones());
-  EXPECT_EQ(ctrl_->LastDiag().contact_timeouts, 0);
+  stub_->fail = true;  // the plan ages out on a still double support, sole 1 unloaded
+  ASSERT_TRUE(LaneTickUntil([this] { return ctrl_->HasLatchedFault(); })) << SourceName();
+  EXPECT_EQ(static_cast<Cause>(ctrl_->LastDiag().fault_cause), Cause::kPlanLoss);
+  EXPECT_EQ(ctrl_->LastDiag().pose_guard_mask, loco::kPoseGuardUnloaded);
 }
 
 TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
