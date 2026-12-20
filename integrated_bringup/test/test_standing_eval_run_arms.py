@@ -120,6 +120,20 @@ def test_the_inekf_source_merges_into_an_arm_that_has_an_overlay(tmp_path, arm, 
     assert run_arms.launch_args(arm, mpc_layout, overlays)[-1] == f"sim_overlay:={merged}"
 
 
+def test_the_truth_source_merges_into_an_arm_that_has_an_overlay(tmp_path):
+    # The default source is named too: an arm with its own overlay runs the merged file.
+    overlays = run_arms.source_overlays(["loco"], True, {}, "truth", tmp_path, "g1_loco")
+    merged = Path(overlays["loco"])
+    assert merged == tmp_path / "loco_truth.yaml"
+    loco = yaml.safe_load(merged.read_text())["integrated_rt_controller"]["ros__parameters"][
+        "locomotion_controller"
+    ]
+    assert loco["estimator"]["source"] == "truth" and loco["mpc"]["enabled"] is False
+    assert loco["contact_observation"]["source"] == "none"  # mpc_off's
+    meta = json.loads(merged.with_suffix(".meta.json").read_text())
+    assert [Path(c["path"]).stem for c in meta["components"]] == ["mpc_off", "estimator_truth"]
+
+
 def test_the_inekf_source_merges_a_given_overlay_and_refuses_a_conflict(tmp_path):
     given = tmp_path / "cand.yaml"
     given.write_text(

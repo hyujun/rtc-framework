@@ -498,6 +498,15 @@ def walk_gate_diag():
     return gate.walk_gate.DIAG
 
 
+def test_a_truth_arm_names_the_truth_overlay_its_runs_carry(tmp_path):
+    # run_arms names the source on every arm: a truth run launched with estimator_truth.
+    (tmp_path / "launch.log").write_text("")
+    note = {"recorder_rc": 0, "switch_ok": True, "launch_args": ["sim_overlay:=estimator_truth"]}
+    model = gate.we.ModelTolerance()
+    assert gate.stand_validity(tmp_path, note, "estimator_truth", model)["checks"]["overlay"]
+    assert not gate.stand_validity(tmp_path, note, None, model)["checks"]["overlay"]
+
+
 def test_no_registration_is_in_force():
     # The last one was measured with the support-height pin on, which is gone (#1300): the
     # thresholds and the walking ANEES baseline are withdrawn together, --derive only.

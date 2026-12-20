@@ -59,7 +59,9 @@ Validity (:func:`run_validity`)
     fault: a transition the run did not reach is not judged), the gait's
     single support had the registered length (a run that faulted before it
     closed one has none to hold to it), the run carried the arm's overlay
-    and — for runs that record it — the build, the installed configuration and
+    (the file it actually launched with, a piece a driver merged in included;
+    ``null`` = it launched with none — an invalid run's ``measured.overlay``
+    shows what it carried) and — for runs that record it — the build, the installed configuration and
     the plant model are consistent: a clean checkout, an installed
     configuration equal to it, a plant that matches the controller's model
     (what it cannot show: that the installed binaries were built from that
@@ -925,6 +927,14 @@ def provenance_checks(note: Mapping, model: ModelTolerance) -> dict[str, bool]:
     }
 
 
+def overlay_carried(note: Mapping) -> dict:
+    """The overlay launch args a run carried and the recorded file's sha256."""
+    return {
+        "args": [a for a in note.get("launch_args", []) if a.startswith("sim_overlay")],
+        "sha256": ((note.get("provenance") or {}).get("overlay") or {}).get("sha256"),
+    }
+
+
 def overlay_ok(note: Mapping, want: str | None) -> bool:
     """The run carried exactly the arm's overlay (`want`: a path suffix or a sha256; None = none)."""
     args = [a for a in note.get("launch_args", []) if a.startswith("sim_overlay")]
@@ -1054,7 +1064,12 @@ def run_validity(
     return {
         "checks": checks,
         "valid": all(checks.values()),
-        "measured": {"rtf": rtf, "single_support_s": support, "command_rate": rates},
+        "measured": {
+            "rtf": rtf,
+            "single_support_s": support,
+            "command_rate": rates,
+            "overlay": overlay_carried(note),
+        },
     }
 
 
@@ -1134,7 +1149,8 @@ def evaluate_batch(root: Path, spec: Mapping) -> dict:
     ``spec``: ``script`` (a :data:`walk_metrics.COMMAND_SCRIPTS` name; a run that
     records a walk cell in its ``run.json`` is read on that cell's commands,
     :func:`walk_metrics.run_script`), ``tier``,
-    ``arms`` ({name: {runs: glob under `root`, overlay: suffix | sha256 | null,
+    ``arms`` ({name: {runs: glob under `root`, overlay: suffix | sha256 | null (the
+    file the runs launched with, as :func:`run_validity` reads it),
     validity: fields that replace the batch's for this arm — how a deliberately
     perturbed plant declares the model difference it runs with}}),
     ``control`` (an arm name), ``validity`` (:class:`ValiditySpec` fields),
