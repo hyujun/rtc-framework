@@ -61,22 +61,47 @@ std::array<double, 4> RollQuaternion(double angle) {
   return {std::sin(0.5 * angle), 0.0, 0.0, std::cos(0.5 * angle)};
 }
 
-PoseGuardInput UprightInput(const double* z, int nc) {
+// The guard's contact inputs: origins and sole normals, x, y, z each.
+struct Soles {
+  std::array<double, 12> p{};
+  std::array<double, 12> n{};
+};
+
+// Up to 4 contacts 0.2 m apart along y at heights z, their soles level.
+Soles LevelSoles(const double* z, int nc) {
+  Soles s;
+  for (int c = 0; c < nc; ++c) {
+    s.p[static_cast<std::size_t>(3 * c + 1)] = 0.2 * c;
+    s.p[static_cast<std::size_t>(3 * c + 2)] = z[c];
+    s.n[static_cast<std::size_t>(3 * c + 2)] = 1.0;
+  }
+  return s;
+}
+
+PoseGuardInput UprightInput(const Soles& soles, int nc) {
   PoseGuardInput in;
   in.base_valid = true;
   in.q_xyzw = {0.0, 0.0, 0.0, 1.0};
   in.v_base = {0.0, 0.0, 0.0};
-  in.contact_z = z;
+  in.contact_p = soles.p.data();
+  in.contact_n = soles.n.data();
   in.num_contacts = nc;
   return in;
+}
+
+// The shipped fault.pose_guard, as the controller parses it.
+const integrated_bringup::LocomotionControllerConfig& ShippedGuard() {
+  static const auto cfg = ParseLocomotionControllerConfig(ShippedConfig());
+  return cfg;
 }
 
 PoseGuardLimits StanceLimits(double tilt) {
   PoseGuardLimits lim;
   lim.cos_tilt = std::cos(tilt);
   lim.check_stance = true;
-  lim.max_spread_m = integrated_bringup::kRelatchFootSpreadM;
-  lim.max_speed = integrated_bringup::kRelatchBaseSpeed;
+  lim.max_spread_m = ShippedGuard().pose_guard_relatch_spread_m;
+  lim.max_speed = ShippedGuard().pose_guard_relatch_base_speed_mps;
+  lim.cos_normal_angle = std::cos(ShippedGuard().pose_guard_relatch_normal_angle_rad);
   return lim;
 }
 
@@ -85,7 +110,8 @@ TEST(PoseGuard, TheTiltLimitSeparatesAStandFromAFallAndALyingBody) {
   PoseGuardLimits lim;
   lim.cos_tilt = std::cos(tilt);
   const double z[2] = {0.0, 0.0};
-  PoseGuardInput in = UprightInput(z, 2);
+  const Soles z_soles = LevelSoles(z, 2);
+  PoseGuardInput in = UprightInput(z_soles, 2);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), 0U);
   in.q_xyzw = RollQuaternion(5.0 * M_PI / 180.0);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), 0U) << "5 degrees is a stand";
@@ -109,7 +135,8 @@ TEST(PoseGuard, TheBoundaryIsTheParsedLimitToANanoradian) {
   const double z[2] = {0.0, 0.0};
   for (const double sign : {-1.0, +1.0}) {
     const double phi = tilt + sign * 2e-9;
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.q_xyzw = RollQuaternion(phi);
     const double r22 = 1.0 - 2.0 * in.q_xyzw[0] * in.q_xyzw[0];
     ASSERT_NEAR(r22 - lim.cos_tilt, -sign * 2e-9 * std::sin(tilt), 1e-12)
@@ -122,20 +149,23 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
   PoseGuardLimits stance = StanceLimits(ShippedTilt());
   const double z[2] = {0.0, 0.0};
   {
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.q_xyzw = {0.0, 0.0, 0.0, 0.0};  // the zero quaternion: no rotation at all
     // R22 of the zero quaternion reads 1 (upright!): the norm bit must catch it.
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardQuaternion);
   }
   {
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.q_xyzw = {0.0, 0.0, 0.0, 1.0 + 2e-6};  // off unit by more than the tolerance
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardQuaternion);
     in.q_xyzw = {0.0, 0.0, 0.0, 1.0 + 2e-7};  // inside it
     EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U);
   }
   {
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.q_xyzw = {kNaN, 0.0, 0.0, 1.0};
     const auto mask = EvaluatePoseGuard(in, stance);
     EXPECT_TRUE(mask & loco::kPoseGuardNonFinite) << mask;
@@ -143,7 +173,8 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
     EXPECT_TRUE(mask & loco::kPoseGuardTilt) << "a NaN fails the positive comparison";
   }
   {
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.v_base = {0.0, kInf, 0.0};
     const auto mask = EvaluatePoseGuard(in, stance);
     EXPECT_TRUE(mask & loco::kPoseGuardNonFinite) << mask;
@@ -151,27 +182,32 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
   }
   {
     const double one_nan[2] = {0.0, kNaN};
-    PoseGuardInput in = UprightInput(one_nan, 2);
+    const Soles one_nan_soles = LevelSoles(one_nan, 2);
+    PoseGuardInput in = UprightInput(one_nan_soles, 2);
     const auto mask = EvaluatePoseGuard(in, stance);
     EXPECT_TRUE(mask & loco::kPoseGuardNonFinite) << mask;
     const double all_nan[2] = {kNaN, kNaN};
-    in.contact_z = all_nan;
+    const Soles all_nan_soles = LevelSoles(all_nan, 2);
+    in.contact_p = all_nan_soles.p.data();
     EXPECT_TRUE(EvaluatePoseGuard(in, stance) & loco::kPoseGuardNonFinite);
     EXPECT_TRUE(EvaluatePoseGuard(in, stance) & loco::kPoseGuardSpread)
         << "NaN heights are no stance";
     // Without the stance checks the heights are not read at all.
     PoseGuardLimits upright_only;
     upright_only.cos_tilt = stance.cos_tilt;
-    in.contact_z = nullptr;
+    in.contact_p = nullptr;
+    in.contact_n = nullptr;
     in.num_contacts = 0;
     EXPECT_EQ(EvaluatePoseGuard(in, upright_only), 0U);
   }
   {
-    PoseGuardInput in = UprightInput(z, 0);
+    const Soles z_soles = LevelSoles(z, 0);
+    PoseGuardInput in = UprightInput(z_soles, 0);
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread) << "no contact to stand on";
   }
   {
-    PoseGuardInput in = UprightInput(z, 2);
+    const Soles z_soles = LevelSoles(z, 2);
+    PoseGuardInput in = UprightInput(z_soles, 2);
     in.base_valid = false;
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardBaseInvalid);
   }
@@ -180,12 +216,14 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
 TEST(PoseGuard, TheStanceChecksAreTheLostPlansConstantsInThePositiveForm) {
   PoseGuardLimits stance = StanceLimits(ShippedTilt());
   const double level[2] = {0.0, 0.015};  // exactly the spread limit: a stand
-  PoseGuardInput in = UprightInput(level, 2);
+  const Soles level_soles = LevelSoles(level, 2);
+  PoseGuardInput in = UprightInput(level_soles, 2);
   EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U);
   const double lifted[2] = {0.0, 0.0150001};
-  in.contact_z = lifted;
+  const Soles lifted_soles = LevelSoles(lifted, 2);
+  in.contact_p = lifted_soles.p.data();
   EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread);
-  in.contact_z = level;
+  in.contact_p = level_soles.p.data();
   in.v_base = {0.1, 0.0, 0.0};  // exactly the speed limit: moving
   EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpeed);
   in.v_base = {0.0999999, 0.0, 0.0};
@@ -199,7 +237,8 @@ TEST(PoseGuard, TheLimitAcceptsAHorizontalLimitAndATinyOne) {
   const double z[1] = {0.0};
   PoseGuardLimits lim;
   lim.cos_tilt = std::cos(M_PI / 2.0);  // a positive rounding residue, not 0
-  PoseGuardInput in = UprightInput(z, 1);
+  const Soles z_soles = LevelSoles(z, 1);
+  PoseGuardInput in = UprightInput(z_soles, 1);
   in.q_xyzw = RollQuaternion(91.0 * M_PI / 180.0);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), loco::kPoseGuardTilt) << "tipped past horizontal";
   in.q_xyzw = RollQuaternion(89.0 * M_PI / 180.0);
@@ -209,6 +248,238 @@ TEST(PoseGuard, TheLimitAcceptsAHorizontalLimitAndATinyOne) {
   EXPECT_EQ(EvaluatePoseGuard(in, lim), 0U) << "a tiny limit accepts the exact upright";
   in.q_xyzw = RollQuaternion(1e-6);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), loco::kPoseGuardTilt);
+}
+
+// ── The lost plan's stance checks on a surface (#1300 S4) ──────────────────
+
+// R about `axis` by `angle` applied to v.
+std::array<double, 3> Rotate(const std::array<double, 3>& v, int axis, double angle) {
+  const double c = std::cos(angle);
+  const double s = std::sin(angle);
+  const int i = (axis + 1) % 3;
+  const int j = (axis + 2) % 3;
+  std::array<double, 3> r = v;
+  r[static_cast<std::size_t>(i)] =
+      c * v[static_cast<std::size_t>(i)] - s * v[static_cast<std::size_t>(j)];
+  r[static_cast<std::size_t>(j)] =
+      s * v[static_cast<std::size_t>(i)] + c * v[static_cast<std::size_t>(j)];
+  return r;
+}
+
+// Two soles flat on a plane through the origin tilted by `angle` about
+// `axis` (0 = x: a side slope, 1 = y: a fore-aft one), 0.2 m apart across the
+// slope's fall line, and contact 1 then `lift` off it along its normal.
+Soles SolesOnASlope(int axis, double angle, double lift = 0.0) {
+  const std::array<double, 3> apart =
+      axis == 0 ? std::array<double, 3>{0.0, 0.2, 0.0} : std::array<double, 3>{0.2, 0.0, 0.0};
+  const std::array<double, 3> n = Rotate({0.0, 0.0, 1.0}, axis, angle);
+  const std::array<double, 3> p1 = Rotate(apart, axis, angle);
+  Soles s;
+  for (int k = 0; k < 3; ++k) {
+    const auto K = static_cast<std::size_t>(k);
+    s.n[K] = n[K];
+    s.n[3 + K] = n[K];
+    s.p[3 + K] = p1[K] + lift * n[K];
+  }
+  return s;
+}
+
+TEST(PoseGuard, TwoSolesFlatOnOneSlopeAreAStandAtGradesTheWorldHeightsRefuse) {
+  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+  const double deg = M_PI / 180.0;
+  for (const int axis : {0, 1}) {
+    for (const double angle : {0.0, 5.0 * deg, -5.0 * deg, 10.0 * deg, -10.0 * deg}) {
+      const Soles s = SolesOnASlope(axis, angle);
+      if (std::abs(angle) >= 5.0 * deg) {
+        ASSERT_GT(std::abs(s.p[5] - s.p[2]), stance.max_spread_m)
+            << "the world heights would refuse this stand: axis " << axis << " angle " << angle;
+      }
+      PoseGuardInput in = UprightInput(s, 2);
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "axis " << axis << " angle " << angle;
+      // A sole lifted off the slope along its normal is still refused.
+      const Soles lifted = SolesOnASlope(axis, angle, 0.020);
+      in = UprightInput(lifted, 2);
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread)
+          << "axis " << axis << " angle " << angle;
+      // The spread limit itself, along the normal.
+      const Soles at = SolesOnASlope(axis, angle, stance.max_spread_m * (1.0 - 1e-9));
+      in = UprightInput(at, 2);
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "axis " << axis << " angle " << angle;
+      const Soles past = SolesOnASlope(axis, angle, stance.max_spread_m * (1.0 + 1e-6));
+      in = UprightInput(past, 2);
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread)
+          << "axis " << axis << " angle " << angle;
+    }
+  }
+}
+
+TEST(PoseGuard, TwoSoleNormalsFurtherApartThanTheShippedAngleAreRefused) {
+  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+  const double limit = ShippedGuard().pose_guard_relatch_normal_angle_rad;
+  ASSERT_GT(limit, 0.0);
+  const double z[2] = {0.0, 0.0};
+  for (const int axis : {0, 1}) {
+    for (const double sign : {-1.0, +1.0}) {
+      Soles s = LevelSoles(z, 2);
+      const auto rotated = [&](double angle) {
+        const std::array<double, 3> n = Rotate({0.0, 0.0, 1.0}, axis, sign * angle);
+        for (std::size_t k = 0; k < 3; ++k) {
+          s.n[3 + k] = n[k];
+        }
+        return UprightInput(s, 2);
+      };
+      PoseGuardInput in = rotated(limit * (1.0 - 1e-6));
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << axis << " " << sign;
+      in = rotated(limit * (1.0 + 1e-6));
+      EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardNormals) << axis << " " << sign;
+    }
+  }
+  {
+    // Opposed normals: no surface — refused by both geometry bits.
+    Soles s = LevelSoles(z, 2);
+    s.n[5] = -1.0;
+    const PoseGuardInput in = UprightInput(s, 2);
+    EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
+  }
+  {
+    // A non-finite normal: no stance (the heights' own bit does not read it).
+    Soles s = LevelSoles(z, 2);
+    s.n[3] = kNaN;
+    const PoseGuardInput in = UprightInput(s, 2);
+    EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
+  }
+}
+
+TEST(PoseGuard, AnObservedContactWithoutLoadIsRefusedAndNoVerdictLeavesTheGeometry) {
+  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+  const double z[2] = {0.0, 0.0};
+  const Soles s = LevelSoles(z, 2);
+  PoseGuardInput in = UprightInput(s, 2);
+  in.observed_valid = 0b11U;
+  in.observed_loaded = 0b11U;
+  EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "both seen loaded";
+  in.observed_loaded = 0b01U;
+  EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardUnloaded) << "contact 1 seen unloaded";
+  in.observed_valid = 0b01U;
+  EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "no verdict on contact 1: the geometry judges";
+  in.observed_valid = 0U;
+  in.observed_loaded = 0U;
+  EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "no observation at all";
+  // Bits past the contacts are not read.
+  in.observed_valid = 0b100U;
+  EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U);
+  // The entries without the stance checks do not read the observation.
+  in.observed_valid = 0b11U;
+  in.observed_loaded = 0U;
+  PoseGuardLimits upright_only;
+  upright_only.cos_tilt = stance.cos_tilt;
+  EXPECT_EQ(EvaluatePoseGuard(in, upright_only), 0U);
+}
+
+// The guard before #1300 S4, verbatim but for its inputs: world z heights.
+std::uint32_t WorldHeightGuard(const PoseGuardInput& in, const double* z,
+                               const PoseGuardLimits& lim) {
+  std::uint32_t mask = 0;
+  if (!in.base_valid) {
+    mask |= loco::kPoseGuardBaseInvalid;
+  }
+  bool finite = true;
+  for (const double x : in.q_xyzw) {
+    finite = finite && std::isfinite(x);
+  }
+  for (const double x : in.v_base) {
+    finite = finite && std::isfinite(x);
+  }
+  bool z_finite = true;
+  for (int c = 0; c < in.num_contacts; ++c) {
+    z_finite = z_finite && std::isfinite(z[c]);
+  }
+  finite = finite && z_finite;
+  if (!finite) {
+    mask |= loco::kPoseGuardNonFinite;
+  }
+  const double x = in.q_xyzw[0];
+  const double y = in.q_xyzw[1];
+  const double qz = in.q_xyzw[2];
+  const double w = in.q_xyzw[3];
+  const double n2 = x * x + y * y + qz * qz + w * w;
+  if (!(std::abs(n2 - 1.0) < loco::kPoseGuardQuaternionTolerance)) {
+    mask |= loco::kPoseGuardQuaternion;
+  }
+  if (!(n2 - 2.0 * (x * x + y * y) >= lim.cos_tilt * n2)) {
+    mask |= loco::kPoseGuardTilt;
+  }
+  if (lim.check_stance) {
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for (int c = 0; c < in.num_contacts; ++c) {
+      lo = std::min(lo, z[c]);
+      hi = std::max(hi, z[c]);
+    }
+    if (!(in.num_contacts > 0 && z_finite && hi - lo <= lim.max_spread_m)) {
+      mask |= loco::kPoseGuardSpread;
+    }
+    const double speed = std::hypot(in.v_base[0], in.v_base[1], in.v_base[2]);
+    if (!(speed < lim.max_speed)) {
+      mask |= loco::kPoseGuardSpeed;
+    }
+  }
+  return mask;
+}
+
+TEST(PoseGuard, OnLevelSolesAndAtTheOtherEntriesTheVerdictIsTheWorldHeightGuards) {
+  // Level soles (normal +z): every verdict equals the pre-S4 guard's, bit for
+  // bit, with or without the stance checks; at the other entries any sole
+  // pose and any observation give the pre-S4 verdict.
+  std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
+  const auto uniform = [&rng](double lo, double hi) {
+    rng ^= rng << 13U;
+    rng ^= rng >> 7U;
+    rng ^= rng << 17U;
+    return lo + (hi - lo) * static_cast<double>(rng >> 11U) * 0x1.0p-53;
+  };
+  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+  PoseGuardLimits upright_only;
+  upright_only.cos_tilt = stance.cos_tilt;
+  int stance_passes = 0;
+  int stance_refusals = 0;
+  for (int k = 0; k < 20000; ++k) {
+    const int nc = 1 + k % 4;
+    double z[4];
+    Soles s;
+    for (int c = 0; c < nc; ++c) {
+      z[c] = uniform(-0.03, 0.03);
+      const auto C = static_cast<std::size_t>(3 * c);
+      s.p[C] = uniform(-0.3, 0.3);
+      s.p[C + 1] = uniform(-0.3, 0.3);
+      s.p[C + 2] = z[c];
+      s.n[C + 2] = 1.0;
+    }
+    if (k % 97 == 0) {
+      z[nc - 1] = kNaN;
+      s.p[static_cast<std::size_t>(3 * (nc - 1) + 2)] = kNaN;
+    }
+    PoseGuardInput in = UprightInput(s, nc);
+    const double roll = uniform(-0.7, 0.7);
+    in.q_xyzw = RollQuaternion(roll);
+    in.v_base = {uniform(-0.15, 0.15), uniform(-0.05, 0.05), 0.0};
+    const std::uint32_t got = EvaluatePoseGuard(in, stance);
+    ASSERT_EQ(got, WorldHeightGuard(in, z, stance)) << "sample " << k;
+    (got == 0U ? stance_passes : stance_refusals) += 1;
+    // The other entries: tilt the soles and add an observation — not read.
+    for (int c = 0; c < nc; ++c) {
+      const auto C = static_cast<std::size_t>(3 * c);
+      s.n[C] = uniform(-0.5, 0.5);
+      s.n[C + 2] = 1.0;
+    }
+    in.contact_n = s.n.data();
+    in.observed_valid = 0b1111U;
+    in.observed_loaded = 0U;
+    ASSERT_EQ(EvaluatePoseGuard(in, upright_only), WorldHeightGuard(in, z, upright_only))
+        << "sample " << k;
+  }
+  EXPECT_GT(stance_passes, 1000);
+  EXPECT_GT(stance_refusals, 1000);
 }
 
 // ── The rig ─────────────────────────────────────────────────────────────────
@@ -693,19 +964,20 @@ TEST_F(LocomotionFaultTest, ALostPlanOnALevelStillStandIsReLatchedWithAPassingMa
   EXPECT_EQ(LastMode(), Mode::kNominal);
 }
 
-TEST_F(LocomotionFaultTest, ALostPlanWithAFootLiftedLatchesPlanLossOnTheSpreadBit) {
+TEST_F(LocomotionFaultTest, ALostPlanWithAKneeBentLatchesPlanLossOnTheSpreadAndNormalsBits) {
   BringUpWithStub();
   ReachStand();
-  // Bend one knee: that sole lifts off the other's height.
+  // Bend one knee: that sole lifts off the other's height and pitches with
+  // the shin, past the normals angle (#1300 S4).
   state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel("left_knee_joint"))] += 0.5;
   Tick();
   const auto& d = ctrl_->LastDiag();
   const double spread = std::abs(d.foot_p[2] - d.foot_p[5]);
-  ASSERT_GT(spread, integrated_bringup::kRelatchFootSpreadM) << "the fixture lifts no foot";
+  ASSERT_GT(spread, ShippedGuard().pose_guard_relatch_spread_m) << "the fixture lifts no foot";
   stub_->fail = true;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }));
   EXPECT_EQ(LastCause(), Cause::kPlanLoss);
-  EXPECT_EQ(GuardMask(), loco::kPoseGuardSpread);
+  EXPECT_EQ(GuardMask(), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
   ExpectDamping(last_out_);
 }
 
@@ -727,9 +999,9 @@ TEST_F(LocomotionFaultTest, ALostPlanOnAPitchedBaseLatchesPlanLossOnTheTiltBitAl
   PitchBase(45.0 * M_PI / 180.0);
   Tick();
   const auto& d = ctrl_->LastDiag();
-  ASSERT_LE(std::abs(d.foot_p[2] - d.foot_p[5]), integrated_bringup::kRelatchFootSpreadM);
+  ASSERT_LE(std::abs(d.foot_p[2] - d.foot_p[5]), ShippedGuard().pose_guard_relatch_spread_m);
   ASSERT_LT(std::hypot(d.base_v[0], d.base_v[1], d.base_v[2]),
-            integrated_bringup::kRelatchBaseSpeed);
+            ShippedGuard().pose_guard_relatch_base_speed_mps);
   stub_->fail = true;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }));
   EXPECT_EQ(LastCause(), Cause::kPlanLoss) << "immediate — no settle time for a lost plan";
@@ -1087,13 +1359,32 @@ TEST(LocomotionFaultConfig, RefusesEveryMalformedPoseGuard) {
   refused([](YAML::Node& c) { c["fault"]["pose_guard"]["base_tilt_rad"] = ".inf"; }, "inf");
   refused([](YAML::Node& c) { c["fault"]["pose_guard"]["base_tilt_rad"] = "wide"; }, "a word");
   refused([](YAML::Node& c) { c["fault"]["pose_guard"] = 0.5; }, "a scalar, not a map");
+  for (const char* key :
+       {"relatch_spread_m", "relatch_base_speed_mps", "relatch_normal_angle_rad"}) {
+    const std::string k(key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"].remove(k); }, key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"][k] = 0.0; }, key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"][k] = -0.01; }, key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"][k] = ".nan"; }, key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"][k] = ".inf"; }, key);
+    refused([&](YAML::Node& c) { c["fault"]["pose_guard"][k] = "wide"; }, key);
+  }
+  refused([](YAML::Node& c) { c["fault"]["pose_guard"]["relatch_normal_angle_rad"] = 1.5708; },
+          "relatch_normal_angle_rad > pi/2");
   {
     YAML::Node cfg = YAML::Clone(ShippedConfig());
     cfg["fault"]["pose_guard"]["base_tilt_rad"] = 1.5707963267948966;  // pi/2 exactly: accepted
     EXPECT_NO_THROW(static_cast<void>(ParseLocomotionControllerConfig(cfg)));
     cfg["fault"]["pose_guard"]["base_tilt_rad"] = 1e-9;
     EXPECT_NO_THROW(static_cast<void>(ParseLocomotionControllerConfig(cfg)));
+    cfg["fault"]["pose_guard"]["relatch_normal_angle_rad"] = 1.5707963267948966;
+    EXPECT_NO_THROW(static_cast<void>(ParseLocomotionControllerConfig(cfg)));
   }
+  // The shipped values, as parsed (#1300 S4).
+  const auto shipped = ParseLocomotionControllerConfig(ShippedConfig());
+  EXPECT_EQ(shipped.pose_guard_relatch_spread_m, 0.015);
+  EXPECT_EQ(shipped.pose_guard_relatch_base_speed_mps, 0.1);
+  EXPECT_EQ(shipped.pose_guard_relatch_normal_angle_rad, 0.08);
 }
 
 TEST(LocomotionFaultConfig, BothShippedProfilesPinThirtyDegrees) {

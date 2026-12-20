@@ -50,10 +50,14 @@
 // published unconverged by the online budget keeps stand: the producer's
 // publish rule bounds its residual. stand / walk → idle only when the plan is
 // lost (evicted, refused, implausible); the pose re-latches from the
-// measurement if the pose guard passes it WITH the stance checks — every
-// contact frame within 15 mm of the lowest, the base slower than 0.1 m/s, the
-// tilt below the limit — otherwise the fault latches at once (kPlanLoss):
-// re-latching a swing foot would load it, and there is no time to wait.
+// measurement if the pose guard passes it WITH the stance checks
+// (fault.pose_guard.relatch_*, pose_guard.hpp) — every contact frame within
+// relatch_spread_m of the lowest along the mean sole normal, every two sole
+// normals within relatch_normal_angle_rad, every contact the contact
+// observation has a verdict for loaded, the base slower than
+// relatch_base_speed_mps, the tilt below the limit — otherwise the fault
+// latches at once (kPlanLoss): re-latching a swing foot would load it, and
+// there is no time to wait.
 // A plan the plausibility check refuses stays refused for every later sample.
 // In stand / walk, a refused plan gives way to the plan followed before it,
 // if that one is still held (its epochs, younger than mpc.max_policy_age_s)
@@ -399,11 +403,6 @@ namespace integrated_bringup {
 /// Body joints the controller drives (the joint log's capacity).
 inline constexpr std::size_t kLocomotionMaxBodyJoints = LocomotionDiagLogPod::kMaxJoints;
 
-/// The stance checks of a lost plan (header): every contact frame this close
-/// to the lowest one, the base slower than this.
-inline constexpr double kRelatchFootSpreadM = 0.015;
-inline constexpr double kRelatchBaseSpeed = 0.1;  ///< [m/s]
-
 /// @brief `mpc:` (header comment). `present` false = the section is absent.
 struct LocomotionMpcConfig {
   bool present{false};
@@ -474,6 +473,12 @@ struct LocomotionControllerConfig {
   int max_source_bad_ticks{1};
   std::vector<double> damping_kd;
   double pose_guard_base_tilt_rad{0.0};  ///< `fault.pose_guard.base_tilt_rad`, (0, π/2]
+  /// The stance checks of a lost plan (header): `fault.pose_guard.relatch_spread_m`
+  /// (> 0) along the mean sole normal, `relatch_base_speed_mps` (> 0) and
+  /// `relatch_normal_angle_rad` (0, π/2] between two sole normals.
+  double pose_guard_relatch_spread_m{0.0};
+  double pose_guard_relatch_base_speed_mps{0.0};
+  double pose_guard_relatch_normal_angle_rad{0.0};
   /// `hand_feedforward.gravity_gain`, [0, kDynamicsFeedforwardGainMax]: the hand
   /// hold's gravity feedforward (header); 0 = pd_feedforward with none.
   double hand_gravity_gain{1.0};
@@ -872,7 +877,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   double target_keep_{0.0};  ///< exp(−dt / τ), 0 for τ = 0 — once at LoadConfig
   double target_dt_{0.0};    ///< the control period [s]
   std::array<double, kLocomotionMaxBodyJoints> tau_max_{};  ///< +inf when the roster has none
-  double cos_tilt_{1.0};  ///< cos(fault.pose_guard.base_tilt_rad), once at LoadConfig
+  double cos_tilt_{1.0};          ///< cos(fault.pose_guard.base_tilt_rad), once at LoadConfig
+  double cos_normal_angle_{1.0};  ///< cos(fault.pose_guard.relatch_normal_angle_rad), ditto
   std::uint32_t guard_settle_ticks_{1};  ///< refusals before kPoseGuard: round(0.5 s · rate)
   double total_mass_{0.0};
   double weight_{0.0};  ///< total_mass_ · |g| [N]

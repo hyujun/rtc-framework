@@ -105,6 +105,7 @@ void LocomotionController::LoadConfig(const YAML::Node& cfg) {
   // The pose guard's constants, once: the tilt limit as a cosine and the
   // settle time in ticks of the control rate (header).
   cos_tilt_ = std::cos(cfg_.pose_guard_base_tilt_rad);
+  cos_normal_angle_ = std::cos(cfg_.pose_guard_relatch_normal_angle_rad);
   guard_settle_ticks_ =
       static_cast<uint32_t>(std::max<long>(1, std::lround(kPoseGuardSettleS / GetDefaultDt())));
   init_timeout_ticks_ = std::numeric_limits<std::uint32_t>::max();
