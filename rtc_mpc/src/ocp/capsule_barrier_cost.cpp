@@ -74,23 +74,15 @@ CapsuleBarrierCost::CapsuleBarrierCost(const Space& space, const Ode& ode,
                                   "': margin must be finite and >= 0");
     }
     group_of_spec_group_[*spec_group] = static_cast<int>(k);
+    group_names_.push_back(g.name);
     cutoff_ = std::max(cutoff_, g.margin + g.barrier.delta);
   }
   rtc_urdf_bridge::CapsuleWorkspace trial;
-  const std::string error = BindGroups(trial, spec_, ode.pin_model_, GroupNames());
+  const std::string error = BindGroups(trial, spec_, ode.pin_model_, group_names_);
   if (!error.empty()) {
     throw std::invalid_argument("CapsuleBarrierCost: " + error);
   }
   n_pairs_ = static_cast<int>(trial.NumPairs());
-}
-
-std::vector<std::string> CapsuleBarrierCost::GroupNames() const {
-  std::vector<std::string> names;
-  names.reserve(groups_.size());
-  for (const CapsuleBarrierGroup& g : groups_) {
-    names.push_back(g.name);
-  }
-  return names;
 }
 
 std::string CapsuleBarrierCost::BindGroups(rtc_urdf_bridge::CapsuleWorkspace& ws,
@@ -175,7 +167,7 @@ void CapsuleBarrierCost::evaluate(const ConstVectorRef& x, const ConstVectorRef&
   data.value_ = v;
 }
 
-void CapsuleBarrierCost::computeGradients(const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+void CapsuleBarrierCost::computeGradients(const ConstVectorRef& /*x*/, const ConstVectorRef& /*u*/,
                                           CostData& data) const {
   auto& d = static_cast<CapsuleBarrierData&>(data);
   const int nv = d.workspace.Nv();
@@ -189,8 +181,10 @@ void CapsuleBarrierCost::computeGradients(const ConstVectorRef& x, const ConstVe
   if (d.status != Status::kActive) {
     return;
   }
+  // The joint placements are `evaluate`'s (same x, header): only the
+  // Jacobians are left to compute.
   const pinocchio::Model& model = ode_->pin_model_;
-  pinocchio::computeJointJacobians(model, d.pin_data, x.head(model.nq));
+  pinocchio::computeJointJacobians(model, d.pin_data);
   rtc_urdf_bridge::CapsuleWorkspace& ws = d.workspace;
   if (!ws.EvaluateGradients(model, d.pin_data, cutoff_)) {
     d.status = Status::kFailed;
@@ -250,7 +244,7 @@ std::shared_ptr<CapsuleBarrierCost::CostData> CapsuleBarrierCost::createData() c
   }
   const pinocchio::Model& model = ode_->pin_model_;
   auto d = std::make_shared<CapsuleBarrierData>(ndx(), nu, model);
-  const std::string error = BindGroups(d->workspace, spec_, model, GroupNames());
+  const std::string error = BindGroups(d->workspace, spec_, model, group_names_);
   if (!error.empty() || static_cast<int>(d->workspace.NumPairs()) != n_pairs_) {
     throw std::runtime_error("CapsuleBarrierCost::createData: " +
                              (error.empty() ? std::string("pair count changed") : error));

@@ -39,10 +39,11 @@
 /// ## Order of the calls
 ///
 /// `evaluate` runs forward kinematics, places the capsules and measures every
-/// pair. `computeGradients` runs `computeJointJacobians` at its `x` and
-/// assembles the gradient from the distances, nearest points and normals of
-/// the last `evaluate` on the same data — it assumes that `evaluate` was at
-/// the same `x` (as the other barrier costs). `x`'s configuration is used as
+/// pair. `computeGradients` computes the joint Jacobians on `evaluate`'s
+/// joint placements and assembles the gradient from the distances, nearest
+/// points and normals of the last `evaluate` on the same data — it assumes
+/// that `evaluate` was at the same `x` (as the other barrier costs), and does
+/// not read its own `x`. `x`'s configuration is used as
 /// given: a floating base's quaternion is not normalised, so it must be unit
 /// (the solver's own iterates are, through the phase space's integrate); a
 /// scaled one scales the placements and so `d_p`. `computeHessians` reuses the
@@ -160,8 +161,6 @@ class CapsuleBarrierCost final : public aligator::CostAbstractTpl<double> {
   ///         (the workspace's gradient cutoff).
   [[nodiscard]] double cutoff() const noexcept { return cutoff_; }
 
-  [[nodiscard]] const std::shared_ptr<const CapsuleModel>& spec() const noexcept { return spec_; }
-
   void evaluate(const ConstVectorRef& x, const ConstVectorRef& u, CostData& data) const override;
   /// @brief After the `evaluate` of the same `(x, u)` on the same data.
   void computeGradients(const ConstVectorRef& x, const ConstVectorRef& u,
@@ -184,10 +183,9 @@ class CapsuleBarrierCost final : public aligator::CostAbstractTpl<double> {
                                               const std::vector<std::string>& group_names);
 
  private:
-  [[nodiscard]] std::vector<std::string> GroupNames() const;
-
   std::shared_ptr<const CapsuleModel> spec_;
   std::vector<CapsuleBarrierGroup> groups_;
+  std::vector<std::string> group_names_;  ///< `groups_`' names, what each data binds
   CapsuleBarrierActivation activation_{CapsuleBarrierActivation::kAlways};
   std::vector<int> group_of_spec_group_;  ///< spec group → cost group, −1 when not chosen
   double cutoff_{0.0};
