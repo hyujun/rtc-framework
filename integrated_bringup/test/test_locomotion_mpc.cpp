@@ -1787,8 +1787,9 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
   std::size_t stride_{0};
 };
 
-// As shipped (`source: none`) nothing of it runs, whatever the lane says.
-TEST_F(LocomotionContactGateTest, AsShippedTheContactsAreThePlansMask) {
+// Without an observation (`source: none`, the rig's) nothing of it runs,
+// whatever the lane says.
+TEST_F(LocomotionContactGateTest, WithoutAnObservationTheContactsAreThePlansMask) {
   YAML::Node cfg = MpcConfig();
   ASSERT_EQ(cfg["contact_observation"]["source"].as<std::string>(), "none");
   BringUpWithLane(cfg);
@@ -1900,6 +1901,23 @@ TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
   EXPECT_EQ(Stiffness(1), Vec6::Ones());
 }
 
+// The profile as shipped, unpinned: the estimated base and the residual
+// observation with late and settle, which configure accepts with the MPC on.
+TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidualObservation) {
+  YAML::Node cfg = YAML::Clone(fx::ShippedControllerNode(kProfile, kKey));
+  ASSERT_TRUE(cfg["mpc"]["enabled"].as<bool>());
+  ASSERT_EQ(cfg["estimator"]["source"].as<std::string>(), "inekf");
+  const auto co = ParseLocomotionControllerConfig(cfg).contact_observation;
+  EXPECT_TRUE(co.enabled);
+  EXPECT_EQ(co.source, integrated_bringup::ContactObservationSource::kResidual);
+  EXPECT_TRUE(co.late);
+  EXPECT_GT(co.settle_s, 0.0);
+  ConfigureWithDevices(cfg, ShippedDevices(cfg), rclcpp::NodeOptions{},
+                       "test_locomotion_shipped_observation");
+  EXPECT_TRUE(ctrl_->MpcEnabled());
+  EXPECT_TRUE(ctrl_->WantsStandbyObservation()) << "the estimate starts in standby";
+}
+
 // The residual on the rig: it reads the body's torques (none here — the rig's
 // joints hold no effort, so the reading is the model's weight on nothing; the
 // unit test has the loads), warms up, then gives a verdict every tick, and the
@@ -1944,7 +1962,7 @@ TEST_F(LocomotionContactGateTest, ALostPlanEndsTheWait) {
 
 TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
   YAML::Node base = YAML::Clone(ShippedConfig());
-  ASSERT_TRUE(base["contact_observation"]) << "the shipped section an overlay switches on";
+  ASSERT_TRUE(base["contact_observation"]) << "the shipped section (the rig turns it off)";
   EXPECT_FALSE(ParseLocomotionControllerConfig(base).contact_observation.enabled);
   {
     YAML::Node on = YAML::Clone(base);
@@ -1954,7 +1972,7 @@ TEST(LocomotionContactObservationConfig, EveryKeyIsRequiredAndChecked) {
     const auto co = ParseLocomotionControllerConfig(on).contact_observation;
     EXPECT_TRUE(co.enabled);
     EXPECT_TRUE(co.early);
-    EXPECT_FALSE(co.late);
+    EXPECT_EQ(co.late, base["contact_observation"]["late"].as<bool>());  // the section's own
     EXPECT_EQ(co.settle_s, 0.1);
     EXPECT_EQ(co.load_threshold_n, base["contact_observation"]["load_threshold_n"].as<double>());
     EXPECT_EQ(co.confirm_ticks, base["contact_observation"]["confirm_ticks"].as<int>());

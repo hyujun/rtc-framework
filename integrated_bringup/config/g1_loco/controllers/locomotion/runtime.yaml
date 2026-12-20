@@ -84,9 +84,11 @@ locomotion_controller:
   # the tick's clock: the body lane (joints, and truth's base) fails the state
   # when older; a stale hand only holds still. The inekf section is checked
   # with either source. Schema: controllers/locomotion/inekf_source_config.hpp;
-  # the rules (start, cadence, resets): inekf_state_source.hpp.
+  # the rules (start, cadence, resets): inekf_state_source.hpp. Shipped inekf:
+  # the hardware has no truth lane, so the simulation runs the option the robot
+  # will (#1300); sim_overlays/estimator_truth puts the simulator's base back.
   estimator:
-    source: truth
+    source: inekf
     body_max_age_ms: 10.0
     hand_max_age_ms: 50.0
     inekf:
@@ -202,8 +204,11 @@ locomotion_controller:
     topic: ""
     max_age_ms: 100.0
 
-  # The observed contact (controllers/locomotion/contact_gate.hpp) — off as
-  # shipped. `source: force_lane` reads the body group's contact force lane,
+  # The observed contact (controllers/locomotion/contact_gate.hpp) — shipped
+  # residual with late and settle_s, the observation a robot without foot force
+  # sensors has (#1300). It needs mpc.enabled: the launch's enable_mpc:=false
+  # and sim_overlays/mpc_off set `source: none` with the MPC off.
+  # `source: force_lane` reads the body group's contact force lane,
   # which on this profile is the simulator's truth: an evaluation input, set by
   # an overlay (the keys have to exist here for an overlay to replace them),
   # and configure is refused where that lane is not declared.
@@ -225,15 +230,15 @@ locomotion_controller:
   # under sensor noise and joint friction; lower, that slowdown reads as a
   # touch and closes the contact before the foot is down.
   contact_observation:
-    source: "none"            # none | force_lane | residual
+    source: "residual"        # none | force_lane | residual
     load_threshold_n: 20.0
     confirm_ticks: 3
     early: false
-    late: false
+    late: true
     early_window_s: 0.12
     late_grace_s: 0.02
     late_timeout_s: 0.10
-    settle_s: 0.0
+    settle_s: 0.1
     residual:
       observer_gain: 200.0      # K_I [1/s], every velocity row
       base_row_weight: 10.0     # the six base rows' weight in the wrench solve

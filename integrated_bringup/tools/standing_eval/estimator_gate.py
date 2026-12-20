@@ -18,6 +18,12 @@ run). The spec (YAML) names the runs:
     ``{arms: {name: {runs, overlay}}, validity: {provenance, model}}`` — the
     standing runs (run_arms ``mpc`` arm), the same groups.
 
+An arm's ``overlay`` is the file its runs launched with: run_arms names the
+source on every arm, so a truth arm is ``estimator_truth`` and an inekf arm
+``estimator_inekf``, and an arm with an overlay of its own the merged
+``overlays/<arm>_<source>.yaml`` (or its sha256). Batches recorded before
+run_arms named the truth source carry none: ``null``.
+
 Only runs valid by walk_eval (standing: recorder · switch · overlay ·
 provenance) count, and each must have its replay.
 
@@ -525,7 +531,11 @@ def collect_scripts(root: Path, spec: dict) -> tuple[dict, list[str]]:
             group = group_of(name)
             for r in arm["runs"]:
                 if not r.get("valid"):
-                    errors.append(f"{script}/{name}: invalid {r['run']}")
+                    failed = [k for k, v in r.get("checks", {}).items() if not v]
+                    why = r.get("error") or f"failed {failed}"
+                    if "overlay" in failed:
+                        why += f", carried {r['measured']['overlay']}"
+                    errors.append(f"{script}/{name}: invalid {r['run']} ({why})")
                     continue
                 try:
                     rp, on = _replay(root / r["run"], online=group == "inekf")
@@ -564,7 +574,10 @@ def collect_stand(root: Path, spec: dict) -> tuple[dict, list[str]]:
                         validity["checks"].pop(k)
                     validity["valid"] = all(validity["checks"].values())
                 if not validity["valid"]:
-                    errors.append(f"stand/{name}: invalid {rel} {validity['checks']}")
+                    carried = we.overlay_carried(note)
+                    errors.append(
+                        f"stand/{name}: invalid {rel} {validity['checks']} carried {carried}"
+                    )
                     continue
                 rp, on = _replay(run, online=group == "inekf")
                 numbers = stand_numbers(run)

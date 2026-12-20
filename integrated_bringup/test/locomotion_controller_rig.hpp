@@ -62,6 +62,18 @@ inline int64_t NowNs() {
       .count();
 }
 
+// The rig's state and contacts: the simulator's base (the fixtures write the
+// base lane) and the plan's contacts. The profile ships the estimated base and
+// the observed contact (#1300); the tests that are about those set them.
+inline void PinTruthWithoutObservation(YAML::Node& cfg) {
+  if (cfg["estimator"]) {
+    cfg["estimator"]["source"] = "truth";
+  }
+  if (cfg["contact_observation"]) {
+    cfg["contact_observation"]["source"] = "none";
+  }
+}
+
 // The installed configuration with the MPC off: the rig's tests are the
 // latched-pose controller's, and an MPC thread would make their outputs depend
 // on when its plan arrives. The MPC tests turn it on themselves.
@@ -70,6 +82,7 @@ inline YAML::Node ShippedConfig() {
   if (cfg["mpc"]) {
     cfg["mpc"]["enabled"] = false;
   }
+  PinTruthWithoutObservation(cfg);
   return cfg;
 }
 

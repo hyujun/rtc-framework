@@ -502,6 +502,16 @@ def test_the_overlay_is_matched_by_suffix_or_hash():
     assert we.overlay_ok({"launch_args": ["max_rtf:=0.7"]}, None)
 
 
+def test_an_overlay_failure_reports_what_the_run_carried(tmp_path):
+    # A run launched with a driver's overlay: an arm that names none finds it invalid and
+    # can read what it carried; naming the file makes it valid.
+    note = {"provenance": PROVENANCE, "launch_args": ["sim_overlay:=source_overlay"]}
+    v = validity_of(tmp_path, FULL_SPEC, note=note)
+    assert not v["checks"]["overlay"] and not v["valid"]
+    assert v["measured"]["overlay"] == {"args": ["sim_overlay:=source_overlay"], "sha256": None}
+    assert validity_of(tmp_path / "named", FULL_SPEC, overlay="source_overlay", note=note)["valid"]
+
+
 def test_a_reset_ends_the_measured_rtf_span():
     line = "[INFO] [{:.1f}] [mujoco_simulator]: sim_time={:.1f} s"
     log = "\n".join(line.format(100 + i, 0.5 * i) for i in range(10))

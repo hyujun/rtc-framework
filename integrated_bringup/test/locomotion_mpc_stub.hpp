@@ -339,6 +339,7 @@ inline StandingStub* SpawnStandingStub(LocomotionController& ctrl) {
 inline YAML::Node MpcConfig() {
   YAML::Node cfg = YAML::Clone(fx::ShippedControllerNode(kProfile, kKey));
   cfg["mpc"]["enabled"] = true;
+  PinTruthWithoutObservation(cfg);
   return cfg;
 }
 
