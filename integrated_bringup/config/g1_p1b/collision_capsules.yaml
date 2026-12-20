@@ -46,6 +46,25 @@ collision_capsules:
     - {name: r_fore, link: right_elbow_link, p0: [0.0108, -0.0245, -0.0018], p1: [0.0732, -0.0037, -0.0125], radius: 0.0408}
     - {name: r_wrist, link: right_wrist_yaw_link, p0: [0.021, -0.001, 0.0027], p1: [0.025, -0.0018, -0.0136], radius: 0.0444}
     - {name: r_hand, link: base_adapter, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.12], radius: 0.05}
+    # Walking self-collision shapes (#1312), read only through `pair_groups`
+    # below. They follow the body surface instead of bounding it, so
+    # `fit_capsules check` lists them as group-only and does not judge them;
+    # how closely they track the meshes is recorded on #1312.
+    - {name: trunk_l, link: torso_link, p0: [0.0048, 0.0182, 0.0637], p1: [0.0048, 0.0182, 0.2365], radius: 0.0721}
+    - {name: trunk_r, link: torso_link, p0: [0.0048, -0.0182, 0.0637], p1: [0.0048, -0.0182, 0.2365], radius: 0.0721}
+    - {name: base_body, link: pelvis, p0: [-0.0015, 0.0408, -0.088], p1: [-0.0015, -0.0408, -0.088], radius: 0.0592}
+    - {name: upper_l, link: left_shoulder_yaw_link, p0: [0.0, -0.0062, 0.1032], p1: [0.0158, 0.0, -0.0805], radius: 0.0324}
+    - {name: wrist_l, link: left_wrist_yaw_link, p0: [-0.0746, -0.0003, -0.0001], p1: [0.0242, 0.0008, -0.0002], radius: 0.0289}
+    - {name: hand_l, link: left_rubber_hand, p0: [0.0387, -0.0027, 0.019], p1: [0.098, -0.0218, 0.0071], radius: 0.0377}
+    - {name: hip_roll_l, link: left_hip_roll_link, p0: [0.03, -0.0015, -0.1061], p1: [0.0456, -0.003, -0.0123], radius: 0.0397}
+    - {name: hip_pitch_l, link: left_hip_pitch_link, p0: [-0.004, 0.0325, -0.009], p1: [0.0002, 0.0548, -0.0334], radius: 0.0403}
+    - {name: thigh_l, link: left_hip_yaw_link, p0: [0.0071, -0.0004, -0.0096], p1: [-0.0745, -0.0037, -0.2047], radius: 0.0426}
+    - {name: upper_r, link: right_shoulder_yaw_link, p0: [0.0, 0.0062, 0.1032], p1: [0.0158, 0.0, -0.0805], radius: 0.0324}
+    - {name: wrist_r, link: right_wrist_yaw_link, p0: [-0.0746, 0.0003, -0.0001], p1: [0.0242, -0.0008, -0.0002], radius: 0.0289}
+    - {name: hand_r, link: base_adapter, p0: [0.0082, -0.0004, 0.1149], p1: [0.0009, -0.0005, 0.0311], radius: 0.0468}
+    - {name: hip_roll_r, link: right_hip_roll_link, p0: [0.03, 0.0015, -0.1061], p1: [0.0456, 0.003, -0.0123], radius: 0.0397}
+    - {name: hip_pitch_r, link: right_hip_pitch_link, p0: [-0.004, -0.0325, -0.009], p1: [0.0002, -0.0548, -0.0334], radius: 0.0403}
+    - {name: thigh_r, link: right_hip_yaw_link, p0: [0.0071, 0.0004, -0.0096], p1: [-0.0745, 0.0037, -0.2047], radius: 0.0426}
   pairs:
     # P_A — arm against arm
     - [l_upper, r_upper]
@@ -93,3 +112,31 @@ collision_capsules:
     - [r_hand, head]
   # The left arm keeps clear of the ball; the right (catching) arm must not.
   ball_capsules: [l_upper, l_fore, l_wrist, l_hand]
+  # Walking self-collision groups (#1312): the arm against the trunk and the
+  # base body, and against the same-side hip and thigh. Bound with the base
+  # pairs off (BindOptions::base_pairs = false); no consumer reads them yet.
+  pair_groups:
+    arm_torso:
+      - [upper_l, trunk_l]
+      - [wrist_l, trunk_l]
+      - [wrist_l, trunk_r]
+      - [hand_l, trunk_l]
+      - [hand_l, trunk_r]
+      - [hand_l, base_body]
+      - [upper_r, trunk_r]
+      - [wrist_r, trunk_l]
+      - [wrist_r, trunk_r]
+      - [hand_r, trunk_l]
+      - [hand_r, trunk_r]
+      - [hand_r, base_body]
+    arm_leg:
+      - [wrist_l, hip_pitch_l]
+      - [wrist_l, hip_roll_l]
+      - [hand_l, hip_pitch_l]
+      - [hand_l, hip_roll_l]
+      - [hand_l, thigh_l]
+      - [wrist_r, hip_pitch_r]
+      - [wrist_r, hip_roll_r]
+      - [hand_r, hip_pitch_r]
+      - [hand_r, hip_roll_r]
+      - [hand_r, thigh_r]

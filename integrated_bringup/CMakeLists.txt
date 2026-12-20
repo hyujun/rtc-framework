@@ -1987,6 +1987,24 @@ if(BUILD_TESTING)
   ament_target_dependencies(test_g1_collision_capsules
     rclcpp rtc_controllers rtc_urdf_bridge rtc_base ament_index_cpp)
 
+  # ── The G1 capsule spec's pair groups (#1312) ─────────────────────────────
+  # Every group binds on the walking dynamics model (hands locked, free-flyer
+  # root; base pairs off) and on the manipulation segment model, every group
+  # pair is apart at the shipped walking reference posture, and ∇_v d passes
+  # the floating-base central-difference gate. Skips without the test models.
+  ament_add_gtest(test_g1_self_collision_groups test/test_g1_self_collision_groups.cpp
+    TIMEOUT 600)
+  target_include_directories(test_g1_self_collision_groups PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/test"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_urdf_bridge/test")
+  target_compile_definitions(test_g1_self_collision_groups PRIVATE
+    RTC_DEMO_SHARED_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config"
+    RTC_TEST_ROBOT_DESCRIPTIONS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../robot_descriptions/robots")
+  target_link_libraries(test_g1_self_collision_groups ${PROJECT_NAME}_demo_controllers yaml-cpp)
+  ament_target_dependencies(test_g1_self_collision_groups
+    rclcpp rtc_controllers rtc_urdf_bridge rtc_base ament_index_cpp)
+
   # ── The reach bound on the shipped catch sub-models ────────────────────────
   # The searches refuse a target beyond the bound without the IK: on the models
   # the planner is handed, no posture leaves the bound and a target it refuses
