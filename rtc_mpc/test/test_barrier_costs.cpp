@@ -34,6 +34,7 @@
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
+#include "test_utils/fd_helpers.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/jacobian_compare.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
@@ -59,7 +60,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -81,9 +81,13 @@ using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::PolynomialBarrier;
 using rtc::mpc::RelaxedLogBarrier;
 using rtc::mpc::SpherePair;
+using tu::AllBitwiseZero;
+using tu::BitwiseZero;
 using tu::ColumnErr;
 using tu::CompareColumns;
 using tu::KinoSample;
+using tu::RelDiff;
+using tu::TangentGradientFd;
 using Ode = KinodynamicDynamics::Ode;
 using Space = KinodynamicDynamics::Space;
 
@@ -95,31 +99,10 @@ constexpr double kMu = 1200.0;
 constexpr double kJointDelta = 0.1;
 constexpr double kPairDelta = 0.04;
 
-bool BitwiseZero(double v) {
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, &v, sizeof(bits));
-  return bits == 0U;
-}
-
-bool AllBitwiseZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {
-  for (Eigen::Index j = 0; j < m.cols(); ++j) {
-    for (Eigen::Index i = 0; i < m.rows(); ++i) {
-      if (!BitwiseZero(m(i, j))) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 Eigen::Matrix3d Skew(const Eigen::Vector3d& w) {
   Eigen::Matrix3d s;
   s << 0.0, -w.z(), w.y(), w.z(), 0.0, -w.x(), -w.y(), w.x(), 0.0;
   return s;
-}
-
-double RelDiff(double got, double exp) {
-  return std::abs(got - exp) / std::max(1.0, std::abs(exp));
 }
 
 /// The header's closed form, branch by branch.
@@ -155,25 +138,6 @@ struct ClosedForm {
     return h >= d ? 0.0 : (h <= 0.0 ? LowSecond(h) : MidSecond(h));
   }
 };
-
-/// Central differences of a scalar @p f(x) on the state tangent.
-template <typename F>
-Eigen::VectorXd TangentGradientFd(const Space& space, const Eigen::VectorXd& x, F&& f) {
-  const int ndx = space.ndx();
-  Eigen::VectorXd g(ndx);
-  Eigen::VectorXd dx = Eigen::VectorXd::Zero(ndx);
-  Eigen::VectorXd xp(x.size());
-  Eigen::VectorXd xm(x.size());
-  for (int j = 0; j < ndx; ++j) {
-    dx[j] = kH;
-    space.integrate(x, dx, xp);
-    dx[j] = -kH;
-    space.integrate(x, dx, xm);
-    dx[j] = 0.0;
-    g[j] = (f(xp) - f(xm)) / (2.0 * kH);
-  }
-  return g;
-}
 
 /// Central differences of a vector @p f(x) on the state tangent (columns).
 template <typename F>
@@ -544,7 +508,7 @@ TEST_F(BarrierCostsTest, JointLimitDerivativesMatchCentralDifferences) {
     EXPECT_LE(RelDiff(d->value_, v), 1e-12) << "sample " << i;
 
     auto fd = cost.createData();
-    const Eigen::VectorXd g_fd = TangentGradientFd(space, x, [&](const Eigen::VectorXd& xx) {
+    const Eigen::VectorXd g_fd = TangentGradientFd(space, x, kH, [&](const Eigen::VectorXd& xx) {
       cost.evaluate(xx, s.u, *fd);
       return fd->value_;
     });
@@ -716,7 +680,7 @@ TEST_F(BarrierCostsTest, CollisionDerivativesMatchCentralDifferencesAndTheGaussN
 
     // Gradient against central differences of the value.
     auto fd = bound.createData();
-    const Eigen::VectorXd g_fd = TangentGradientFd(space, s.x, [&](const Eigen::VectorXd& xx) {
+    const Eigen::VectorXd g_fd = TangentGradientFd(space, s.x, kH, [&](const Eigen::VectorXd& xx) {
       bound.evaluate(xx, s.u, *fd);
       return fd->value_;
     });
@@ -957,8 +921,8 @@ TEST_F(BarrierCostsTest, ContactConeMatchesTheResidualAndCentralDifferences) {
       cost.evaluate(x, u, *d);
       return d->value_;
     };
-    const Eigen::VectorXd gx_fd =
-        TangentGradientFd(space, s.x, [&](const Eigen::VectorXd& x) { return value_at(x, s.u); });
+    const Eigen::VectorXd gx_fd = TangentGradientFd(
+        space, s.x, kH, [&](const Eigen::VectorXd& x) { return value_at(x, s.u); });
     Eigen::VectorXd gu_fd(nu);
     Eigen::MatrixXd huu_fd(nu, nu);
     for (int j = 0; j < nu; ++j) {

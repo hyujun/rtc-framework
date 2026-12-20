@@ -29,6 +29,7 @@
 #include "rtc_urdf_bridge/collision/capsule_model.hpp"
 #include "rtc_urdf_bridge/collision/capsule_workspace.hpp"
 #include "test_utils/capsule_fixture.hpp"
+#include "test_utils/fd_helpers.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/jacobian_compare.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
@@ -53,10 +54,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -74,9 +73,13 @@ using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::PolynomialBarrier;
 using rtc_urdf_bridge::CapsuleModel;
 using rtc_urdf_bridge::CapsuleWorkspace;
+using tu::AllBitwiseZero;
+using tu::BitwiseZero;
 using tu::ColumnErr;
 using tu::CompareColumns;
 using tu::KinoSample;
+using tu::RelDiff;
+using tu::TangentGradientFd;
 using Ode = KinodynamicDynamics::Ode;
 using Space = KinodynamicDynamics::Space;
 
@@ -86,29 +89,8 @@ constexpr double kAbsTol = 1e-6;
 constexpr double kRelTol = 1e-5;
 constexpr double kParallelCos = 0.995;
 
-bool BitwiseZero(double v) {
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, &v, sizeof(bits));
-  return bits == 0U;
-}
-
-bool AllBitwiseZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {
-  for (Eigen::Index j = 0; j < m.cols(); ++j) {
-    for (Eigen::Index i = 0; i < m.rows(); ++i) {
-      if (!BitwiseZero(m(i, j))) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 bool AllNaN(const Eigen::Ref<const Eigen::MatrixXd>& m) {
   return m.unaryExpr([](double v) { return std::isnan(v) ? 1.0 : 0.0; }).minCoeff() == 1.0;
-}
-
-double RelDiff(double got, double exp) {
-  return std::abs(got - exp) / std::max(1.0, std::abs(exp));
 }
 
 /// The barrier_costs.hpp closed form, branch by branch.
@@ -132,25 +114,6 @@ double BarrierSlope(const PolynomialBarrier& b, double h) {
 
 double BarrierSecond(const PolynomialBarrier& b, double h) {
   return h >= b.delta ? 0.0 : (h <= 0.0 ? b.mu : b.mu * (1.0 - h / b.delta));
-}
-
-/// Central differences of a scalar @p f(x) on the state tangent.
-template <typename F>
-Eigen::VectorXd TangentGradientFd(const Space& space, const Eigen::VectorXd& x, F&& f) {
-  const int ndx = space.ndx();
-  Eigen::VectorXd g(ndx);
-  Eigen::VectorXd dx = Eigen::VectorXd::Zero(ndx);
-  Eigen::VectorXd xp(x.size());
-  Eigen::VectorXd xm(x.size());
-  for (int j = 0; j < ndx; ++j) {
-    dx[j] = kH;
-    space.integrate(x, dx, xp);
-    dx[j] = -kH;
-    space.integrate(x, dx, xm);
-    dx[j] = 0.0;
-    g[j] = (f(xp) - f(xm)) / (2.0 * kH);
-  }
-  return g;
 }
 
 struct Eval {
@@ -251,6 +214,27 @@ const std::vector<CapsuleBarrierGroup> kWideGroups{
     {"arm_leg", PolynomialBarrier{800.0, 0.08}, 0.0},
 };
 
+struct WidePair {
+  const CapsuleBarrierGroup& group;
+  double h;
+};
+
+/// Pair @p p of @p ws: its group among `kWideGroups` and `h = d − s`, an
+/// invalid pair at `d = −(r_a + r_b)` as the cost takes it.
+WidePair WidePairH(const CapsuleModel& spec, const CapsuleWorkspace& ws, std::size_t p) {
+  const std::string& name = spec.PairGroupName(static_cast<std::size_t>(ws.Pair(p).group));
+  const auto& caps = spec.Spec().capsules;
+  const double dist =
+      ws.PairValid(p) ? ws.Distance(p)
+                      : -(caps[ws.Pair(p).capsule_a].radius + caps[ws.Pair(p).capsule_b].radius);
+  for (const CapsuleBarrierGroup& g : kWideGroups) {
+    if (g.name == name) {
+      return {g, dist - g.margin};
+    }
+  }
+  throw std::out_of_range("no kWideGroups entry '" + name + "'");
+}
+
 TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewtonSum) {
   const Space& space = *dyn_.space();
   const int nv = model_.nv;
@@ -259,8 +243,6 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
   ASSERT_TRUE(cost.Bind(&ode));
   EXPECT_EQ(cost.n_pairs(), static_cast<int>(tu::kArmTorsoPairs + tu::kArmLegPairs));
   EXPECT_DOUBLE_EQ(cost.cutoff(), 0.08);
-  const std::map<std::string, CapsuleBarrierGroup> by_name{{"arm_torso", kWideGroups[0]},
-                                                           {"arm_leg", kWideGroups[1]}};
   const std::vector<std::string> names{"arm_torso", "arm_leg"};
   const auto samples = tu::G1GateSamples(*oracle_, kGateSeed);
   auto d = cost.createData();
@@ -287,14 +269,7 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
     int sample_separated_in_band = 0;
     int sample_penetrating = 0;
     for (std::size_t p = 0; p < ws->NumPairs(); ++p) {
-      const CapsuleBarrierGroup& g =
-          by_name.at(spec_->PairGroupName(static_cast<std::size_t>(ws->Pair(p).group)));
-      const auto& caps = spec_->Spec().capsules;
-      const double dist =
-          ws->PairValid(p)
-              ? ws->Distance(p)
-              : -(caps[ws->Pair(p).capsule_a].radius + caps[ws->Pair(p).capsule_b].radius);
-      const double h = dist - g.margin;
+      const auto [g, h] = WidePairH(*spec_, *ws, p);
       v += BarrierValue(g.barrier, h);
       if (h < g.barrier.delta) {
         separated_in_band += h > 0.0 ? 1 : 0;
@@ -334,7 +309,7 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
     ++used;
     fd_separated_in_band += sample_separated_in_band;
     fd_penetrating += sample_penetrating;
-    const Eigen::VectorXd g_fd = TangentGradientFd(space, s.x, [&](const Eigen::VectorXd& xx) {
+    const Eigen::VectorXd g_fd = TangentGradientFd(space, s.x, kH, [&](const Eigen::VectorXd& xx) {
       cost.evaluate(xx, s.u, *fd);
       return fd->value_;
     });
@@ -628,7 +603,7 @@ TEST_F(CapsuleBarrierCostTest, NearParallelAxesFiniteDifferenceIsMeasured) {
     const Eval e = RunAll(cost, *d, x, ZeroInput());
     ASSERT_TRUE(std::isfinite(e.value));
     ASSERT_TRUE(e.grad.allFinite());
-    const Eigen::VectorXd g_fd = TangentGradientFd(space, x, [&](const Eigen::VectorXd& xx) {
+    const Eigen::VectorXd g_fd = TangentGradientFd(space, x, kH, [&](const Eigen::VectorXd& xx) {
       cost.evaluate(xx, ZeroInput(), *fd);
       return fd->value_;
     });
@@ -660,22 +635,14 @@ TEST_F(CapsuleBarrierCostTest, ANonFiniteStateMakesItsPairsInvalidAndDoesNotThro
   Eval e;
   EXPECT_NO_THROW(e = RunAll(cost, *d, x, ZeroInput()));
   const auto& ws = static_cast<const CapsuleBarrierData&>(*d).workspace;
-  const std::map<std::string, CapsuleBarrierGroup> by_name{{"arm_torso", kWideGroups[0]},
-                                                           {"arm_leg", kWideGroups[1]}};
-  const auto& caps = spec_->Spec().capsules;
   const int nv = model_.nv;
   double v = 0.0;
   int invalid = 0;
   int measured_in_band = 0;
   Eigen::VectorXd g_sum = Eigen::VectorXd::Zero(nv);  // the measured pairs' B'·∇d
   for (std::size_t p = 0; p < ws.NumPairs(); ++p) {
-    const CapsuleBarrierGroup& g =
-        by_name.at(spec_->PairGroupName(static_cast<std::size_t>(ws.Pair(p).group)));
-    const double dist =
-        ws.PairValid(p) ? ws.Distance(p)
-                        : -(caps[ws.Pair(p).capsule_a].radius + caps[ws.Pair(p).capsule_b].radius);
+    const auto [g, h] = WidePairH(*spec_, ws, p);
     invalid += ws.PairValid(p) ? 0 : 1;
-    const double h = dist - g.margin;
     v += BarrierValue(g.barrier, h);
     if (ws.PairValid(p) && h < g.barrier.delta) {
       g_sum += BarrierSlope(g.barrier, h) * ws.Gradient(p);
