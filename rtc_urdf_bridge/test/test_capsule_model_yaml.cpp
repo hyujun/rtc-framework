@@ -9,6 +9,8 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace rub = rtc_urdf_bridge;
 
@@ -206,4 +208,135 @@ TEST(CapsuleModelYaml, RejectsMalformedYaml) {
 TEST(CapsuleModelYaml, LoadYamlReportsMissingFile) {
   EXPECT_THROW(static_cast<void>(rub::CapsuleModel::LoadYaml("/nonexistent/collision.yaml")),
                std::runtime_error);
+}
+
+// ── pair_groups ─────────────────────────────────────────────────────────────
+
+namespace {
+
+const std::string kFourCapsules = R"(
+collision_capsules:
+  capsules:
+    - {name: a, link: la, p0: [0, 0, 0], p1: [0, 0, 1], radius: 0.1}
+    - {name: b, link: lb, p0: [0, 0, 0], p1: [0, 0, 1], radius: 0.1}
+    - {name: c, link: lc, p0: [0, 0, 0], p1: [0, 0, 1], radius: 0.1}
+    - {name: d, link: ld, p0: [0, 0, 0], p1: [0, 0, 1], radius: 0.1}
+)";
+
+}  // namespace
+
+TEST(CapsuleModelYamlGroups, AbsentMeansNoGroups) {
+  const auto m = rub::CapsuleModel::ParseYaml(kValid, "valid");
+  EXPECT_EQ(m->NumPairGroups(), 0U);
+  EXPECT_FALSE(m->FindPairGroup("anything").has_value());
+}
+
+TEST(CapsuleModelYamlGroups, AcceptsGroupsAndKeepsDocumentOrder) {
+  // Names deliberately not in alphabetical order: the order is the document's.
+  const auto m = rub::CapsuleModel::ParseYaml(kFourCapsules + R"(  pairs: [[a, b]]
+  pair_groups:
+    zeta: [[c, d], [a, c]]
+    alpha: [[b, d]]
+    mid: [[d, a]]
+)",
+                                              "groups");
+  ASSERT_EQ(m->NumPairGroups(), 3U);
+  EXPECT_EQ(m->PairGroupName(0), "zeta");
+  EXPECT_EQ(m->PairGroupName(1), "alpha");
+  EXPECT_EQ(m->PairGroupName(2), "mid");
+  EXPECT_EQ(m->FindPairGroup("alpha"), 1U);
+  EXPECT_FALSE(m->FindPairGroup("nope").has_value());
+  // NumPairs() / PairIndices() stay the base pairs only.
+  EXPECT_EQ(m->NumPairs(), 1U);
+  EXPECT_EQ(m->PairIndices(0), std::make_pair(std::size_t{0}, std::size_t{1}));
+  ASSERT_EQ(m->NumGroupPairs(0), 2U);
+  EXPECT_EQ(m->GroupPairIndices(0, 0), std::make_pair(std::size_t{2}, std::size_t{3}));
+  EXPECT_EQ(m->GroupPairIndices(0, 1), std::make_pair(std::size_t{0}, std::size_t{2}));
+  EXPECT_EQ(m->NumGroupPairs(1), 1U);
+  EXPECT_EQ(m->GroupPairIndices(2, 0), std::make_pair(std::size_t{3}, std::size_t{0}));
+  ASSERT_EQ(m->Spec().pair_groups.size(), 3U);
+  EXPECT_EQ(m->Spec().pair_groups[0].pairs[1].b, "c");
+}
+
+TEST(CapsuleModelYamlGroups, GroupsWithoutBasePairsAreAccepted) {
+  const auto m = rub::CapsuleModel::ParseYaml(kFourCapsules + "  pair_groups:\n    g: [[a, b]]\n");
+  EXPECT_EQ(m->NumPairs(), 0U);
+  EXPECT_EQ(m->NumPairGroups(), 1U);
+}
+
+TEST(CapsuleModelYamlGroups, RejectsMalformedGroups) {
+  // Accepting counterpart first: the same text with a well-formed group parses.
+  EXPECT_NO_THROW(static_cast<void>(
+      rub::CapsuleModel::ParseYaml(kFourCapsules + "  pair_groups:\n    g: [[a, b]]\n")));
+  ExpectRejects(kFourCapsules + "  pair_groups: [[a, b]]\n", "pair_groups");  // not a map
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: []\n", "'g'");        // empty list
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g:\n", "'g'");           // null value
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [a, b]\n", "g[0]");   // not pairs
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, b, c]]\n", "g[0]");
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    \"\": [[a, b]]\n", "빈");  // empty name
+}
+
+TEST(CapsuleModelYamlGroups, RejectsDuplicateGroupName) {
+  // yaml-cpp itself keeps both entries of a duplicated key.
+  EXPECT_NO_THROW(static_cast<void>(rub::CapsuleModel::ParseYaml(
+      kFourCapsules + "  pair_groups:\n    g1: [[a, b]]\n    g2: [[c, d]]\n")));
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, b]]\n    g: [[c, d]]\n", "중복");
+  // The in-memory constructor path rejects it too.
+  rub::CapsuleModelSpec spec;
+  spec.capsules = {{"a", "la", {}, {0, 0, 1}, 0.1},
+                   {"b", "lb", {}, {0, 0, 1}, 0.1},
+                   {"c", "lc", {}, {0, 0, 1}, 0.1},
+                   {"d", "ld", {}, {0, 0, 1}, 0.1}};
+  spec.pair_groups = {{"g", {{"a", "b"}}}, {"g", {{"c", "d"}}}};
+  EXPECT_THROW(rub::CapsuleModel{spec}, std::runtime_error);
+  spec.pair_groups[1].name = "h";
+  EXPECT_NO_THROW(rub::CapsuleModel{spec});
+}
+
+TEST(CapsuleModelYamlGroups, RejectsBadGroupPairs) {
+  EXPECT_NO_THROW(static_cast<void>(
+      rub::CapsuleModel::ParseYaml(kFourCapsules + "  pair_groups:\n    g: [[a, b]]\n")));
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, ghost]]\n", "ghost");
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, a]]\n", "같은 capsule");
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, b], [b, a]]\n", "중복 쌍");
+}
+
+TEST(CapsuleModelYamlGroups, RejectsDuplicatePairsAcrossBaseAndGroups) {
+  // Accepting: the same four pairs spread without repeats.
+  EXPECT_NO_THROW(static_cast<void>(rub::CapsuleModel::ParseYaml(
+      kFourCapsules + "  pairs: [[a, b]]\n  pair_groups:\n    g: [[a, c]]\n    h: [[c, d]]\n")));
+  // base ↔ group, order-insensitive
+  ExpectRejects(kFourCapsules + "  pairs: [[a, b]]\n  pair_groups:\n    g: [[b, a]]\n", "중복 쌍");
+  // group ↔ group
+  ExpectRejects(kFourCapsules + "  pair_groups:\n    g: [[a, b]]\n    h: [[c, d], [b, a]]\n",
+                "중복 쌍");
+}
+
+TEST(CapsuleModelYamlGroups, TotalPairsCapCountsBaseAndGroups) {
+  const auto yaml_with = [](std::size_t n_base, std::size_t n_group) {
+    std::string y = "collision_capsules:\n  capsules:\n";
+    const std::size_t n = 20;  // 190 distinct pairs available
+    for (std::size_t i = 0; i < n; ++i) {
+      y += "    - {name: c" + std::to_string(i) +
+           ", link: l, p0: [0, 0, 0], p1: [0, 0, 1], radius: 0.1}\n";
+    }
+    std::vector<std::string> all;
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = i + 1; j < n; ++j) {
+        all.push_back("[c" + std::to_string(i) + ", c" + std::to_string(j) + "]");
+      }
+    }
+    y += "  pairs:\n";
+    for (std::size_t k = 0; k < n_base; ++k) {
+      y += "    - " + all[k] + "\n";
+    }
+    y += "  pair_groups:\n    g:\n";
+    for (std::size_t k = 0; k < n_group; ++k) {
+      y += "      - " + all[n_base + k] + "\n";
+    }
+    return y;
+  };
+  // Each part is under the cap on its own; only the sum matters.
+  EXPECT_NO_THROW(static_cast<void>(rub::CapsuleModel::ParseYaml(yaml_with(100, 28))));  // 128
+  ExpectRejects(yaml_with(100, 29), "상한");                                             // 129
 }

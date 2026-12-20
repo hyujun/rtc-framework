@@ -557,3 +557,321 @@ TEST(CapsuleWorkspace, AMovedFromWorkspaceIsAFreshOne) {
   EXPECT_EQ(bad.Bind(fx.spec, fx.model, opt), rub::CapsuleBindStatus::kLinkMissing);
   EXPECT_NE(bad.BindError().find("catch_frame"), std::string::npos) << bad.BindError();
 }
+
+// ── pair_groups · 부분 Bind ─────────────────────────────────────────────────
+
+namespace {
+
+// Neutral fixture for the group tests: names say nothing about the robot; links come from the
+// shared test URDF. `cap_unused` sits on a link the model does not have.
+const char* const kGroupYaml = R"(
+collision_capsules:
+  capsules:
+    - {name: cap_root,  link: pelvis,                p0: [0, 0, 0], p1: [0, 0, 0.2],   radius: 0.06}
+    - {name: cap_a,     link: torso_link,            p0: [0, 0, 0], p1: [0, 0, 0.25],  radius: 0.08}
+    - {name: cap_b,     link: left_elbow_link,       p0: [0, 0, 0], p1: [0.1, 0, 0],   radius: 0.035}
+    - {name: cap_c,     link: right_elbow_link,      p0: [0, 0, 0], p1: [0.11, 0, 0],  radius: 0.035}
+    - {name: cap_d,     link: left_wrist_yaw_link,   p0: [0, 0, 0], p1: [0.05, 0, 0],  radius: 0.03}
+    - {name: cap_e,     link: hand_base,             p0: [0, 0, 0], p1: [0.06, 0, 0],  radius: 0.03}
+    - {name: cap_unused, link: no_such_link,         p0: [0, 0, 0], p1: [0, 0, 0.1],   radius: 0.03}
+  pairs:
+    - [cap_b, cap_c]
+  pair_groups:
+    group_a:
+      - [cap_d, cap_c]
+      - [cap_e, cap_b]
+    group_b:
+      - [cap_root, cap_d]
+      - [cap_a, cap_e]
+    group_unused:
+      - [cap_unused, cap_a]
+  ball_capsules: [cap_d]
+)";
+
+// The same capsules and pairs with no groups: the old schema.
+const char* const kGroupYamlNoGroups = R"(
+collision_capsules:
+  capsules:
+    - {name: cap_b,     link: left_elbow_link,       p0: [0, 0, 0], p1: [0.1, 0, 0],   radius: 0.035}
+    - {name: cap_c,     link: right_elbow_link,      p0: [0, 0, 0], p1: [0.11, 0, 0],  radius: 0.035}
+  pairs:
+    - [cap_b, cap_c])";
+
+pinocchio::Model LoadFloatingModel() {
+  pinocchio::Model model;
+  pinocchio::urdf::buildModel(TestUrdfPath("dual_arm_trunk_hand.urdf"),
+                              pinocchio::JointModelFreeFlyer(), model);
+  return model;
+}
+
+struct GroupBind {
+  rub::CapsuleBindStatus status{};
+  std::string error;
+  std::vector<std::pair<std::size_t, std::size_t>> pair_caps;  // (capsule_a, capsule_b) per pair
+};
+
+rub::CapsuleBindStatus BindGroups(rub::CapsuleWorkspace& ws, const pinocchio::Model& model,
+                                  const char* yaml, bool base, std::vector<std::string> groups,
+                                  bool with_ball = false) {
+  rub::CapsuleWorkspace::BindOptions opt;
+  opt.base_pairs = base;
+  opt.pair_groups = std::move(groups);
+  opt.with_ball = with_ball;
+  return ws.Bind(rub::CapsuleModel::ParseYaml(yaml, "groups"), model, opt);
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> PairCaps(const rub::CapsuleWorkspace& ws) {
+  std::vector<std::pair<std::size_t, std::size_t>> v;
+  for (std::size_t p = 0; p < ws.NumPairs(); ++p) {
+    v.emplace_back(ws.Pair(p).capsule_a, ws.Pair(p).capsule_b);
+  }
+  return v;
+}
+
+void Place(const pinocchio::Model& model, pinocchio::Data& data, rub::CapsuleWorkspace& ws,
+           const Eigen::VectorXd& q) {
+  pinocchio::computeJointJacobians(model, data, q);
+  pinocchio::updateFramePlacements(model, data);
+  ASSERT_TRUE(ws.UpdatePlacements(model, data));
+  static_cast<void>(ws.EvaluateDistances());
+  ASSERT_TRUE(ws.EvaluateGradients(model, data));
+}
+
+}  // namespace
+
+TEST(CapsuleWorkspaceGroups, DefaultOptionsReproduceTheOldLayout) {
+  // A spec with groups, bound with default options, is the spec without them.
+  const pinocchio::Model model = LoadModel();
+  pinocchio::Data data(model);
+  rub::CapsuleWorkspace with_groups;
+  rub::CapsuleWorkspace plain;
+  ASSERT_EQ(BindGroups(with_groups, model, kGroupYaml, true, {}), rub::CapsuleBindStatus::kOk)
+      << with_groups.BindError();
+  ASSERT_EQ(BindGroups(plain, model, kGroupYamlNoGroups, true, {}), rub::CapsuleBindStatus::kOk);
+  ASSERT_EQ(with_groups.NumPairs(), plain.NumPairs());
+  EXPECT_EQ(with_groups.NumSelfPairs(), 1U);
+  EXPECT_EQ(with_groups.NumBasePairs(), 1U);
+  EXPECT_EQ(with_groups.NumBallPairs(), 0U);
+  EXPECT_EQ(with_groups.GroupRange(0).begin, with_groups.GroupRange(0).end);
+  std::mt19937 rng(11);
+  const Eigen::VectorXd q = RandomQ(model, rng);
+  Place(model, data, with_groups, q);
+  Place(model, data, plain, q);
+  EXPECT_DOUBLE_EQ(with_groups.Distance(0), plain.Distance(0));
+  EXPECT_EQ(with_groups.Pair(0).group, -1);
+
+  // And on the existing fixture: pairs in spec order, group −1, distances from the independent
+  // segment distance — what the pre-group Bind produced.
+  Fixture fx;
+  fx.Bind(SpecYaml(1.0, false, kPairs, {"l_upper", "l_fore", "l_hand"}), true);
+  ASSERT_EQ(fx.ws.NumSelfPairs(), kPairs.size());
+  EXPECT_EQ(fx.ws.NumBasePairs(), kPairs.size());
+  EXPECT_EQ(fx.ws.NumBoundCapsules(), 7U);
+  fx.Distances(RandomQ(fx.model, rng));
+  for (std::size_t p = 0; p < fx.ws.NumPairs(); ++p) {
+    const rub::CapsulePairInfo& info = fx.ws.Pair(p);
+    EXPECT_EQ(info.group, -1);
+    if (p < kPairs.size()) {
+      EXPECT_EQ(std::make_pair(info.capsule_a, info.capsule_b), fx.spec->PairIndices(p));
+    }
+    Eigen::Vector3d a0, a1, b0, b1;
+    double ra = 0.0;
+    double rb = 0.0;
+    fx.PairEndpoints(p, a0, a1, b0, b1, ra, rb);
+    EXPECT_NEAR(fx.ws.Distance(p), rtc::test::SegmentDistance(a0, a1, b0, b1) - ra - rb, 1e-12);
+  }
+}
+
+TEST(CapsuleWorkspaceGroups, BaseOffPlusGroupsFollowSpecOrderNotOptionOrder) {
+  const pinocchio::Model model = LoadModel();
+  pinocchio::Data data(model);
+  rub::CapsuleWorkspace ws_ab;
+  rub::CapsuleWorkspace ws_ba;
+  ASSERT_EQ(BindGroups(ws_ab, model, kGroupYaml, false, {"group_a", "group_b"}),
+            rub::CapsuleBindStatus::kOk)
+      << ws_ab.BindError();
+  ASSERT_EQ(BindGroups(ws_ba, model, kGroupYaml, false, {"group_b", "group_a"}),
+            rub::CapsuleBindStatus::kOk);
+  EXPECT_EQ(PairCaps(ws_ab), PairCaps(ws_ba));
+  EXPECT_EQ(ws_ab.NumSelfPairs(), 4U);
+  EXPECT_EQ(ws_ab.NumBasePairs(), 0U);
+  EXPECT_EQ(ws_ab.GroupRange(0).begin, 0U);
+  EXPECT_EQ(ws_ab.GroupRange(0).end, 2U);
+  EXPECT_EQ(ws_ab.GroupRange(1).begin, 2U);
+  EXPECT_EQ(ws_ab.GroupRange(1).end, 4U);
+  EXPECT_EQ(ws_ba.GroupRange(1).begin, 2U);
+  EXPECT_EQ(ws_ab.GroupRange(5).end, 0U);  // out of range → empty
+  const auto spec = ws_ab.Spec();
+  EXPECT_EQ(ws_ab.Pair(0).capsule_a, *spec->FindCapsule("cap_d"));
+  EXPECT_EQ(ws_ab.Pair(2).capsule_a, *spec->FindCapsule("cap_root"));
+  for (std::size_t p = 0; p < 4; ++p) {
+    EXPECT_EQ(ws_ab.Pair(p).group, p < 2 ? 0 : 1);
+  }
+  std::mt19937 rng(12);
+  const Eigen::VectorXd q = RandomQ(model, rng);
+  Place(model, data, ws_ab, q);
+  Place(model, data, ws_ba, q);
+  for (std::size_t p = 0; p < 4; ++p) {
+    EXPECT_DOUBLE_EQ(ws_ab.Distance(p), ws_ba.Distance(p));
+  }
+
+  // base + one group, then the ball pair after both.
+  rub::CapsuleWorkspace mixed;
+  ASSERT_EQ(BindGroups(mixed, model, kGroupYaml, true, {"group_b"}, true),
+            rub::CapsuleBindStatus::kOk)
+      << mixed.BindError();
+  EXPECT_EQ(mixed.NumBasePairs(), 1U);
+  EXPECT_EQ(mixed.NumSelfPairs(), 3U);
+  EXPECT_EQ(mixed.NumBallPairs(), 1U);
+  EXPECT_EQ(mixed.GroupRange(0).end, mixed.GroupRange(0).begin);  // group_a not selected
+  EXPECT_EQ(mixed.GroupRange(1).begin, 1U);
+  EXPECT_EQ(mixed.GroupRange(1).end, 3U);
+  EXPECT_EQ(mixed.Pair(0).group, -1);
+  EXPECT_EQ(mixed.Pair(1).group, 1);
+  EXPECT_TRUE(mixed.Pair(3).is_ball);
+  EXPECT_EQ(mixed.Pair(3).group, -1);
+}
+
+TEST(CapsuleWorkspaceGroups, UnknownOrRepeatedGroupNameIsRejected) {
+  const pinocchio::Model model = LoadModel();
+  rub::CapsuleWorkspace ok;
+  EXPECT_EQ(BindGroups(ok, model, kGroupYaml, true, {"group_a"}), rub::CapsuleBindStatus::kOk);
+  rub::CapsuleWorkspace unknown;
+  EXPECT_EQ(BindGroups(unknown, model, kGroupYaml, true, {"group_a", "no_group"}),
+            rub::CapsuleBindStatus::kUnknownPairGroup);
+  EXPECT_NE(unknown.BindError().find("no_group"), std::string::npos) << unknown.BindError();
+  EXPECT_FALSE(unknown.IsBound());
+  rub::CapsuleWorkspace twice;
+  EXPECT_EQ(BindGroups(twice, model, kGroupYaml, true, {"group_a", "group_a"}),
+            rub::CapsuleBindStatus::kUnknownPairGroup);
+  EXPECT_NE(twice.BindError().find("group_a"), std::string::npos) << twice.BindError();
+  // The enumerator was appended: the existing values keep their numbers.
+  EXPECT_EQ(static_cast<int>(rub::CapsuleBindStatus::kBallWithoutSpec), 7);
+  EXPECT_EQ(static_cast<int>(rub::CapsuleBindStatus::kUnknownPairGroup), 8);
+}
+
+TEST(CapsuleWorkspaceGroups, OnlyReferencedCapsulesAreBound) {
+  const pinocchio::Model model = LoadModel();
+  pinocchio::Data data(model);
+  // Default: base pairs touch cap_b and cap_c only; cap_unused's link is absent from the model.
+  rub::CapsuleWorkspace base_only;
+  ASSERT_EQ(BindGroups(base_only, model, kGroupYaml, true, {}), rub::CapsuleBindStatus::kOk)
+      << base_only.BindError();
+  EXPECT_EQ(base_only.NumBoundCapsules(), 2U);
+  // With a ball, ball_capsules joins the referenced set (cap_d).
+  rub::CapsuleWorkspace ball;
+  ASSERT_EQ(BindGroups(ball, model, kGroupYaml, true, {}, true), rub::CapsuleBindStatus::kOk);
+  EXPECT_EQ(ball.NumBoundCapsules(), 3U);
+  rub::CapsuleWorkspace group_a;
+  ASSERT_EQ(BindGroups(group_a, model, kGroupYaml, false, {"group_a"}),
+            rub::CapsuleBindStatus::kOk);
+  EXPECT_EQ(group_a.NumBoundCapsules(), 4U);  // cap_b, cap_c, cap_d, cap_e
+  // Selecting the group that uses the absent link fails by name.
+  rub::CapsuleWorkspace bad;
+  EXPECT_EQ(BindGroups(bad, model, kGroupYaml, true, {"group_unused"}),
+            rub::CapsuleBindStatus::kLinkMissing);
+  EXPECT_NE(bad.BindError().find("no_such_link"), std::string::npos) << bad.BindError();
+  // Placements still evaluate for the partial bind (and agree with a full-fat bind of the pair).
+  std::mt19937 rng(13);
+  Place(model, data, base_only, RandomQ(model, rng));
+  EXPECT_TRUE(base_only.PairValid(0));
+}
+
+TEST(CapsuleWorkspaceGroups, FloatingBaseGradientMatchesFiniteDifferenceSeparated) {
+  const pinocchio::Model model = LoadFloatingModel();
+  pinocchio::Data data(model);
+  rub::CapsuleWorkspace ws;
+  // Base pairs off, groups on: exercises the new layout together with the root joint
+  // (cap_root sits on the root link, joint == the free-flyer).
+  ASSERT_EQ(BindGroups(ws, model, kGroupYaml, false, {"group_a", "group_b"}),
+            rub::CapsuleBindStatus::kOk)
+      << ws.BindError();
+  const auto spec = ws.Spec();
+  ASSERT_EQ(ws.Pair(2).joint_a, 1U) << "cap_root 가 루트 관절에 붙어야 한다";
+  rtc::test::FloatingFdOptions fopt;
+  fopt.fd.samples = kSamples;
+  fopt.fd.seed = 21;
+  const rtc::test::CapsuleFdStats st =
+      rtc::test::CheckFloatingBaseGradientsAgainstFd(model, data, *spec, ws, fopt);
+  rtc::test::PrintCapsuleFdStats("floating separated", st);
+  EXPECT_GE(st.separated, 400) << "분리 구간 표본이 너무 적다 — fixture 를 확인";
+}
+
+TEST(CapsuleWorkspaceGroups, FloatingBaseGradientMatchesFiniteDifferencePenetrating) {
+  const pinocchio::Model model = LoadFloatingModel();
+  pinocchio::Data data(model);
+  // Radii ×3 as in the fixed-base penetrating gate.
+  std::string yaml = kGroupYaml;
+  const auto scaled = rub::CapsuleModel::ParseYaml(yaml, "scale");
+  rub::CapsuleModelSpec big = scaled->Spec();
+  for (rub::CapsuleSpec& c : big.capsules) {
+    c.radius *= 3.0;
+  }
+  rub::CapsuleWorkspace ws;
+  rub::CapsuleWorkspace::BindOptions opt;
+  opt.base_pairs = true;
+  opt.pair_groups = {"group_a", "group_b"};
+  const auto spec = std::make_shared<const rub::CapsuleModel>(std::move(big));
+  ASSERT_EQ(ws.Bind(spec, model, opt), rub::CapsuleBindStatus::kOk) << ws.BindError();
+  rtc::test::FloatingFdOptions fopt;
+  fopt.fd.samples = kSamples;
+  fopt.fd.seed = 22;
+  fopt.fd.penetrating = true;
+  const rtc::test::CapsuleFdStats st =
+      rtc::test::CheckFloatingBaseGradientsAgainstFd(model, data, *spec, ws, fopt);
+  rtc::test::PrintCapsuleFdStats("floating penetrating", st);
+  EXPECT_GE(st.penetrating, 100) << "침범 구간 표본이 너무 적다 — fixture 를 확인";
+}
+
+TEST(CapsuleWorkspaceGroups, FloatingBaseMatchesFixedBaseAndIgnoresBasePose) {
+  const pinocchio::Model ff = LoadFloatingModel();
+  const pinocchio::Model fixed = LoadModel();
+  pinocchio::Data ff_data(ff);
+  pinocchio::Data fixed_data(fixed);
+  rub::CapsuleWorkspace ws_ff;
+  rub::CapsuleWorkspace ws_fixed;
+  const std::vector<std::string> groups = {"group_a", "group_b"};
+  ASSERT_EQ(BindGroups(ws_ff, ff, kGroupYaml, true, groups), rub::CapsuleBindStatus::kOk)
+      << ws_ff.BindError();
+  ASSERT_EQ(BindGroups(ws_fixed, fixed, kGroupYaml, true, groups), rub::CapsuleBindStatus::kOk)
+      << ws_fixed.BindError();
+  ASSERT_EQ(ws_ff.NumPairs(), ws_fixed.NumPairs());
+  const Eigen::Index nj = fixed.nv;
+  ASSERT_EQ(ff.nv, nj + 6);
+
+  rtc::test::CapsuleFdOptions sample_opt;
+  std::mt19937 rng(31);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  int compared = 0;
+  for (int s = 0; s < 100; ++s) {
+    Eigen::VectorXd q_fixed(nj);
+    for (Eigen::Index i = 0; i < nj; ++i) {
+      q_fixed[i] = 1.2 * u(rng);
+    }
+    Place(fixed, fixed_data, ws_fixed, q_fixed);
+    // Two different base poses with the same joints: same distances, same joint gradient.
+    for (int pose = 0; pose < 2; ++pose) {
+      Eigen::VectorXd q = rtc::test::SampleFloatingConfiguration(ff, sample_opt, 0.8, rng);
+      q.tail(nj) = q_fixed;
+      Place(ff, ff_data, ws_ff, q);
+      for (std::size_t p = 0; p < ws_ff.NumPairs(); ++p) {
+        ASSERT_EQ(ws_ff.PairValid(p), ws_fixed.PairValid(p));
+        if (!ws_ff.PairValid(p)) {
+          continue;
+        }
+        EXPECT_NEAR(ws_ff.Distance(p), ws_fixed.Distance(p), 1e-9) << "pair " << p;
+        const Eigen::VectorXd g_ff = ws_ff.Gradient(p);
+        const Eigen::VectorXd g_fixed = ws_fixed.Gradient(p);
+        EXPECT_LE((g_ff.tail(nj) - g_fixed).cwiseAbs().maxCoeff(), 1e-8) << "pair " << p;
+        EXPECT_LE(g_ff.head(6).norm(), 1e-9) << "pair " << p;
+        ++compared;
+      }
+    }
+  }
+  EXPECT_GE(compared, 600);
+  // lever_arm: the base is a common ancestor of both capsules of a self pair → no contribution.
+  for (std::size_t p = 0; p < ws_ff.NumSelfPairs(); ++p) {
+    EXPECT_EQ(ws_ff.Pair(p).lever_arm.head(6).cwiseAbs().maxCoeff(), 0.0) << "pair " << p;
+    EXPECT_GT(ws_ff.Pair(p).lever_arm_bound, 0.0);
+  }
+}

@@ -38,6 +38,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,6 +60,7 @@ enum class CapsuleBindStatus : std::uint8_t {
   kBothOnUniverse,   ///< 쌍의 두 capsule 이 모두 universe 에 붙어 있다
   kBallInSubtree,    ///< ball capsule 이 catch frame 의 support · subtree 에 든다
   kBallWithoutSpec,  ///< with_ball 인데 spec 의 ball_capsules 가 비어 있다
+  kUnknownPairGroup,  ///< BindOptions::pair_groups 의 이름이 spec 에 없거나 두 번 적혔다
 };
 
 /// @brief 쌍 하나의 고정 정보 (Bind 에서 확정).
@@ -66,6 +68,8 @@ struct CapsulePairInfo {
   std::size_t capsule_a{0};  ///< spec capsules 인덱스. 공 쌍이면 쓰지 않는다 (is_ball)
   std::size_t capsule_b{0};  ///< spec capsules 인덱스 (팔 쪽)
   bool is_ball{false};       ///< 공 쌍: o1 = 공, o2 = capsule_b
+  /// 이 쌍이 속한 spec 묶음의 인덱스 (CapsuleModel::PairGroupName). −1 = 기본 쌍 또는 공 쌍.
+  int group{-1};
   pinocchio::JointIndex joint_a{0};
   pinocchio::JointIndex joint_b{0};
   /// 노드 사이 여유의 lever arm 상한 [m/rad] — formulation §1.3 (#642 D5). 두 capsule 사이
@@ -98,6 +102,17 @@ class CapsuleWorkspace {
     /// 0 이 아니면 ball capsule 이 이 frame 의 support (조상 관절) 또는 subtree 에 붙어 있을 때
     /// 거부한다 — 포구 손이 공을 피하게 된다.
     pinocchio::FrameIndex catch_frame{0};
+    /// spec 의 기본 쌍 (`pairs`) 을 자기충돌 쌍에 넣는다. false 면 고른 묶음만 쓴다.
+    bool base_pairs{true};
+    /// 켤 쌍 묶음의 이름. 쌍 순서는 여기 적은 순서가 아니라 spec (문서) 순서다. 미지 이름 · 중복
+    /// 이름은 kUnknownPairGroup.
+    std::vector<std::string> pair_groups{};
+  };
+
+  /// @brief 자기충돌 쌍 구간 [begin, end) (Pair() 인덱스).
+  struct PairRange {
+    std::size_t begin{0};
+    std::size_t end{0};
   };
 
   CapsuleWorkspace();
@@ -108,7 +123,9 @@ class CapsuleWorkspace {
   CapsuleWorkspace& operator=(CapsuleWorkspace&&) noexcept;
 
   /// @brief [non-RT] spec 을 이 모델에 대해 짓는다. 모든 버퍼 사전 할당.
-  /// 쌍 순서: spec.pairs 순 (자기충돌) 다음에 spec.ball_capsules 순 (공 쌍, with_ball 일 때).
+  /// 쌍 순서: [기본 쌍 (base_pairs 일 때)][고른 묶음 — spec 순][공 쌍 (with_ball 일 때,
+  /// spec.ball_capsules 순)]. 고른 쌍이 참조하는 capsule (+ with_ball 이면 ball_capsules) 만 짓는다
+  /// — 다른 capsule 의 link 가 모델에 없어도 kOk 이고 UpdatePlacements 도 그것들만 배치한다.
   [[nodiscard]] CapsuleBindStatus Bind(std::shared_ptr<const CapsuleModel> spec,
                                        const pinocchio::Model& model, const BindOptions& options);
 
@@ -143,7 +160,19 @@ class CapsuleWorkspace {
 
   [[nodiscard]] std::size_t NumPairs() const noexcept { return pairs_.size(); }
 
+  /// 자기충돌 쌍 수 = 고른 기본 쌍 + 고른 묶음 쌍. 공 쌍은 그 뒤에 온다.
   [[nodiscard]] std::size_t NumSelfPairs() const noexcept { return n_self_pairs_; }
+
+  /// 고른 기본 쌍의 수 (base_pairs 가 false 면 0). 구간은 [0, NumBasePairs()).
+  [[nodiscard]] std::size_t NumBasePairs() const noexcept { return n_base_pairs_; }
+
+  /// spec 묶음 `spec_group` 의 쌍 구간. 고르지 않았거나 Bind 전이면 빈 구간.
+  [[nodiscard]] PairRange GroupRange(std::size_t spec_group) const noexcept {
+    return spec_group < group_ranges_.size() ? group_ranges_[spec_group] : PairRange{};
+  }
+
+  /// Bind 한 (배치하는) capsule 의 수.
+  [[nodiscard]] std::size_t NumBoundCapsules() const noexcept { return n_robot_geoms_; }
 
   [[nodiscard]] std::size_t NumBallPairs() const noexcept { return pairs_.size() - n_self_pairs_; }
 
@@ -195,6 +224,8 @@ class CapsuleWorkspace {
   std::size_t n_robot_geoms_{0};
   pinocchio::GeomIndex ball_geom_{0};
   std::size_t n_self_pairs_{0};
+  std::size_t n_base_pairs_{0};
+  std::vector<PairRange> group_ranges_;  ///< per spec group
   bool with_ball_{false};
   bool bound_{false};
   std::string bind_error_;
