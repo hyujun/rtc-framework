@@ -150,6 +150,12 @@ struct SelfCollisionConfig {
 
   /// @return the enabled groups as the cost takes them (listed order). Allocates.
   [[nodiscard]] std::vector<CapsuleBarrierGroup> EnabledGroups() const;
+
+  /// @return one line saying what the section does: `self_collision: on`
+  ///         then each enabled group's pair count, μ, δ and margin, or
+  ///         `self_collision: off`. A consumer's evidence that a config
+  ///         reached it. Allocates.
+  [[nodiscard]] std::string Describe() const;
 };
 
 /// @brief The `constraints:` section, laid onto one model.

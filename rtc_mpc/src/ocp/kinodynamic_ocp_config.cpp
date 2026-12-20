@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <initializer_list>
@@ -617,6 +618,25 @@ std::vector<CapsuleBarrierGroup> SelfCollisionConfig::EnabledGroups() const {
     }
   }
   return out;
+}
+
+std::string SelfCollisionConfig::Describe() const {
+  if (!any_enabled || !capsules) {
+    return "self_collision: off";
+  }
+  std::string line = "self_collision: on";
+  for (const SelfCollisionGroupConfig& g : groups) {
+    if (!g.enabled) {
+      continue;
+    }
+    const auto index = capsules->FindPairGroup(g.name);
+    const std::size_t pairs = index ? capsules->NumGroupPairs(*index) : 0U;
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), " | %s: %zu pairs, mu %.6g, delta %.6g m, margin %.6g m",
+                  g.name.c_str(), pairs, g.barrier.mu, g.barrier.delta, g.margin);
+    line += buf;
+  }
+  return line;
 }
 
 KinodynamicOCPConfigError LoadKinodynamicOCPConfig(const YAML::Node& node,
