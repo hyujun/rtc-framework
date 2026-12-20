@@ -334,19 +334,35 @@ void LocomotionController::UpdateModels() noexcept {
 std::uint32_t LocomotionController::GuardPose(bool stance) noexcept {
   // Only called with a valid state: measured_ is this tick's sample and the
   // full model's frames are at it.
-  std::array<double, LocomotionDiagLogPod::kMaxContacts> z{};
-  const std::size_t nc = ContactHeights(z);
+  // The contact frames' origins and z axes (the sole normals), world.
+  constexpr std::size_t kMax = LocomotionDiagLogPod::kMaxContacts;
+  std::array<double, 3 * kMax> p{};
+  std::array<double, 3 * kMax> n{};
+  const std::size_t nc = std::min(contact_frames_full_.size(), kMax);
+  for (std::size_t c = 0; c < nc; ++c) {
+    const pinocchio::SE3& oMf = full_data_->oMf[contact_frames_full_[c]];
+    for (Eigen::Index k = 0; k < 3; ++k) {
+      p[3 * c + static_cast<std::size_t>(k)] = oMf.translation()(k);
+      n[3 * c + static_cast<std::size_t>(k)] = oMf.rotation()(k, 2);
+    }
+  }
   loco::PoseGuardInput in;
   in.base_valid = (measured_.valid_mask & loco::kBaseBit) != 0;
   in.q_xyzw = {measured_.q[3], measured_.q[4], measured_.q[5], measured_.q[6]};
   in.v_base = {measured_.v[0], measured_.v[1], measured_.v[2]};
-  in.contact_z = z.data();
+  in.contact_p = p.data();
+  in.contact_n = n.data();
   in.num_contacts = static_cast<int>(nc);
+  // This tick's observation (ObserveContacts ran before): with none, no
+  // contact has a verdict and the geometry alone judges (pose_guard.hpp).
+  in.observed_valid = contact_obs_.valid;
+  in.observed_loaded = contact_obs_.loaded;
   loco::PoseGuardLimits lim;
   lim.cos_tilt = cos_tilt_;
   lim.check_stance = stance;
-  lim.max_spread_m = kRelatchFootSpreadM;
-  lim.max_speed = kRelatchBaseSpeed;
+  lim.max_spread_m = cfg_.pose_guard_relatch_spread_m;
+  lim.max_speed = cfg_.pose_guard_relatch_base_speed_mps;
+  lim.cos_normal_angle = cos_normal_angle_;
   pose_guard_mask_ = loco::EvaluatePoseGuard(in, lim);
   return pose_guard_mask_;
 }

@@ -245,16 +245,28 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
   }
   out.max_source_bad_ticks = ticks;
   out.damping_kd = ReadGains(cfg["fault"], "damping_kd", fault);
-  // `fault.pose_guard` — the one tuned quantity of the guard (header): the
-  // tilt from vertical a pose may have and still be latched, (0, π/2].
+  // `fault.pose_guard` (header): the tilt from vertical a pose may have and
+  // still be latched, (0, π/2], and the lost plan's stance checks — every key
+  // required, so a profile states them.
   const std::string guard = fault + ".pose_guard";
-  CheckKeys(cfg["fault"]["pose_guard"], guard, {"base_tilt_rad"});
-  const double tilt = ReadPositive(cfg["fault"]["pose_guard"], "base_tilt_rad", guard, false);
+  const YAML::Node pg = cfg["fault"]["pose_guard"];
+  CheckKeys(
+      pg, guard,
+      {"base_tilt_rad", "relatch_spread_m", "relatch_base_speed_mps", "relatch_normal_angle_rad"});
+  const double tilt = ReadPositive(pg, "base_tilt_rad", guard, false);
   if (!(tilt <= kHalfPi)) {
-    Refuse(guard + ".base_tilt_rad", "must be at most pi/2 (a horizontal body), got " +
-                                         Spelling(cfg["fault"]["pose_guard"]["base_tilt_rad"]));
+    Refuse(guard + ".base_tilt_rad",
+           "must be at most pi/2 (a horizontal body), got " + Spelling(pg["base_tilt_rad"]));
   }
   out.pose_guard_base_tilt_rad = tilt;
+  out.pose_guard_relatch_spread_m = ReadPositive(pg, "relatch_spread_m", guard, false);
+  out.pose_guard_relatch_base_speed_mps = ReadPositive(pg, "relatch_base_speed_mps", guard, false);
+  const double normal = ReadPositive(pg, "relatch_normal_angle_rad", guard, false);
+  if (!(normal <= kHalfPi)) {
+    Refuse(guard + ".relatch_normal_angle_rad", "must be at most pi/2 (perpendicular soles), got " +
+                                                    Spelling(pg["relatch_normal_angle_rad"]));
+  }
+  out.pose_guard_relatch_normal_angle_rad = normal;
 
   // `hand_feedforward` — the hand hold's gravity feedforward (header): required,
   // so a profile states it; the range is the shared feedforward gain's.

@@ -58,12 +58,20 @@ locomotion_controller:
   # unit base quaternion tilted at most base_tilt_rad from vertical; otherwise
   # the controller waits in damping and latches the pose_guard fault after
   # 0.5 s. (0, pi/2]: pi/2 refuses a body tipped past horizontal. Angular velocity,
-  # height and speed are not judged here — the lost-plan entry adds the fixed
-  # 15 mm foot spread and 0.1 m/s base speed checks of the controller.
+  # height and speed are not judged here. A lost MPC plan adds the stance
+  # checks (pose_guard.hpp), refused at once as plan_loss: every contact frame
+  # within relatch_spread_m of the lowest along the mean sole normal (two soles
+  # flat on one slope pass; level soles = world z), every two sole normals
+  # within relatch_normal_angle_rad, the base slower than relatch_base_speed_mps,
+  # and — with contact_observation on — every contact it has a verdict for
+  # loaded.
   fault:
     max_source_bad_ticks: 5
     pose_guard:
       base_tilt_rad: 0.5236   # 30 deg
+      relatch_spread_m: 0.015          # [m]
+      relatch_base_speed_mps: 0.1      # [m/s]
+      relatch_normal_angle_rad: 0.08   # 1.5 x the largest still double support on <= 5 deg slopes, rounded up (#1300 S4 C2)
     damping_kd: [5, 5, 5, 5, 5, 5,  5, 5, 5, 5, 5, 5,  5, 5, 5,  2, 2, 2, 2,  2, 2, 2, 2]
 
   # The hand hold (locomotion_controller.hpp): each hand group is held on its own
