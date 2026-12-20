@@ -42,7 +42,10 @@
 /// pair. `computeGradients` runs `computeJointJacobians` at its `x` and
 /// assembles the gradient from the distances, nearest points and normals of
 /// the last `evaluate` on the same data — it assumes that `evaluate` was at
-/// the same `x` (as the other barrier costs). `computeHessians` reuses the
+/// the same `x` (as the other barrier costs). `x`'s configuration is used as
+/// given: a floating base's quaternion is not normalised, so it must be unit
+/// (the solver's own iterates are, through the phase space's integrate); a
+/// scaled one scales the placements and so `d_p`. `computeHessians` reuses the
 /// distance gradients `computeGradients` left; without one since the last
 /// `evaluate` of an active node it writes NaN.
 ///

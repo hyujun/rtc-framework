@@ -105,7 +105,7 @@ target_link_libraries(rtc_mpc PUBLIC
 
 ament_target_dependencies(rtc_mpc PUBLIC
   rtc_base
-  rtc_urdf_bridge  # the free-flyer root rule shared with rtc_tsid (#1016)
+  rtc_urdf_bridge  # the free-flyer root rule shared with rtc_tsid (#1016); the capsule spec and workspace (#1312)
 )
 
 # ── RT tracing (opt-in) ──────────────────────────────────────────────────────
