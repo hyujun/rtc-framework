@@ -179,6 +179,21 @@
 # two points ±0.054 (0.6 of its half length) along the sole and the ankle (r 0.05), and the knees
 # (r 0.075), in the ankle-roll / knee joint frames; collision ships on (W8-F05).
 #
+# self_collision: the arms' capsule-pair barrier (#1312), a second collision
+# term beside the sphere pairs above. capsules_file is the capsule spec under
+# the share config dir (the controller resolves it; rtc_mpc takes it
+# absolute); its `pair_groups` name the pairs. arm_torso is an arm against the
+# trunk and the base body; arm_leg an arm against the same-side hip and thigh.
+# Unlike the foot / knee pairs it is evaluated on every node, in every contact
+# mode (standing included). Per enabled group the cost is the barrier
+# B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
+# over the group's pairs and multiplied by dt (a running cost, no terminal
+# cost); it is zero while every pair keeps d >= margin + delta. A group listed
+# but disabled adds nothing — the OCP is the one without the section — yet is
+# still checked against the spec at load. Both ship off (enabled: false)
+# pending the #1312 closed-loop evaluation; the controller logs the groups
+# that are on, with their pair counts, once at configure.
+#
 # 32 nodes × 0.035 s = 1.12 s (the reference: 1.1 s, its last interval 0.015 s).
 # The reference integrates with RK4; the two offered here are semi-implicit
 # Euler (the starting value) and RK2.
@@ -425,3 +440,8 @@ locomotion_controller:
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
           - {frame_a: right_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
+        self_collision:
+          capsules_file: "g1_p1b/collision_capsules.yaml"   # under the share config dir
+          groups:
+            arm_torso: {enabled: false, mu: 1500.0, delta: 0.01, margin: 0.0}
+            arm_leg: {enabled: false, mu: 1500.0, delta: 0.02, margin: 0.0}

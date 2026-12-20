@@ -5,6 +5,7 @@
 // the tests hold the properties a run needs (finite, positive, sized to the model), not the values.
 // The schema and every refusal are rtc_mpc's own tests; this one is the wiring. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
+#include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_mpc/handler/mpc_factory.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
@@ -49,7 +50,13 @@ constexpr const char* kProfile = "g1_loco";
 YAML::Node InstalledLocomotionConfig() {
   const std::string main = ament_index_cpp::get_package_share_directory("integrated_bringup") +
                            "/config/" + kProfile + "/controllers/locomotion_controller.yaml";
-  return rtc::LoadControllerConfig(main, "locomotion_controller");
+  YAML::Node root = rtc::LoadControllerConfig(main, "locomotion_controller");
+  // The loader reads the capsule spec by an absolute path: the controller resolves the
+  // profile's share-relative one at configure, so the fixture does the same (setup).
+  if (root["mpc"].IsMap()) {
+    root["mpc"] = integrated_bringup::WithResolvedSelfCollisionPath(root["mpc"]);
+  }
+  return root;
 }
 
 // Every entry finite and >= 0 (a weight diagonal; 0 is a valid "unweighted").
