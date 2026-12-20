@@ -509,6 +509,24 @@ def test_a_loco_sim_enable_mpc_sets_the_locomotion_mpc(filename, enable_mpc, exp
 
 @pytest.mark.parametrize("filename", LOCO_SIMS)
 @pytest.mark.parametrize(
+    "enable_mpc, expected", [(None, "none"), ("true", None), ("false", "none")]
+)
+def test_a_loco_sim_without_the_mpc_turns_the_observed_contact_off(filename, enable_mpc, expected):
+    """The observed contact works on the plan's schedule (configure refuses it
+    without the MPC), so the MPC-off launch sets contact_observation.source to
+    none and the MPC launch leaves the shipped value."""
+    overrides = {"use_cpu_affinity": "false"}
+    if enable_mpc is not None:
+        overrides["enable_mpc"] = enable_mpc
+    nodes, context = _nodes_by_name(overrides, filename)
+    values = _override_values(nodes["integrated_rt_controller"], context)
+    assert values.get("locomotion_controller.contact_observation.source") == expected, sorted(
+        values
+    )
+
+
+@pytest.mark.parametrize("filename", LOCO_SIMS)
+@pytest.mark.parametrize(
     ("overrides", "mode", "armed"),
     [
         # the default launch: lock-step is named, but with the MPC off nothing

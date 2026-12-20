@@ -119,8 +119,9 @@ same cells, and the first K of them cover the ranges evenly for any K; without
 one option its value is nominal (1, 0 s). run.json's ``cell`` records both, and
 walk_gate.py / walk_eval judge the run on its own cell's script.
 
-``--source inekf`` runs every arm on the estimated base (sim_overlay:=
-estimator_inekf); an arm that already runs with an overlay gets the two merged
+``--source`` names every arm's state source by its overlay, whatever the
+profile ships: truth (the default) = sim_overlay:=estimator_truth, inekf =
+estimator_inekf. An arm that already runs with an overlay gets the two merged
 into one file under ``<out>/overlays/`` (one overlay per launch; two that set
 one key to different values are refused up front). run.json records the source.
 
@@ -180,8 +181,8 @@ LOCO_ARMS = ("loco", "reentry", "estop")
 WALK_ARMS = ("walk", "walk_estop")
 # a script (SCRIPTS) under a background recording
 EVENT_ARMS = ("reentry", "estop", *WALK_ARMS)
-# The state-source overlay of ``--source inekf`` (config/g1_loco/sim_overlays/).
-INEKF_OVERLAY = "estimator_inekf"
+# The state-source overlay of each ``--source`` (config/<profile>/sim_overlays/).
+SOURCE_OVERLAYS = {"truth": "estimator_truth", "inekf": "estimator_inekf"}
 TWIST_SCRIPT = Path(__file__).resolve().parent / "twist_script.py"
 TWIST_START_TIMEOUT_S = 90.0  # [wall] the script's wait for the controller's subscription
 WORKER_PROFILE = "mpc_par_sim"  # the simulation worker profile (--mpc-threads)
@@ -211,18 +212,21 @@ def source_overlays(
 ) -> dict[str, str]:
     """`overlays` with the state source's overlay on every arm (``--source``).
 
-    truth is the shipped source: nothing changes. inekf runs each arm with
-    sim_overlay:=estimator_inekf. A launch takes one overlay, so an arm that
-    already has one (its own or a given one) gets the two merged into
-    ``<merge_dir>/<arm>_inekf.yaml`` (rtc_tools weight_overlay: a leaf the two
-    set to different values is an error; the components and their hashes go to
-    the file's ``.meta.json``).
+    Every arm runs with the source's overlay (SOURCE_OVERLAYS), so the source is
+    the one named even where the profile ships another. A launch takes one
+    overlay, so an arm that already has one (its own or a given one) gets the
+    two merged into ``<merge_dir>/<arm>_<source>.yaml`` (rtc_tools
+    weight_overlay: a leaf the two set to different values is an error; the
+    components and their hashes go to the file's ``.meta.json``).
     """
+    if source not in SOURCE_OVERLAYS:
+        raise ValueError(f"--source {source}: one of {sorted(SOURCE_OVERLAYS)}")
+    source_overlay = SOURCE_OVERLAYS[source]
     out = dict(overlays)
-    for arm in arms if source == "inekf" else ():
+    for arm in arms:
         own = overlays.get(arm, default_overlay(arm, mpc_layout))
         if not own:
-            out[arm] = INEKF_OVERLAY
+            out[arm] = source_overlay
             continue
         if merge_dir is None:
             raise ValueError(
@@ -233,7 +237,7 @@ def source_overlays(
         merged = merge_dir / f"{arm}_{source}.yaml"
         try:
             merge_overlay_files(
-                [Path(resolve_sim_overlay(o, profile)) for o in (own, INEKF_OVERLAY)], merged
+                [Path(resolve_sim_overlay(o, profile)) for o in (own, source_overlay)], merged
             )
         except (WeightOverlayError, RuntimeError) as e:
             raise ValueError(f"--source {source}: arm {arm}: {e}") from e
@@ -1552,9 +1556,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument(
         "--source",
-        choices=("truth", "inekf"),
+        choices=sorted(SOURCE_OVERLAYS),
         default="truth",
-        help="the controller's state source; inekf = sim_overlay:=estimator_inekf on every arm",
+        help="the controller's state source, by its overlay on every arm "
+        "(truth = estimator_truth, inekf = estimator_inekf)",
     )
     args = p.parse_args(argv)
     if args.profile is None:

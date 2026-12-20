@@ -1900,6 +1900,23 @@ TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
   EXPECT_EQ(Stiffness(1), Vec6::Ones());
 }
 
+// The profile as shipped, unpinned: the estimated base and the residual
+// observation with late and settle, which configure accepts with the MPC on.
+TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidualObservation) {
+  YAML::Node cfg = YAML::Clone(fx::ShippedControllerNode(kProfile, kKey));
+  ASSERT_TRUE(cfg["mpc"]["enabled"].as<bool>());
+  ASSERT_EQ(cfg["estimator"]["source"].as<std::string>(), "inekf");
+  const auto co = ParseLocomotionControllerConfig(cfg).contact_observation;
+  EXPECT_TRUE(co.enabled);
+  EXPECT_EQ(co.source, integrated_bringup::ContactObservationSource::kResidual);
+  EXPECT_TRUE(co.late);
+  EXPECT_GT(co.settle_s, 0.0);
+  ConfigureWithDevices(cfg, ShippedDevices(cfg), rclcpp::NodeOptions{},
+                       "test_locomotion_shipped_observation");
+  EXPECT_TRUE(ctrl_->MpcEnabled());
+  EXPECT_TRUE(ctrl_->WantsStandbyObservation()) << "the estimate starts in standby";
+}
+
 // The residual on the rig: it reads the body's torques (none here — the rig's
 // joints hold no effort, so the reading is the model's weight on nothing; the
 // unit test has the loads), warms up, then gives a verdict every tick, and the

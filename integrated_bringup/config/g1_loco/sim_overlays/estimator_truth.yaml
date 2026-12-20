@@ -1,0 +1,14 @@
+# sim overlay — locomotion_controller on the simulator's base (estimator.source: truth)
+#
+#   ros2 launch integrated_bringup sim_g1_loco.launch.py sim_overlay:=estimator_truth
+#
+# The base comes from the simulator's base lane (the truth). The
+# shipped source is inekf (#1300): a robot has no truth lane, so this is an
+# evaluation input, the control of an estimator comparison.
+# The evaluation arm of tools/standing_eval/run_arms.py --source truth (its
+# default), which therefore runs on the truth whatever the shipped source is.
+integrated_rt_controller:
+  ros__parameters:
+    locomotion_controller:
+      estimator:
+        source: truth

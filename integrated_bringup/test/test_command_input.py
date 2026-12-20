@@ -11,6 +11,7 @@ import ast
 import os
 
 import pytest
+import yaml
 from ament_index_python.packages import get_package_share_directory
 
 from integrated_bringup.command_input import (
@@ -90,3 +91,21 @@ def test_a_locomotion_sim_builds_its_layers_with_these_functions(launch_file):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
     assert {"controller_param_layers", "command_input_overlay", "apply_mpc_sync"} <= called
+
+
+@pytest.mark.parametrize("profile", ["g1_loco", "b7_loco"])
+def test_the_mpc_off_paths_turn_the_observed_contact_off(profile):
+    # The observation works on the plan's contact schedule and configure refuses it
+    # without the MPC: enable_mpc:=false and the mpc_off overlay take it off with the MPC.
+    off = controller_param_layers(BASE, CTRL, SIM, False, None, None)[-1]
+    assert off["locomotion_controller.mpc.enabled"] is False
+    assert off["locomotion_controller.contact_observation.source"] == "none"
+    on = controller_param_layers(BASE, CTRL, SIM, True, None, None)[-1]
+    assert not [k for k in on if "contact_observation" in k], on
+    share = get_package_share_directory("integrated_bringup")
+    with open(os.path.join(share, "config", profile, "sim_overlays", "mpc_off.yaml")) as f:
+        loco = yaml.safe_load(f)["integrated_rt_controller"]["ros__parameters"][
+            "locomotion_controller"
+        ]
+    assert loco["mpc"]["enabled"] is False
+    assert loco["contact_observation"]["source"] == "none"

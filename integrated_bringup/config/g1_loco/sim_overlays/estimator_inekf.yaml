@@ -5,7 +5,9 @@
 # The base comes from the pelvis IMU and the leg kinematics
 # (controllers/locomotion/inekf_state_source.hpp) instead of the simulator's
 # base lane; the estimator.inekf section of runtime.yaml configures it. The
-# evaluation arm of tools/standing_eval/run_arms.py --source inekf.
+# shipped source since #1300 — this states it for an arm that must not depend on
+# the shipped value: the evaluation arm of tools/standing_eval/run_arms.py
+# --source inekf.
 integrated_rt_controller:
   ros__parameters:
     locomotion_controller:
