@@ -113,6 +113,7 @@ add_library(${PROJECT_NAME}_demo_controllers STATIC
   src/controllers/locomotion/original_layout_adapter.cpp
   src/support/combined_model_cache.cpp
   src/support/demo_shared_config.cpp
+  src/support/mpc_self_collision.cpp
   src/support/pull_estimator_wiring.cpp
   # #135 Layer 1: momentum-observer wiring. Owns the coordinate contract
   # (RtModelHandle takes device order, returns Pinocchio order) and the
@@ -2729,6 +2730,32 @@ if(BUILD_TESTING)
   # The walk rtc_mpc's suites measure on (test_utils/shipped_walk_yaml.hpp),
   # held to the installed profile by this test.
   rtc_mpc_add_test_includes(test_locomotion_mpc_config)
+
+  # The walking MPC's capsule-pair self-collision barrier (#1312) as shipped:
+  # the section loads through the controller's path helper on the walking
+  # model, every listed group binds with the spec's pair count and ships on;
+  # at the reference posture no pair is in contact, arm_leg is clear of its
+  # band (that group alone costs exactly 0) and the shipped cost pushes the
+  # pairs apart; the OCP carries the cost on every stage, and on none with
+  # every group off. Skips without the model.
+  ament_add_gtest(test_locomotion_mpc_self_collision
+    test/test_locomotion_mpc_self_collision.cpp TIMEOUT 300)
+  target_include_directories(test_locomotion_mpc_self_collision PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/test")
+  target_compile_definitions(test_locomotion_mpc_self_collision PRIVATE
+    RTC_DEMO_SHARED_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  target_link_libraries(test_locomotion_mpc_self_collision
+    ${PROJECT_NAME}_demo_controllers
+    yaml-cpp
+  )
+  ament_target_dependencies(test_locomotion_mpc_self_collision
+    ament_index_cpp
+    rtc_controller_manager
+    rtc_mpc
+    rtc_urdf_bridge
+    pinocchio
+    Eigen3
+  )
 
   # The weight overlays tools weight_overlay (rtc_tools) writes — fixtures in
   # test/data/weight_overlay/ — through the ROS params-file parse, the override

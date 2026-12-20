@@ -20,6 +20,7 @@
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/reference/surface_frame.hpp"
+#include "test_utils/capsule_fixture.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
 #include "test_utils/kinodynamic_ocp_fixture.hpp"
@@ -65,11 +66,13 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace {
 
 namespace tu = rtc::mpc::test_utils;
+using rtc::mpc::CapsuleBarrierCost;
 using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
 using rtc::mpc::ContactTrackingResidual;
@@ -604,6 +607,210 @@ TEST_F(KinodynamicOCPTest, LoadsTheConstraintsAsWritten) {
   ASSERT_EQ(LoadKinodynamicOCPConfig(on, handler_, cfg_on), Err::kNoError);
   EXPECT_TRUE(cfg_on.constraints.collision_enabled);
   EXPECT_EQ(cfg_on.constraints.collision_pairs.size(), 16U);
+}
+
+// ── constraints.self_collision ──────────────────────────────────────────────
+
+/// The fixture node with `constraints.self_collision` = @p section.
+YAML::Node WithSelfCollision(const YAML::Node& section) {
+  YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
+  n["constraints"]["self_collision"] = section;
+  return n;
+}
+
+TEST_F(KinodynamicOCPTest, AnAbsentSelfCollisionSectionIsOff) {
+  const rtc::mpc::SelfCollisionConfig& sc = cfg_.constraints.self_collision;
+  EXPECT_FALSE(sc.any_enabled);
+  EXPECT_EQ(sc.capsules, nullptr);
+  EXPECT_TRUE(sc.groups.empty());
+  EXPECT_TRUE(sc.capsules_file.empty());
+  EXPECT_TRUE(sc.EnabledGroups().empty());
+}
+
+TEST_F(KinodynamicOCPTest, LoadsTheSelfCollisionSectionAsWritten) {
+  KinodynamicOCPConfig cfg;
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(true, false)),
+                                     handler_, cfg),
+            Err::kNoError);
+  const rtc::mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
+  EXPECT_TRUE(sc.any_enabled);
+  EXPECT_EQ(sc.capsules_file, tu::kG1WalkCapsules);
+  ASSERT_NE(sc.capsules, nullptr);
+  EXPECT_EQ(sc.capsules->NumPairGroups(), 4U);
+  ASSERT_EQ(sc.groups.size(), 2U);
+  EXPECT_EQ(sc.groups[0].name, "arm_torso");
+  EXPECT_TRUE(sc.groups[0].enabled);
+  EXPECT_EQ(sc.groups[0].barrier.mu, 1500.0);
+  EXPECT_EQ(sc.groups[0].barrier.delta, 0.01);
+  EXPECT_EQ(sc.groups[0].margin, 0.0);  // no key: 0
+  EXPECT_EQ(sc.groups[1].name, "arm_leg");
+  EXPECT_FALSE(sc.groups[1].enabled);
+  EXPECT_EQ(sc.groups[1].barrier.delta, 0.02);
+  EXPECT_EQ(sc.groups[1].margin, 0.015);
+  const auto enabled = sc.EnabledGroups();
+  ASSERT_EQ(enabled.size(), 1U);
+  EXPECT_EQ(enabled[0].name, "arm_torso");
+  // Every group off: loaded, nothing enabled.
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(false, false)),
+                                     handler_, cfg),
+            Err::kNoError);
+  EXPECT_FALSE(cfg.constraints.self_collision.any_enabled);
+  EXPECT_EQ(cfg.constraints.self_collision.groups.size(), 2U);
+}
+
+TEST_F(KinodynamicOCPTest, TheSelfCollisionSectionRefusesWhatItCannotUse) {
+  const auto with = [](const char* group, const char* key, const YAML::Node& v) {
+    YAML::Node sec = tu::SelfCollisionSection(true, true);
+    sec["groups"][group][key] = v;
+    return WithSelfCollision(sec);
+  };
+  const auto without = [](const char* group, const char* key) {
+    YAML::Node sec = tu::SelfCollisionSection(true, true);
+    sec["groups"][group].remove(key);
+    return WithSelfCollision(sec);
+  };
+  const auto top = [](const char* key, const YAML::Node& v) {
+    YAML::Node sec = tu::SelfCollisionSection(true, true);
+    sec[key] = v;
+    return WithSelfCollision(sec);
+  };
+  // Unknown keys at each level.
+  EXPECT_EQ(Load(top("typo", YAML::Node(1.0))), Err::kUnknownKey);
+  EXPECT_EQ(Load(with("arm_torso", "typo", YAML::Node(1.0))), Err::kUnknownKey);
+  // Required keys.
+  YAML::Node no_file = tu::SelfCollisionSection(true, true);
+  no_file.remove("capsules_file");
+  EXPECT_EQ(Load(WithSelfCollision(no_file)), Err::kMissingKey);
+  YAML::Node no_groups = tu::SelfCollisionSection(true, true);
+  no_groups.remove("groups");
+  EXPECT_EQ(Load(WithSelfCollision(no_groups)), Err::kMissingKey);
+  for (const char* key : {"enabled", "mu", "delta"}) {
+    EXPECT_EQ(Load(without("arm_torso", key)), Err::kMissingKey) << key;
+  }
+  EXPECT_EQ(Load(without("arm_leg", "margin")), Err::kNoError);  // margin is optional
+  // Kinds and signs.
+  EXPECT_EQ(Load(top("groups", YAML::Load("[a, b]"))), Err::kNotAMap);
+  EXPECT_EQ(Load(top("capsules_file", YAML::Load("[a]"))), Err::kWrongType);
+  EXPECT_EQ(Load(with("arm_torso", "enabled", YAML::Node("maybe"))), Err::kWrongType);
+  EXPECT_EQ(Load(with("arm_torso", "mu", YAML::Node(0.0))), Err::kNonPositive);
+  EXPECT_EQ(Load(with("arm_torso", "mu", YAML::Node(-1.0))), Err::kNonPositive);
+  EXPECT_EQ(Load(with("arm_torso", "delta", YAML::Node(0.0))), Err::kNonPositive);
+  EXPECT_EQ(Load(with("arm_leg", "delta", YAML::Node(-0.01))), Err::kNonPositive);
+  EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Node(-0.001))), Err::kNegativeWeight);
+  EXPECT_EQ(Load(with("arm_torso", "mu", YAML::Load(".nan"))), Err::kNonFinite);
+  EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Load(".inf"))), Err::kNonFinite);
+  // The path: absolute, readable.
+  EXPECT_EQ(Load(top("capsules_file", YAML::Node("g1/collision_capsules.yaml"))),
+            Err::kRelativeCapsulesPath);
+  EXPECT_EQ(Load(top("capsules_file", YAML::Node(""))), Err::kRelativeCapsulesPath);
+  EXPECT_EQ(Load(top("capsules_file", YAML::Node(tu::kG1WalkCapsules + ".missing"))),
+            Err::kCapsuleSpecUnreadable);
+  // A group the spec lacks; a group that does not bind on the model — even
+  // when disabled.
+  for (const bool enabled : {false, true}) {
+    YAML::Node unknown = tu::SelfCollisionSection(true, true);
+    unknown["groups"]["arm_hand"]["enabled"] = enabled;
+    unknown["groups"]["arm_hand"]["mu"] = 1500.0;
+    unknown["groups"]["arm_hand"]["delta"] = 0.01;
+    EXPECT_EQ(Load(WithSelfCollision(unknown)), Err::kUnknownPairGroup) << enabled;
+    YAML::Node ghost = tu::SelfCollisionSection(true, true);
+    ghost["groups"]["ghost"]["enabled"] = enabled;
+    ghost["groups"]["ghost"]["mu"] = 1500.0;
+    ghost["groups"]["ghost"]["delta"] = 0.01;
+    EXPECT_EQ(Load(WithSelfCollision(ghost)), Err::kCapsuleBindFailed) << enabled;
+  }
+  // The section itself must be a map.
+  EXPECT_EQ(Load(WithSelfCollision(YAML::Node(1.0))), Err::kNotAMap);
+}
+
+/// Every stage's cost stack: its keys and size.
+std::vector<std::pair<std::vector<std::string>, std::size_t>> StackShapes(KinodynamicOCP& ocp) {
+  std::vector<std::pair<std::vector<std::string>, std::size_t>> out;
+  for (const auto& stage : ocp.problem().stages_) {
+    auto* stack = stage->getCost<CostStack>();
+    std::vector<std::string> keys;
+    if (stack != nullptr) {
+      for (const auto& kv : stack->components_) {
+        // Every key of this OCP's stacks is a name.
+        const auto* name = std::get_if<std::string>(&kv.first);
+        keys.push_back(name != nullptr ? *name : std::string("<index>"));
+      }
+      std::sort(keys.begin(), keys.end());
+    }
+    out.emplace_back(keys, stack != nullptr ? stack->size() : 0U);
+  }
+  return out;
+}
+
+// No enabled group adds nothing: the stacks of an absent section and of one
+// with every group off are the same. An enabled group adds the capsule
+// barrier on every stage, bound to the stage's ODE, at weight dt.
+TEST_F(KinodynamicOCPTest, SelfCollisionAddsTheCapsuleBarrierOnlyWhenAGroupIsEnabled) {
+  KinodynamicOCP absent(cfg_);
+  ASSERT_EQ(absent.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  KinodynamicOCPConfig off_cfg;
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(false, false)),
+                                     handler_, off_cfg),
+            Err::kNoError);
+  KinodynamicOCP off(off_cfg);
+  ASSERT_EQ(off.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  const auto shapes = StackShapes(absent);
+  ASSERT_EQ(shapes.size(), static_cast<std::size_t>(tu::kKinoNodes));
+  EXPECT_EQ(StackShapes(off), shapes);
+  for (const auto& [keys, size] : shapes) {
+    EXPECT_EQ(size, 5U);
+    EXPECT_EQ(
+        std::count(keys.begin(), keys.end(), std::string(KinodynamicOCP::kSelfCollisionCostKey)),
+        0);
+  }
+
+  KinodynamicOCPConfig on_cfg;
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(true, true)),
+                                     handler_, on_cfg),
+            Err::kNoError);
+  KinodynamicOCP on(on_cfg);
+  ASSERT_EQ(on.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  const std::string key(KinodynamicOCP::kSelfCollisionCostKey);
+  for (std::size_t k = 0; k < on.problem().stages_.size(); ++k) {
+    auto& stage = *on.problem().stages_[k];
+    auto* stack = stage.getCost<CostStack>();
+    ASSERT_NE(stack, nullptr);
+    EXPECT_EQ(stack->size(), 6U) << "stage " << k;
+    const auto* sc = stack->getComponent<CapsuleBarrierCost>(key);
+    ASSERT_NE(sc, nullptr) << "stage " << k;
+    EXPECT_EQ(sc->bound_ode(), KinodynamicDynamics::OdeOf(stage)) << "stage " << k;
+    EXPECT_EQ(sc->activation(), rtc::mpc::CapsuleBarrierActivation::kAlways);
+    EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmTorsoPairs + tu::kArmLegPairs));
+    ASSERT_EQ(sc->groups().size(), 2U);
+    EXPECT_EQ(sc->groups()[0].name, "arm_torso");
+    EXPECT_EQ(sc->groups()[0].barrier.mu, 1500.0);
+    EXPECT_EQ(sc->groups()[0].barrier.delta, 0.01);
+    EXPECT_EQ(sc->groups()[0].margin, 0.0);
+    EXPECT_EQ(sc->groups()[1].name, "arm_leg");
+    EXPECT_EQ(sc->groups()[1].barrier.delta, 0.02);
+    EXPECT_EQ(sc->groups()[1].margin, 0.015);
+    EXPECT_EQ(stack->components_.at(key).second, tu::kKinoDt) << "stage " << k;
+  }
+  // The terminal cost is the state cost alone.
+  EXPECT_EQ(dynamic_cast<CostStack*>(&*on.problem().term_cost_), nullptr);
+
+  // One group of two enabled: the cost carries that group only, with its pairs.
+  KinodynamicOCPConfig leg_cfg;
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(false, true)),
+                                     handler_, leg_cfg),
+            Err::kNoError);
+  KinodynamicOCP leg(leg_cfg);
+  ASSERT_EQ(leg.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  for (std::size_t k = 0; k < leg.problem().stages_.size(); ++k) {
+    auto* stack = leg.problem().stages_[k]->getCost<CostStack>();
+    ASSERT_NE(stack, nullptr);
+    const auto* sc = stack->getComponent<CapsuleBarrierCost>(key);
+    ASSERT_NE(sc, nullptr) << "stage " << k;
+    ASSERT_EQ(sc->groups().size(), 1U) << "stage " << k;
+    EXPECT_EQ(sc->groups()[0].name, "arm_leg");
+    EXPECT_EQ(sc->groups()[0].barrier.delta, 0.02);
+    EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmLegPairs)) << "stage " << k;
+  }
 }
 
 // ── Where each weight lands ─────────────────────────────────────────────────

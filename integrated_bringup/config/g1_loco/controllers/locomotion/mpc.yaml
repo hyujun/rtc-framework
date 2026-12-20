@@ -90,6 +90,8 @@
 #     followed unwound them, turning the body on the fixed feet. At ten times
 #     the drift at the stop stays small, for a yaw-rate tracking about 0.02
 #     lower (sim walk evaluation, 2026-11-28).
+#   - the arms' joint_accelerations (1e-3) are not the reference structure's:
+#     they are set with self_collision (below).
 #   - base position x · y and base yaw (state 30 · 30 · 10, terminal the same
 #     ratio to z, roll and pitch): every solve rebuilds the base reference from
 #     the measured pose and moves it with the command, so these weights do not
@@ -178,6 +180,37 @@
 # walk evaluation, 2026-11-28). The 16 sphere pairs are its foot centre, the
 # two points ±0.054 (0.6 of its half length) along the sole and the ankle (r 0.05), and the knees
 # (r 0.075), in the ankle-roll / knee joint frames; collision ships on (W8-F05).
+#
+# self_collision: the arms' capsule-pair barrier (#1312), a second collision
+# term beside the sphere pairs above. capsules_file is the capsule spec under
+# the share config dir (the controller resolves it; rtc_mpc takes it
+# absolute); its `pair_groups` name the pairs. arm_torso is an arm against the
+# trunk and the base body; arm_leg an arm against the same-side hip and thigh.
+# Unlike the foot / knee pairs it is evaluated on every node, in every contact
+# mode (standing included). Per enabled group the cost is the barrier
+# B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
+# over the group's pairs and multiplied by dt (a running cost, no terminal
+# cost); it is zero while every pair keeps d >= margin + delta. A group listed
+# but disabled adds nothing — the OCP is the one without the section — yet is
+# still checked against the spec at load. The controller logs the groups
+# that are on, with their pair counts, once at configure.
+# Both ship on, arm_torso delta 0.02 and arm_leg 0.04, with the arms'
+# joint_accelerations at 1e-3 (20 × the reference structure's 5e-5). Against
+# the section off, paired over 16 cells (eight slope · step cells, flat, the
+# walk script, four pushes; sim walk evaluation, lock-step, 2026-12-20, gates
+# registered before it on #1312): the measured arm – body overlap went from
+# 0.33 (tick fraction summed over the eight) to none in every cell, standing
+# after the stop included; every cell kept or raised its speed (+0.01 – +0.07
+# of the command), every walk and push completed as with it off, and plan
+# holds and rejects stayed at the off rate. The arm swing is not the
+# reference's, and the walk script's yaw-rate tracking rms rose to 0.12.
+# At 5e-5 the plan stopped an arm at a band's edge and then asked for an
+# acceleration reversal the plant did not follow (plan loss in a right
+# swing). At arm_torso delta 0.01 the 6-iteration solve did not converge
+# standing after a stop and planned the upper arm through the trunk, stuck
+# there for seconds; at 0.02 it converges. With 0.02 the walking reference
+# posture (reference.yaml q_default) is inside arm_torso's band, so the cost
+# is not zero there: it holds the upper arms slightly out while standing.
 #
 # 32 nodes × 0.035 s = 1.12 s (the reference: 1.1 s, its last interval 0.015 s).
 # The reference integrates with RK4; the two offered here are semi-implicit
@@ -350,14 +383,14 @@ locomotion_controller:
           waist_yaw_joint: 0.0008
           waist_roll_joint: 0.0008
           waist_pitch_joint: 0.0008
-          left_shoulder_pitch_joint: 5.0e-5
-          left_shoulder_roll_joint: 5.0e-5
-          left_shoulder_yaw_joint: 5.0e-5
-          left_elbow_joint: 5.0e-5
-          right_shoulder_pitch_joint: 5.0e-5
-          right_shoulder_roll_joint: 5.0e-5
-          right_shoulder_yaw_joint: 5.0e-5
-          right_elbow_joint: 5.0e-5
+          left_shoulder_pitch_joint: 1.0e-3
+          left_shoulder_roll_joint: 1.0e-3
+          left_shoulder_yaw_joint: 1.0e-3
+          left_elbow_joint: 1.0e-3
+          right_shoulder_pitch_joint: 1.0e-3
+          right_shoulder_roll_joint: 1.0e-3
+          right_shoulder_yaw_joint: 1.0e-3
+          right_elbow_joint: 1.0e-3
       contact_tracking:              # per contact, by its phase; zero rows are not tracked
         swing:                       # z of position · linear_velocity · linear_acceleration:
           position: [0.0, 0.0, 1500.0]            # the whole swing; the rest × impact_proximity
@@ -425,3 +458,8 @@ locomotion_controller:
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
           - {frame_a: right_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
+        self_collision:
+          capsules_file: "g1_p1b/collision_capsules.yaml"   # under the share config dir
+          groups:
+            arm_torso: {enabled: true, mu: 1500.0, delta: 0.02, margin: 0.0}
+            arm_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}

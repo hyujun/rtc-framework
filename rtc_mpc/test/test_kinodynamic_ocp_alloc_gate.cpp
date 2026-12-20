@@ -7,6 +7,9 @@
 ///        control and the wrench cone residuals of a trajectory allocate
 ///        nothing, nor does a running stage (evaluate, first-order
 ///        derivatives) beyond its dynamics step.
+///        The capsule-pair self-collision barrier adds no allocation to a
+///        running stage (evaluate, first- and second-order derivatives), its
+///        barrier active.
 ///        The quadratic state, input and terminal costs of the default build
 ///        (structured derivatives) allocate nothing through evaluate,
 ///        gradients and Hessians.
@@ -19,11 +22,13 @@
 #include "rtc_base/testing/malloc_gate.hpp"
 #include "rtc_mpc/handler/kinodynamic_mpc.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "test_utils/alloc_counter.hpp"
 #include "test_utils/alloc_counter_overrides.hpp"
+#include "test_utils/capsule_fixture.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/kinodynamic_ocp_fixture.hpp"
 
@@ -43,6 +48,7 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -240,6 +246,65 @@ TEST_F(KinodynamicOCPAllocGate, ASharedKinematicsStageAllocatesOnlyWhatItsDynami
     EXPECT_EQ(der.first, 0) << "stage " << k;
     EXPECT_EQ(eval.second, fwd.second) << "stage " << k;
     EXPECT_EQ(der.second, dfwd.second) << "stage " << k;
+  }
+}
+
+// The self-collision barrier on (both groups, a band wide enough to be active
+// at the stand): a running stage's evaluate, first- and second-order
+// derivatives allocate exactly what the same stage without the section does
+// (C++ and C), at a stance node and at a node with a swing contact tracked.
+TEST_F(KinodynamicOCPAllocGate, TheSelfCollisionBarrierAddsNoAllocationToAStage) {
+  YAML::Node node = tu::G1KinodynamicNode();
+  YAML::Node sec = tu::SelfCollisionSection(true, true);
+  sec["groups"]["arm_torso"]["delta"] = 0.2;
+  sec["groups"]["arm_leg"]["delta"] = 0.2;
+  node["constraints"]["self_collision"] = sec;
+  rtc::mpc::KinodynamicOCPConfig sc_cfg;
+  ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(node, handler_, sc_cfg),
+            rtc::mpc::KinodynamicOCPConfigError::kNoError);
+  ASSERT_TRUE(sc_cfg.constraints.self_collision.any_enabled);
+  auto h = tu::StanceHorizon(handler_, stand_);
+  tu::SwingContact(handler_, *h, 1, 8, 19, 0.05, 0.5);
+  KinodynamicOCP base(cfg_);
+  KinodynamicOCP with(sc_cfg);
+  ASSERT_EQ(base.Build(Context(h.get()), handler_, {}), OCPBuildError::kNoError);
+  ASSERT_EQ(with.Build(Context(h.get()), handler_, {}), OCPBuildError::kNoError);
+  const std::string key(KinodynamicOCP::kSelfCollisionCostKey);
+  for (const std::size_t k : {std::size_t{0}, std::size_t{12}}) {
+    Eigen::VectorXd x(model_.nq + model_.nv);
+    x << stand_, Eigen::VectorXd::Constant(model_.nv, 0.1);
+    Eigen::VectorXd u(handler_.nu());
+    ASSERT_TRUE(with.ReferenceControl(static_cast<int>(k), u));
+    auto& sb = *base.problem().stages_[k];
+    auto& sw = *with.problem().stages_[k];
+    // The barrier is active here (not the zero branch).
+    auto* stack = sw.getCost<aligator::CostStackTpl<double>>();
+    ASSERT_NE(stack, nullptr);
+    const auto* sc = stack->getComponent<rtc::mpc::CapsuleBarrierCost>(key);
+    ASSERT_NE(sc, nullptr);
+    const auto sc_data = sc->createData();
+    sc->evaluate(x, u, *sc_data);
+    ASSERT_GT(sc_data->value_, 0.0) << "stage " << k;
+    const auto db = sb.createData();
+    const auto dw = sw.createData();
+    const auto run = [&x, &u](auto& stage, auto& data) {
+      return std::array<std::pair<std::int64_t, std::size_t>, 3>{
+          Count([&] { stage.evaluate(x, u, data); }),
+          Count([&] { stage.computeFirstOrderDerivatives(x, u, data); }),
+          Count([&] { stage.computeSecondOrderDerivatives(x, u, data); })};
+    };
+    run(sb, *db);  // warm-up
+    run(sw, *dw);
+    const auto cb = run(sb, *db);
+    const auto cw = run(sw, *dw);
+    const char* what[] = {"evaluate", "first order", "second order"};
+    for (std::size_t i = 0; i < cb.size(); ++i) {
+      std::printf("[report] stage %zu %s: C++ %lld / %lld, C %zu / %zu (with / without)\n", k,
+                  what[i], static_cast<long long>(cw[i].first), static_cast<long long>(cb[i].first),
+                  cw[i].second, cb[i].second);
+      EXPECT_EQ(cw[i].first, cb[i].first) << "stage " << k << " " << what[i];
+      EXPECT_EQ(cw[i].second, cb[i].second) << "stage " << k << " " << what[i];
+    }
   }
 }
 

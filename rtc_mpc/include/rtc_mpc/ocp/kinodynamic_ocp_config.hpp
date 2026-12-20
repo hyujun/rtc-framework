@@ -57,6 +57,14 @@
 ///       pairs:               # frames of the model; offsets in the frame [m]
 ///         - {frame_a: <frame>, offset_a: [x, y, z], radius_a: r,
 ///            frame_b: <frame>, offset_b: [x, y, z], radius_b: r}
+///     self_collision:        # OPTIONAL — absent: off. Capsule-pair barrier on
+///                            # every node (CapsuleBarrierCost, kAlways)
+///       capsules_file: /abs/path/capsules.yaml  # absolute (the integration layer
+///                            # resolves it); a rtc_urdf_bridge CapsuleModel spec
+///       groups:              # spec `pair_groups` names; a group not listed is off
+///         <group>: {enabled: true, mu: 1500.0, delta: 0.01, margin: 0.0}
+///                            # mu > 0, delta > 0 [m], margin ≥ 0 [m] (optional,
+///                            # default 0): the barrier acts on d − margin
 /// ```
 ///
 /// Joints are named (ARCH-1): every joint of the model after its free-flyer
@@ -70,13 +78,16 @@
 /// divides); the rest refuse negatives. The model's joint
 /// limits are checked too: a limited one-entry joint with `lower ≥ upper` is
 /// refused. Collision frames are model frame names; one the model lacks is
-/// refused, whether or not `enabled`.
+/// refused, whether or not `enabled`. Likewise every `self_collision` group,
+/// enabled or not, must be in the spec and bind on the model (its capsules'
+/// links present, exactly the spec's pairs); the spec file is read at load.
 ///
 /// Configure time: the loader allocates and never throws.
 
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
+#include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 
@@ -90,6 +101,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace rtc::mpc {
@@ -97,23 +110,46 @@ namespace rtc::mpc {
 /// @brief Why @ref LoadKinodynamicOCPConfig refused a node.
 enum class KinodynamicOCPConfigError {
   kNoError = 0,
-  kModelNotInitialised,  ///< the handler has not been initialised
-  kFixedBase,            ///< the model's root is not a free-flyer (6 base velocities)
-  kNotAMap,              ///< the section, or one of its maps, is not a map
-  kUnknownKey,           ///< a key the schema does not have
-  kMissingKey,           ///< a required key is absent or null
-  kWrongType,            ///< a value of the wrong kind or length
-  kNonFinite,            ///< a NaN or infinite number
-  kNegativeWeight,       ///< a weight, gain, barrier μ, radius or grip force (or
-                         ///< `terminal_scaling`) below 0
-  kInvalidHorizon,       ///< `horizon_nodes` outside `[1, kMaxHorizon]`
-  kInvalidDt,            ///< `dt` not positive
-  kUnknownIntegrator,    ///< an integrator name other than the two
-  kMissingJoint,         ///< a model joint with no entry in a joint map
-  kNonPositive,          ///< a `constraints:` value that must be > 0 is not
-  kInvalidRectangle,     ///< a contact rectangle that does not contain its origin
-  kUnknownFrame,         ///< a collision frame the model does not have
-  kInvalidJointLimit,    ///< a limited one-entry model joint with lower ≥ upper
+  kModelNotInitialised,    ///< the handler has not been initialised
+  kFixedBase,              ///< the model's root is not a free-flyer (6 base velocities)
+  kNotAMap,                ///< the section, or one of its maps, is not a map
+  kUnknownKey,             ///< a key the schema does not have
+  kMissingKey,             ///< a required key is absent or null
+  kWrongType,              ///< a value of the wrong kind or length
+  kNonFinite,              ///< a NaN or infinite number
+  kNegativeWeight,         ///< a weight, gain, barrier μ, radius or grip force (or
+                           ///< `terminal_scaling`) below 0
+  kInvalidHorizon,         ///< `horizon_nodes` outside `[1, kMaxHorizon]`
+  kInvalidDt,              ///< `dt` not positive
+  kUnknownIntegrator,      ///< an integrator name other than the two
+  kMissingJoint,           ///< a model joint with no entry in a joint map
+  kNonPositive,            ///< a `constraints:` value that must be > 0 is not
+  kInvalidRectangle,       ///< a contact rectangle that does not contain its origin
+  kUnknownFrame,           ///< a collision frame the model does not have
+  kInvalidJointLimit,      ///< a limited one-entry model joint with lower ≥ upper
+  kRelativeCapsulesPath,   ///< `self_collision.capsules_file` is not an absolute path
+  kCapsuleSpecUnreadable,  ///< the capsule spec file is missing, unparsable or invalid
+  kUnknownPairGroup,       ///< a `self_collision` group the spec's `pair_groups` lacks
+  kCapsuleBindFailed,      ///< a `self_collision` group does not bind on the model
+};
+
+/// @brief One group of `constraints.self_collision.groups`.
+struct SelfCollisionGroupConfig {
+  std::string name;  ///< a `pair_groups` name of the spec
+  bool enabled{false};
+  PolynomialBarrier barrier{};  ///< μ > 0, δ > 0 [m]
+  double margin{0.0};           ///< s ≥ 0 [m]
+};
+
+/// @brief `constraints.self_collision` (absent: `any_enabled` false, no spec).
+struct SelfCollisionConfig {
+  std::string capsules_file{};                                      ///< absolute, as read
+  std::shared_ptr<const rtc_urdf_bridge::CapsuleModel> capsules{};  ///< the spec read from it
+  std::vector<SelfCollisionGroupConfig> groups{};                   ///< as listed, enabled or not
+  bool any_enabled{false};  ///< a group is enabled: the OCP adds the cost
+
+  /// @return the enabled groups as the cost takes them (listed order). Allocates.
+  [[nodiscard]] std::vector<CapsuleBarrierGroup> EnabledGroups() const;
 };
 
 /// @brief The `constraints:` section, laid onto one model.
@@ -126,6 +162,7 @@ struct KinodynamicConstraintsConfig {
   bool collision_enabled{false};
   PolynomialBarrier collision{};
   std::vector<SpherePair> collision_pairs{};  ///< frames resolved in the model
+  SelfCollisionConfig self_collision{};
 };
 
 /// @brief What @ref KinodynamicOCP is built with, laid onto one model.

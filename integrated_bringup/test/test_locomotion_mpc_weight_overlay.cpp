@@ -14,6 +14,7 @@
 // a list of floats a double array), the parameter names, the path judgement and the write are the
 // node's, and so is the loader. No ROS node is spun up beyond that parameter holder.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
+#include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_controller_manager/controller_param_overrides.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
@@ -62,7 +63,13 @@ constexpr const char* kFixtureDir = RTC_WEIGHT_OVERLAY_FIXTURE_DIR;
 YAML::Node InstalledLocomotionConfig() {
   const std::string main = ament_index_cpp::get_package_share_directory("integrated_bringup") +
                            "/config/" + kProfile + "/controllers/locomotion_controller.yaml";
-  return rtc::LoadControllerConfig(main, kController);
+  YAML::Node root = rtc::LoadControllerConfig(main, kController);
+  // The loader reads the capsule spec by an absolute path: the controller resolves the
+  // profile's share-relative one at configure, so the fixture does the same (setup).
+  if (root["mpc"].IsMap()) {
+    root["mpc"] = integrated_bringup::WithResolvedSelfCollisionPath(root["mpc"]);
+  }
+  return root;
 }
 
 bool BitEqual(const Eigen::Ref<const Eigen::VectorXd>& a,

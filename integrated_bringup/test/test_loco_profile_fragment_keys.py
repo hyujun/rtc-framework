@@ -49,6 +49,8 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "set with constraints.contact.soft_axes (g1_loco only, #1300)",
         "whole_body_qp.constraints.joint_limit.viability_acceleration": "optional (absent = "
         "the one-tick joint box); evaluated on g1_loco only (#1300)",
+        "mpc.kinodynamic.constraints.self_collision": "the walking MPC's capsule-pair "
+        "barrier reads g1's capsule spec; b7 has no capsule spec yet (#1312)",
     },
     "b7_loco": {},
 }

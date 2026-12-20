@@ -4,9 +4,11 @@
 #include "integrated_bringup/controllers/locomotion/pose_guard.hpp"
 #include "integrated_bringup/controllers/locomotion_controller.hpp"
 #include "integrated_bringup/support/mpc_pool_wait.hpp"
+#include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_base/threading/thread_utils.hpp"
 #include "rtc_mpc/handler/mpc_factory.hpp"
 #include "rtc_mpc/model/wb_layout.hpp"
+#include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
 #include "rtc_mpc/phase/phase_context.hpp"
 #include "rtc_mpc/reference/support_level.hpp"
 
@@ -84,6 +86,10 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
   if (tick_dt_ns_ <= 0) {
     Fail("the control rate gives no tick period");
   }
+  // rtc_mpc takes the capsule spec path absolute; the profile writes it under
+  // the share config dir. Resolved once here, so the factory at activation
+  // reads the same node.
+  cfg_.mpc.node = WithResolvedSelfCollisionPath(cfg_.mpc.node);
   const YAML::Node& m = cfg_.mpc.node;
   const YAML::Node kino = Section(m, "kinodynamic");
   try {
@@ -140,6 +146,22 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
       err != mpc::RobotModelInitError::kNoError) {
     Fail("the MPC model handler refused the model (error " + std::to_string(static_cast<int>(err)) +
          ")");
+  }
+  // The self-collision barrier's state, once per configure: the run's log is
+  // the evidence that an overlay reached the controller. The load is the
+  // factory's own, so a refusal here is the one activation would hit.
+  {
+    mpc::KinodynamicOCPConfig ocp_cfg;
+    const auto err = mpc::LoadKinodynamicOCPConfig(kino, *mpc_model_, ocp_cfg);
+    if (err == mpc::KinodynamicOCPConfigError::kNoError) {
+      RCLCPP_INFO(logger_, "[locomotion] %s",
+                  DescribeSelfCollision(ocp_cfg.constraints.self_collision).c_str());
+    } else {
+      RCLCPP_WARN(logger_,
+                  "[locomotion] kinodynamic.* was refused at configure (KinodynamicOCPConfigError "
+                  "%d); MPCFactory::Create will refuse it at activation",
+                  static_cast<int>(err));
+    }
   }
   const mpc::WbLayout layout = mpc::WbLayout::FromHandler(*mpc_model_);
   if (!layout.valid() || layout.nq != info_.nq || layout.nv != info_.nv ||
