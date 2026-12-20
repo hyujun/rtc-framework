@@ -44,6 +44,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -105,12 +106,15 @@ class LocomotionMpcSelfCollision : public ::testing::Test {
     return n;
   }
 
-  // The smallest signed distance over every listed group's pairs at `q`.
-  double MinGroupDistance(const mpc::SelfCollisionConfig& sc, const Eigen::VectorXd& q) const {
+  // The smallest signed distance over the pairs of `groups` (every listed group if empty) at `q`.
+  double MinGroupDistance(const mpc::SelfCollisionConfig& sc, const Eigen::VectorXd& q,
+                          const std::vector<std::string>& groups = {}) const {
     rub::CapsuleWorkspace::BindOptions opt;
     opt.base_pairs = false;
     for (const auto& g : sc.groups) {
-      opt.pair_groups.push_back(g.name);
+      if (groups.empty() || std::find(groups.begin(), groups.end(), g.name) != groups.end()) {
+        opt.pair_groups.push_back(g.name);
+      }
     }
     rub::CapsuleWorkspace ws;
     EXPECT_EQ(ws.Bind(sc.capsules, *model_, opt), rub::CapsuleBindStatus::kOk) << ws.BindError();
@@ -251,22 +255,26 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
   ASSERT_NE(off, nullptr);
   EXPECT_EQ(has_cost(*off), 0U) << "every group off adds no cost";
 
-  // The shipped cost at the reference posture: finite, not negative, and where it is not flat a
-  // short step down its gradient moves the closest pair apart (the barrier pushes, not pulls).
+  // The shipped cost at the reference posture: finite, not negative, and a short step down its
+  // gradient moves the closest pair apart (the barrier pushes, not pulls). The reference posture
+  // is inside arm_torso's band (mpc.yaml says so), so the gradient is not zero there.
   const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision.groups.size());
   ASSERT_NE(d, nullptr);
   EXPECT_TRUE(std::isfinite(d->value_));
   EXPECT_GE(d->value_, 0.0);
   EXPECT_TRUE(d->grad_.allFinite());
   EXPECT_TRUE(d->hess_.allFinite());
+  const auto& sc = shipped_cfg.constraints.self_collision;
+  const auto torso = std::find_if(sc.groups.begin(), sc.groups.end(),
+                                  [](const auto& g) { return g.name == "arm_torso"; });
+  ASSERT_NE(torso, sc.groups.end());
+  EXPECT_LT(MinGroupDistance(sc, q, {"arm_torso"}), torso->margin + torso->barrier.delta)
+      << "the reference posture is inside arm_torso's band";
   const Eigen::VectorXd g_q = d->grad_.head(model_->nv);  // the configuration tangent
-  if (g_q.norm() == 0.0) {
-    EXPECT_EQ(d->value_, 0.0);
-  } else {
-    const Eigen::VectorXd q_step = pinocchio::integrate(*model_, q, (-1e-3 / g_q.norm()) * g_q);
-    const auto& sc = shipped_cfg.constraints.self_collision;
-    EXPECT_GT(MinGroupDistance(sc, q_step), MinGroupDistance(sc, q));
-  }
+  ASSERT_GT(g_q.norm(), 0.0);
+  // 1e-3 along the unit tangent direction: well inside the band's reach, far from its edge.
+  const Eigen::VectorXd q_step = pinocchio::integrate(*model_, q, (-1e-3 / g_q.norm()) * g_q);
+  EXPECT_GT(MinGroupDistance(sc, q_step), MinGroupDistance(sc, q));
 
   // arm_leg alone is clear of its band there: exactly zero.
   const mpc::KinodynamicOCPConfig leg_cfg =

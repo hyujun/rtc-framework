@@ -2733,9 +2733,11 @@ if(BUILD_TESTING)
 
   # The walking MPC's capsule-pair self-collision barrier (#1312) as shipped:
   # the section loads through the controller's path helper on the walking
-  # model, every listed group binds with the spec's pair count, every pair is
-  # clear of its band at the reference posture (cost exactly 0), and the OCP
-  # carries the cost only when a group is enabled. Skips without the model.
+  # model, every listed group binds with the spec's pair count and ships on;
+  # at the reference posture no pair is in contact, arm_leg is clear of its
+  # band (that group alone costs exactly 0) and the shipped cost pushes the
+  # pairs apart; the OCP carries the cost on every stage, and on none with
+  # every group off. Skips without the model.
   ament_add_gtest(test_locomotion_mpc_self_collision
     test/test_locomotion_mpc_self_collision.cpp TIMEOUT 300)
   target_include_directories(test_locomotion_mpc_self_collision PRIVATE
