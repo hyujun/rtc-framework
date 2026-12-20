@@ -55,6 +55,7 @@ add_library(rtc_mpc STATIC
   src/model/wb_layout.cpp
   src/dynamics/kinodynamic_dynamics.cpp
   src/ocp/barrier_costs.cpp
+  src/ocp/capsule_barrier_cost.cpp
   src/ocp/contact_constraints.cpp
   src/ocp/contact_kinematics.cpp
   src/ocp/contact_tracking_residual.cpp
@@ -189,8 +190,9 @@ if(BUILD_TESTING)
   rtc_base_test_include_dir(rtc_base_test_include)
 
   # One test binary per file: linked to rtc_mpc, with the test-local headers
-  # (test_utils/), wait_until.hpp and the Panda / G1 paths (test_utils/panda_fixture.hpp,
-  # test_utils/g1_fixture.hpp).
+  # (test_utils/), wait_until.hpp, the Panda / G1 paths (test_utils/panda_fixture.hpp,
+  # test_utils/g1_fixture.hpp) and the test data directory (test/data: the G1
+  # capsule spec of the self-collision tests).
   function(add_mpc_gtest name)
     ament_add_gtest(${name} test/${name}.cpp)
     if(TARGET ${name})
@@ -199,7 +201,8 @@ if(BUILD_TESTING)
       target_link_libraries(${name} rtc_mpc)
       target_compile_definitions(${name} PRIVATE
         RTC_PANDA_URDF_PATH="${RTC_PANDA_URDF_PATH}"
-        RTC_G1_URDF_PATH="${RTC_G1_URDF_PATH}")
+        RTC_G1_URDF_PATH="${RTC_G1_URDF_PATH}"
+        RTC_MPC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/data")
     endif()
   endfunction()
 
@@ -264,6 +267,7 @@ if(BUILD_TESTING)
   add_mpc_gtest(test_contact_constraints)
   add_mpc_gtest(test_contact_constraints_alloc_gate)
   add_mpc_gtest(test_barrier_costs)
+  add_mpc_gtest(test_capsule_barrier_cost)
   add_mpc_gtest(test_kinodynamic_ocp)
   if(TEST test_kinodynamic_ocp)
     # ~48 s alone on a dev PC; the 60 s default is overrun when the whole

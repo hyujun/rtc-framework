@@ -2,7 +2,8 @@
 /// @brief Heap allocations of the contact constraints and the barrier costs
 ///        on the public G1: the wrench cone residual, its barrier cost (every
 ///        mode), the joint-limit and the sphere-pair barriers (active)
-///        allocate nothing at all.
+///        and the capsule-pair barrier (both activations, active and
+///        inactive) allocate nothing at all.
 ///
 /// Both counters are armed: the operator-new counter (C++ allocations) and
 /// the C-level malloc gate (any library). malloc_gate.hpp may be included in
@@ -12,9 +13,11 @@
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
+#include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "test_utils/alloc_counter.hpp"
 #include "test_utils/alloc_counter_overrides.hpp"
+#include "test_utils/capsule_fixture.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
 
@@ -44,6 +47,8 @@
 namespace {
 
 namespace tu = rtc::mpc::test_utils;
+using rtc::mpc::CapsuleBarrierActivation;
+using rtc::mpc::CapsuleBarrierCost;
 using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
 using rtc::mpc::ContactRectangle;
@@ -232,6 +237,52 @@ TEST_F(ContactConstraintsAllocGate, ContactConeBarrierAllocatesNothing) {
     EXPECT_EQ(c.second, 0U) << "mode " << mode;
     std::printf("contact cone barrier mode %u per call: new %lld malloc %zu\n", mode,
                 static_cast<long long>(c.first), c.second);
+  }
+}
+
+// The capsule-pair barrier after createData (the workspace bound): an active
+// evaluation with pairs in the band, and the inactive full-stance path.
+TEST_F(ContactConstraintsAllocGate, CapsuleBarrierAllocatesNothing) {
+  const auto& space = *dyn_.space();
+  const auto spec = rtc_urdf_bridge::CapsuleModel::LoadYaml(tu::kG1WalkCapsules);
+  std::mt19937 rng(20261114U);
+  const tu::KinoSample s = oracle_->Draw(rng, 0b01);
+  Ode ode = dyn_.MakeOde(0b01).value();
+  const std::vector<rtc::mpc::CapsuleBarrierGroup> groups{
+      {"arm_torso", PolynomialBarrier{1500.0, 0.3}, 0.0},
+      {"arm_leg", PolynomialBarrier{1500.0, 0.3}, 0.01}};
+  for (const CapsuleBarrierActivation a :
+       {CapsuleBarrierActivation::kAlways, CapsuleBarrierActivation::kContactReleased}) {
+    ASSERT_TRUE(dyn_.SetMode(ode, 0b01));
+    CapsuleBarrierCost cost(space, ode, spec, groups, a);
+    ASSERT_TRUE(cost.Bind(&ode));
+    auto d = cost.createData();
+    cost.evaluate(s.x, s.u, *d);
+    cost.computeGradients(s.x, s.u, *d);
+    cost.computeHessians(s.x, s.u, *d);
+    ASSERT_GT(d->value_, 0.0);
+    ASSERT_FALSE(d->Lxx_.isZero());
+    const auto active = Count([&] {
+      cost.evaluate(s.x, s.u, *d);
+      cost.computeGradients(s.x, s.u, *d);
+      cost.computeHessians(s.x, s.u, *d);
+    });
+    EXPECT_EQ(active.first, 0);
+    EXPECT_EQ(active.second, 0U);
+    ASSERT_TRUE(dyn_.SetMode(ode, dyn_.n_modes() - 1U));
+    const auto stance = Count([&] {
+      cost.evaluate(s.x, s.u, *d);
+      cost.computeGradients(s.x, s.u, *d);
+      cost.computeHessians(s.x, s.u, *d);
+    });
+    EXPECT_EQ(stance.first, 0);
+    EXPECT_EQ(stance.second, 0U);
+    std::printf(
+        "capsule barrier (%s) per call: active new %lld malloc %zu; full stance new %lld malloc "
+        "%zu\n",
+        a == CapsuleBarrierActivation::kAlways ? "always" : "contact released",
+        static_cast<long long>(active.first), active.second, static_cast<long long>(stance.first),
+        stance.second);
   }
 }
 

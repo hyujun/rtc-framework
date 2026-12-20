@@ -6,7 +6,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <exception>
+#include <filesystem>
 #include <initializer_list>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -334,10 +338,91 @@ using Error = KinodynamicOCPConfigError;
   return Error::kNoError;
 }
 
+/// `constraints.self_collision` (present): the values first, then the spec
+/// file, then the group names against it, then every listed group's bind on
+/// the model.
+[[nodiscard]] Error ReadSelfCollision(const YAML::Node& section, const pinocchio::Model& model,
+                                      SelfCollisionConfig& out) {
+  Error e = CheckSection(section, {"capsules_file", "groups"});
+  if (e != Error::kNoError) {
+    return e;
+  }
+  SelfCollisionConfig sc;
+  const YAML::Node file = Child(section, "capsules_file");
+  if (!Present(file)) {
+    return Error::kMissingKey;
+  }
+  if (!file.IsScalar()) {
+    return Error::kWrongType;
+  }
+  sc.capsules_file = file.Scalar();
+  // rtc_mpc knows no robot's share directory: the caller resolves the path.
+  if (sc.capsules_file.empty() || !std::filesystem::path(sc.capsules_file).is_absolute()) {
+    return Error::kRelativeCapsulesPath;
+  }
+  const YAML::Node groups = Child(section, "groups");
+  if (!Present(groups)) {
+    return Error::kMissingKey;
+  }
+  if (!groups.IsMap()) {
+    return Error::kNotAMap;
+  }
+  for (const auto& kv : groups) {
+    if (!kv.first.IsScalar()) {
+      return Error::kWrongType;
+    }
+    const YAML::Node g = kv.second;
+    e = CheckSection(g, {"enabled", "mu", "delta", "margin"});
+    if (e != Error::kNoError) {
+      return e;
+    }
+    SelfCollisionGroupConfig gc;
+    gc.name = kv.first.Scalar();
+    const FieldRead r = ReadBool(Child(g, "enabled"), gc.enabled);
+    if (r != FieldRead::kOk) {
+      return ToError<Error>(r);
+    }
+    e = ReadValue(g, "mu", true, gc.barrier.mu);
+    if (e == Error::kNoError) {
+      e = ReadValue(g, "delta", true, gc.barrier.delta);
+    }
+    if (e == Error::kNoError && Present(Child(g, "margin"))) {
+      e = ReadValue(g, "margin", false, gc.margin);
+    }
+    if (e != Error::kNoError) {
+      return e;
+    }
+    sc.any_enabled = sc.any_enabled || gc.enabled;
+    sc.groups.push_back(std::move(gc));
+  }
+  try {
+    sc.capsules = rtc_urdf_bridge::CapsuleModel::LoadYaml(sc.capsules_file);
+  } catch (const std::exception&) {
+    return Error::kCapsuleSpecUnreadable;
+  }
+  std::vector<std::string> names;
+  names.reserve(sc.groups.size());
+  for (const SelfCollisionGroupConfig& g : sc.groups) {
+    if (!sc.capsules->FindPairGroup(g.name).has_value()) {
+      return Error::kUnknownPairGroup;
+    }
+    names.push_back(g.name);
+  }
+  if (!names.empty()) {
+    rtc_urdf_bridge::CapsuleWorkspace ws;
+    if (!CapsuleBarrierCost::BindGroups(ws, sc.capsules, model, names).empty()) {
+      return Error::kCapsuleBindFailed;
+    }
+  }
+  out = std::move(sc);
+  return Error::kNoError;
+}
+
 [[nodiscard]] Error ReadConstraints(const YAML::Node& node, const RobotModelHandler& model,
                                     KinodynamicConstraintsConfig& out) {
   const YAML::Node map = Child(node, "constraints");
-  Error e = CheckSection(map, {"friction", "contact_rectangle", "joint_limits", "collision"});
+  Error e = CheckSection(
+      map, {"friction", "contact_rectangle", "joint_limits", "collision", "self_collision"});
   if (e != Error::kNoError) {
     return e;
   }
@@ -419,6 +504,14 @@ using Error = KinodynamicOCPConfigError;
   }
   if (e != Error::kNoError) {
     return e;
+  }
+
+  const YAML::Node self_collision = Child(map, "self_collision");
+  if (Present(self_collision)) {
+    e = ReadSelfCollision(self_collision, m, c.self_collision);
+    if (e != Error::kNoError) {
+      return e;
+    }
   }
   out = std::move(c);
   return Error::kNoError;
@@ -515,6 +608,16 @@ using Error = KinodynamicOCPConfigError;
 }
 
 }  // namespace
+
+std::vector<CapsuleBarrierGroup> SelfCollisionConfig::EnabledGroups() const {
+  std::vector<CapsuleBarrierGroup> out;
+  for (const SelfCollisionGroupConfig& g : groups) {
+    if (g.enabled) {
+      out.push_back(CapsuleBarrierGroup{g.name, g.barrier, g.margin});
+    }
+  }
+  return out;
+}
 
 KinodynamicOCPConfigError LoadKinodynamicOCPConfig(const YAML::Node& node,
                                                    const RobotModelHandler& model,

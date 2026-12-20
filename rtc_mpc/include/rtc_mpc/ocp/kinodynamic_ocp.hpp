@@ -21,9 +21,11 @@
 ///   plus the soft terms, also `× dt`: the contact wrench cone barrier
 ///   (`ContactConeBarrierCost` — friction and centre of pressure of the
 ///   stance contacts, the reference formulation's relaxed log barrier), the
-///   joint position barrier (`JointLimitBarrierCost`) and, when
+///   joint position barrier (`JointLimitBarrierCost`), when
 ///   `constraints.collision.enabled`, the sphere-pair barrier
-///   (`CollisionBarrierCost`);
+///   (`CollisionBarrierCost`) and, when a `constraints.self_collision`
+///   group is enabled, the capsule-pair barrier on every node
+///   (`CapsuleBarrierCost`, `kAlways`; without one nothing is added);
 /// - no constraint: the dynamics are the problem's only equality. Contacts
 ///   are held by the tracking cost, and friction and centre of pressure are
 ///   not hard rows either: as hard rows they stall a walking window (the
@@ -116,6 +118,7 @@
 
 #include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/ocp/barrier_costs.hpp"
+#include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
 #include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
@@ -160,13 +163,15 @@ class KinodynamicOCP final : public OCPHandlerBase {
  public:
   static constexpr std::string_view kType{"kinodynamic"};
 
-  /// Keys of the terms of every stage's `CostStack` (collision only when enabled).
+  /// Keys of the terms of every stage's `CostStack` (collision and
+  /// self-collision only when enabled).
   static constexpr std::string_view kStateCostKey{"state"};
   static constexpr std::string_view kInputCostKey{"input"};
   static constexpr std::string_view kContactTrackingCostKey{"contact_tracking"};
   static constexpr std::string_view kContactConeCostKey{"contact_cone"};
   static constexpr std::string_view kJointLimitCostKey{"joint_limits"};
   static constexpr std::string_view kCollisionCostKey{"collision"};
+  static constexpr std::string_view kSelfCollisionCostKey{"self_collision"};
 
   using QuadStateCost = aligator::QuadraticStateCostTpl<double>;
   using QuadControlCost = aligator::QuadraticControlCostTpl<double>;
@@ -247,8 +252,9 @@ class KinodynamicOCP final : public OCPHandlerBase {
     QuadControlCost* input{nullptr};
     ContactTrackingResidual* tracking{nullptr};
     ContactConeBarrierCost* cone{nullptr};
-    CollisionBarrierCost* collision{nullptr};  ///< null when collision is disabled
-    std::uint32_t mode{0};                     ///< the mode last written to `ode`
+    CollisionBarrierCost* collision{nullptr};     ///< null when collision is disabled
+    CapsuleBarrierCost* self_collision{nullptr};  ///< null when no group is enabled
+    std::uint32_t mode{0};                        ///< the mode last written to `ode`
   };
 
   /// The checks of `UpdateReferences` against @p model, before any write.

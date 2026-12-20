@@ -1,0 +1,62 @@
+# Test-only capsule spec on the public G1 (robot_descriptions/robots/g1,
+# floating): the self-collision barrier tests of rtc_mpc
+# (test_capsule_barrier_cost, the config and alloc-gate tests). Schema:
+# rtc_urdf_bridge/collision/capsule_model.hpp.
+#
+# The trunk, arm and leg shapes are the walking self-collision shapes of the
+# shipped G1 spec (#1312), with the right hand mirrored onto
+# right_rubber_hand (the public model's hand link). Beyond them, for the
+# tests: one base pair (never bound by the barrier — base pairs off), a
+# `knees` group (a third group to select), and a `ghost` group whose capsule
+# sits on a link the model does not have (binding it must fail).
+collision_capsules:
+  capsules:
+    - {name: trunk_l, link: torso_link, p0: [0.0048, 0.0182, 0.0637], p1: [0.0048, 0.0182, 0.2365], radius: 0.0721}
+    - {name: trunk_r, link: torso_link, p0: [0.0048, -0.0182, 0.0637], p1: [0.0048, -0.0182, 0.2365], radius: 0.0721}
+    - {name: base_body, link: pelvis, p0: [-0.0015, 0.0408, -0.088], p1: [-0.0015, -0.0408, -0.088], radius: 0.0592}
+    - {name: upper_l, link: left_shoulder_yaw_link, p0: [0.0, -0.0062, 0.1032], p1: [0.0158, 0.0, -0.0805], radius: 0.0324}
+    - {name: wrist_l, link: left_wrist_yaw_link, p0: [-0.0746, -0.0003, -0.0001], p1: [0.0242, 0.0008, -0.0002], radius: 0.0289}
+    - {name: hand_l, link: left_rubber_hand, p0: [0.0387, -0.0027, 0.019], p1: [0.098, -0.0218, 0.0071], radius: 0.0377}
+    - {name: hip_roll_l, link: left_hip_roll_link, p0: [0.03, -0.0015, -0.1061], p1: [0.0456, -0.003, -0.0123], radius: 0.0397}
+    - {name: hip_pitch_l, link: left_hip_pitch_link, p0: [-0.004, 0.0325, -0.009], p1: [0.0002, 0.0548, -0.0334], radius: 0.0403}
+    - {name: thigh_l, link: left_hip_yaw_link, p0: [0.0071, -0.0004, -0.0096], p1: [-0.0745, -0.0037, -0.2047], radius: 0.0426}
+    - {name: upper_r, link: right_shoulder_yaw_link, p0: [0.0, 0.0062, 0.1032], p1: [0.0158, 0.0, -0.0805], radius: 0.0324}
+    - {name: wrist_r, link: right_wrist_yaw_link, p0: [-0.0746, 0.0003, -0.0001], p1: [0.0242, -0.0008, -0.0002], radius: 0.0289}
+    - {name: hand_r, link: right_rubber_hand, p0: [0.0387, 0.0027, 0.019], p1: [0.098, 0.0218, 0.0071], radius: 0.0377}
+    - {name: hip_roll_r, link: right_hip_roll_link, p0: [0.03, 0.0015, -0.1061], p1: [0.0456, 0.003, -0.0123], radius: 0.0397}
+    - {name: hip_pitch_r, link: right_hip_pitch_link, p0: [-0.004, -0.0325, -0.009], p1: [0.0002, -0.0548, -0.0334], radius: 0.0403}
+    - {name: thigh_r, link: right_hip_yaw_link, p0: [0.0071, 0.0004, -0.0096], p1: [-0.0745, 0.0037, -0.2047], radius: 0.0426}
+    - {name: knee_l, link: left_knee_link, p0: [0.0, 0.0, -0.05], p1: [0.0, 0.0, -0.2], radius: 0.045}
+    - {name: knee_r, link: right_knee_link, p0: [0.0, 0.0, -0.05], p1: [0.0, 0.0, -0.2], radius: 0.045}
+    - {name: ghost, link: no_such_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.1], radius: 0.05}
+  pairs:
+    - [upper_l, upper_r]
+  pair_groups:
+    arm_torso:
+      - [upper_l, trunk_l]
+      - [wrist_l, trunk_l]
+      - [wrist_l, trunk_r]
+      - [hand_l, trunk_l]
+      - [hand_l, trunk_r]
+      - [hand_l, base_body]
+      - [upper_r, trunk_r]
+      - [wrist_r, trunk_l]
+      - [wrist_r, trunk_r]
+      - [hand_r, trunk_l]
+      - [hand_r, trunk_r]
+      - [hand_r, base_body]
+    arm_leg:
+      - [wrist_l, hip_pitch_l]
+      - [wrist_l, hip_roll_l]
+      - [hand_l, hip_pitch_l]
+      - [hand_l, hip_roll_l]
+      - [hand_l, thigh_l]
+      - [wrist_r, hip_pitch_r]
+      - [wrist_r, hip_roll_r]
+      - [hand_r, hip_pitch_r]
+      - [hand_r, hip_roll_r]
+      - [hand_r, thigh_r]
+    knees:
+      - [knee_l, knee_r]
+    ghost:
+      - [ghost, base_body]

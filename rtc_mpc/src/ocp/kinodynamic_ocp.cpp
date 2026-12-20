@@ -149,6 +149,14 @@ OCPBuildError KinodynamicOCP::Build(const PhaseContext& ctx, const RobotModelHan
       cost.addCost(std::string(kCollisionCostKey),
                    CollisionBarrierCost(space, *ode, cc.collision_pairs, cc.collision), cfg_.dt);
     }
+    // No enabled group: nothing is added, the stack is the one without the section.
+    const SelfCollisionConfig& sc = cc.self_collision;
+    if (sc.any_enabled) {
+      cost.addCost(std::string(kSelfCollisionCostKey),
+                   CapsuleBarrierCost(space, *ode, sc.capsules, sc.EnabledGroups(),
+                                      CapsuleBarrierActivation::kAlways),
+                   cfg_.dt);
+    }
 
     std::vector<xyz::polymorphic<StageModel>> stages;
     stages.reserve(static_cast<std::size_t>(cfg_.horizon_nodes));
@@ -191,6 +199,13 @@ OCPBuildError KinodynamicOCP::Build(const PhaseContext& ctx, const RobotModelHan
         h.collision = stack->getComponent<CollisionBarrierCost>(std::string(kCollisionCostKey));
         if (h.collision == nullptr || !h.collision->Bind(h.ode)) {
           throw std::logic_error("collision layout");
+        }
+      }
+      if (sc.any_enabled) {
+        h.self_collision =
+            stack->getComponent<CapsuleBarrierCost>(std::string(kSelfCollisionCostKey));
+        if (h.self_collision == nullptr || !h.self_collision->Bind(h.ode)) {
+          throw std::logic_error("self-collision layout");
         }
       }
     }
