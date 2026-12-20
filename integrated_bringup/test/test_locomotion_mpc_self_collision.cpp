@@ -2,9 +2,12 @@
 // section, through the path helper the controller uses (integrated_bringup/support/
 // mpc_self_collision.hpp), on the walking MPC's model — the dynamics model the controller builds
 // (loco::BuildBodyModel, the hands locked). Every listed group binds with exactly the spec's pair
-// count; at the walking reference posture (reference.q_default) every pair is clear of its
-// group's margin + delta by 5 mm, so the cost is exactly zero there; with both groups enabled the
-// OCP carries the "self_collision" cost on every stage, with the shipped (off) values it does not.
+// count. The section ships with every group on (#1312) and the OCP then carries the
+// "self_collision" cost on every stage; with every group off it carries none. At the walking
+// reference posture (reference.q_default) no pair is in contact (each is 5 mm beyond its margin)
+// and arm_leg is clear of its band, so that group alone costs exactly zero there; arm_torso's
+// shipped delta reaches into the reference posture (#1312 decision), so the shipped cost there is
+// finite, not negative, and its gradient pushes the pairs apart.
 // Skips without the g1_loco test model. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
@@ -35,7 +38,10 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -89,13 +95,34 @@ class LocomotionMpcSelfCollision : public ::testing::Test {
     return q;
   }
 
-  // The shipped section with every listed group switched on.
-  YAML::Node BothGroupsOn() const {
+  // The shipped section with each listed group switched on iff `on(name)`.
+  template <typename On>
+  YAML::Node WithGroups(On on) const {
     YAML::Node n = YAML::Clone(mpc_node_);
     for (auto kv : n["kinodynamic"]["constraints"]["self_collision"]["groups"]) {
-      kv.second["enabled"] = true;
+      kv.second["enabled"] = on(kv.first.as<std::string>());
     }
     return n;
+  }
+
+  // The smallest signed distance over every listed group's pairs at `q`.
+  double MinGroupDistance(const mpc::SelfCollisionConfig& sc, const Eigen::VectorXd& q) const {
+    rub::CapsuleWorkspace::BindOptions opt;
+    opt.base_pairs = false;
+    for (const auto& g : sc.groups) {
+      opt.pair_groups.push_back(g.name);
+    }
+    rub::CapsuleWorkspace ws;
+    EXPECT_EQ(ws.Bind(sc.capsules, *model_, opt), rub::CapsuleBindStatus::kOk) << ws.BindError();
+    pinocchio::Data data(*model_);
+    pinocchio::computeJointJacobians(*model_, data, q);
+    EXPECT_TRUE(ws.UpdatePlacements(*model_, data));
+    EXPECT_EQ(ws.EvaluateDistances(), 0U);
+    double d = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < ws.NumSelfPairs(); ++i) {
+      d = std::min(d, ws.Distance(i));
+    }
+    return d;
   }
 
   // The stage costs of an OCP built on `cfg`, `nullptr` if it did not build.
@@ -142,11 +169,14 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedSectionResolvesItsSpecPathAndBindsE
   }
 }
 
-TEST_F(LocomotionMpcSelfCollision, TheShippedValuesAreOffAndOutsideTheBandAtTheReferencePosture) {
+TEST_F(LocomotionMpcSelfCollision, TheShippedGroupsAreOnAndTheReferencePostureIsOutOfContact) {
   const mpc::KinodynamicOCPConfig cfg = Load(mpc_node_);
   const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
   ASSERT_NE(sc.capsules, nullptr);
-  EXPECT_FALSE(sc.any_enabled) << "the section ships off pending the #1312 evaluation";
+  EXPECT_TRUE(sc.any_enabled);
+  for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
+    EXPECT_TRUE(g.enabled) << g.name << ": every group ships on (#1312)";
+  }
   const Eigen::VectorXd q = WalkingReference();
   rub::CapsuleWorkspace::BindOptions opt;
   opt.base_pairs = false;
@@ -164,7 +194,8 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedValuesAreOffAndOutsideTheBandAtTheR
     ASSERT_TRUE(index.has_value()) << g.name;
     const auto range = ws.GroupRange(*index);
     ASSERT_GT(range.end, range.begin) << g.name;
-    const double want = g.margin + g.barrier.delta + kClearance;
+    // No pair in contact; arm_leg also clear of its band (arm_torso's delta reaches in, #1312).
+    const double want = g.margin + kClearance + (g.name == "arm_leg" ? g.barrier.delta : 0.0);
     for (std::size_t i = range.begin; i < range.end; ++i) {
       const rub::CapsulePairInfo& p = ws.Pair(i);
       EXPECT_GE(ws.Distance(i), want)
@@ -174,7 +205,7 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedValuesAreOffAndOutsideTheBandAtTheR
   }
 }
 
-TEST_F(LocomotionMpcSelfCollision, TheCostIsInTheStageStackOnlyWhenAGroupIsEnabled) {
+TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWithEveryGroupOff) {
   const std::string key(mpc::KinodynamicOCP::kSelfCollisionCostKey);
   const auto has_cost = [&key](mpc::KinodynamicOCP& ocp) {
     std::size_t with = 0;
@@ -187,35 +218,66 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInTheStageStackOnlyWhenAGroupIsEnabl
     }
     return with;
   };
-
-  const auto off = BuildOcp(Load(mpc_node_), handler_);
-  ASSERT_NE(off, nullptr);
-  EXPECT_EQ(has_cost(*off), 0U) << "the shipped (disabled) values add no cost";
-
-  const mpc::KinodynamicOCPConfig on_cfg = Load(BothGroupsOn());
-  ASSERT_TRUE(on_cfg.constraints.self_collision.any_enabled);
-  const auto on = BuildOcp(on_cfg, handler_);
-  ASSERT_NE(on, nullptr);
-  EXPECT_EQ(has_cost(*on), on->problem().stages_.size());
-
-  // At the reference posture the cost is exactly zero (every pair is clear of its band).
+  // The self-collision cost of the first stage of `ocp`, at the reference posture at rest.
   const Eigen::VectorXd q = WalkingReference();
   Eigen::VectorXd x = Eigen::VectorXd::Zero(model_->nq + model_->nv);
   x.head(model_->nq) = q;
   const Eigen::VectorXd u = Eigen::VectorXd::Zero(handler_.nu());
-  auto& stage = *on->problem().stages_.front();
-  auto* stack = stage.getCost<aligator::CostStackTpl<double>>();
-  ASSERT_NE(stack, nullptr);
-  const auto* cost = stack->getComponent<mpc::CapsuleBarrierCost>(key);
-  ASSERT_NE(cost, nullptr);
-  EXPECT_EQ(cost->groups().size(), 2U);
-  auto d = cost->createData();
-  cost->evaluate(x, u, *d);
-  cost->computeGradients(x, u, *d);
-  cost->computeHessians(x, u, *d);
-  EXPECT_EQ(d->value_, 0.0);
-  EXPECT_EQ(d->grad_.cwiseAbs().maxCoeff(), 0.0);
-  EXPECT_EQ(d->hess_.cwiseAbs().maxCoeff(), 0.0);
+  const auto at_reference = [&](mpc::KinodynamicOCP& ocp, std::size_t groups) {
+    auto& stage = *ocp.problem().stages_.front();
+    auto* stack = stage.getCost<aligator::CostStackTpl<double>>();
+    EXPECT_NE(stack, nullptr);
+    const auto* cost =
+        stack == nullptr ? nullptr : stack->getComponent<mpc::CapsuleBarrierCost>(key);
+    EXPECT_NE(cost, nullptr);
+    if (cost == nullptr) {
+      return std::shared_ptr<aligator::CostDataAbstractTpl<double>>{};
+    }
+    EXPECT_EQ(cost->groups().size(), groups);
+    auto d = cost->createData();
+    cost->evaluate(x, u, *d);
+    cost->computeGradients(x, u, *d);
+    cost->computeHessians(x, u, *d);
+    return d;
+  };
+
+  const mpc::KinodynamicOCPConfig shipped_cfg = Load(mpc_node_);
+  ASSERT_TRUE(shipped_cfg.constraints.self_collision.any_enabled);
+  const auto shipped = BuildOcp(shipped_cfg, handler_);
+  ASSERT_NE(shipped, nullptr);
+  EXPECT_EQ(has_cost(*shipped), shipped->problem().stages_.size());
+
+  const auto off = BuildOcp(Load(WithGroups([](const std::string&) { return false; })), handler_);
+  ASSERT_NE(off, nullptr);
+  EXPECT_EQ(has_cost(*off), 0U) << "every group off adds no cost";
+
+  // The shipped cost at the reference posture: finite, not negative, and where it is not flat a
+  // short step down its gradient moves the closest pair apart (the barrier pushes, not pulls).
+  const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision.groups.size());
+  ASSERT_NE(d, nullptr);
+  EXPECT_TRUE(std::isfinite(d->value_));
+  EXPECT_GE(d->value_, 0.0);
+  EXPECT_TRUE(d->grad_.allFinite());
+  EXPECT_TRUE(d->hess_.allFinite());
+  const Eigen::VectorXd g_q = d->grad_.head(model_->nv);  // the configuration tangent
+  if (g_q.norm() == 0.0) {
+    EXPECT_EQ(d->value_, 0.0);
+  } else {
+    const Eigen::VectorXd q_step = pinocchio::integrate(*model_, q, (-1e-3 / g_q.norm()) * g_q);
+    const auto& sc = shipped_cfg.constraints.self_collision;
+    EXPECT_GT(MinGroupDistance(sc, q_step), MinGroupDistance(sc, q));
+  }
+
+  // arm_leg alone is clear of its band there: exactly zero.
+  const mpc::KinodynamicOCPConfig leg_cfg =
+      Load(WithGroups([](const std::string& name) { return name == "arm_leg"; }));
+  const auto leg = BuildOcp(leg_cfg, handler_);
+  ASSERT_NE(leg, nullptr);
+  const auto dl = at_reference(*leg, 1U);
+  ASSERT_NE(dl, nullptr);
+  EXPECT_EQ(dl->value_, 0.0);
+  EXPECT_EQ(dl->grad_.cwiseAbs().maxCoeff(), 0.0);
+  EXPECT_EQ(dl->hess_.cwiseAbs().maxCoeff(), 0.0);
 }
 
 }  // namespace
