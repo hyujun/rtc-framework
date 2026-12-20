@@ -121,6 +121,15 @@ double BarrierValue(const PolynomialBarrier& b, double h) {
   return h <= 0.0 ? b.mu * base : b.mu * (-h * h * h / (6.0 * d) + base);
 }
 
+double BarrierSlope(const PolynomialBarrier& b, double h) {
+  const double d = b.delta;
+  if (h >= d) {
+    return 0.0;
+  }
+  const double base = h - d / 2.0;
+  return h <= 0.0 ? b.mu * base : b.mu * (-h * h / (2.0 * d) + base);
+}
+
 double BarrierSecond(const PolynomialBarrier& b, double h) {
   return h >= b.delta ? 0.0 : (h <= 0.0 ? b.mu : b.mu * (1.0 - h / b.delta));
 }
@@ -266,6 +275,8 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
   int separated_in_band = 0;
   int penetrating = 0;
   int outside = 0;
+  int fd_separated_in_band = 0;  // measured pairs of FD-checked samples
+  int fd_penetrating = 0;
   for (std::size_t i = 0; i < samples.size(); ++i) {
     const KinoSample& s = samples[i];
     const Eigen::VectorXd q = s.x.head(model_.nq);
@@ -273,6 +284,8 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
     double v = 0.0;
     Eigen::MatrixXd hgn = Eigen::MatrixXd::Zero(nv, nv);
     bool skip = false;
+    int sample_separated_in_band = 0;
+    int sample_penetrating = 0;
     for (std::size_t p = 0; p < ws->NumPairs(); ++p) {
       const CapsuleBarrierGroup& g =
           by_name.at(spec_->PairGroupName(static_cast<std::size_t>(ws->Pair(p).group)));
@@ -289,6 +302,8 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
         skip = skip || !ws->PairValid(p) || AxisCos(*ws, p, q) > kParallelCos;
         if (ws->PairValid(p)) {
           hgn += BarrierSecond(g.barrier, h) * ws->Gradient(p) * ws->Gradient(p).transpose();
+          sample_separated_in_band += h > 0.0 ? 1 : 0;
+          sample_penetrating += h < 0.0 ? 1 : 0;
         }
       } else {
         ++outside;
@@ -317,6 +332,8 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
       continue;
     }
     ++used;
+    fd_separated_in_band += sample_separated_in_band;
+    fd_penetrating += sample_penetrating;
     const Eigen::VectorXd g_fd = TangentGradientFd(space, s.x, [&](const Eigen::VectorXd& xx) {
       cost.evaluate(xx, s.u, *fd);
       return fd->value_;
@@ -332,13 +349,16 @@ TEST_F(CapsuleBarrierCostTest, DerivativesMatchCentralDifferencesAndTheGaussNewt
   EXPECT_GT(separated_in_band, 0);
   EXPECT_GT(penetrating, 0);
   EXPECT_GT(outside, 0);
+  // Both branches of the barrier inside the band reach the FD comparison on measured pairs.
+  EXPECT_GT(fd_separated_in_band, 0);
+  EXPECT_GT(fd_penetrating, 0);
   std::printf(
       "capsule barrier: %d samples FD-checked (%d skipped: invalid or near-parallel in band); "
-      "pairs separated in band %d, penetrating %d, outside %d; value worst rel %.3e; gradient vs "
-      "FD worst err/tol %.3e (abs %.3e); Hessian vs GN sum worst %.3e; min eigenvalue / scale "
-      "%.3e\n",
-      used, skipped, separated_in_band, penetrating, outside, worst_value, worst_g.ratio,
-      worst_g.abs, worst_h, min_eig_ratio);
+      "pairs separated in band %d, penetrating %d, outside %d (FD-checked measured: in band %d, "
+      "penetrating %d); value worst rel %.3e; gradient vs FD worst err/tol %.3e (abs %.3e); "
+      "Hessian vs GN sum worst %.3e; min eigenvalue / scale %.3e\n",
+      used, skipped, separated_in_band, penetrating, outside, fd_separated_in_band, fd_penetrating,
+      worst_value, worst_g.ratio, worst_g.abs, worst_h, min_eig_ratio);
   RecordProperty("fd_worst_ratio_capsule_gradient", std::to_string(worst_g.ratio));
 }
 
@@ -643,8 +663,11 @@ TEST_F(CapsuleBarrierCostTest, ANonFiniteStateMakesItsPairsInvalidAndDoesNotThro
   const std::map<std::string, CapsuleBarrierGroup> by_name{{"arm_torso", kWideGroups[0]},
                                                            {"arm_leg", kWideGroups[1]}};
   const auto& caps = spec_->Spec().capsules;
+  const int nv = model_.nv;
   double v = 0.0;
   int invalid = 0;
+  int measured_in_band = 0;
+  Eigen::VectorXd g_sum = Eigen::VectorXd::Zero(nv);  // the measured pairs' B'·∇d
   for (std::size_t p = 0; p < ws.NumPairs(); ++p) {
     const CapsuleBarrierGroup& g =
         by_name.at(spec_->PairGroupName(static_cast<std::size_t>(ws.Pair(p).group)));
@@ -652,10 +675,22 @@ TEST_F(CapsuleBarrierCostTest, ANonFiniteStateMakesItsPairsInvalidAndDoesNotThro
         ws.PairValid(p) ? ws.Distance(p)
                         : -(caps[ws.Pair(p).capsule_a].radius + caps[ws.Pair(p).capsule_b].radius);
     invalid += ws.PairValid(p) ? 0 : 1;
-    v += BarrierValue(g.barrier, dist - g.margin);
+    const double h = dist - g.margin;
+    v += BarrierValue(g.barrier, h);
+    if (ws.PairValid(p) && h < g.barrier.delta) {
+      g_sum += BarrierSlope(g.barrier, h) * ws.Gradient(p);
+      ++measured_in_band;
+    }
   }
   EXPECT_GT(invalid, 0);
   EXPECT_LE(RelDiff(e.value, v), 1e-12);
+  // The invalid pairs add no gradient: the gradient is the measured pairs' alone, finite.
+  EXPECT_GT(measured_in_band, 0);
+  EXPECT_TRUE(e.grad.allFinite());
+  EXPECT_TRUE(e.hess.allFinite());
+  const double g_scale = std::max(1.0, g_sum.cwiseAbs().maxCoeff());
+  EXPECT_LE((e.grad.head(nv) - g_sum).cwiseAbs().maxCoeff() / g_scale, 1e-12);
+  EXPECT_TRUE(AllBitwiseZero(e.grad.tail(e.grad.size() - nv)));
   std::printf("NaN elbow: %d invalid pairs, value %g, gradient finite %d\n", invalid, e.value,
               e.grad.allFinite() ? 1 : 0);
 }

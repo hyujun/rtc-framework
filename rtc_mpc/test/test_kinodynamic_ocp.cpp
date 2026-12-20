@@ -782,11 +782,35 @@ TEST_F(KinodynamicOCPTest, SelfCollisionAddsTheCapsuleBarrierOnlyWhenAGroupIsEna
     EXPECT_EQ(sc->activation(), rtc::mpc::CapsuleBarrierActivation::kAlways);
     EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmTorsoPairs + tu::kArmLegPairs));
     ASSERT_EQ(sc->groups().size(), 2U);
+    EXPECT_EQ(sc->groups()[0].name, "arm_torso");
+    EXPECT_EQ(sc->groups()[0].barrier.mu, 1500.0);
+    EXPECT_EQ(sc->groups()[0].barrier.delta, 0.01);
+    EXPECT_EQ(sc->groups()[0].margin, 0.0);
+    EXPECT_EQ(sc->groups()[1].name, "arm_leg");
+    EXPECT_EQ(sc->groups()[1].barrier.delta, 0.02);
     EXPECT_EQ(sc->groups()[1].margin, 0.015);
     EXPECT_EQ(stack->components_.at(key).second, tu::kKinoDt) << "stage " << k;
   }
   // The terminal cost is the state cost alone.
   EXPECT_EQ(dynamic_cast<CostStack*>(&*on.problem().term_cost_), nullptr);
+
+  // One group of two enabled: the cost carries that group only, with its pairs.
+  KinodynamicOCPConfig leg_cfg;
+  ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(false, true)),
+                                     handler_, leg_cfg),
+            Err::kNoError);
+  KinodynamicOCP leg(leg_cfg);
+  ASSERT_EQ(leg.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  for (std::size_t k = 0; k < leg.problem().stages_.size(); ++k) {
+    auto* stack = leg.problem().stages_[k]->getCost<CostStack>();
+    ASSERT_NE(stack, nullptr);
+    const auto* sc = stack->getComponent<CapsuleBarrierCost>(key);
+    ASSERT_NE(sc, nullptr) << "stage " << k;
+    ASSERT_EQ(sc->groups().size(), 1U) << "stage " << k;
+    EXPECT_EQ(sc->groups()[0].name, "arm_leg");
+    EXPECT_EQ(sc->groups()[0].barrier.delta, 0.02);
+    EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmLegPairs)) << "stage " << k;
+  }
 }
 
 // ── Where each weight lands ─────────────────────────────────────────────────
