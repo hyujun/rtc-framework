@@ -775,48 +775,6 @@ def test_the_height_nees_adds_the_imu_heights_error_with_its_tilt_coupling():
     assert em.run_metrics(cols, META)["nees_z_mean_per_dof_truth"] is None
 
 
-def test_the_pins_are_counted_and_their_nis_pooled_against_the_band():
-    n = 20
-    t, rots, pos, vel_w, v_b, w_b = walking_truth(n)
-    cols = base_table(n)
-    put_truth(cols, rots, pos, v_b, w_b)
-    put_pose(cols, "base_", rots, pos)
-    put_vec(cols, "base_v", v_b)
-    put_imu_state(cols, rots, pos, vel_w)
-    for c in NAMES:
-        cols[f"ground_{c}"] = np.zeros(n)
-        cols[f"ground_nis_{c}"] = np.zeros(n)
-        cols[f"ground_nu_{c}"] = np.zeros(n)
-    cols["ground_left_foot"][[2, 9]] = em.GROUND_USED
-    cols["ground_nis_left_foot"][[2, 9]] = [0.5, 1.5]
-    cols["ground_right_foot"][4] = em.GROUND_GATED
-    cols["ground_nis_right_foot"][4] = 12.0
-    cols["ground_right_foot"][6] = em.GROUND_INFLATED  # re-acquisition: not a χ² sample
-    cols["ground_nis_right_foot"][6] = 40.0
-    m = em.run_metrics(cols, META)
-    assert m["ground_pins"] == {"used": 2, "gated": 1, "inflated": 1}
-    assert m["ground_nis_count"] == 3
-    assert m["ground_nis_mean"] == pytest.approx((0.5 + 1.5 + 12.0) / 3)
-    agg = em.aggregate([m, dict(m)])
-    assert agg["ground_nis"]["k"] == 6
-    lo, hi = em.mean_band(6)
-    assert agg["ground_nis"]["band"] == [lo, hi]
-    assert agg["ground_nis"]["pass"] is bool(lo <= m["ground_nis_mean"] <= hi)
-    # A replay without the pin columns reports none.
-    assert em.run_metrics(base_table_with_truth(), META)["ground_pins"] is None
-
-
-def base_table_with_truth():
-    n = 10
-    _, rots, pos, vel_w, v_b, w_b = walking_truth(n)
-    cols = base_table(n)
-    put_truth(cols, rots, pos, v_b, w_b)
-    put_pose(cols, "base_", rots, pos)
-    put_vec(cols, "base_v", v_b)
-    put_imu_state(cols, rots, pos, vel_w)
-    return cols
-
-
 def test_the_height_slope_is_fitted_per_epoch():
     # Two epochs drifting at the same rate: each starts the error over at 0, so a
     # single fit across the reset would see a sawtooth, not the rate.
@@ -836,4 +794,3 @@ def test_the_height_slope_is_fitted_per_epoch():
     cols["planned_mask"] = planned
     m = em.run_metrics(cols, META)
     assert m["z_drift_per_s_truth"] == pytest.approx(rate, rel=1e-6)
-    assert m["ground_nis_count"] == 0  # no pin columns: the count is there, 0

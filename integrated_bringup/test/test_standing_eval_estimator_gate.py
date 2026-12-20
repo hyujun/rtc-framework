@@ -23,6 +23,23 @@ _SPEC.loader.exec_module(gate)
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "locomotion-controller.md"
 FEET = ("left_foot", "right_foot")
+# An example registration for the judge's logic: the numbers withdrawn with the support-height
+# pin (#1300). No registration is in force (test_no_registration_is_in_force).
+EXAMPLE_REGISTERED = {
+    "walk_vel_rms_median": 0.003,
+    "walk_vel_rms_max": 0.003,
+    "walk_tilt_rms_max": 0.006,
+    "walk_yaw_rms_max": 0.040,
+    "walk_drift_per_step_max": 0.005,
+    "stand_vel_rms_max": 0.002,
+}
+EXAMPLE_ANEES_WALK_BASELINE = 0.683  # below its 42-run χ² band, as the withdrawn one was
+
+
+@pytest.fixture
+def registration(monkeypatch):
+    monkeypatch.setattr(gate, "REGISTERED", dict(EXAMPLE_REGISTERED))
+    monkeypatch.setattr(gate, "ANEES_WALK_BASELINE", EXAMPLE_ANEES_WALK_BASELINE)
 
 
 def names(checks):
@@ -340,7 +357,7 @@ def batch(stand_over=None, walk_v=0.2, k=24):
     return {"walk": walk}, stand
 
 
-def test_a_good_batch_passes():
+def test_a_good_batch_passes(registration):
     scripts, stand = batch()
     # A batch on the registered condition: its walking ANEES is the registered baseline's
     # (G1 is a same-condition regression bar, so a batch far from it is not "good").
@@ -358,7 +375,7 @@ def test_a_good_batch_passes():
     )
 
 
-def test_g1_fails_an_in_band_batch_against_a_baseline_below_the_band():
+def test_g1_fails_an_in_band_batch_against_a_baseline_below_the_band(registration):
     from rtc_tools.analysis import estimator_metrics as em
 
     # Under the same noise values a walking ANEES above ANEES_RATIO × a below-band
@@ -405,7 +422,7 @@ def test_arm_groups_are_the_name_before_the_dot():
         gate._groups({"truth.s1": {}, "truth.s2": {}})
 
 
-def test_g1_is_judged_only_with_the_registered_thresholds():
+def test_g1_is_judged_only_with_the_registered_thresholds(registration):
     scripts, stand = batch()
     for r in scripts["walk"]["arms"]["truth"]:
         r["replay"]["nees_walk_mean_per_dof_truth"] = 3.0  # above 1.5 × the registered baseline
@@ -481,13 +498,19 @@ def walk_gate_diag():
     return gate.walk_gate.DIAG
 
 
-def test_the_registered_numbers_are_on_the_rule_grid():
+def test_no_registration_is_in_force():
+    # The last one was measured with the support-height pin on, which is gone (#1300): the
+    # thresholds and the walking ANEES baseline are withdrawn together, --derive only.
+    assert gate.REGISTERED is None and gate.ANEES_WALK_BASELINE is None
+    assert gate.registered() is None
+
+
+def test_the_example_registration_is_on_the_rule_grid(registration):
     regs = gate.registered()
     assert set(regs) == set(gate.THRESHOLD_KEYS)
     for k, v in regs.items():
         assert v > 0 and math.isclose(v / gate.STEP, round(v / gate.STEP)), k
         assert v <= gate.ABS_CAP, k
-    assert gate.ANEES_WALK_BASELINE is not None and gate.ANEES_WALK_BASELINE > 0
 
 
 def test_g1_fails_a_walking_anees_above_the_registered_bound():
@@ -502,15 +525,7 @@ def test_g1_fails_a_walking_anees_above_the_registered_bound():
     assert gate.g1_bound(1.591) == 2.3865
 
 
-def test_the_registered_walking_anees_baseline_was_outside_its_band():
-    from rtc_tools.analysis import estimator_metrics as em
-
-    # The registered baseline's 42 walking replays: G1 exists only for an out-of-band one.
-    lo, hi = em.mean_band(42 * em.NEES_DOF)
-    assert not lo <= gate.ANEES_WALK_BASELINE <= hi
-
-
-def test_the_registered_numbers_match_only_their_own_baseline():
+def test_the_registered_numbers_match_only_their_own_baseline(registration):
     regs = gate.registered()
     derived = {"thresholds": dict(regs), "anees_walk_baseline": gate.ANEES_WALK_BASELINE + 1e-4}
     assert gate.registered_matches(regs, derived)
@@ -548,9 +563,7 @@ def test_the_document_states_the_registered_constants():
         f"{em.SLIP_WINDOW_S:g} s 창의 slip 진입이 {em.SLIP_CYCLE_ENTRIES} 회 이상",
         f"{em.SLIP_CYCLE_S:.1f} s 이상",
         f"{em.SLIP_REPORT_ENTRIES} 회 이상의 길이는 보고",
-        *(f"`{k}` {v:g}" for k, v in gate.registered().items()),
-        f"보행 ANEES baseline {gate.ANEES_WALK_BASELINE:g}",
-        f"뒤 G1 상한은 {gate.g1_bound(gate.ANEES_WALK_BASELINE):g}",
+        "지금은 등록값이 없다 (`REGISTERED` · `ANEES_WALK_BASELINE` 가 None",
     ):
         assert token in doc, token
 

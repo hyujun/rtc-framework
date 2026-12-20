@@ -209,8 +209,7 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   EXPECT_NE(0U, out.valid_mask & loco::kBaseBit);
   EXPECT_EQ(3U, out.model_epoch);
   // The still pelvis reads gravity on its z axis: the start is level, heading 0,
-  // and the base sits above the mean of the soles, which is put at (0, 0,
-  // ground.height) (the gauge's origin on the ground plane).
+  // and the base sits above the mean of the soles, which is put at the origin.
   const pinocchio::Model& full = ctrl_->FullModel();
   pinocchio::Data data(full);
   Eigen::VectorXd q = pinocchio::neutral(full);
@@ -222,7 +221,7 @@ TEST_F(InekfSourceTest, StartsOnTheFirstStillSampleWithTheStanceMeanAsOrigin) {
   for (const auto& s : kSoles) {
     mean += 0.5 * data.oMf[full.getFrameId(s)].translation();
   }
-  const Eigen::Vector3d origin(0.0, 0.0, shipped_.ground.height);
+  const Eigen::Vector3d origin = Eigen::Vector3d::Zero();
   for (int i = 0; i < 3; ++i) {
     ExpectClose(out.q[static_cast<std::size_t>(i)], origin(i) - mean(i), 1e-12, "p_WB");
   }
@@ -444,8 +443,8 @@ TEST_F(InekfSourceTest, MissedSamplesStepOnTheNominalPeriodAndAGapResets) {
     const std::vector<double> qd(body_to_full_.size(), 0.0);
     o.Kinematics(BodyQ(out), qd);
     const std::array<Eigen::Vector3d, 2> stance = {o.k[0].position, o.k[1].position};
-    ASSERT_EQ(est::InekfStatus::kOk, o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw,
-                                                      stance, shipped_.ground.height));
+    ASSERT_EQ(est::InekfStatus::kOk,
+              o.seq.Initialize(Gyro(), Accel(), 2e-3, shipped_.init.yaw, stance));
     const Eigen::Vector3d still_accel = Accel();
     for (int t = 0; t < 4; ++t) {
       const uint64_t periods = t == 3 ? k : 1;
@@ -1169,29 +1168,8 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
        set("policy", "max_refused_ticks", YAML::Node(1))},
       {"policy.max_no_anchor_s 0", set("policy", "max_no_anchor_s", YAML::Node(0.0)), none},
       {"imu_frame empty", set("", "imu_frame", YAML::Node("")), none},
-      {"ground missing", [](YAML::Node& n) { n.remove("ground"); }, none},
-      {"ground.max_gated missing", drop("ground", "max_gated"), none},
-      {"ground unknown key", set("ground", "plane", YAML::Node(0.0)), none},
-      {"ground.height missing", drop("ground", "height"), none},
-      {"ground.height nan", set("ground", "height", YAML::Load(".nan")),
-       set("ground", "height", YAML::Node(0.0))},
-      // A contact penetration, not a terrain offset (and not mm read as m).
-      {"ground.height above 0.01", set("ground", "height", YAML::Node(0.0100001)),
-       set("ground", "height", YAML::Node(-0.01))},
-      {"ground.enabled not a bool", set("ground", "enabled", YAML::Node("maybe")),
-       set("ground", "enabled", YAML::Node(false))},
-      {"ground.sigma 0", set("ground", "sigma", YAML::Node(0.0)),
-       set("ground", "sigma", YAML::Node(1e-9))},
-      // Checked while the pin is off too: its square underflows.
-      {"ground.sigma 1e-170", set("ground", "sigma", YAML::Node(1e-170)),
-       set("ground", "sigma", YAML::Node(1e-150))},
-      {"ground.gate_chi2 nan", set("ground", "gate_chi2", YAML::Load(".nan")),
-       set("ground", "gate_chi2", YAML::Node(10.83))},
-      {"ground.max_gated 0", set("ground", "max_gated", YAML::Node(0)),
-       set("ground", "max_gated", YAML::Node(1))},
-      {"ground.max_gated not an integer", set("ground", "max_gated", YAML::Node(1.5)), none},
-      {"ground.settle_s 0", set("ground", "settle_s", YAML::Node(0.0)),
-       set("ground", "settle_s", YAML::Node(0.002))},
+      // The support-height pin is gone: a leftover key is unknown, not ignored.
+      {"ground leftover section", set("", "ground", YAML::Node(YAML::NodeType::Map)), none},
       {"level_start missing", [](YAML::Node& n) { n.remove("level_start"); }, none},
       {"level_start.window_s missing", drop("level_start", "window_s"), none},
       {"level_start unknown key", set("level_start", "slope", YAML::Node(0.0)), none},

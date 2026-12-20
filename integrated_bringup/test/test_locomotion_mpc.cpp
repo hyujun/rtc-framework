@@ -1148,17 +1148,16 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
             std::string::npos);
   // The lane's force is simulator truth: it is in the truth log, not here.
   EXPECT_EQ(header.str().find("meas_fz"), std::string::npos);
-  // The replay inputs, then the MPC lock-step, then the support-height pin,
-  // then the hand feedforward, then the rows the QP assembled, then the
+  // The replay inputs, then the MPC lock-step,
+  // then the level start, then the hand feedforward, then the rows the QP assembled, then the
   // observed contact, then the observer's own reading, then what the
   // plausibility check measured, appended last; an empty pod reads "no
-  // sample, never received, free-run, nothing waited, no pin, no hand on
+  // sample, never received, free-run, nothing waited, no hand on
   // gravity, no joint box, no contact observation, no reading, nothing
   // checked".
   const std::string tail =
       ",cmd_input,cmd_deadman,est_imu_valid,est_imu_age_us,mpc_sync_lockstep,mpc_trigger_tick,"
-      "mpc_wait_us,mpc_wait_count,mpc_pending_superseded,est_ground_a,est_ground_b,"
-      "est_ground_nu_a,est_ground_nu_b,est_ground_nis_a,est_ground_nis_b,est_gated_pins,"
+      "mpc_wait_us,mpc_wait_count,mpc_pending_superseded,"
       "est_level,est_level_used,est_level_gated,"
       "hand_ff_mask,hand_gravity_age,hand_gravity_held,hand_ff_max_abs,"
       "anchor_err_a_x,anchor_err_a_y,anchor_err_a_z,anchor_err_a_rx,anchor_err_a_ry,"
@@ -1176,7 +1175,7 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
-      ",0,-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
+      ",0,-1,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0"
       ",0,-1,-1,-1,-1,-1,0,0"
       ",-1,-1,-1,-1,-1,-1,-1"

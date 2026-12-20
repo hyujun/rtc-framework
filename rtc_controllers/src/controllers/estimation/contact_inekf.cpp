@@ -210,13 +210,6 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
                                      const Eigen::Vector3d& mean_accel, double window_duration,
                                      double yaw,
                                      std::span<const Eigen::Vector3d> stance_points) noexcept {
-  return Initialize(mean_gyro, mean_accel, window_duration, yaw, stance_points, 0.0);
-}
-
-InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
-                                     const Eigen::Vector3d& mean_accel, double window_duration,
-                                     double yaw, std::span<const Eigen::Vector3d> stance_points,
-                                     double stance_height) noexcept {
   if (!configured()) {
     return InekfStatus::kNotConfigured;
   }
@@ -224,7 +217,7 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
     return InekfStatus::kAlreadyInitialized;
   }
   if (!mean_gyro.allFinite() || !mean_accel.allFinite() || !std::isfinite(window_duration) ||
-      !std::isfinite(yaw) || !std::isfinite(stance_height)) {
+      !std::isfinite(yaw)) {
     return InekfStatus::kNonFiniteInput;
   }
   for (const Vec3& r : stance_points) {
@@ -303,9 +296,6 @@ InekfStatus ContactInekf::Initialize(const Eigen::Vector3d& mean_gyro,
       sum += r;
     }
     origin = -(R0 * (sum / static_cast<double>(stance_points.size())));
-    if (stance_height != 0.0) {  // 0 adds nothing (keeps a −0 origin bit-identical)
-      origin.z() += stance_height;
-    }
   }
   if (!origin.allFinite()) {
     return InekfStatus::kNonFiniteResult;
@@ -695,82 +685,6 @@ InekfStatus ContactInekf::UpdateContacts(std::span<const ContactKinematics> kine
   }
   Commit(next, left_);
   publish();
-  return InekfStatus::kOk;
-}
-
-InekfStatus ContactInekf::UpdateGroundHeight(int slot, double height, double sigma,
-                                             double gate_chi2, bool inflate,
-                                             GroundUpdateReport& report) noexcept {
-  if (!configured()) {
-    return InekfStatus::kNotConfigured;
-  }
-  if (!initialized_) {
-    return InekfStatus::kNotInitialized;
-  }
-  if (!SlotInRange(slot)) {
-    return InekfStatus::kBadSlot;
-  }
-  const auto si = static_cast<std::size_t>(slot);
-  if (!active_[si]) {
-    return InekfStatus::kSlotInactive;
-  }
-  const double var0 = sigma * sigma;
-  if (!std::isfinite(height) || !std::isfinite(sigma) || !(sigma > 0.0) || !std::isfinite(var0) ||
-      !std::isnormal(var0) || !(gate_chi2 > 0.0)) {
-    return InekfStatus::kBadGroundModel;
-  }
-
-  // H = [(d̂ × e_z)ᵀ 0 0 … e_zᵀ(d_i) … 0]: P Hᵀ from two column blocks.
-  const Vec3& d = d_[si];
-  const Vec3 h_phi(d.y(), -d.x(), 0.0);
-  const int zi = SlotOffset(slot) + 2;
-  const int D = dim();
-  DiagVector ph(D);
-  ph.noalias() = P_.leftCols<3>() * h_phi;
-  ph += P_.col(zi);
-  const double hph = h_phi.dot(ph.head<3>()) + ph(zi);
-  const double nu = height - d.z();
-  const double s0 = hph + var0;
-  if (!std::isfinite(hph) || !std::isfinite(nu) || !std::isfinite(s0)) {
-    return InekfStatus::kNonFiniteResult;
-  }
-  if (!(s0 > 0.0)) {  // H P Hᵀ ≥ 0 for a positive definite P; σ² > 0
-    return InekfStatus::kNotPositiveDefinite;
-  }
-  GroundUpdateReport out;
-  out.innovation = nu;
-  out.nis = nu * nu / s0;
-  if (!inflate && !(out.nis <= gate_chi2)) {
-    out.result = GroundUpdateResult::kGated;
-    report = out;
-    return InekfStatus::kOk;
-  }
-  const double s = inflate ? s0 + nu * nu : s0;
-  if (!std::isfinite(s)) {
-    return InekfStatus::kNonFiniteResult;
-  }
-  DiagVector gain(D);
-  gain.noalias() = ph / s;
-  DiagVector delta(D);
-  delta.noalias() = gain * nu;
-  bool finite = false;
-  const Updated next = Inject(delta, finite);
-
-  // Rank-1 Joseph form: P − K phᵀ − ph Kᵀ + s K Kᵀ.
-  left_ = P_;
-  left_.noalias() -= gain * ph.transpose();
-  left_.noalias() -= ph * gain.transpose();
-  left_.noalias() += (s * gain) * gain.transpose();
-  Tidy(left_);
-  if (!finite || !left_.allFinite()) {
-    return InekfStatus::kNonFiniteResult;
-  }
-  if (!ActiveBlockPositiveDefinite(left_)) {
-    return InekfStatus::kNotPositiveDefinite;
-  }
-  Commit(next, left_);
-  out.result = inflate ? GroundUpdateResult::kInflated : GroundUpdateResult::kUsed;
-  report = out;
   return InekfStatus::kOk;
 }
 
