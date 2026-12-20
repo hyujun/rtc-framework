@@ -132,3 +132,76 @@ TEST(CapsuleWorkspaceAlloc, PerNodeEvaluationDoesNotMalloc) {
   }
   EXPECT_EQ(gate.count(), 0U) << "노드당 평가 경로가 " << gate.count() << " 회 malloc (RT-1)";
 }
+
+// 부유 베이스 모델 + 묶음만 고른 Bind (base_pairs=false): 노드당 경로는 여전히 할당이 없다.
+TEST(CapsuleWorkspaceAlloc, FloatingBaseGroupBindDoesNotMalloc) {
+  pinocchio::Model model;
+  pinocchio::urdf::buildModel(TestUrdfPath("dual_arm_trunk_hand.urdf"),
+                              pinocchio::JointModelFreeFlyer(), model);
+  ASSERT_EQ(model.nq, model.nv + 1);
+  pinocchio::Data data(model);
+
+  std::string yaml = SpecYaml(0);
+  yaml += "  pair_groups:\n    group_a:\n";
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < kCapsules.size() && n < 12; ++i) {
+    for (std::size_t j = i + 1; j < kCapsules.size() && n < 12; ++j) {
+      yaml += std::string("      - [") + kCapsules[i].name + ", " + kCapsules[j].name + "]\n";
+      ++n;
+    }
+  }
+  // "pairs:" with no entries is a null node: drop it so the file is the groups-only form.
+  const std::string empty_pairs = "  pairs:\n";
+  yaml.erase(yaml.find(empty_pairs), empty_pairs.size());
+
+  rub::CapsuleWorkspace ws;
+  rub::CapsuleWorkspace::BindOptions opt;
+  opt.base_pairs = false;
+  opt.pair_groups = {"group_a"};
+  opt.with_ball = true;
+  ASSERT_EQ(ws.Bind(rub::CapsuleModel::ParseYaml(yaml, "alloc_ff"), model, opt),
+            rub::CapsuleBindStatus::kOk)
+      << ws.BindError();
+  ASSERT_EQ(ws.NumSelfPairs(), 12U);
+  ASSERT_EQ(ws.NumBasePairs(), 0U);
+  ASSERT_EQ(ws.NumBallPairs(), 3U);
+
+  std::mt19937 rng(643);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  std::normal_distribution<double> g(0.0, 1.0);
+  std::vector<Eigen::VectorXd> qs;
+  for (int t = 0; t < 50; ++t) {
+    Eigen::VectorXd q = pinocchio::neutral(model);
+    for (Eigen::Index i = 0; i < 3; ++i) {
+      q[i] = 0.3 * u(rng);
+    }
+    Eigen::Vector4d c(g(rng), g(rng), g(rng), g(rng));
+    q.segment<4>(3) = c.normalized();
+    for (Eigen::Index i = 7; i < q.size(); ++i) {
+      q[i] = u(rng);
+    }
+    qs.push_back(q);
+  }
+  const Eigen::Vector3d p0(0.25, 0.25, 0.95);
+  const Eigen::Vector3d p1(0.15, 0.35, 0.85);
+  const auto tick = [&](const Eigen::VectorXd& q) {
+    pinocchio::computeJointJacobians(model, data, q);
+    ASSERT_TRUE(ws.UpdatePlacements(model, data));
+    ws.SetBall(p0, p1, 0.035);
+    static_cast<void>(ws.EvaluateDistances());
+    ASSERT_TRUE(ws.EvaluateGradients(model, data));
+  };
+  tick(qs[0]);  // warm-up
+
+  {
+    ScopedMallocGate gate;
+    pinocchio::Data probe(model);
+    ASSERT_GT(gate.count(), 0U) << "gate 가 라이브러리 할당을 보지 못한다 — 0 은 뜻이 없다";
+  }
+
+  ScopedMallocGate gate;
+  for (const Eigen::VectorXd& q : qs) {
+    tick(q);
+  }
+  EXPECT_EQ(gate.count(), 0U) << "부유 베이스 평가 경로가 " << gate.count() << " 회 malloc (RT-1)";
+}

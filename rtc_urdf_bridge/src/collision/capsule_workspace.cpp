@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -109,6 +110,8 @@ void CapsuleWorkspace::Swap(CapsuleWorkspace& o) noexcept {
   swap(n_robot_geoms_, o.n_robot_geoms_);
   swap(ball_geom_, o.ball_geom_);
   swap(n_self_pairs_, o.n_self_pairs_);
+  swap(n_base_pairs_, o.n_base_pairs_);
+  swap(group_ranges_, o.group_ranges_);
   swap(with_ball_, o.with_ball_);
   swap(bound_, o.bound_);
   swap(bind_error_, o.bind_error_);
@@ -174,6 +177,8 @@ CapsuleBindStatus CapsuleWorkspace::Bind(std::shared_ptr<const CapsuleModel> spe
     n_robot_geoms_ = 0;
     ball_geom_ = 0;
     n_self_pairs_ = 0;
+    n_base_pairs_ = 0;
+    group_ranges_.clear();
     with_ball_ = false;
     return st;
   };
@@ -186,12 +191,70 @@ CapsuleBindStatus CapsuleWorkspace::Bind(std::shared_ptr<const CapsuleModel> spe
   spec_ = std::move(spec);
   const CapsuleModelSpec& s = spec_->Spec();
 
+  // Which pairs are in, in layout order: [base][selected groups, spec order].
+  const std::size_t n_groups = spec_->NumPairGroups();
+  std::vector<std::uint8_t> group_on(n_groups, 0);
+  for (const std::string& name : options.pair_groups) {
+    const std::optional<std::size_t> g = spec_->FindPairGroup(name);
+    if (!g) {
+      return fail(CapsuleBindStatus::kUnknownPairGroup,
+                  "pair_groups 에 spec 에 없는 이름 '" + name + "' 가 있습니다");
+    }
+    if (group_on[*g] != 0) {
+      return fail(CapsuleBindStatus::kUnknownPairGroup,
+                  "pair_groups 에 '" + name + "' 가 두 번 적혀 있습니다");
+    }
+    group_on[*g] = 1;
+  }
+
+  struct SelectedPair {
+    std::size_t ia;
+    std::size_t ib;
+    int group;
+  };
+
+  std::vector<SelectedPair> selected;
+  std::vector<PairRange> ranges(n_groups);
+  if (options.base_pairs) {
+    for (std::size_t i = 0; i < spec_->NumPairs(); ++i) {
+      const auto [ia, ib] = spec_->PairIndices(i);
+      selected.push_back({ia, ib, -1});
+    }
+  }
+  const std::size_t n_base = selected.size();
+  for (std::size_t g = 0; g < n_groups; ++g) {
+    if (group_on[g] == 0) {
+      continue;
+    }
+    ranges[g].begin = selected.size();
+    for (std::size_t k = 0; k < spec_->NumGroupPairs(g); ++k) {
+      const auto [ia, ib] = spec_->GroupPairIndices(g, k);
+      selected.push_back({ia, ib, static_cast<int>(g)});
+    }
+    ranges[g].end = selected.size();
+  }
+
+  // Only the capsules a selected pair (or, with a ball, ball_capsules) refers to are bound.
+  std::vector<std::uint8_t> referenced(s.capsules.size(), 0);
+  for (const SelectedPair& sp : selected) {
+    referenced[sp.ia] = 1;
+    referenced[sp.ib] = 1;
+  }
+  if (options.with_ball) {
+    for (std::size_t i = 0; i < s.ball_capsules.size(); ++i) {
+      referenced[spec_->BallCapsuleIndex(i)] = 1;
+    }
+  }
+
   geom_model_ = std::make_unique<pinocchio::GeometryModel>();
   geom_of_capsule_.assign(s.capsules.size(), 0);
   std::vector<pinocchio::JointIndex> joint_of_capsule(s.capsules.size(), 0);
   std::vector<double> reach_of_capsule(s.capsules.size(), 0.0);
 
   for (std::size_t i = 0; i < s.capsules.size(); ++i) {
+    if (referenced[i] == 0) {
+      continue;
+    }
     const CapsuleSpec& c = s.capsules[i];
     if (!model.existFrame(c.link, pinocchio::BODY)) {
       return fail(CapsuleBindStatus::kLinkMissing,
@@ -216,8 +279,10 @@ CapsuleBindStatus CapsuleWorkspace::Bind(std::shared_ptr<const CapsuleModel> spe
   n_robot_geoms_ = geom_model_->ngeoms;
 
   pairs_.clear();
-  for (std::size_t i = 0; i < s.pairs.size(); ++i) {
-    const auto [ia, ib] = spec_->PairIndices(i);
+  pairs_.reserve(selected.size() + s.ball_capsules.size());
+  for (const SelectedPair& sp : selected) {
+    const std::size_t ia = sp.ia;
+    const std::size_t ib = sp.ib;
     const std::string where = "쌍 (" + s.capsules[ia].name + ", " + s.capsules[ib].name + ")";
     const pinocchio::JointIndex ja = joint_of_capsule[ia];
     const pinocchio::JointIndex jb = joint_of_capsule[ib];
@@ -236,6 +301,7 @@ CapsuleBindStatus CapsuleWorkspace::Bind(std::shared_ptr<const CapsuleModel> spe
     info.capsule_a = ia;
     info.capsule_b = ib;
     info.is_ball = false;
+    info.group = sp.group;
     info.joint_a = ja;
     info.joint_b = jb;
     LeverArmBound(model, ja, jb, reach_of_capsule[ia], reach_of_capsule[ib], info.lever_arm,
@@ -243,6 +309,8 @@ CapsuleBindStatus CapsuleWorkspace::Bind(std::shared_ptr<const CapsuleModel> spe
     pairs_.push_back(info);
   }
   n_self_pairs_ = pairs_.size();
+  n_base_pairs_ = n_base;
+  group_ranges_ = std::move(ranges);
 
   if (options.catch_frame >= static_cast<pinocchio::FrameIndex>(model.nframes)) {
     return fail(CapsuleBindStatus::kLinkMissing,

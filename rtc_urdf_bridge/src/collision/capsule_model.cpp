@@ -99,12 +99,17 @@ CapsuleSpec ParseCapsule(const YAML::Node& node, std::size_t index) {
   return c;
 }
 
-CapsulePairSpec ParsePair(const YAML::Node& node, std::size_t index) {
-  const std::string where = "pairs[" + std::to_string(index) + "]";
+CapsulePairSpec ParsePair(const YAML::Node& node, const std::string& where) {
   if (!node.IsSequence() || node.size() != 2 || !node[0].IsScalar() || !node[1].IsScalar()) {
     Fail(where + " 는 capsule 이름 2 개의 목록이어야 합니다");
   }
   return CapsulePairSpec{node[0].as<std::string>(), node[1].as<std::string>()};
+}
+
+// Fail messages name a pair by where it lives: "pairs[i]" or "pair_groups.<name>[i]".
+std::string PairLabel(const std::string& group, std::size_t i) {
+  return (group.empty() ? std::string("pairs") : "pair_groups." + group) + "[" + std::to_string(i) +
+         "]";
 }
 
 }  // namespace
@@ -119,6 +124,14 @@ CapsuleModel::CapsuleModel(CapsuleModelSpec spec) : spec_(std::move(spec)) {
   }
   if (spec_.pairs.size() > kMaxCapsulePairs) {
     Fail("pairs 가 " + std::to_string(spec_.pairs.size()) + " 개 — 상한 " +
+         std::to_string(kMaxCapsulePairs));
+  }
+  std::size_t total_pairs = spec_.pairs.size();
+  for (const CapsulePairGroupSpec& g : spec_.pair_groups) {
+    total_pairs += g.pairs.size();
+  }
+  if (total_pairs > kMaxCapsulePairs) {
+    Fail("pairs + pair_groups 의 쌍이 합계 " + std::to_string(total_pairs) + " 개 — 상한 " +
          std::to_string(kMaxCapsulePairs));
   }
   if (spec_.ball_capsules.size() > kMaxBallCapsules) {
@@ -153,20 +166,41 @@ CapsuleModel::CapsuleModel(CapsuleModelSpec spec) : spec_(std::move(spec)) {
   };
 
   std::set<std::pair<std::size_t, std::size_t>> seen_pairs;
-  pair_indices_.reserve(spec_.pairs.size());
-  for (std::size_t i = 0; i < spec_.pairs.size(); ++i) {
-    const CapsulePairSpec& p = spec_.pairs[i];
-    const std::string where = "pairs[" + std::to_string(i) + "] (" + p.a + ", " + p.b + ")";
-    const std::size_t ia = lookup(p.a, where);
-    const std::size_t ib = lookup(p.b, where);
-    if (ia == ib) {
-      Fail(where + " 는 같은 capsule 의 쌍입니다");
+  // One pair list (base or one group) → indices, rejecting what the model alone can judge.
+  const auto resolve = [&](const std::vector<CapsulePairSpec>& list, const std::string& group,
+                           std::vector<std::pair<std::size_t, std::size_t>>& out) {
+    out.reserve(list.size());
+    for (std::size_t i = 0; i < list.size(); ++i) {
+      const CapsulePairSpec& p = list[i];
+      const std::string where = PairLabel(group, i) + " (" + p.a + ", " + p.b + ")";
+      const std::size_t ia = lookup(p.a, where);
+      const std::size_t ib = lookup(p.b, where);
+      if (ia == ib) {
+        Fail(where + " 는 같은 capsule 의 쌍입니다");
+      }
+      const auto key = std::minmax(ia, ib);
+      if (!seen_pairs.insert(key).second) {
+        Fail(where + " 는 중복 쌍입니다 (순서 무관; 기본 쌍 · 모든 묶음에 걸쳐 한 곳에만)");
+      }
+      out.emplace_back(ia, ib);
     }
-    const auto key = std::minmax(ia, ib);
-    if (!seen_pairs.insert(key).second) {
-      Fail(where + " 는 중복 쌍입니다 (순서 무관)");
+  };
+  resolve(spec_.pairs, "", pair_indices_);
+
+  std::set<std::string> seen_groups;
+  group_pair_indices_.resize(spec_.pair_groups.size());
+  for (std::size_t g = 0; g < spec_.pair_groups.size(); ++g) {
+    const CapsulePairGroupSpec& grp = spec_.pair_groups[g];
+    if (grp.name.empty()) {
+      Fail("pair_groups[" + std::to_string(g) + "] 의 이름이 비어 있습니다");
     }
-    pair_indices_.emplace_back(ia, ib);
+    if (!seen_groups.insert(grp.name).second) {
+      Fail("pair_groups 에 '" + grp.name + "' 가 중복됩니다");
+    }
+    if (grp.pairs.empty()) {
+      Fail("pair_groups '" + grp.name + "' 의 쌍 목록이 비어 있습니다");
+    }
+    resolve(grp.pairs, grp.name, group_pair_indices_[g]);
   }
 
   std::set<std::size_t> seen_ball;
@@ -190,6 +224,15 @@ std::optional<std::size_t> CapsuleModel::FindCapsule(std::string_view name) cons
   return std::nullopt;
 }
 
+std::optional<std::size_t> CapsuleModel::FindPairGroup(std::string_view name) const noexcept {
+  for (std::size_t g = 0; g < spec_.pair_groups.size(); ++g) {
+    if (spec_.pair_groups[g].name == name) {
+      return g;
+    }
+  }
+  return std::nullopt;
+}
+
 std::shared_ptr<const CapsuleModel> CapsuleModel::ParseYaml(const std::string& yaml_text,
                                                             std::string_view source_label) {
   YAML::Node root;
@@ -203,7 +246,7 @@ std::shared_ptr<const CapsuleModel> CapsuleModel::ParseYaml(const std::string& y
   if (!top) {
     Fail("최상위 키 'collision_capsules' 가 없습니다 (" + std::string(source_label) + ")");
   }
-  CheckKeys(top, {"capsules", "pairs", "ball_capsules"}, "collision_capsules");
+  CheckKeys(top, {"capsules", "pairs", "pair_groups", "ball_capsules"}, "collision_capsules");
 
   CapsuleModelSpec spec;
   const YAML::Node capsules = top["capsules"];
@@ -218,7 +261,35 @@ std::shared_ptr<const CapsuleModel> CapsuleModel::ParseYaml(const std::string& y
       Fail("collision_capsules.pairs 는 목록이어야 합니다");
     }
     for (std::size_t i = 0; i < pairs.size(); ++i) {
-      spec.pairs.push_back(ParsePair(pairs[i], i));
+      spec.pairs.push_back(ParsePair(pairs[i], PairLabel("", i)));
+    }
+  }
+  if (const YAML::Node groups = top["pair_groups"]; groups) {
+    if (!groups.IsMap()) {
+      Fail("collision_capsules.pair_groups 는 이름 → 쌍 목록의 맵이어야 합니다");
+    }
+    std::set<std::string> seen;
+    for (const auto& kv : groups) {
+      if (!kv.first.IsScalar()) {
+        Fail("collision_capsules.pair_groups 의 키는 묶음 이름이어야 합니다");
+      }
+      CapsulePairGroupSpec grp;
+      grp.name = kv.first.as<std::string>();
+      // yaml-cpp keeps duplicate map keys as separate entries; reject them here.
+      if (grp.name.empty()) {
+        Fail("collision_capsules.pair_groups 에 이름이 빈 묶음이 있습니다");
+      }
+      if (!seen.insert(grp.name).second) {
+        Fail("collision_capsules.pair_groups 에 '" + grp.name + "' 가 중복됩니다");
+      }
+      const YAML::Node list = kv.second;
+      if (!list.IsSequence() || list.size() == 0) {
+        Fail("pair_groups '" + grp.name + "' 는 비어 있지 않은 쌍 목록이어야 합니다");
+      }
+      for (std::size_t i = 0; i < list.size(); ++i) {
+        grp.pairs.push_back(ParsePair(list[i], PairLabel(grp.name, i)));
+      }
+      spec.pair_groups.push_back(std::move(grp));
     }
   }
   if (const YAML::Node balls = top["ball_capsules"]; balls) {

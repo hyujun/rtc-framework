@@ -148,6 +148,8 @@ ws.UpdatePlacements(model, data);  ws.SetBall(p0, p1, r_b);   // 공: 구간 swe
 ws.EvaluateDistances();  ws.EvaluateGradients(model, data);   // Distance(j) · Gradient(j)
 ```
 
+YAML 은 선택 키 `pair_groups` (이름 → 쌍 목록 맵) 를 갖는다 — `pairs` 는 기본 쌍이고 쌍은 기본 · 모든 묶음에 걸쳐 한 곳에만 둔다. `BindOptions{.base_pairs, .pair_groups}` 로 켠다: 쌍 순서는 [기본][고른 묶음 (spec 순)][공], `GroupRange(g)` · `Pair(i).group` 으로 구간을 읽는다. 고른 쌍 (과 `with_ball` 의 `ball_capsules`) 이 참조하는 capsule 만 짓는다.
+
 ## 설정
 
 모델 설정 YAML (`PinocchioModelBuilder(path)`) 템플릿은 [config/](config/) 에 있다 (`serial_arm_config.yaml` · `hand_tree_config.yaml` · `four_bar_config.yaml`).
