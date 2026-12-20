@@ -155,7 +155,7 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     const auto err = mpc::LoadKinodynamicOCPConfig(kino, *mpc_model_, ocp_cfg);
     if (err == mpc::KinodynamicOCPConfigError::kNoError) {
       RCLCPP_INFO(logger_, "[locomotion] %s",
-                  DescribeSelfCollision(ocp_cfg.constraints.self_collision).c_str());
+                  ocp_cfg.constraints.self_collision.Describe().c_str());
     } else {
       RCLCPP_WARN(logger_,
                   "[locomotion] kinodynamic.* was refused at configure (KinodynamicOCPConfigError "

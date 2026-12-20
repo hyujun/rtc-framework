@@ -22,6 +22,7 @@
 #include "rtc_mpc/ocp/contact_constraints.hpp"
 #include "rtc_mpc/ocp/contact_kinematics.hpp"
 #include "rtc_mpc/ocp/contact_tracking_residual.hpp"
+#include "test_utils/fd_helpers.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/jacobian_compare.hpp"
 #include "test_utils/kinodynamic_fixture.hpp"
@@ -46,7 +47,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <random>
@@ -64,6 +64,8 @@ using rtc::mpc::FrameMotion;
 using rtc::mpc::FrictionCone;
 using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::KinodynamicError;
+using tu::AllBitwiseZero;
+using tu::BitwiseZero;
 using tu::ColumnErr;
 using tu::CompareColumns;
 using tu::KinoSample;
@@ -103,23 +105,6 @@ ContactRectangle RegisteredRectangle() {
   r.y_min = -0.03;
   r.y_max = 0.03;
   return r;
-}
-
-bool BitwiseZero(double v) {
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, &v, sizeof(bits));
-  return bits == 0U;
-}
-
-bool AllBitwiseZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {
-  for (Eigen::Index j = 0; j < m.cols(); ++j) {
-    for (Eigen::Index i = 0; i < m.rows(); ++i) {
-      if (!BitwiseZero(m(i, j))) {
-        return false;
-      }
-    }
-  }
-  return true;
 }
 
 bool AnyNonZero(const Eigen::Ref<const Eigen::MatrixXd>& m) {

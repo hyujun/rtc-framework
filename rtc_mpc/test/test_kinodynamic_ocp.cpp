@@ -625,6 +625,7 @@ TEST_F(KinodynamicOCPTest, AnAbsentSelfCollisionSectionIsOff) {
   EXPECT_TRUE(sc.groups.empty());
   EXPECT_TRUE(sc.capsules_file.empty());
   EXPECT_TRUE(sc.EnabledGroups().empty());
+  EXPECT_EQ(sc.Describe(), "self_collision: off");
 }
 
 TEST_F(KinodynamicOCPTest, LoadsTheSelfCollisionSectionAsWritten) {
@@ -650,12 +651,16 @@ TEST_F(KinodynamicOCPTest, LoadsTheSelfCollisionSectionAsWritten) {
   const auto enabled = sc.EnabledGroups();
   ASSERT_EQ(enabled.size(), 1U);
   EXPECT_EQ(enabled[0].name, "arm_torso");
+  // The enabled group only, with the spec's pair count.
+  EXPECT_EQ(sc.Describe(), "self_collision: on | arm_torso: " + std::to_string(tu::kArmTorsoPairs) +
+                               " pairs, mu 1500, delta 0.01 m, margin 0 m");
   // Every group off: loaded, nothing enabled.
   ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(tu::SelfCollisionSection(false, false)),
                                      handler_, cfg),
             Err::kNoError);
   EXPECT_FALSE(cfg.constraints.self_collision.any_enabled);
   EXPECT_EQ(cfg.constraints.self_collision.groups.size(), 2U);
+  EXPECT_EQ(cfg.constraints.self_collision.Describe(), "self_collision: off");
 }
 
 TEST_F(KinodynamicOCPTest, TheSelfCollisionSectionRefusesWhatItCannotUse) {

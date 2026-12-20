@@ -7,15 +7,12 @@
 // ARCH-1); the profile writes it relative to this package's share `config/`
 // (`g1_p1b/collision_capsules.yaml`). Configure-time (non-RT) helpers: the
 // locomotion controller resolves the path before its MPC factory reads the
-// node, and the tests that load the shipped fragment do the same.
+// node, and the tests that load the shipped fragment do the same. What a
+// loaded section does is `rtc::mpc::SelfCollisionConfig::Describe`.
 
 #include <yaml-cpp/yaml.h>
 
 #include <string>
-
-namespace rtc::mpc {
-struct SelfCollisionConfig;
-}
 
 namespace integrated_bringup {
 
@@ -23,11 +20,6 @@ namespace integrated_bringup {
 /// .capsules_file`, when present, is resolved by `ResolveShareConfigPath`. The
 /// input is not modified; a node without the key comes back as a plain clone.
 [[nodiscard]] YAML::Node WithResolvedSelfCollisionPath(const YAML::Node& mpc_node);
-
-/// One line saying what the loaded section does: the enabled groups with
-/// their pair count, mu, delta and margin, or `self_collision: off`. The
-/// evidence that an overlay reached the controller. Allocates.
-[[nodiscard]] std::string DescribeSelfCollision(const rtc::mpc::SelfCollisionConfig& sc);
 
 }  // namespace integrated_bringup
 
