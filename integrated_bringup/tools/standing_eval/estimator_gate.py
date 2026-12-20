@@ -119,14 +119,14 @@ RECALL_FAR_MIN = 0.90  # G6
 PRECISION_FAR_MIN = 0.99  # G7
 SLIP_FP_MAX = 0.005
 ANEES_RATIO = 1.5
-# The numbers the rules give on the registered baseline: the replays of 42 walking
-# (walk 36 · turn_slow 3 · curve 3) and 5 standing truth runs on the shipped values of
-# 2026-11-29 with the support-height pin on, the noise refit to it and the stance's ground
-# height (WE-F09 #1206, WD-454; matched plant, MPC lock-step, commands on sim time, a cell
-# per run: start 3.0 – 3.7 s, yaw-step shift ±0.5 s, command scale 0.97 – 1.03, and an IMU
-# noise seed per run — the sim's accel bias draw sets the start's tilt, unobservable while
-# still, so fewer seeds miss the tail). A regression bar for that condition; another
-# condition (noise values, gait, plant, pin) needs its own baseline.
+# The numbers the rules give on the registered baseline — none in force: the last
+# registration (2026-11-29, WE-F09 #1206) was measured with the support-height pin on, and
+# the pin is gone (#1300), so its numbers judged a condition that no longer ships. A
+# regression bar holds for its own condition only (noise values, gait, plant, pin); the
+# next one is registered with --derive on truth replays of the shipped condition (matched
+# plant, MPC lock-step, commands on sim time, a cell and an IMU noise seed per run — the
+# sim's accel bias draw sets the start's tilt, unobservable while still, so fewer seeds
+# miss the tail).
 THRESHOLD_KEYS = (
     "walk_vel_rms_median",
     "walk_vel_rms_max",
@@ -135,19 +135,12 @@ THRESHOLD_KEYS = (
     "walk_drift_per_step_max",
     "stand_vel_rms_max",
 )
-REGISTERED: dict | None = {
-    "walk_vel_rms_median": 0.003,  # [m/s]
-    "walk_vel_rms_max": 0.003,  # [m/s]
-    "walk_tilt_rms_max": 0.006,  # [rad]
-    "walk_yaw_rms_max": 0.040,  # [rad]
-    "walk_drift_per_step_max": 0.005,  # [m]
-    "stand_vel_rms_max": 0.002,  # [m/s]
-}
-# Its walking-part ANEES, outside the χ² band (recorded; below it — the covariance is about
-# 1.5 times the error): G1 — a later batch's walking replay ANEES ≤ ANEES_RATIO × this —
-# is judged with the registered thresholds. None (REGISTERED too) is the state before a
-# (re-)registration: --derive only.
-ANEES_WALK_BASELINE: float | None = 0.683
+REGISTERED: dict | None = None  # {key: value} over THRESHOLD_KEYS ([m/s] · [rad] · [m])
+# Its walking-part ANEES when outside the χ² band (recorded; the withdrawn one, 0.683, was
+# below it): G1 — a later batch's walking replay ANEES ≤ ANEES_RATIO × this — is judged
+# with the registered thresholds. None (REGISTERED too) is the state before a
+# (re-)registration, and the current one: --derive only.
+ANEES_WALK_BASELINE: float | None = None
 ANEES_WALK_BASELINE_TOL = 5e-4  # its rounding
 
 # ── closed loop (WD-358) ──────────────────────────────────────────────────
