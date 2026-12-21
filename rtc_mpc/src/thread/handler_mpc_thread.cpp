@@ -298,6 +298,9 @@ void HandlerMPCThread::StashRecord(SolveOutcome outcome, int err, const MPCSolut
     r.prim_inf = std::numeric_limits<double>::quiet_NaN();
     r.consumed_prim = std::numeric_limits<double>::quiet_NaN();
   }
+  if (phase_manager_ == nullptr || !phase_manager_->LastReferenceTrace(r.ref_trace)) {
+    r.ref_trace = ReferenceTrace{};
+  }
   record_pending_ = true;
 }
 

@@ -557,6 +557,29 @@ TEST_F(LocomotionPhaseManagerTest, ATickWithoutAReferenceGivesNoHorizon) {
   EXPECT_EQ(m.LastUpdateError(), LocomotionPhaseError::kNoSnapshot);
 }
 
+TEST_F(LocomotionPhaseManagerTest, TheReferenceTraceIsThisTicksOrNoValue) {
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  const rtc::mpc::PhaseManagerBase& base = m;
+  rtc::mpc::ReferenceTrace trace;
+  ASSERT_TRUE(base.LastReferenceTrace(trace));
+  EXPECT_EQ(trace.anchor_engaged, -1) << "no Update yet";
+
+  m.SetCommand(WalkCommand());
+  ASSERT_NE(Tick(m, snap, 1.1).horizon, nullptr);
+  ASSERT_TRUE(base.LastReferenceTrace(trace));
+  EXPECT_GE(trace.anchor_engaged, 0);
+  EXPECT_TRUE(std::isfinite(trace.psi1));
+  EXPECT_TRUE(std::isfinite(trace.base_height_ref0));
+
+  // A tick the scheduler refuses never reaches Build: no value, not the last tick's.
+  ASSERT_EQ(Tick(m, snap, 1.05).horizon, nullptr);
+  ASSERT_TRUE(base.LastReferenceTrace(trace));
+  EXPECT_EQ(trace.anchor_engaged, -1);
+  EXPECT_TRUE(std::isnan(trace.psi1));
+}
+
 TEST_F(LocomotionPhaseManagerTest, ACommandFromAnotherThreadReachesTheNextUpdate) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);

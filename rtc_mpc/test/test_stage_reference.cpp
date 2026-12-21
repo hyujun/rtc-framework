@@ -1007,6 +1007,90 @@ TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
   EXPECT_EQ(walk.builder.active().stages[0].q[1], moved.q[1]);
 }
 
+// The diagnostic trace: what the first knots asked for, read back from the builder.
+TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "Panda URDF not installed";
+  }
+  constexpr double kF = 0.7, kH = 1.0;  // the registered fixture's fraction and horizon
+  // Before any Build: no value.
+  {
+    Rig rig;
+    const ReferenceTrace& t = rig.builder.trace();
+    EXPECT_EQ(t.anchor_engaged, -1);
+    EXPECT_TRUE(std::isnan(t.psi0) && std::isnan(t.psi1) && std::isnan(t.psi1_rate_extension));
+    EXPECT_TRUE(std::isnan(t.anchor_dx) && std::isnan(t.anchor_dy));
+    EXPECT_TRUE(std::isnan(t.support_level0) && std::isnan(t.base_height_ref0));
+  }
+  // A walking window: no anchor; the yaw terms are the registered knots.
+  {
+    Rig rig;
+    rig.Walk(kT0, true);
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+              ReferenceError::kNoError);
+    const ReferenceTrace& t = rig.builder.trace();
+    const StageReference& st0 = rig.builder.active().stages[0];
+    EXPECT_EQ(t.anchor_engaged, 0);
+    EXPECT_EQ(t.anchor_dx, 0.0);
+    EXPECT_EQ(t.anchor_dy, 0.0);
+    EXPECT_NEAR(t.psi0, kPsi0, kTol);
+    EXPECT_NEAR(t.psi1, kPsi1, kTol);
+    EXPECT_NEAR(t.psi1_rate_extension, kF * kH * kWm / 2.0, kTol);
+    EXPECT_NEAR(t.psi1 - t.psi0 - t.psi1_rate_extension,
+                kF * kH * (tu::RegisteredCommand().omega_z) / 2.0, kTol);
+    EXPECT_EQ(t.base_height_ref0, st0.q[2]);
+    EXPECT_NEAR(t.base_height_ref0 - t.support_level0, 0.75, kTol);
+    EXPECT_NEAR(t.support_level0, SupportLevel(rig.builder.active(), 0), kTol);
+    // A failed Build leaves "no value", not the earlier tick's.
+    FilteredCommand low = tu::RegisteredCommand();
+    low.base_height = 0.0;  // not above the soles
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), low),
+              ReferenceError::kBaseBelowTerrain);
+    EXPECT_EQ(rig.builder.trace().anchor_engaged, -1);
+    EXPECT_TRUE(std::isnan(rig.builder.trace().psi1));
+    // And ClearTrace does the same by hand.
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+              ReferenceError::kNoError);
+    rig.builder.ClearTrace();
+    EXPECT_EQ(rig.builder.trace().anchor_engaged, -1);
+  }
+  // A still command over a full-stance window: the anchor engages, and its step
+  // is knot 0 minus the measured base; the same window with the anchor off
+  // reports 0.
+  for (const bool on : {true, false}) {
+    Rig rig;
+    YAML::Node y = tu::ReferenceYaml(rig.model, rig.q_default, false, {});
+    y["stand_anchor"]["enabled"] = on;
+    ASSERT_EQ(LoadReferenceConfig(y, tu::ActuatedJointNames(rig.model), rig.cfg),
+              ReferenceError::kNoError);
+    ASSERT_EQ(
+        rig.builder.Init(rig.handler, rig.cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
+        ReferenceError::kNoError);
+    rig.scheduler.SetPolicyEnabled(false);
+    ASSERT_EQ(rig.scheduler.Advance(kT0, tu::RegisteredCommand(false), PlanarVelocity{}),
+              GaitSchedulerError::kNoError);
+    const MPCStateSnapshot snap = rig.Snapshot();
+    ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, tu::RegisteredCommand(false)),
+              ReferenceError::kNoError);
+    const ReferenceTrace& t = rig.builder.trace();
+    const StageReference& st0 = rig.builder.active().stages[0];
+    EXPECT_EQ(t.anchor_engaged, on ? 1 : 0);
+    EXPECT_EQ(t.anchor_dx, st0.q[0] - snap.q[0]);
+    EXPECT_EQ(t.anchor_dy, st0.q[1] - snap.q[1]);
+    if (on) {
+      EXPECT_GT(std::hypot(t.anchor_dx, t.anchor_dy), 1e-3);
+    } else {
+      EXPECT_EQ(t.anchor_dx, 0.0);
+      EXPECT_EQ(t.anchor_dy, 0.0);
+    }
+    // An invalid command has no yaw rate: knot 1 is the measured rate alone.
+    EXPECT_NEAR(t.psi1 - t.psi0, t.psi1_rate_extension, kTol);
+    EXPECT_NEAR(t.psi1_rate_extension, kF * kH * kWm / 2.0, kTol);
+    EXPECT_EQ(t.base_height_ref0, st0.q[2]);
+    EXPECT_NEAR(t.support_level0, SupportLevel(rig.builder.active(), 0), kTol);
+  }
+}
+
 TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   if (UrdfMissing()) {
     GTEST_SKIP() << "Panda URDF not installed";

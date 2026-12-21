@@ -236,8 +236,8 @@ TEST(ContactGate, TheSettleTimeFreesRollAndPitchThenTakesTheAnchorAnew) {
 }
 
 // A load within the grace time is the planned touch-down: the gains come back
-// and the anchor the activation latched stays. Only a later one is anchored
-// anew and settles.
+// and the anchor the activation latched stays, then settles like every seen
+// touch-down (#1300). Only a later one is anchored anew on the load.
 TEST(ContactGate, ALoadWithinTheGraceTimeIsAnOnTimeTouchDown) {
   ContactGateConfig config = Config(false, true, /*settle=*/3);
   config.late_grace_ticks = 2;
@@ -250,17 +250,31 @@ TEST(ContactGate, ALoadWithinTheGraceTimeIsAnOnTimeTouchDown) {
       static_cast<void>(gate.Step(kA, Seen(kA)));
     }
   };
-  // Loaded on the planned tick: nothing to wait for, nothing asked.
+  // The anchor the touch-down kept frees roll / pitch for the settle time (3
+  // ticks with the load's), then is taken anew once.
+  const auto settles = [&gate](const ContactGateOutput& first) {
+    EXPECT_EQ(first.mask, kBoth);
+    EXPECT_EQ(first.relatch | first.free, 0U) << "the activation's anchor stays";
+    EXPECT_EQ(first.settle, kB);
+    EXPECT_EQ(gate.Phase(1), ContactGatePhase::kSettling);
+    const ContactGateOutput mid = gate.Step(kBoth, Seen(kBoth));
+    EXPECT_EQ(mid.settle, kB);
+    EXPECT_EQ(mid.relatch, 0U);
+    const ContactGateOutput done = gate.Step(kBoth, Seen(kBoth));
+    EXPECT_EQ(done.settle, 0U);
+    EXPECT_EQ(done.relatch, kB);
+    EXPECT_EQ(gate.Phase(1), ContactGatePhase::kHeld);
+  };
+  // Loaded on the planned tick: nothing to wait for; it settles.
   swing();
   ContactGateOutput out = gate.Step(kBoth, Seen(kBoth));
-  EXPECT_EQ(out.mask, kBoth);
-  EXPECT_EQ(out.relatch | out.free | out.settle, 0U);
-  // Loaded on the second tick (inside the grace time): the wait ends, the anchor stays.
+  settles(out);
+  // Loaded on the second tick (inside the grace time): the wait ends, the
+  // anchor stays and settles.
   swing();
   EXPECT_EQ(gate.Step(kBoth, Seen(kA)).free, kB);
   out = gate.Step(kBoth, Seen(kBoth));
-  EXPECT_EQ(out.relatch | out.free | out.settle, 0U);
-  EXPECT_EQ(gate.Phase(1), ContactGatePhase::kHeld);
+  settles(out);
   EXPECT_EQ(gate.LateCount(), 0U);
   // Loaded on the third tick: late.
   swing();

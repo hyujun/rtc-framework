@@ -225,9 +225,13 @@ locomotion_controller:
   #   late   a planned contact's anchor does not pull until the load is seen
   #          (at most late_timeout_s; then it is taken where the foot is). A
   #          load within late_grace_s is an on-time touch-down: the gains come
-  #          back and nothing else changes; later, the anchor is taken anew
-  #   settle_s  after an anchor is taken on an early or a late touch-down its
-  #          roll / pitch stay free this long, then it is taken anew (0 = none)
+  #          back and the anchor stays; later, the anchor is taken anew
+  #   settle_s  after every touch-down seen under load (early, on time, late)
+  #          the anchor's roll / pitch stay free this long, then it is taken
+  #          anew (0 = none). On time included (#1300): an anchor taken while
+  #          the sole still rolls onto a 5° slope held the stand ~1 % of its
+  #          weight off balance through the ankle servo, and the stop crept
+  #          into a plan loss; with it the slope stands (sim, R5 · Pm5).
   # Loaded: the normal force above load_threshold_n [N] for confirm_ticks
   # control ticks in a row (and unloaded the same way).
   # `source: residual` needs no force sensor: the load is read off the joint

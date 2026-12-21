@@ -18,16 +18,19 @@
 //          closed as planned, but its anchor does not pull (position gain 0)
 //          until the load is seen. Seen within the grace time, the touch-down
 //          was on time: the gains come back and the anchor stays the one the
-//          activation latched — nothing else changes, so a walk whose feet
-//          land as planned is the walk without the gate. Seen later, the
-//          anchor is taken anew (counted). No load within the timeout: the
-//          anchor is taken where the foot is and the contact goes on as
-//          planned (counted).
-//   settle after an anchor is taken on a touch-down the plan did not time
-//          (an early contact, a late one), its roll / pitch do not pull for a
-//          while, then the anchor is taken anew: the first load comes while
-//          the sole is still rolling flat, and an anchor from that tick holds
-//          the foot off the pose it rests in for the whole stance.
+//          activation latched (it settles, below). Seen later, the anchor is
+//          taken anew (counted). No load within the timeout: the anchor is
+//          taken where the foot is and the contact goes on as planned
+//          (counted).
+//   settle every touch-down seen under load — early, on time (within the
+//          grace time, or loaded on the planned tick) or late — has its
+//          anchor's roll / pitch not pull for a while, then the anchor is
+//          taken anew: the first load comes while the sole is still rolling
+//          flat, and an anchor from that tick holds the foot off the pose it
+//          rests in for the whole stance. On a slope that offset reached
+//          0.05 rad, and the servo working against it pushed the standing
+//          body forward by about 1 % of its weight (#1300). A touch-down
+//          not seen (no valid observation, or the timeout) does not settle.
 // The expected touch-down of a swing is the planned length of the last swing
 // that ended (any foot): no look-ahead into the plan is needed, and the first
 // swing of a walk takes no early contact.
@@ -264,7 +267,7 @@ class ContactGate {
             f.wait_ticks = 0;
           } else {
             f.phase = ContactGatePhase::kHeld;
-            f.settle_left = 0;
+            f.settle_left = loaded ? cfg_.settle_ticks : 0;  // seen: it settles
           }
         } else if (f.phase == ContactGatePhase::kEarly) {
           expected_swing_ticks_ = f.swing_ticks;
@@ -278,6 +281,8 @@ class ContactGate {
               out.relatch |= bit;
               f.settle_left = cfg_.settle_ticks;
               ++late_count_;
+            } else {
+              f.settle_left = cfg_.settle_ticks;  // on time: the anchor stays, and settles
             }
           } else if (!valid || f.wait_ticks >= cfg_.late_timeout_ticks) {
             out.relatch |= bit;

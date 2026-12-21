@@ -1172,7 +1172,9 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "obs_fz_a,obs_fz_b,obs_contact_touch,obs_seed_ticks,"
       "sample_dq_max,sample_dq_joint,sample_quat_dist,sample_reject_joint,sample_reject_q,"
       "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
-      "sample_hold_dq_max";
+      "sample_hold_dq_max,"
+      "mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
+      "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1181,7 +1183,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",0,-1,-1,-1,-1,-1,0,0"
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1"
-      ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan";
+      ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan"
+      ",nan,nan,nan,-1,nan,nan,nan,nan";  // the reference trace: no value
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

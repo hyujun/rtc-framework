@@ -26,6 +26,7 @@
 /// subclass may declare further entry points safe from other threads.
 
 #include "rtc_mpc/phase/phase_context.hpp"
+#include "rtc_mpc/reference/reference_trace.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
 
 #pragma GCC diagnostic push
@@ -100,6 +101,15 @@ class PhaseManagerBase {
   /// @brief Jump to @p phase_id bypassing transition guards (diagnostics /
   ///        scripted scenarios). Idempotent if already in that phase.
   virtual void ForcePhase(int phase_id) = 0;
+
+  /// @brief Copy what this manager's last `Update` asked of the reference at
+  ///        its first knots (diagnostic only). Returns false — and leaves
+  ///        @p out untouched — when the manager has no such read-out; true
+  ///        otherwise, with `out` the "no value" trace if that tick built none.
+  [[nodiscard]] virtual bool LastReferenceTrace(ReferenceTrace& out) const noexcept {
+    static_cast<void>(out);
+    return false;
+  }
 
  protected:
   PhaseManagerBase() = default;
