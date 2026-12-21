@@ -403,6 +403,8 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",sample_dq_max,sample_dq_joint,sample_quat_dist,sample_reject_joint,sample_reject_q,"
         "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
         "sample_hold_dq_max";
+  os << ",mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
+        "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -539,6 +541,12 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
      << k.reject_q << ',' << static_cast<unsigned>(k.reject_kind) << ',' << k.reject_n << ','
      << k.height << ',' << static_cast<int>(s.hold_check) << ',' << s.hold_joint << ','
      << s.hold_dq_max;
+  // The newest MPC attempt's reference trace: NaN / −1 = no value (no MPC, or
+  // that attempt built no reference); anchor_dx/dy are 0 when no anchor engaged.
+  const auto& rt = m.ref_trace;
+  os << ',' << rt.psi0 << ',' << rt.psi1 << ',' << rt.psi1_rate_extension << ','
+     << rt.anchor_engaged << ',' << rt.anchor_dx << ',' << rt.anchor_dy << ',' << rt.support_level0
+     << ',' << rt.base_height_ref0;
 }
 
 }  // namespace integrated_bringup

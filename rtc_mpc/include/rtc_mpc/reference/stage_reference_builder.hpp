@@ -145,6 +145,7 @@
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
 #include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/reference_trace.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/swing_trajectory.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
@@ -287,6 +288,15 @@ class StageReferenceBuilder {
   ///        Valid until the next Build.
   [[nodiscard]] const HorizonReference& active() const noexcept { return *slots_[active_]; }
 
+  /// @brief What the last Build asked for at its first knots (diagnostic).
+  ///        Default-constructed ("no value") before the first Build and after a
+  ///        Build that failed or was cleared by @ref ClearTrace.
+  [[nodiscard]] const ReferenceTrace& trace() const noexcept { return trace_; }
+
+  /// @brief Back to "no value" — the manager calls it at the start of a tick so
+  ///        a tick that never reaches Build does not report an older one's.
+  void ClearTrace() noexcept { trace_ = ReferenceTrace{}; }
+
   [[nodiscard]] bool initialized() const noexcept { return initialized_; }
 
   [[nodiscard]] int n_nodes() const noexcept { return n_nodes_; }
@@ -339,6 +349,7 @@ class StageReferenceBuilder {
   /// The measured height of each contact when a successful Build last saw it in stance at node 0.
   std::array<double, kMaxContacts> lift_z_{};
   std::array<bool, kMaxContacts> lift_known_{};
+  ReferenceTrace trace_{};
   std::array<Nominal, kMaxContacts> nominal_{};
   std::array<std::uint32_t, kMaxHorizon + 1> modes_{};
   SwingConfig swing_{};

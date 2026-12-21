@@ -147,6 +147,13 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   /// @brief `RequestGait(phase_id)`; a negative id is dropped.
   void ForcePhase(int phase_id) override;
 
+  /// @brief The builder's trace of the last `Update` (no value when that tick
+  ///        built no reference). Owner thread only.
+  [[nodiscard]] bool LastReferenceTrace(ReferenceTrace& out) const noexcept override {
+    out = builder_.trace();
+    return true;
+  }
+
   // ── Any thread ──────────────────────────────────────────────────────────────
 
   /// @brief Store the command the next `Update` reads. One writer thread at a

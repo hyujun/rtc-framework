@@ -460,6 +460,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
                                                 const MPCStateSnapshot& snapshot,
                                                 const FilteredCommand& cmd, const NodeGrid* grid,
                                                 std::int64_t first_index) noexcept {
+  trace_ = ReferenceTrace{};  // "no value" until this Build succeeds
   if (!initialized_) {
     return ReferenceError::kNotInitialised;
   }
@@ -842,6 +843,14 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   double support = 0.0;
   static_cast<void>(SupportLevel(level0.data(), n_contacts, (1U << n_contacts) - 1U, support));
 
+  ReferenceTrace trace{};
+  trace.psi0 = psi0;
+  trace.psi1 = psi1;
+  trace.psi1_rate_extension = f * H * w_m / 2.0;
+  trace.anchor_engaged = anchored ? 1 : 0;
+  trace.anchor_dx = anchored ? a0x - p0x : 0.0;
+  trace.anchor_dy = anchored ? a0y - p0y : 0.0;
+
   HorizonReference& out = *slots_[1 - active_];
   for (int k = 0; k < n_nodes_; ++k) {
     StageReference& st = out.stages[static_cast<std::size_t>(k)];
@@ -865,6 +874,10 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       static_cast<void>(SupportLevel(levels.data(), n_contacts, st.mode, support));
     }
     st.q[2] = support + cmd.base_height;
+    if (k == 0) {
+      trace.support_level0 = support;
+      trace.base_height_ref0 = st.q[2];
+    }
     YawQuaternion(psi, &st.q[3]);
     const double cr = std::cos(psi0 - psi);
     const double sr = std::sin(psi0 - psi);
@@ -978,6 +991,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   out.nv = static_cast<std::uint32_t>(nv);
   out.n_contact_vars = static_cast<std::uint32_t>(layout.n_contact_vars);
   active_ = 1 - active_;
+  trace_ = trace;
   for (std::size_t c = 0; c < n_contacts; ++c) {
     if ((modes_[0] & (1U << c)) != 0) {
       lift_z_[c] = foot[c].z;  // where it will have lifted off from

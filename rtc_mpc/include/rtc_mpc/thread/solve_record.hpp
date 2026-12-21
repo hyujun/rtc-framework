@@ -36,6 +36,8 @@
 /// sees the NEWEST record, not every one: two attempts can finish between
 /// two of its reads, which `seq` and `counts` show.
 
+#include "rtc_mpc/reference/reference_trace.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +76,10 @@ struct SolveRecord {
   std::uint64_t plan_id{0};         ///< the manager's id when kPublished, 0 otherwise
   /// Records by outcome so far in this run (index = outcome value).
   std::array<std::uint64_t, kSolveOutcomeCount> counts{};
+  /// What the attempt's reference build asked for at its first knots
+  /// (`ReferenceTrace`, diagnostic). "No value" (anchor −1, NaN doubles) when
+  /// the phase manager has none or the attempt built no reference.
+  ReferenceTrace ref_trace{};
 };
 
 static_assert(std::is_trivially_copyable_v<SolveRecord>,

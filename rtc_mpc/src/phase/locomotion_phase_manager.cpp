@@ -195,6 +195,7 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     SetLastError(LocomotionPhaseError::kNotInitialised);
     return Context(nullptr);
   }
+  builder_.ClearTrace();
   command_slot_.LoadInto(command_);
   measured_ = MeasuredPlanarVelocity(state);
   if (!anchored_ && std::isfinite(t)) {
