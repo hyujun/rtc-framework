@@ -276,11 +276,12 @@ locomotion_controller:
     # and leaves the touch-down where it is. The next touch-down is expected as
     # late as the later of the last two (within late_grace_s: on time, not
     # stretched), at most hold_max_s; what that misses, the other foot is held
-    # down for as above (#1300 S3-5 R2).
+    # down for as above (#1300 S3-5 R2). Judged on 46 sim
+    # cells against both off: no support short of the plan, no more falls (S3-6).
     support_hold:
-      enabled: false
+      enabled: true
       hold_max_s: 0.14          # [s]
-      stretch_plan: false
+      stretch_plan: true
 
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;
