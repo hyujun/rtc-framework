@@ -139,6 +139,30 @@ TEST_F(LocomotionAlloc, TheMpcPathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
+// sanity.joint_gap: saturate: a plan with joints past joint_delta_rad, followed
+// with them pulled to the bound.
+TEST_F(LocomotionAlloc, TheSaturatedPlanPathAllocatesNothing) {
+  YAML::Node cfg = MpcConfig();
+  cfg["mpc"]["sanity"]["joint_gap"] = "saturate";
+  Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_mpc_saturate_alloc");
+  StandingStub* const s = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(s, nullptr);
+  s->joint_offset = 0.6;
+  s->joint_offset_last = 0.9;
+  s->joint_gain = 5.0;
+  Activate();
+  MakeStanding();
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->LastDiag().sample.sat_joints == 2; }));
+  std::size_t worst = 0;
+  int saturated = 0;
+  for (int k = 0; k < 30; ++k) {
+    worst = std::max(worst, GatedTick(false));
+    saturated += ctrl_->LastDiag().sample.sat_joints == 2 ? 1 : 0;
+  }
+  EXPECT_EQ(saturated, 30);
+  EXPECT_EQ(worst, 0U);
+}
+
 // The observed contact on the tick: the observer, the gate, the anchor gains
 // and the re-latch, through a wait for the load and an early contact.
 TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {

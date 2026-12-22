@@ -123,8 +123,18 @@ LocomotionMpcConfig ParseMpc(const YAML::Node& n, const std::string& where) {
             {"enabled"});
   out.riccati_enabled = ReadBool(r, "enabled", ric);
   const std::string san = where + ".sanity";
-  CheckKeys(n["sanity"], san, {"joint_delta_rad", "base_speed", "wrench_scale"});
+  CheckKeys(n["sanity"], san, {"joint_delta_rad", "joint_gap", "base_speed", "wrench_scale"});
   out.sanity_joint_delta_rad = ReadPositive(n["sanity"], "joint_delta_rad", san, false);
+  std::string gap;
+  try {
+    gap = n["sanity"]["joint_gap"].as<std::string>();
+  } catch (const YAML::Exception&) {
+    Refuse(san + ".joint_gap", "expected a string, got " + Spelling(n["sanity"]["joint_gap"]));
+  }
+  if (gap != "refuse" && gap != "saturate") {
+    Refuse(san + ".joint_gap", "must be refuse or saturate, got '" + gap + "'");
+  }
+  out.sanity_joint_gap_saturate = gap == "saturate";
   out.sanity_base_speed = ReadPositive(n["sanity"], "base_speed", san, false);
   out.sanity_wrench_scale = ReadPositive(n["sanity"], "wrench_scale", san, false);
   // `activation_height:` (optional; absent = config).
