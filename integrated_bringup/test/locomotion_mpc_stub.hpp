@@ -42,6 +42,16 @@ struct LocomotionControllerTestAccess {
 
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
 
+  /// The last state the controller wrote for the MPC thread.
+  static rtc::mpc::MPCStateSnapshot MpcState(const LocomotionController& c) {
+    return c.mpc_manager_.ReadState();
+  }
+
+  /// The control tick [s].
+  static double TickS(const LocomotionController& c) {
+    return static_cast<double>(c.tick_dt_ns_) * 1e-9;
+  }
+
   static std::uint32_t EstimatorPrior(const LocomotionController& c) { return c.EstimatorPrior(); }
 
   // The MPC counters as the 1 Hz timer reads them, and the timer itself.

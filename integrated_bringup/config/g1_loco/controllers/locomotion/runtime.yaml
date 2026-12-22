@@ -262,6 +262,18 @@ locomotion_controller:
       kin_rise_mps: 0.15        #   within kin_window_s, slowed by more than this
       kin_window_s: 0.02        # whole control ticks
       kin_hold_s: 0.02          # whole control ticks
+    # support_hold (needs late: true): a touch-down that came late does not
+    # shorten the double support after it. While a planned contact waits for
+    # its load the gait clock is held — the MPC runs the gait that much later,
+    # in whole nodes — and a foot the plan lifts meanwhile, or before the
+    # planned support has run from the touch-down, stays down. Without it the
+    # other foot lifted on the plan's clock: on the 5° downhill 29 – 31 of the
+    # planned 53 ticks of double support were left (#1300 S3-4b pilot). A
+    # hold longer than hold_max_s (one wait, or waits back to back) stops it,
+    # counted. Off: the plan's clock.
+    support_hold:
+      enabled: false
+      hold_max_s: 0.14          # [s]
 
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;

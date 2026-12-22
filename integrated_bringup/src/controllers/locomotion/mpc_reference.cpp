@@ -506,6 +506,11 @@ void LocomotionController::LogMpcTick() noexcept {
 
 void LocomotionController::WriteMpcState() noexcept {
   mpc_manager_.SetContactMask(contact_mask_);
+  // support_hold (header): how long the gait clock has been held in all.
+  mpc_manager_.SetScheduleDelay(contact_observer_
+                                    ? static_cast<double>(contact_gate_.DelayTicks()) *
+                                          static_cast<double>(tick_dt_ns_) * 1e-9
+                                    : 0.0);
   mpc_manager_.WriteState(qp_state_.q, qp_state_.v, mpc_t_ns_, measured_.sequence);
 }
 
@@ -893,6 +898,9 @@ void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept 
                                               contact_frames_full_.size()));
   // Never a contact the model does not have, never fewer than the plan holds.
   const std::uint32_t mask = (g.mask | planned) & all_contacts_mask_;
+  // A contact the support hold keeps closed is the plan's for the estimator's
+  // prior too (EstimatorPrior): the plan holds it again once its clock catches up.
+  planned_mask_ = planned | (g.support_hold & all_contacts_mask_);
   if (rtc::tsid::ContactConstraint* rows = qp_.ContactRows()) {
     using Vec6 = Eigen::Matrix<double, 6, 1>;
     // Roll / pitch free while the sole settles (rows 3, 4 of the 6D error).

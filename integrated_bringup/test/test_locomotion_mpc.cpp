@@ -1174,7 +1174,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
       "sample_hold_dq_max,"
       "mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
-      "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
+      "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z,"
+      "hold_delay_ticks,support_holds,hold_caps";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1184,7 +1185,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1"
       ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan"
-      ",nan,nan,nan,-1,nan,nan,nan,nan";  // the reference trace: no value
+      ",nan,nan,nan,-1,nan,nan,nan,nan"  // the reference trace: no value
+      ",-1,-1,-1";                       // the support hold: off
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
@@ -1905,6 +1907,65 @@ TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
   EXPECT_EQ(Stiffness(1), Vec6::Ones());
 }
 
+// support_hold: while sole 1 waits, every tick holds the gait clock (the
+// diag's count, and the MPC's state snapshot in seconds) and sole 0, lifted by
+// the plan meanwhile, stays down. The load ends both: no support measured yet,
+// so nothing is held after it. Off: the counts −1, the snapshot's hold 0.
+TEST_F(LocomotionContactGateTest, TheSupportHoldHoldsTheClockAndTheOtherSoleWhileOneWaits) {
+  YAML::Node cfg = GateConfig(/*early=*/false, /*late=*/true);
+  YAML::Node sh = cfg["contact_observation"]["support_hold"];
+  sh["enabled"] = true;
+  sh["hold_max_s"] = 50.0;
+  BringUpWithLane(cfg);
+  ReachTheWait();
+  const std::int64_t held0 = ctrl_->LastDiag().hold_delay_ticks;
+  EXPECT_GE(held0, 1);
+  for (int k = 1; k <= 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, held0 + k) << k;
+  }
+  const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
+  ASSERT_GT(tick_s, 0.0);
+  ASSERT_TRUE(LaneTickUntil([this, tick_s] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s > 5.5 * tick_s;
+  })) << "the hold reaches the MPC";
+  const double sent = LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s;
+  EXPECT_NEAR(sent / tick_s, std::round(sent / tick_s), 1e-9) << "whole ticks";
+  EXPECT_LE(sent, static_cast<double>(ctrl_->LastDiag().hold_delay_ticks) * tick_s + 1e-12);
+  stub_->mask = 0b10U;  // the plan lifts sole 0 while sole 1 waits
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(0) == 5; })) << SourceName();
+  for (int k = 0; k < 10; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b11) << "sole 0 held, tick " << k;
+    EXPECT_EQ(Phase(0), 5) << k;
+    EXPECT_EQ(LocomotionControllerTestAccess::EstimatorPrior(*ctrl_) & 0b01U, 0b01U)
+        << "the estimator's prior holds it too, tick " << k;
+  }
+  EXPECT_EQ(ctrl_->LastDiag().support_holds, 1);
+  SetForce(1, 150.0);
+  ASSERT_TRUE(Applied(0b10U)) << SourceName();
+  EXPECT_EQ(Phase(1), 0);
+  EXPECT_EQ(Phase(0), 1) << "lifted once sole 1 is down";
+  const std::int64_t held = ctrl_->LastDiag().hold_delay_ticks;
+  last_out_ = LaneTick();
+  EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, held) << "no wait, no hold";
+  EXPECT_EQ(ctrl_->LastDiag().hold_caps, 0);
+}
+
+TEST_F(LocomotionContactGateTest, WithoutTheSupportHoldTheClockIsThePlans) {
+  BringUpWithLane(GateConfig(/*early=*/false, /*late=*/true));
+  ReachTheWait();
+  for (int k = 0; k < 40; ++k) {
+    last_out_ = LaneTick();
+  }
+  EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, -1);
+  EXPECT_EQ(ctrl_->LastDiag().support_holds, -1);
+  EXPECT_EQ(ctrl_->LastDiag().hold_caps, -1);
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s, 0.0);
+  stub_->mask = 0b10U;
+  ASSERT_TRUE(Applied(0b10U)) << "sole 0 lifts on the plan";
+}
+
 // The profile as shipped, unpinned: the estimated base and the residual
 // observation with late and settle, which configure accepts with the MPC on.
 TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidualObservation) {
@@ -2045,6 +2106,43 @@ TEST(LocomotionContactObservationConfig, TheResidualSectionIsRequiredAndChecked)
   }
   refused([](YAML::Node r) { r["confirm_ticks"] = 2.5; }, "confirm not whole");
   refused([](YAML::Node r) { r["damping"] = -1e-3; }, "negative damping");
+}
+
+TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndChecked) {
+  YAML::Node base = YAML::Clone(ShippedConfig());
+  ASSERT_TRUE(base["contact_observation"]["support_hold"]) << "shipped for an overlay to switch on";
+  EXPECT_FALSE(ParseLocomotionControllerConfig(base).contact_observation.support_hold.enabled)
+      << "shipped off";
+  {
+    YAML::Node on = YAML::Clone(base);
+    on["contact_observation"]["support_hold"]["enabled"] = true;
+    const auto sh = ParseLocomotionControllerConfig(on).contact_observation.support_hold;
+    EXPECT_TRUE(sh.enabled);
+    EXPECT_EQ(sh.hold_max_s,
+              base["contact_observation"]["support_hold"]["hold_max_s"].as<double>());
+  }
+  {
+    YAML::Node absent = YAML::Clone(base);
+    absent["contact_observation"].remove("support_hold");
+    EXPECT_FALSE(ParseLocomotionControllerConfig(absent).contact_observation.support_hold.enabled);
+  }
+  {
+    YAML::Node no_late = YAML::Clone(base);
+    no_late["contact_observation"]["late"] = false;
+    no_late["contact_observation"]["support_hold"]["enabled"] = true;
+    ExpectRefused(no_late, [](YAML::Node&) {}, "support_hold without the late wait");
+  }
+  const auto refused = [&base](const std::function<void(YAML::Node)>& spoil, const char* what) {
+    ExpectRefused(
+        base, [&spoil](YAML::Node& c) { spoil(c["contact_observation"]["support_hold"]); }, what);
+  };
+  refused([](YAML::Node h) { h["extra"] = 1; }, "unknown key");
+  refused([](YAML::Node h) { h.remove("enabled"); }, "enabled");
+  refused([](YAML::Node h) { h.remove("hold_max_s"); }, "hold_max_s");
+  refused([](YAML::Node h) { h["hold_max_s"] = 0.0; }, "no hold");
+  refused([](YAML::Node h) { h["hold_max_s"] = -0.1; }, "negative hold");
+  refused([](YAML::Node h) { h["hold_max_s"] = ".nan"; }, "NaN hold");
+  refused([](YAML::Node h) { h["enabled"] = 2; }, "enabled not a bool");
 }
 
 // Asked for, the observation is there or configure fails — never a silent run

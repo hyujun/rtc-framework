@@ -190,6 +190,181 @@ TEST(ContactGate, TheWaitEndsAtTheTimeoutOrWhenTheObservationGoesAway) {
   }
 }
 
+// ── The support hold (hold_support) ──────────────────────────────────────────
+
+constexpr int kSupport = 10;  // the plan's double support [ticks]
+
+ContactGateConfig HoldConfig(bool hold, int hold_max = 30) {
+  ContactGateConfig c = Config(false, true);
+  c.late_timeout_ticks = 40;
+  c.hold_support = hold;
+  c.hold_max_ticks = hold_max;
+  return c;
+}
+
+// A step on time (A swings 20 ticks and is loaded on its planned touch-down,
+// the support runs kSupport ticks), then B's plan opens and B swings 20 ticks;
+// the next Step is B's planned touch-down. The support is measured on it.
+void OnTimeStepThenSwingB(ContactGate& gate) {
+  for (int k = 0; k < 5; ++k) {
+    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  }
+  for (int k = 0; k < 20; ++k) {
+    static_cast<void>(gate.Step(kB, Seen(kB)));
+  }
+  for (int k = 0; k < kSupport; ++k) {
+    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  }
+  const ContactGateOutput open = gate.Step(kA, Seen(kA));
+  ASSERT_EQ(open.mask, kA) << "an on-time support is not held";
+  ASSERT_EQ(open.support_hold, 0U);
+  for (int k = 1; k < 20; ++k) {
+    static_cast<void>(gate.Step(kA, Seen(kA)));
+  }
+}
+
+// B lands `late` ticks after its planned touch-down (B waits from that tick):
+// tick k counts from the planned touch-down, the plan opening A at kSupport.
+// Returns A's mask bit on tick k.
+std::uint32_t LateLanding(ContactGate& gate, int late, int k) {
+  const std::uint32_t plan = k < kSupport ? kBoth : kB;
+  const std::uint32_t loaded = k < late ? kA : kBoth;
+  return gate.Step(plan, Seen(loaded)).mask & kA;
+}
+
+// A touch-down `d` ticks late: the clock is held d ticks, and A — opened by
+// the plan kSupport ticks after the planned touch-down — stays down until
+// kSupport ticks after the real one, then swings with the plan's length.
+TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
+  constexpr int kLate = 6;
+  ContactGate gate;
+  gate.Configure(HoldConfig(true), 2);
+  OnTimeStepThenSwingB(gate);
+  EXPECT_EQ(gate.SupportTicks(), kSupport);
+  for (int k = 0; k < kLate + kSupport; ++k) {
+    EXPECT_EQ(LateLanding(gate, kLate, k), kA) << "tick " << k;
+    if (k >= kSupport) {
+      EXPECT_EQ(gate.Phase(0), ContactGatePhase::kSupportHold) << "tick " << k;
+    }
+  }
+  EXPECT_EQ(LateLanding(gate, kLate, kLate + kSupport), 0U) << "the support has run";
+  EXPECT_EQ(gate.Phase(0), ContactGatePhase::kSwing);
+  EXPECT_EQ(gate.DelayTicks(), kLate) << "every waiting tick, the planned touch-down's too";
+  EXPECT_EQ(gate.SupportHoldCount(), 1U);
+  EXPECT_EQ(gate.HoldCapCount(), 0U);
+  // A's swing is the plan's length: the held ticks count as plan-open ones.
+  for (int k = kLate + 1; k < 20; ++k) {
+    static_cast<void>(gate.Step(kB, Seen(kB)));
+  }
+  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  EXPECT_EQ(gate.ExpectedSwingTicks(), 20);
+  // A reset forgets the support, not the clock's hold.
+  gate.Reset();
+  EXPECT_EQ(gate.DelayTicks(), kLate);
+  EXPECT_EQ(gate.SupportTicks(), 0);
+}
+
+// A wait longer than the support: A, opened by the plan while B still waits,
+// stays down through the wait and the support after the landing.
+TEST(ContactGate, AContactThePlanOpensWhileAnotherWaitsStaysDown) {
+  constexpr int kLate = 15;
+  ContactGate gate;
+  gate.Configure(HoldConfig(true), 2);
+  OnTimeStepThenSwingB(gate);
+  for (int k = 0; k < kLate + kSupport; ++k) {
+    EXPECT_EQ(LateLanding(gate, kLate, k), kA) << "tick " << k;
+  }
+  EXPECT_EQ(LateLanding(gate, kLate, kLate + kSupport), 0U);
+  EXPECT_EQ(gate.DelayTicks(), kLate);
+  EXPECT_EQ(gate.SupportHoldCount(), 1U);
+}
+
+// A plan that already runs the held clock opens A when the support has run:
+// nothing to hold. One that closes A again while it is held (its clock held
+// since) takes it back as planned, and its later opening is not held again.
+TEST(ContactGate, APlanThatCarriesTheHoldIsNotHeldAgain) {
+  constexpr int kLate = 6;
+  {
+    ContactGate gate;
+    gate.Configure(HoldConfig(true), 2);
+    OnTimeStepThenSwingB(gate);
+    for (int k = 0; k <= kLate + kSupport; ++k) {
+      const std::uint32_t plan = k < kLate + kSupport ? kBoth : kB;
+      const ContactGateOutput out = gate.Step(plan, Seen(k < kLate ? kA : kBoth));
+      EXPECT_EQ(out.support_hold, 0U) << "tick " << k;
+      EXPECT_EQ(out.mask & kA, k < kLate + kSupport ? kA : 0U) << "tick " << k;
+    }
+    EXPECT_EQ(gate.SupportHoldCount(), 0U);
+  }
+  {
+    ContactGate gate;
+    gate.Configure(HoldConfig(true), 2);
+    OnTimeStepThenSwingB(gate);
+    for (int k = 0; k <= kLate + kSupport; ++k) {
+      // Opened at kSupport, closed again two ticks later, opened at the held time.
+      const bool open = (k >= kSupport && k < kSupport + 2) || k >= kLate + kSupport;
+      const ContactGateOutput out = gate.Step(open ? kB : kBoth, Seen(k < kLate ? kA : kBoth));
+      EXPECT_EQ(out.mask & kA, k < kLate + kSupport ? kA : 0U) << "tick " << k;
+      if (k == kSupport + 2) {
+        EXPECT_EQ(gate.Phase(0), ContactGatePhase::kHeld) << "the plan holds it again";
+      }
+    }
+    EXPECT_EQ(gate.SupportHoldCount(), 1U);
+  }
+}
+
+// A wait past hold_max_ticks stops the clock's hold there (counted once) and
+// holds nothing: A opens on the plan's clock.
+TEST(ContactGate, AWaitPastTheBoundStopsTheHold) {
+  constexpr int kLate = 15;
+  ContactGate gate;
+  gate.Configure(HoldConfig(true, /*hold_max=*/8), 2);
+  OnTimeStepThenSwingB(gate);
+  for (int k = 0; k <= kLate + kSupport; ++k) {
+    EXPECT_EQ(LateLanding(gate, kLate, k), k < kSupport ? kA : 0U) << "tick " << k;
+  }
+  EXPECT_EQ(gate.DelayTicks(), 8);
+  EXPECT_EQ(gate.HoldCapCount(), 1U);
+  EXPECT_EQ(gate.SupportHoldCount(), 0U);
+}
+
+// The support is measured on a step whose wait held the clock no longer than
+// hold_quantum_ticks (the plan's clock did not move): A lands 2 ticks late.
+TEST(ContactGate, TheSupportIsMeasuredOnAStepHeldLessThanTheQuantum) {
+  for (const int quantum : {0, 1, 2, 3}) {
+    ContactGateConfig cfg = HoldConfig(true);
+    cfg.hold_quantum_ticks = quantum;
+    ContactGate gate;
+    gate.Configure(cfg, 2);
+    for (int k = 0; k < 5; ++k) {
+      static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+    }
+    for (int k = 0; k < 20; ++k) {
+      static_cast<void>(gate.Step(kB, Seen(kB)));
+    }
+    for (int k = 0; k < kSupport; ++k) {
+      static_cast<void>(gate.Step(kBoth, Seen(k < 2 ? kB : kBoth)));
+    }
+    static_cast<void>(gate.Step(kA, Seen(kA)));
+    EXPECT_EQ(gate.DelayTicks(), 2) << quantum;
+    EXPECT_EQ(gate.SupportTicks(), quantum >= 2 ? kSupport : 0) << quantum;
+  }
+}
+
+// Off: the plan's clock, no hold counted.
+TEST(ContactGate, WithoutTheSupportHoldTheOtherFootLiftsOnThePlan) {
+  constexpr int kLate = 6;
+  ContactGate gate;
+  gate.Configure(HoldConfig(false), 2);
+  OnTimeStepThenSwingB(gate);
+  for (int k = 0; k <= kLate + kSupport; ++k) {
+    EXPECT_EQ(LateLanding(gate, kLate, k), k < kSupport ? kA : 0U) << "tick " << k;
+  }
+  EXPECT_EQ(gate.DelayTicks(), 0);
+  EXPECT_EQ(gate.SupportTicks(), 0);
+  EXPECT_EQ(gate.SupportHoldCount(), 0U);
+}
+
 TEST(ContactGate, AContactNotSeenAtAllFollowsThePlan) {
   ContactGate gate;
   gate.Configure(Config(true, true, /*settle=*/3), 2);

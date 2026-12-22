@@ -51,6 +51,8 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "the one-tick joint box); evaluated on g1_loco only (#1300)",
         "mpc.kinodynamic.constraints.self_collision": "the walking MPC's capsule-pair "
         "barrier reads g1's capsule spec; b7 has no capsule spec yet (#1312)",
+        "contact_observation.support_hold": "optional (absent = off); the support hold "
+        "needs contact_observation.late, which b7_loco keeps off (#1300)",
     },
     "b7_loco": {},
 }

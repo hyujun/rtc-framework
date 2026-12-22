@@ -316,6 +316,15 @@ std::string LocomotionController::WireDevices() {
       gc.late_grace_ticks = ticks(co.late_grace_s);
       gc.late_timeout_ticks = std::max(ticks(co.late_timeout_s), 1);
       gc.settle_ticks = ticks(co.settle_s);
+      // support_hold (header): the clock held while a contact waits.
+      gc.hold_support = co.support_hold.enabled;
+      gc.hold_max_ticks =
+          co.support_hold.enabled ? std::max(ticks(co.support_hold.hold_max_s), 1) : 0;
+      // The longest hold the MPC's clock does not move by: it moves in whole
+      // nodes, rounded down, so any hold short of one node (contact_gate.hpp).
+      const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
+      gc.hold_quantum_ticks =
+          mpc_dt_ > 0.0 ? std::max(static_cast<int>(std::ceil(mpc_dt_ / tick_s - 1e-9)) - 1, 0) : 0;
       contact_gate_.Configure(gc, contact_frames_full_.size());
     }
     if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {

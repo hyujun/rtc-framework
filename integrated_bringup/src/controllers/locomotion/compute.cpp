@@ -835,6 +835,15 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     d.obs_contact_touch = -1;
     d.obs_seed_ticks = -1;
   }
+  if (contact_observer_ && cfg_.contact_observation.support_hold.enabled) {
+    d.hold_delay_ticks = contact_gate_.DelayTicks();
+    d.support_holds = static_cast<std::int32_t>(contact_gate_.SupportHoldCount());
+    d.hold_caps = static_cast<std::int32_t>(contact_gate_.HoldCapCount());
+  } else {
+    d.hold_delay_ticks = -1;
+    d.support_holds = -1;
+    d.hold_caps = -1;
+  }
   // The command timer's last step (a new one when it published since the last
   // tick, else the one already held).
   static_cast<void>(command_log_.TryAcquireLatest());

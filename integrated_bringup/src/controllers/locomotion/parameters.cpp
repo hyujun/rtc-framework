@@ -349,7 +349,7 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     const YAML::Node co = cfg["contact_observation"];
     CheckKeys(co, where,
               {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
-               "late_grace_s", "late_timeout_s", "settle_s", "residual"},
+               "late_grace_s", "late_timeout_s", "settle_s", "residual", "support_hold"},
               {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
                "late_grace_s", "late_timeout_s", "settle_s"});
     const YAML::Node src = co["source"];
@@ -407,6 +407,19 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     }
     if (o.source == ContactObservationSource::kResidual && !o.has_residual) {
       Refuse(where + ".residual", "source residual needs the residual: section");
+    }
+    // `support_hold:` — optional (off without it); every key once it is there.
+    if (co["support_hold"]) {
+      const std::string hw = where + ".support_hold";
+      const YAML::Node hn = co["support_hold"];
+      CheckKeys(hn, hw, {"enabled", "hold_max_s"}, {"enabled", "hold_max_s"});
+      auto& h = o.support_hold;
+      h.enabled = ReadBool(hn, "enabled", hw);
+      h.hold_max_s = ReadPositive(hn, "hold_max_s", hw, /*zero_ok=*/false);
+      if (h.enabled && !o.late) {
+        Refuse(hw + ".enabled",
+               "support_hold holds the clock while a contact waits: needs late: true");
+      }
     }
   }
   return out;

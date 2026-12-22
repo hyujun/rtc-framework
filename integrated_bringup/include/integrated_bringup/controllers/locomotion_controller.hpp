@@ -441,6 +441,18 @@ struct LocomotionContactResidualConfig {
 
 /// `contact_observation:` (header). Every key is required once the section is
 /// there; `source: none` reads the rest and uses none of it.
+/// @brief `contact_observation.support_hold` — a touch-down that came late does
+/// not shorten the support after it (#1300 S3-4b, contact_gate.hpp). While a
+/// contact waits for its load (`late`), the gait clock is held: the MPC runs
+/// the gait that much later (in whole nodes, MPCStateSnapshot::schedule_delay_s),
+/// and a contact the plan opens meanwhile, or before the planned support has
+/// run from the touch-down, stays closed. A wait longer than `hold_max_s`
+/// stops the hold (counted). Off (the default, or no section): the plan's clock.
+struct LocomotionSupportHoldConfig {
+  bool enabled{false};
+  double hold_max_s{0.0};  ///< > 0 [s], the longest wait the clock is held for
+};
+
 struct LocomotionContactObservationConfig {
   ContactObservationSource source{ContactObservationSource::kNone};
   bool enabled{false};           ///< source != none
@@ -454,6 +466,7 @@ struct LocomotionContactObservationConfig {
   double settle_s{0.0};        ///< >= 0 (0 = none)
   bool has_residual{false};    ///< the `residual:` section is there
   LocomotionContactResidualConfig residual;
+  LocomotionSupportHoldConfig support_hold;  ///< `support_hold:` (optional; off without it)
 };
 
 /// @brief The controller's own sections of its YAML (Pass 1, schema only).
