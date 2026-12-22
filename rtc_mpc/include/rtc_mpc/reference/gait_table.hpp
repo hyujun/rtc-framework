@@ -128,6 +128,12 @@ enum class GaitTableError {
 /// @brief Shortest phase over every gait [s] (0 for an empty table).
 [[nodiscard]] double MinPhase(const GaitTable& table) noexcept;
 
+/// @brief The shortest full support (@ref ModeUnion) a touch-down of the gait
+///        starts [s]: the time from the event that brings the last contact down
+///        to the next one that lifts any. 0 for a gait without one (a single
+///        mode, or no full support).
+[[nodiscard]] double SupportAfterTouchDown(const GaitTemplate& g) noexcept;
+
 /// @brief Relative tolerance of @ref EventsOnNodeGrid: a time is a whole number
 ///        of node steps when `|t/dt − round(t/dt)| ≤` this.
 inline constexpr double kNodeStepTolerance = 1e-6;

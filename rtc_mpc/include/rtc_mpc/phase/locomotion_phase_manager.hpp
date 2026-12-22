@@ -28,6 +28,10 @@
 ///     drops its part short of a node: carried on, a later wait would move
 ///     its touch-down past the time it waited. The RT side holds that part
 ///     itself (its support hold). A hold not finite is skipped;
+///  3b. the support extension: the snapshot's `support_extension_s` in whole
+///     nodes, rounded up, goes to `GaitScheduler::StretchSupport` at `t_q` —
+///     the full support after the touch-down under way, or the next one, is
+///     that much longer, its touch-down unmoved. 0 or not finite: none;
 ///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -227,6 +231,10 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        the hold was last counted anew.
   [[nodiscard]] std::int64_t held_nodes() const noexcept { return hold_applied_nodes_; }
 
+  /// @return the whole nodes full supports were stretched by (step 3b), since
+  ///        `Load`.
+  [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
+
   /// @return the snapshot's base velocity as the scheduler reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
@@ -263,6 +271,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   double hold_base_s_{0.0};             ///< [s] the snapshot's hold where counting began
   double hold_last_s_{0.0};             ///< [s] the snapshot's hold at the last Update
   std::int64_t hold_applied_nodes_{0};  ///< given to the scheduler since then
+  std::int64_t stretched_nodes_{0};     ///< step 3b, since Load
   bool hold_known_{false};              ///< counting has begun (first Update after Load)
 
   std::atomic<std::uint32_t> current_gait_{0};

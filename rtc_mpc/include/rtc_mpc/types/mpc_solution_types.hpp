@@ -218,7 +218,10 @@ constexpr void MarkSolved(MPCSolution& sol, bool converged) noexcept {
 /// semantics here — ARCH-1). `schedule_delay_s` is how long the RT side has
 /// held the gait clock in all (a touch-down it waited on — never decreasing
 /// within one count; 0 when it holds none): a phase manager that keeps a gait
-/// clock runs it that much later (LocomotionPhaseManager).
+/// clock runs it that much later (LocomotionPhaseManager). `support_extension_s`
+/// is how much longer than planned the full support after the touch-down under
+/// way, or the next one, is to be (the RT side measured or expects a late
+/// touch-down; 0 = as planned): the touch-down keeps its time.
 struct MPCStateSnapshot {
   std::array<double, kMaxNq> q{};
   std::array<double, kMaxNv> v{};
@@ -228,7 +231,8 @@ struct MPCStateSnapshot {
   uint32_t model_epoch{0};
   uint32_t state_epoch{0};
   uint32_t contact_mask{0};
-  double schedule_delay_s{0.0};  ///< [s] (above)
+  double schedule_delay_s{0.0};     ///< [s] (above)
+  double support_extension_s{0.0};  ///< [s] (above)
   int nq{0};
   int nv{0};
   bool valid{false};  ///< false until the RT side has stored a state

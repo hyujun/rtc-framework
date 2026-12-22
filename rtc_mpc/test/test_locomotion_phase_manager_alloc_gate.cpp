@@ -107,6 +107,7 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
       cmd.valid = !(k >= 300 && k < 350);
       m.SetCommand(cmd);
       snap.sequence = static_cast<std::uint64_t>(k);
+      snap.support_extension_s = k >= 100 ? 0.002 * (k % 60) : 0.0;
       const PhaseContext ctx = base.Update(snap, q, v, sensor, tcp, t);
       if (ctx.horizon != nullptr) {
         ++ok;
@@ -127,6 +128,7 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
   EXPECT_EQ(refused, 20);
   EXPECT_TRUE(std::isfinite(sink));
   EXPECT_EQ(m.command().sequence, 1000U);
+  EXPECT_GT(m.stretched_nodes(), 0) << "the stretched supports ran";
 }
 
 }  // namespace

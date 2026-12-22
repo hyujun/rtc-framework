@@ -58,6 +58,17 @@ constexpr double kMaxHoldS = 1e6;
   return static_cast<std::int64_t>(std::floor((delay_s + kNodeSnap) / dt));
 }
 
+// A support extension in whole nodes, rounded up (file comment, step 3b): the
+// support is at least as long as asked. Not finite or ≤ 0: none.
+[[nodiscard]] std::int64_t ExtensionNodes(double extension_s, double dt) noexcept {
+  if (!std::isfinite(extension_s) || !(extension_s > 0.0) || extension_s > kMaxHoldS ||
+      !(dt > 0.0)) {
+    return 0;
+  }
+  return std::max<std::int64_t>(
+      static_cast<std::int64_t>(std::ceil((extension_s - kNodeSnap) / dt)), 0);
+}
+
 /// `horizon_nodes`: an integer in [1, kMaxHorizon].
 [[nodiscard]] bool ReadNodeCount(const YAML::Node& v, int& out) {
   if (!internal::Present(v) || !v.IsScalar()) {
@@ -153,6 +164,7 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     hold_base_s_ = 0.0;
     hold_last_s_ = 0.0;
     hold_applied_nodes_ = 0;
+    stretched_nodes_ = 0;
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
   }
@@ -249,6 +261,10 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
       scheduler_.ShiftClock(static_cast<double>(held - hold_applied_nodes_) * dt_);
       hold_applied_nodes_ = held;
     }
+  }
+  if (const std::int64_t n = ExtensionNodes(state.support_extension_s, dt_); n > 0) {
+    const double added = scheduler_.StretchSupport(t_q, static_cast<double>(n) * dt_);
+    stretched_nodes_ += std::llround(added / dt_);
   }
   if (scheduler_.Advance(t_q, command_, measured_) != GaitSchedulerError::kNoError) {
     SetLastError(LocomotionPhaseError::kAdvanceFailed);
