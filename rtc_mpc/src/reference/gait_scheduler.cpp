@@ -228,6 +228,21 @@ void GaitScheduler::Commit(std::uint32_t gait, double t) noexcept {
   }
 }
 
+void GaitScheduler::ShiftClock(double delay_s) noexcept {
+  if (!anchored_ || !std::isfinite(delay_s) || delay_s <= 0.0) {
+    return;
+  }
+  anchor_ += delay_s;
+  since_ += delay_s;
+  if (entry_taken_) {
+    taken_start_ += delay_s;
+  }
+  if (pending_) {
+    t_switch_ += delay_s;
+    next_anchor_ += delay_s;
+  }
+}
+
 void GaitScheduler::CompleteIfDue(double t) noexcept {
   if (pending_ && t_switch_ <= t) {
     anchor_ = next_anchor_;

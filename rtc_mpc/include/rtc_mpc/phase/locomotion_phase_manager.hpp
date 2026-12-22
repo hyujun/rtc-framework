@@ -17,19 +17,30 @@
 ///     is within 0.5 ns before it — `t` and the node times are rounded
 ///     apart, and a tick time of whole nanoseconds that close to a node is
 ///     on it — so the horizon moves in whole nodes whatever the MPC period;
-///  3. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
+///  3. the gait clock's hold: the snapshot's `schedule_delay_s` since
+///     counting began, in whole nodes (rounded down: an event moved by it
+///     never lands after the time the hold was counted to, so a contact the
+///     RT side already holds is not opened again); what it gained since the
+///     last `Update` goes to `GaitScheduler::ShiftClock`. Counting begins at
+///     the first `Update` after `Load` or a `RequestReset`, and goes on from
+///     where the hold is when it went down (the RT side's count started anew).
+///     An `Update` that sees the hold as the last one did (no wait since)
+///     drops its part short of a node: carried on, a later wait would move
+///     its touch-down past the time it waited. The RT side holds that part
+///     itself (its support hold). A hold not finite is skipped;
+///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
-///  4. `StageReferenceBuilder::Build(scheduler, state, command, grid, m)` —
+///  5. `StageReferenceBuilder::Build(scheduler, state, command, grid, m)` —
 ///     node `k` at `Time(m + k)`;
-///  5. the context: `ocp_type` `"kinodynamic"`, `cost_config.horizon_length` /
+///  6. the context: `ocp_type` `"kinodynamic"`, `cost_config.horizon_length` /
 ///     `dt` the configured ones, `horizon` the builder's active slot,
 ///     `phase_changed` false (a contact mode change is not a topology change
 ///     for this OCP), `phase_id` the running gait's index, `phase_name` empty
 ///     (no per-tick string), `on_node_grid` true with `node_index` `m` and
 ///     `horizon_offset` `t − t_q`, raised to +0 when the snap put it below.
 ///
-/// A failure of step 2 or 3 gives a context with a null `horizon` (the OCP
+/// A failure of step 2 or 4 gives a context with a null `horizon` (the OCP
 /// refuses it, so nothing is solved from a stale reference) and is kept in
 /// @ref LastUpdateError. So does the overload without a snapshot (the base
 /// class one): the builder needs the snapshot's provenance. The owner stores
@@ -171,6 +182,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        scheduler's and read after its `Advance`, so it is never late.
   void RequestReset() noexcept {
     forget_levels_.store(true, std::memory_order_release);
+    rebase_hold_.store(true, std::memory_order_release);
     scheduler_.RequestReset();
   }
 
@@ -211,6 +223,10 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   /// @return the grid index of the last successful `Update`'s node 0.
   [[nodiscard]] std::int64_t node_index() const noexcept { return node_index_; }
 
+  /// @return the whole nodes the gait clock has been held by (step 3) since
+  ///        the hold was last counted anew.
+  [[nodiscard]] std::int64_t held_nodes() const noexcept { return hold_applied_nodes_; }
+
   /// @return the snapshot's base velocity as the scheduler reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
@@ -243,9 +259,15 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::int64_t node_index_{0};
   bool anchored_{false};  ///< the grid's anchor is set (first Update after Load)
   bool initialised_{false};
+  // The gait clock's hold (file comment, step 3).
+  double hold_base_s_{0.0};             ///< [s] the snapshot's hold where counting began
+  double hold_last_s_{0.0};             ///< [s] the snapshot's hold at the last Update
+  std::int64_t hold_applied_nodes_{0};  ///< given to the scheduler since then
+  bool hold_known_{false};              ///< counting has begun (first Update after Load)
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};
+  std::atomic<bool> rebase_hold_{false};  ///< RequestReset: count the hold anew
   std::atomic<int> last_update_error_{static_cast<int>(LocomotionPhaseError::kNotInitialised)};
 };
 

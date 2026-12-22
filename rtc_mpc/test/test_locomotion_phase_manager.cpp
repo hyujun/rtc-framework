@@ -657,6 +657,57 @@ TEST_F(LocomotionPhaseManagerTest, RequestsReachTheScheduler) {
   EXPECT_EQ(m.CurrentPhaseId(), 0);
 }
 
+// The snapshot's clock hold: whole nodes, rounded down (a hold a hair short
+// of a node is on it), each gain moving the scheduler's tiling by that many
+// node intervals. A hold that goes down (the RT side's count started anew) is
+// counted from there; one seen unchanged drops its part short of a node; a
+// reset counts it anew.
+TEST_F(LocomotionPhaseManagerTest, TheSnapshotsClockHoldRunsTheGaitWholeNodesLater) {
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  m.SetCommand(WalkCommand());
+  const double dt = m.dt();
+  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  snap.schedule_delay_s = 0.3;  // what the RT side held before: not this stream's
+  ASSERT_NE(Tick(m, snap, 5.0).horizon, nullptr);
+  rtc::mpc::GaitPhaseInfo info;
+  ASSERT_TRUE(m.scheduler().PhaseInfo(info));
+  const double anchor0 = info.anchor;
+  EXPECT_EQ(m.held_nodes(), 0);
+
+  struct Step {
+    double delay_s;
+    std::int64_t held;
+  };
+
+  const Step steps[] = {
+      {0.3 + 0.5 * dt, 0},          // half a node: none yet
+      {0.3 + 1.4 * dt, 1},          // rounded down
+      {0.3 + 2.0 * dt - 1e-10, 2},  // a hair short of a node: on it
+      {0.0, 2},                     // the count started anew: nothing moves
+      {1.2 * dt, 3},                // and goes on from there
+      {1.2 * dt, 3},                // unchanged: its 0.2 node is dropped
+      {2.1 * dt, 3},                // so 0.9 node more is none
+      {3.0 * dt, 4},                // and 1.8 nodes one
+  };
+  double t = 5.0;
+  for (const Step& st : steps) {
+    snap.schedule_delay_s = st.delay_s;
+    t += 0.07;
+    ASSERT_NE(Tick(m, snap, t).horizon, nullptr) << st.delay_s;
+    EXPECT_EQ(m.held_nodes(), st.held) << st.delay_s;
+    ASSERT_TRUE(m.scheduler().PhaseInfo(info));
+    EXPECT_NEAR(info.anchor, anchor0 + static_cast<double>(st.held) * dt, 1e-9) << st.delay_s;
+  }
+  m.RequestReset();
+  snap.schedule_delay_s = 5.0;
+  ASSERT_NE(Tick(m, snap, t + 0.07).horizon, nullptr);
+  EXPECT_EQ(m.held_nodes(), 0) << "counted anew at the reset";
+  snap.schedule_delay_s = 5.0 + dt;
+  ASSERT_NE(Tick(m, snap, t + 0.14).horizon, nullptr);
+  EXPECT_EQ(m.held_nodes(), 1);
+}
+
 // The scheduler's measured velocity: the LOCAL linear velocity on the
 // yaw-aligned axes and the world yaw rate.
 TEST(LocomotionPhaseManagerVelocity, TheSnapshotVelocityOnTheYawAlignedAxes) {

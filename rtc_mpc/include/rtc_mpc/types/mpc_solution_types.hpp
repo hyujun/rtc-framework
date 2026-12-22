@@ -215,7 +215,10 @@ constexpr void MarkSolved(MPCSolution& sol, bool converged) noexcept {
 /// reset or a change of state source), `source_sequence` is the caller's own
 /// sequence of the observation (0 when it has none), `contact_mask` is one
 /// bit per contact frame in the model handler's frame order (no left/right
-/// semantics here — ARCH-1).
+/// semantics here — ARCH-1). `schedule_delay_s` is how long the RT side has
+/// held the gait clock in all (a touch-down it waited on — never decreasing
+/// within one count; 0 when it holds none): a phase manager that keeps a gait
+/// clock runs it that much later (LocomotionPhaseManager).
 struct MPCStateSnapshot {
   std::array<double, kMaxNq> q{};
   std::array<double, kMaxNv> v{};
@@ -225,6 +228,7 @@ struct MPCStateSnapshot {
   uint32_t model_epoch{0};
   uint32_t state_epoch{0};
   uint32_t contact_mask{0};
+  double schedule_delay_s{0.0};  ///< [s] (above)
   int nq{0};
   int nv{0};
   bool valid{false};  ///< false until the RT side has stored a state

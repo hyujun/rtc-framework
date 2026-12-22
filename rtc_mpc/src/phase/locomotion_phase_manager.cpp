@@ -46,6 +46,18 @@ static_assert(KinodynamicOCP::kType.size() <= 15, "the ocp_type must fit the sho
 // 0.03 ns a hundred at 10^4 s).
 constexpr double kNodeSnap = 0.5e-9;
 
+// [s] a hold past this is no walk's (the cast below stays in range): none.
+constexpr double kMaxHoldS = 1e6;
+
+// The gait clock's hold in whole nodes, rounded down (file comment, step 3);
+// within kNodeSnap of a node counts as on it. Not finite or ≤ 0: none.
+[[nodiscard]] std::int64_t HeldNodes(double delay_s, double dt) noexcept {
+  if (!std::isfinite(delay_s) || !(delay_s > 0.0) || delay_s > kMaxHoldS || !(dt > 0.0)) {
+    return 0;
+  }
+  return static_cast<std::int64_t>(std::floor((delay_s + kNodeSnap) / dt));
+}
+
 /// `horizon_nodes`: an integer in [1, kMaxHorizon].
 [[nodiscard]] bool ReadNodeCount(const YAML::Node& v, int& out) {
   if (!internal::Present(v) || !v.IsScalar()) {
@@ -137,6 +149,10 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     grid_ = NodeGrid{0.0, dt};
     node_index_ = 0;
     anchored_ = false;
+    hold_known_ = false;
+    hold_base_s_ = 0.0;
+    hold_last_s_ = 0.0;
+    hold_applied_nodes_ = 0;
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
   }
@@ -211,6 +227,29 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     ++m;  // on the next node, rounded short of it
   }
   const double t_q = grid_.Time(m);
+  // The gait clock's hold (file comment, step 3): what was held since counting
+  // began, rounded down — the base is a time, so a gain is never more than
+  // the hold that came since; and a hold that stopped growing drops its part
+  // short of a node, so the next wait's starts from a node.
+  if (const double hold_s = state.schedule_delay_s; std::isfinite(hold_s)) {
+    if (rebase_hold_.exchange(false, std::memory_order_acq_rel) || !hold_known_) {
+      hold_base_s_ = hold_s;
+      hold_applied_nodes_ = 0;
+      hold_known_ = true;
+    } else if (hold_s == hold_last_s_) {
+      hold_base_s_ = hold_s - static_cast<double>(hold_applied_nodes_) * dt_;
+    }
+    hold_last_s_ = hold_s;
+    std::int64_t held = HeldNodes(hold_s - hold_base_s_, dt_);
+    if (held < hold_applied_nodes_) {
+      hold_base_s_ = hold_s - static_cast<double>(hold_applied_nodes_) * dt_;
+      held = hold_applied_nodes_;
+    }
+    if (held > hold_applied_nodes_) {
+      scheduler_.ShiftClock(static_cast<double>(held - hold_applied_nodes_) * dt_);
+      hold_applied_nodes_ = held;
+    }
+  }
   if (scheduler_.Advance(t_q, command_, measured_) != GaitSchedulerError::kNoError) {
     SetLastError(LocomotionPhaseError::kAdvanceFailed);
     return Context(nullptr);

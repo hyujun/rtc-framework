@@ -42,6 +42,13 @@
 /// Tiling: phase j of tile k starts at `anchor + k·T + switching_time[j]`
 /// (integer tile index, no accumulated sums).
 ///
+/// @ref ShiftClock runs the gait later by a given time from the next Advance on:
+/// every event still to come — of the running gait, and the pending switch
+/// with its target's tiling — moves by it, as does the time the running gait
+/// took over (@ref SwingStart's floor). It is how a touch-down that came late
+/// keeps the support that follows it as long as planned (the caller holds
+/// the clock while it waits).
+///
 /// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
 /// running and pending gaits' anchors and periods, for @ref GaitPhase at any
 /// node time) and @ref SwingStart (the lift-off of a swing already under way
@@ -109,6 +116,11 @@ class GaitScheduler {
                                            const PlanarVelocity& measured) noexcept;
 
   [[nodiscard]] const ContactSchedule& schedule() const noexcept { return schedule_; }
+
+  /// @brief Owner thread: run the gait `delay_s` later (file comment), seen by
+  ///        the accessors at once and by the window at the next Advance. A
+  ///        delay not finite or ≤ 0, or nothing anchored yet, changes nothing.
+  void ShiftClock(double delay_s) noexcept;
 
   // ── Any thread ──────────────────────────────────────────────────────────────
   /// @brief Force gait `index` and turn the policy off (latched). An index out
