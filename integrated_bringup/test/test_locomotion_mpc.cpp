@@ -199,12 +199,20 @@ TEST_F(LocomotionMpcTest, APlanWithLargeJointAccelerationsIsFollowed) {
 
 // ── A fresh plan refused in stand / walk ────────────────────────────────────
 
+// joint_gap: refuse is stated here (g1_loco ships saturate): a far joint is what
+// makes these tests' plan a refused one.
 class LocomotionMpcHoldTest : public LocomotionMpcTest {
  protected:
+  static YAML::Node RefusingConfig() {
+    YAML::Node cfg = MpcConfig();
+    cfg["mpc"]["sanity"]["joint_gap"] = "refuse";
+    return cfg;
+  }
+
   // Standing on a plan with the stub closed: the held plan is the last one
   // taken and no other is in flight. The age bound is lifted so that the
   // test, not the clock, decides when the next plan comes.
-  void StandOnAClosedStub(YAML::Node cfg = MpcConfig()) {
+  void StandOnAClosedStub(YAML::Node cfg = RefusingConfig()) {
     cfg["mpc"]["max_policy_age_s"] = 0.0;  // the horizon bound still applies
     BringUpWithStub(cfg);
     ReachStand();
@@ -517,7 +525,7 @@ TEST_F(LocomotionMpcSaturateTest, TheHeldPlanIsSaturatedAsWell) {
   EXPECT_NEAR(ctrl_->Reference().q_des(7), Measured(0) + kDelta, 1e-12);
 }
 
-// Refusing (the default): nothing is saturated and the columns say so.
+// Refusing: nothing is saturated and the columns say so.
 TEST_F(LocomotionMpcHoldTest, RefusingLogsNoSaturation) {
   StandOnAClosedStub();
   EXPECT_EQ(ctrl_->LastDiag().sample.sat_joints, -1);
@@ -528,7 +536,7 @@ TEST_F(LocomotionMpcHoldTest, RefusingLogsNoSaturation) {
 // plan B has no plan before it, although the manager still holds the plan idle
 // sampled before B (single support here, so idle did not stand on it).
 TEST_F(LocomotionMpcHoldTest, APlanIdleOnlySampledIsNotHeld) {
-  YAML::Node cfg = MpcConfig();
+  YAML::Node cfg = RefusingConfig();
   cfg["mpc"]["max_policy_age_s"] = 0.0;
   Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_mpc");
   stub_ = SpawnStandingStub(*ctrl_);
@@ -886,11 +894,14 @@ TEST(LocomotionMpcConfig, TheConsumerKeysAreRequiredAndChecked) {
     EXPECT_TRUE(shipped.mpc.present) << profile;
     EXPECT_GE(shipped.mpc.period_nodes, 1) << profile;
     EXPECT_GT(shipped.mpc.max_policy_age_s, 0.0) << profile;
-    EXPECT_FALSE(shipped.mpc.sanity_joint_gap_saturate) << profile << ": shipped refusing";
+    // g1_loco saturates (#1300 S3-6); b7_loco, not walked with it, refuses.
+    EXPECT_EQ(shipped.mpc.sanity_joint_gap_saturate, std::string(profile) == "g1_loco") << profile;
   }
-  YAML::Node saturate = MpcConfig();
-  saturate["mpc"]["sanity"]["joint_gap"] = "saturate";
-  EXPECT_TRUE(ParseLocomotionControllerConfig(saturate).mpc.sanity_joint_gap_saturate);
+  for (const bool on : {true, false}) {
+    YAML::Node cfg = MpcConfig();
+    cfg["mpc"]["sanity"]["joint_gap"] = on ? "saturate" : "refuse";
+    EXPECT_EQ(ParseLocomotionControllerConfig(cfg).mpc.sanity_joint_gap_saturate, on);
+  }
 }
 
 TEST_F(LocomotionMpcTest, TheStageReferenceMustNameTheHandsAndNoStrangers) {
@@ -1874,6 +1885,8 @@ TEST_F(LocomotionCommandTest, TheStatusTopicCarriesTheTwistSourceKeys) {
 // The gate on the rig: the stub's plan mask is the schedule, the body's force
 // lane the observation. The windows are far longer than any test, so a tick
 // count never decides an outcome here (test_contact_gate.cpp has the counts).
+// The support hold (shipped on) is off unless a test turns it on: it needs the
+// late wait, and keeps down a sole the plan lifts.
 class LocomotionContactGateTest : public LocomotionMpcTest {
  protected:
   static YAML::Node GateConfig(bool early, bool late) {
@@ -1888,6 +1901,8 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
     co["late_grace_s"] = 0.0;
     co["late_timeout_s"] = 100.0;
     co["settle_s"] = 0.0;
+    co["support_hold"]["enabled"] = false;
+    co["support_hold"]["stretch_plan"] = false;
     return cfg;
   }
 
@@ -2183,6 +2198,8 @@ TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidual
   EXPECT_EQ(co.source, integrated_bringup::ContactObservationSource::kResidual);
   EXPECT_TRUE(co.late);
   EXPECT_GT(co.settle_s, 0.0);
+  EXPECT_TRUE(co.support_hold.enabled);
+  EXPECT_TRUE(co.support_hold.stretch_plan);
   ConfigureWithDevices(cfg, ShippedDevices(cfg), rclcpp::NodeOptions{},
                        "test_locomotion_shipped_observation");
   EXPECT_TRUE(ctrl_->MpcEnabled());
@@ -2316,19 +2333,23 @@ TEST(LocomotionContactObservationConfig, TheResidualSectionIsRequiredAndChecked)
 
 TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndChecked) {
   YAML::Node base = YAML::Clone(ShippedConfig());
-  ASSERT_TRUE(base["contact_observation"]["support_hold"]) << "shipped for an overlay to switch on";
-  EXPECT_FALSE(ParseLocomotionControllerConfig(base).contact_observation.support_hold.enabled)
-      << "shipped off";
+  ASSERT_TRUE(base["contact_observation"]["support_hold"]) << "shipped";
   {
-    YAML::Node on = YAML::Clone(base);
-    on["contact_observation"]["support_hold"]["enabled"] = true;
-    const auto sh = ParseLocomotionControllerConfig(on).contact_observation.support_hold;
-    EXPECT_TRUE(sh.enabled);
-    EXPECT_FALSE(sh.stretch_plan) << "shipped off";
-    on["contact_observation"]["support_hold"]["stretch_plan"] = true;
-    EXPECT_TRUE(ParseLocomotionControllerConfig(on).contact_observation.support_hold.stretch_plan);
+    const auto sh = ParseLocomotionControllerConfig(base).contact_observation.support_hold;
+    EXPECT_TRUE(sh.enabled) << "shipped on (#1300 S3-6)";
+    EXPECT_TRUE(sh.stretch_plan) << "shipped on (#1300 S3-6)";
     EXPECT_EQ(sh.hold_max_s,
               base["contact_observation"]["support_hold"]["hold_max_s"].as<double>());
+  }
+  {
+    YAML::Node hold_only = YAML::Clone(base);
+    hold_only["contact_observation"]["support_hold"]["stretch_plan"] = false;
+    const auto sh = ParseLocomotionControllerConfig(hold_only).contact_observation.support_hold;
+    EXPECT_TRUE(sh.enabled);
+    EXPECT_FALSE(sh.stretch_plan);
+    hold_only["contact_observation"]["support_hold"]["enabled"] = false;
+    EXPECT_FALSE(
+        ParseLocomotionControllerConfig(hold_only).contact_observation.support_hold.enabled);
   }
   {
     YAML::Node absent = YAML::Clone(base);
@@ -2354,7 +2375,7 @@ TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndCheck
   refused([](YAML::Node h) { h["enabled"] = 2; }, "enabled not a bool");
   refused([](YAML::Node h) { h.remove("stretch_plan"); }, "stretch_plan");
   refused([](YAML::Node h) { h["stretch_plan"] = 2; }, "stretch_plan not a bool");
-  refused([](YAML::Node h) { h["stretch_plan"] = true; }, "stretch_plan without the hold");
+  refused([](YAML::Node h) { h["enabled"] = false; }, "stretch_plan without the hold");
 }
 
 // Asked for, the observation is there or configure fails — never a silent run
