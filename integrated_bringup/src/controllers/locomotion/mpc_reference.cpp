@@ -506,6 +506,16 @@ void LocomotionController::LogMpcTick() noexcept {
 
 void LocomotionController::WriteMpcState() noexcept {
   mpc_manager_.SetContactMask(contact_mask_);
+  // support_hold (header): how long the gait clock has been held in all, or
+  // (stretch_plan) how much longer the support is to be, the clock unheld.
+  const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
+  const bool stretch = cfg_.contact_observation.support_hold.stretch_plan;
+  mpc_manager_.SetScheduleDelay(contact_observer_ && !stretch
+                                    ? static_cast<double>(contact_gate_.DelayTicks()) * tick_s
+                                    : 0.0);
+  mpc_manager_.SetSupportExtension(contact_observer_ && stretch
+                                       ? static_cast<double>(contact_gate_.ExtendTicks()) * tick_s
+                                       : 0.0);
   mpc_manager_.WriteState(qp_state_.q, qp_state_.v, mpc_t_ns_, measured_.sequence);
 }
 
@@ -718,19 +728,22 @@ void LocomotionController::MaxJointDelta(const mpc::WbcReference& r, double& dq,
 void LocomotionController::DescribeJointRefusal(const mpc::WbcReference& r,
                                                 LocomotionPlanCheckDiag& d) const noexcept {
   const double delta = cfg_.mpc.sanity_joint_delta_rad;  // > 0 (the schema)
+  const bool saturate = cfg_.mpc.sanity_joint_gap_saturate;
   double worst = 0.0;
   for (std::size_t j = 0; j < nb_; ++j) {
     const double q = r.q_ref[7 + j];
     const double q_now = qp_state_.q(static_cast<Eigen::Index>(7 + j));
     // Check 5's own condition says which joints it refuses (a NaN is refused).
-    if (q >= joint_lo_[j] - delta && q <= joint_hi_[j] + delta && std::abs(q - q_now) <= delta) {
+    if (q >= joint_lo_[j] - delta && q <= joint_hi_[j] + delta &&
+        (saturate || std::abs(q - q_now) <= delta)) {
       continue;
     }
     ++d.reject_n;
     const std::array<double, 3> past{(joint_lo_[j] - delta) - q, q - (joint_hi_[j] + delta),
                                      std::abs(q - q_now) - delta};
+    const std::size_t bounds = saturate ? 2 : past.size();  // the gap refuses nothing then
     std::size_t k = 0;
-    for (std::size_t i = 1; i < past.size(); ++i) {
+    for (std::size_t i = 1; i < bounds; ++i) {
       if (past[i] > past[k]) {
         k = i;
       }
@@ -806,7 +819,7 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
     const double q_now = qp_state_.q(static_cast<Eigen::Index>(7 + j));
     if (!(q >= joint_lo_[j] - s.sanity_joint_delta_rad &&
           q <= joint_hi_[j] + s.sanity_joint_delta_rad &&
-          std::abs(q - q_now) <= s.sanity_joint_delta_rad)) {
+          (s.sanity_joint_gap_saturate || std::abs(q - q_now) <= s.sanity_joint_delta_rad))) {
       if (detail != nullptr) {
         DescribeJointRefusal(r, *detail);  // the loop stops here, at the first in body order
       }
@@ -859,10 +872,36 @@ void LocomotionController::CopyPlan() noexcept {
     ref_.a_des += u_fb;
     u_fb_norm_ = u_fb.norm();
   }
+  if (cfg_.mpc.sanity_joint_gap_saturate) {
+    SaturateJointGap();
+  }
   ref_.tau_ff.setZero();
   ref_.lambda_des.setZero();
   const Eigen::Index nl = std::min<Eigen::Index>(ref_.lambda_des.size(), r.n_contact_vars);
   ref_.lambda_des.head(nl) = ConstMap(r.wrench_ref.data(), nl);
+}
+
+void LocomotionController::SaturateJointGap() noexcept {
+  const double delta = cfg_.mpc.sanity_joint_delta_rad;
+  auto& s = sample_diag_;
+  s.sat_joints = 0;
+  for (std::size_t j = 0; j < nb_; ++j) {
+    const auto iq = static_cast<Eigen::Index>(7 + j);
+    const auto iv = static_cast<Eigen::Index>(6 + j);
+    const double q_now = qp_state_.q(iq);
+    const double gap = ref_.q_des(iq) - q_now;
+    if (std::abs(gap) <= delta) {
+      continue;
+    }
+    ref_.q_des(iq) = q_now + std::copysign(delta, gap);
+    // The plan's rates belong to the pose it is not given.
+    ref_.v_des(iv) = 0.0;
+    ref_.a_des(iv) = 0.0;
+    if (s.sat_joints == 0 || std::abs(gap) > s.sat_dq_max) {
+      s.sat_dq_max = std::abs(gap);
+    }
+    ++s.sat_joints;
+  }
 }
 
 void LocomotionController::ApplyContactMask(std::uint32_t mask) noexcept {
@@ -887,12 +926,22 @@ void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept 
     WriteContactSet(planned);
     return;
   }
+  if (cfg_.contact_observation.support_hold.stretch_plan && phase_ != nullptr) {
+    const int gait = phase_->CurrentPhaseId();
+    contact_gate_.SetPlannedSupport(gait >= 0 && static_cast<std::size_t>(gait) <
+                                                     gait_support_ticks_.size()
+                                        ? gait_support_ticks_[static_cast<std::size_t>(gait)]
+                                        : 0);
+  }
   // The observation meets the plan before the gate (contact_gate.hpp).
   const locomotion::ContactGateOutput g = contact_gate_.Step(
       planned, locomotion::ObservationForGate(contact_obs_, planned, contact_gate_,
                                               contact_frames_full_.size()));
   // Never a contact the model does not have, never fewer than the plan holds.
   const std::uint32_t mask = (g.mask | planned) & all_contacts_mask_;
+  // A contact the support hold keeps closed is the plan's for the estimator's
+  // prior too (EstimatorPrior): the plan holds it again once its clock catches up.
+  planned_mask_ = planned | (g.support_hold & all_contacts_mask_);
   if (rtc::tsid::ContactConstraint* rows = qp_.ContactRows()) {
     using Vec6 = Eigen::Matrix<double, 6, 1>;
     // Roll / pitch free while the sole settles (rows 3, 4 of the 6D error).

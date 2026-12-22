@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -655,6 +656,134 @@ TEST_F(LocomotionPhaseManagerTest, RequestsReachTheScheduler) {
   m.ForcePhase(-1);  // dropped
   ASSERT_NE(Tick(m, snap, 8.3).horizon, nullptr);
   EXPECT_EQ(m.CurrentPhaseId(), 0);
+}
+
+// The snapshot's clock hold: whole nodes, rounded down (a hold a hair short
+// of a node is on it), each gain moving the scheduler's tiling by that many
+// node intervals. A hold that goes down (the RT side's count started anew) is
+// counted from there; one seen unchanged drops its part short of a node; a
+// reset counts it anew.
+TEST_F(LocomotionPhaseManagerTest, TheSnapshotsClockHoldRunsTheGaitWholeNodesLater) {
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  m.SetCommand(WalkCommand());
+  const double dt = m.dt();
+  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  snap.schedule_delay_s = 0.3;  // what the RT side held before: not this stream's
+  ASSERT_NE(Tick(m, snap, 5.0).horizon, nullptr);
+  rtc::mpc::GaitPhaseInfo info;
+  ASSERT_TRUE(m.scheduler().PhaseInfo(info));
+  const double anchor0 = info.anchor;
+  EXPECT_EQ(m.held_nodes(), 0);
+
+  struct Step {
+    double delay_s;
+    std::int64_t held;
+  };
+
+  const Step steps[] = {
+      {0.3 + 0.5 * dt, 0},          // half a node: none yet
+      {0.3 + 1.4 * dt, 1},          // rounded down
+      {0.3 + 2.0 * dt - 1e-10, 2},  // a hair short of a node: on it
+      {0.0, 2},                     // the count started anew: nothing moves
+      {1.2 * dt, 3},                // and goes on from there
+      {1.2 * dt, 3},                // unchanged: its 0.2 node is dropped
+      {2.1 * dt, 3},                // so 0.9 node more is none
+      {3.0 * dt, 4},                // and 1.8 nodes one
+  };
+  double t = 5.0;
+  for (const Step& st : steps) {
+    snap.schedule_delay_s = st.delay_s;
+    t += 0.07;
+    ASSERT_NE(Tick(m, snap, t).horizon, nullptr) << st.delay_s;
+    EXPECT_EQ(m.held_nodes(), st.held) << st.delay_s;
+    ASSERT_TRUE(m.scheduler().PhaseInfo(info));
+    EXPECT_NEAR(info.anchor, anchor0 + static_cast<double>(st.held) * dt, 1e-9) << st.delay_s;
+  }
+  m.RequestReset();
+  snap.schedule_delay_s = 5.0;
+  ASSERT_NE(Tick(m, snap, t + 0.07).horizon, nullptr);
+  EXPECT_EQ(m.held_nodes(), 0) << "counted anew at the reset";
+  snap.schedule_delay_s = 5.0 + dt;
+  ASSERT_NE(Tick(m, snap, t + 0.14).horizon, nullptr);
+  EXPECT_EQ(m.held_nodes(), 1);
+}
+
+// The snapshot's support extension on the shipped walk, as the lock-step runs
+// it (a solve every 2 nodes): 20 control ticks of 2 ms (0.04 s) are 2 nodes.
+// Against the same run without it, solved on the touch-down's node: the
+// touch-down's node and all before it keep their mode; the 2 nodes from the
+// planned lift-off on are full support, and the foot that was to lift has its
+// sole at rest there (no swing reference); every node after them is the
+// plan's 2 nodes earlier. Asked again it adds nothing.
+TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfterTheTouchDown) {
+  const double dt = tu::kKinoDt;
+  constexpr std::uint32_t kFull = 0b11U;
+  LocomotionPhaseManager plain(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  for (LocomotionPhaseManager* p : {&plain, &m}) {
+    ASSERT_EQ(p->Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+    p->SetCommand(WalkCommand());
+    p->SetPolicyEnabled(false);
+    ASSERT_NE(Tick(*p, snap, 5.0).horizon, nullptr);
+    p->RequestGait(2);
+  }
+  // On to a tick whose node 0 is a touch-down's.
+  std::int64_t index = 1;
+  std::uint32_t before = kFull;
+  for (;; ++index) {
+    ASSERT_LT(index, 400);
+    const double t = plain.grid().Time(index);
+    ASSERT_NE(Tick(plain, snap, t).horizon, nullptr);
+    const std::uint32_t mode = plain.builder().active().stages[0].mode;
+    if (plain.scheduler().current_gait() == 2U && !plain.scheduler().switch_pending() &&
+        mode == kFull && before != kFull) {
+      break;
+    }
+    before = mode;
+    ASSERT_NE(Tick(m, snap, t).horizon, nullptr);
+  }
+  const double t = plain.grid().Time(index);
+  rtc::mpc::MPCStateSnapshot late = snap;
+  late.support_extension_s = 0.04;
+  ASSERT_NE(Tick(m, late, t).horizon, nullptr);
+  EXPECT_EQ(m.stretched_nodes(), 2);
+  const rtc::mpc::HorizonReference& was = plain.builder().active();
+  const rtc::mpc::HorizonReference& now = m.builder().active();
+  std::uint32_t lift = 0;
+  while (lift < was.n_stages && was.stages[lift].mode == kFull) {
+    ++lift;
+  }
+  ASSERT_EQ(lift, 3U) << "0.105 s of support";
+  const std::size_t foot = (was.stages[lift].mode & 1U) == 0 ? 0 : 1;
+  for (std::uint32_t k = 0; k < now.n_stages; ++k) {
+    const std::uint32_t expect =
+        k < lift ? was.stages[k].mode : (k < lift + 2 ? kFull : was.stages[k - 2].mode);
+    EXPECT_EQ(now.stages[k].mode, expect) << "node " << k;
+  }
+  for (std::uint32_t k = lift; k < lift + 2; ++k) {
+    for (std::size_t i = 0; i < 6; ++i) {
+      EXPECT_EQ(now.stages[k].contact_twist[foot * 6 + i], 0.0) << "node " << k;
+    }
+    for (std::size_t i = 0; i < 7; ++i) {
+      EXPECT_EQ(now.stages[k].contact_pose[foot * 7 + i], now.stages[0].contact_pose[foot * 7 + i])
+          << "node " << k;
+    }
+  }
+  // The next solve: the same total again, then more, then none.
+  ASSERT_NE(Tick(m, late, t + 2.0 * dt).horizon, nullptr);
+  EXPECT_EQ(m.stretched_nodes(), 2) << "counted once";
+  late.support_extension_s = 0.072;
+  ASSERT_NE(Tick(m, late, t + 4.0 * dt).horizon, nullptr);
+  EXPECT_EQ(m.stretched_nodes(), 3) << "a longer wait: only what it adds";
+  EXPECT_EQ(m.builder().active().stages[1].mode, kFull);
+  EXPECT_NE(m.builder().active().stages[2].mode, kFull) << "3 + 3 nodes after the touch-down";
+  for (const double none : {0.0, -0.1, std::numeric_limits<double>::quiet_NaN(), 1e-10}) {
+    late.support_extension_s = none;
+    ASSERT_NE(Tick(m, late, t + 7.0 * dt).horizon, nullptr);
+    EXPECT_EQ(m.stretched_nodes(), 3) << none;
+  }
 }
 
 // The scheduler's measured velocity: the LOCAL linear velocity on the

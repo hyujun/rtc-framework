@@ -199,13 +199,20 @@ TEST_F(LocomotionMpcTest, APlanWithLargeJointAccelerationsIsFollowed) {
 
 // ── A fresh plan refused in stand / walk ────────────────────────────────────
 
+// joint_gap: refuse is stated here (g1_loco ships saturate): a far joint is what
+// makes these tests' plan a refused one.
 class LocomotionMpcHoldTest : public LocomotionMpcTest {
  protected:
+  static YAML::Node RefusingConfig() {
+    YAML::Node cfg = MpcConfig();
+    cfg["mpc"]["sanity"]["joint_gap"] = "refuse";
+    return cfg;
+  }
+
   // Standing on a plan with the stub closed: the held plan is the last one
   // taken and no other is in flight. The age bound is lifted so that the
   // test, not the clock, decides when the next plan comes.
-  void StandOnAClosedStub() {
-    YAML::Node cfg = MpcConfig();
+  void StandOnAClosedStub(YAML::Node cfg = RefusingConfig()) {
     cfg["mpc"]["max_policy_age_s"] = 0.0;  // the horizon bound still applies
     BringUpWithStub(cfg);
     ReachStand();
@@ -367,11 +374,169 @@ TEST_F(LocomotionMpcHoldTest, TheDiagNamesTheJointPastItsBoundByTheMost) {
   EXPECT_EQ(d.sample.hold_check, 0);
 }
 
+// ── sanity.joint_gap: saturate ───────────────────────────────────────────────
+
+class LocomotionMpcSaturateTest : public LocomotionMpcHoldTest {
+ protected:
+  static constexpr double kDelta = 0.5;  // [rad] sanity.joint_delta_rad
+
+  void StandSaturating() {
+    YAML::Node cfg = MpcConfig();
+    ASSERT_EQ(cfg["mpc"]["sanity"]["joint_delta_rad"].as<double>(), kDelta);
+    cfg["mpc"]["sanity"]["joint_gap"] = "saturate";
+    StandOnAClosedStub(cfg);
+  }
+
+  double Measured(Eigen::Index j) const {
+    return LocomotionControllerTestAccess::QpState(*ctrl_).q(7 + j);
+  }
+
+  Eigen::Index Joints() const {
+    return LocomotionControllerTestAccess::QpState(*ctrl_).q.size() - 7;
+  }
+};
+
+// A joint past joint_delta_rad does not refuse the plan: its reference stops at
+// the bound with no velocity and no acceleration, the feedback's included; every
+// other joint has the plan's own values.
+TEST_F(LocomotionMpcSaturateTest, AFarJointIsPulledToTheBoundAndTheRestIsThePlans) {
+  StandSaturating();
+  state_.devices[kBody].base_twist[0] = 0.3;  // losing the plan would be the fault
+  EXPECT_EQ(ctrl_->LastDiag().sample.sat_joints, 0) << "nothing past the bound yet";
+  EXPECT_TRUE(std::isnan(ctrl_->LastDiag().sample.sat_dq_max));
+  const auto d0 = ctrl_->LastDiag();
+  stub_->joint_offset = 0.6;
+  stub_->joint_offset_last = -0.9;
+  stub_->joint_rate = 1.0;
+  stub_->joint_gain = 5.0;
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  const auto& d = ctrl_->LastDiag();
+  const auto& plan = ctrl_->LastPlanSample();
+  ASSERT_GT(d.plan_id, held_) << SourceName();
+  EXPECT_EQ(ctrl_->Source(), Source::kStand);
+  EXPECT_EQ(d.plausibility_rejects, d0.plausibility_rejects);
+  EXPECT_EQ(d.plan_holds, d0.plan_holds);
+  EXPECT_EQ(d.sample.check, 0U);
+  EXPECT_EQ(d.sample.checked.reject_n, 0);
+  EXPECT_EQ(d.sample.sat_joints, 2);
+  EXPECT_NEAR(d.sample.sat_dq_max, 0.9, 1e-9);
+  EXPECT_NEAR(d.sample.dq_max, 0.9, 1e-9) << "the sample is logged as planned";
+
+  const auto& ref = ctrl_->Reference();
+  const Eigen::Index last = Joints() - 1;
+  EXPECT_NEAR(ref.q_des(7), Measured(0) + kDelta, 1e-12);
+  EXPECT_NEAR(ref.q_des(7 + last), Measured(last) - kDelta, 1e-12);
+  // The plan did ask for rates there, so the zeros are the saturation's.
+  ASSERT_NE(plan.v_ref[6], 0.0);
+  ASSERT_NE(plan.a_ref[6], 0.0);
+  for (const Eigen::Index j : {Eigen::Index{0}, last}) {
+    ASSERT_NE(plan.u_fb_acc[static_cast<std::size_t>(6 + j)], 0.0) << j;
+    EXPECT_EQ(ref.v_des(6 + j), 0.0) << j;
+    EXPECT_EQ(ref.a_des(6 + j), 0.0) << j;
+  }
+  for (Eigen::Index i = 0; i < ref.q_des.size(); ++i) {
+    if (i != 7 && i != 7 + last) {
+      EXPECT_EQ(ref.q_des(i), plan.q_ref[static_cast<std::size_t>(i)]) << i;
+    }
+  }
+  for (Eigen::Index i = 0; i < ref.v_des.size(); ++i) {
+    if (i != 6 && i != 6 + last) {
+      const auto k = static_cast<std::size_t>(i);
+      EXPECT_EQ(ref.v_des(i), plan.v_ref[k]) << i;
+      EXPECT_EQ(ref.a_des(i), plan.a_ref[k] + plan.u_fb_acc[k]) << i;
+    }
+  }
+  ASSERT_NE(ref.a_des(7), 0.0) << "the feedback stays on a joint within the bound";
+  EXPECT_EQ(LastMode(), Mode::kNominal);
+
+  // The bound follows the measurement: back within it, the plan's own value.
+  const int c = LocomotionControllerTestAccess::ChannelOfFirstReducedJoint(*ctrl_);
+  ASSERT_GE(c, 0);
+  state_.devices[kBody].positions[static_cast<std::size_t>(c)] += 0.2;
+  last_out_ = Tick();
+  EXPECT_EQ(ctrl_->LastDiag().sample.sat_joints, 1);
+  EXPECT_EQ(ctrl_->Reference().q_des(7), ctrl_->LastPlanSample().q_ref[7]);
+}
+
+// What saturation does not cover is refused as before: a joint past its widened
+// range (also when another joint is only far), a rolled base, a non-finite angle.
+TEST_F(LocomotionMpcSaturateTest, TheRangeTheBaseAndANonFiniteAngleStillRefuse) {
+  StandSaturating();
+  const rtc::mpc::WbcReference good = ctrl_->LastPlanSample();
+  ASSERT_TRUE(good.valid);
+  const auto check = [this](const rtc::mpc::WbcReference& r,
+                            integrated_bringup::LocomotionPlanCheckDiag* d = nullptr) {
+    return static_cast<int>(LocomotionControllerTestAccess::Check(*ctrl_, r, d));
+  };
+  ASSERT_EQ(check(good), 0);
+  const auto last = static_cast<std::size_t>(7 + Joints() - 1);
+
+  rtc::mpc::WbcReference far = good;
+  far.q_ref[last] += 0.9;
+  EXPECT_EQ(check(far), 0) << "far from the measurement alone is not refused";
+  for (const double sign : {1.0, -1.0}) {
+    rtc::mpc::WbcReference out = far;
+    out.q_ref[7] = sign * 10.0;
+    integrated_bringup::LocomotionPlanCheckDiag d{};
+    EXPECT_EQ(check(out, &d), 5) << sign;
+    EXPECT_EQ(d.reject_joint, 0) << sign;
+    EXPECT_EQ(d.reject_n, 1) << "the far joint is not among the refused, " << sign;
+    EXPECT_EQ(d.reject_kind, sign > 0.0 ? 2U : 1U) << "the range, not the gap";
+  }
+  for (const double bad :
+       {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+    rtc::mpc::WbcReference out = good;
+    out.q_ref[7] = bad;
+    EXPECT_EQ(check(out), 5) << bad;
+  }
+  rtc::mpc::WbcReference rolled = good;
+  const auto roll = [&rolled](double a) {
+    rolled.q_ref[3] = std::sin(0.5 * a);
+    rolled.q_ref[4] = rolled.q_ref[5] = 0.0;
+    rolled.q_ref[6] = std::cos(0.5 * a);
+  };
+  roll(kDelta - 0.01);
+  EXPECT_EQ(check(rolled), 0);
+  roll(kDelta + 0.01);
+  EXPECT_EQ(check(rolled), 4) << "the base orientation is not saturated";
+}
+
+// A refused plan gives way to the one before it, and that one is saturated too.
+TEST_F(LocomotionMpcSaturateTest, TheHeldPlanIsSaturatedAsWell) {
+  StandSaturating();
+  state_.devices[kBody].base_twist[0] = 0.3;
+  const auto holds = ctrl_->LastDiag().plan_holds;
+  const int c = LocomotionControllerTestAccess::ChannelOfFirstReducedJoint(*ctrl_);
+  ASSERT_GE(c, 0);
+  stub_->joint_offset = 1e3;  // past the range
+  ReleaseOnePlan();
+  state_.devices[kBody].positions[static_cast<std::size_t>(c)] -= 0.6;
+  last_out_ = Tick();
+  const auto& d = ctrl_->LastDiag();
+  EXPECT_FALSE(ctrl_->HasLatchedFault()) << SourceName();
+  EXPECT_EQ(d.sample.check, 5U);
+  EXPECT_EQ(d.sample.checked.reject_kind, 2U);
+  EXPECT_EQ(d.plan_holds, holds + 1);
+  EXPECT_EQ(d.plan_id, held_);
+  EXPECT_EQ(d.sample.hold_check, 0);
+  EXPECT_EQ(d.sample.sat_joints, 1);
+  EXPECT_NEAR(d.sample.sat_dq_max, 0.6, 1e-9) << "the held plan's, not the refused one's";
+  EXPECT_NEAR(ctrl_->Reference().q_des(7), Measured(0) + kDelta, 1e-12);
+}
+
+// Refusing: nothing is saturated and the columns say so.
+TEST_F(LocomotionMpcHoldTest, RefusingLogsNoSaturation) {
+  StandOnAClosedStub();
+  EXPECT_EQ(ctrl_->LastDiag().sample.sat_joints, -1);
+  EXPECT_TRUE(std::isnan(ctrl_->LastDiag().sample.sat_dq_max));
+}
+
 // Only a plan this controller followed is held: a stand entered from idle on
 // plan B has no plan before it, although the manager still holds the plan idle
 // sampled before B (single support here, so idle did not stand on it).
 TEST_F(LocomotionMpcHoldTest, APlanIdleOnlySampledIsNotHeld) {
-  YAML::Node cfg = MpcConfig();
+  YAML::Node cfg = RefusingConfig();
   cfg["mpc"]["max_policy_age_s"] = 0.0;
   Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_mpc");
   stub_ = SpawnStandingStub(*ctrl_);
@@ -705,6 +870,10 @@ TEST(LocomotionMpcConfig, TheConsumerKeysAreRequiredAndChecked) {
   refused([](YAML::Node& c) { c["mpc"].remove("max_policy_age_s"); }, "no max_policy_age_s");
   refused([](YAML::Node& c) { c["mpc"].remove("period_nodes"); }, "no period_nodes");
   refused([](YAML::Node& c) { c["mpc"]["sanity"].remove("wrench_scale"); }, "no wrench_scale");
+  refused([](YAML::Node& c) { c["mpc"]["sanity"].remove("joint_gap"); }, "no joint_gap");
+  refused([](YAML::Node& c) { c["mpc"]["sanity"]["joint_gap"] = "clamp"; }, "unknown joint_gap");
+  refused([](YAML::Node& c) { c["mpc"]["sanity"]["joint_gap"] = YAML::Load("[refuse]"); },
+          "joint_gap not a string");
   refused([](YAML::Node& c) { c["mpc"]["period_nodes"] = 0; }, "period 0");
   refused([](YAML::Node& c) { c["mpc"]["max_policy_age_s"] = -0.1; }, "negative age");
   refused([](YAML::Node& c) { c["mpc"]["sanity"]["base_speed"] = 0.0; }, "zero bound");
@@ -725,6 +894,13 @@ TEST(LocomotionMpcConfig, TheConsumerKeysAreRequiredAndChecked) {
     EXPECT_TRUE(shipped.mpc.present) << profile;
     EXPECT_GE(shipped.mpc.period_nodes, 1) << profile;
     EXPECT_GT(shipped.mpc.max_policy_age_s, 0.0) << profile;
+    // g1_loco saturates (#1300 S3-6); b7_loco, not walked with it, refuses.
+    EXPECT_EQ(shipped.mpc.sanity_joint_gap_saturate, std::string(profile) == "g1_loco") << profile;
+  }
+  for (const bool on : {true, false}) {
+    YAML::Node cfg = MpcConfig();
+    cfg["mpc"]["sanity"]["joint_gap"] = on ? "saturate" : "refuse";
+    EXPECT_EQ(ParseLocomotionControllerConfig(cfg).mpc.sanity_joint_gap_saturate, on);
   }
 }
 
@@ -1174,7 +1350,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "sample_reject_kind,sample_reject_n,sample_height,sample_hold_check,sample_hold_joint,"
       "sample_hold_dq_max,"
       "mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
-      "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
+      "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z,"
+      "hold_delay_ticks,support_holds,hold_caps,"
+      "ref_sat_joints,ref_sat_dq_max,"
+      "support_extend_ticks";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1184,7 +1363,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1"
       ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan"
-      ",nan,nan,nan,-1,nan,nan,nan,nan";  // the reference trace: no value
+      ",nan,nan,nan,-1,nan,nan,nan,nan"  // the reference trace: no value
+      ",-1,-1,-1"                        // the support hold: off
+      ",-1,nan"                          // the joint saturation: off
+      ",-1";                             // the stretched plan: off
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
@@ -1703,6 +1885,8 @@ TEST_F(LocomotionCommandTest, TheStatusTopicCarriesTheTwistSourceKeys) {
 // The gate on the rig: the stub's plan mask is the schedule, the body's force
 // lane the observation. The windows are far longer than any test, so a tick
 // count never decides an outcome here (test_contact_gate.cpp has the counts).
+// The support hold (shipped on) is off unless a test turns it on: it needs the
+// late wait, and keeps down a sole the plan lifts.
 class LocomotionContactGateTest : public LocomotionMpcTest {
  protected:
   static YAML::Node GateConfig(bool early, bool late) {
@@ -1717,6 +1901,8 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
     co["late_grace_s"] = 0.0;
     co["late_timeout_s"] = 100.0;
     co["settle_s"] = 0.0;
+    co["support_hold"]["enabled"] = false;
+    co["support_hold"]["stretch_plan"] = false;
     return cfg;
   }
 
@@ -1905,6 +2091,102 @@ TEST_F(LocomotionContactGateTest, ARestartedStreamEndsTheWait) {
   EXPECT_EQ(Stiffness(1), Vec6::Ones());
 }
 
+// support_hold: while sole 1 waits, every tick holds the gait clock (the
+// diag's count, and the MPC's state snapshot in seconds) and sole 0, lifted by
+// the plan meanwhile, stays down. The load ends both: no support measured yet,
+// so nothing is held after it. Off: the counts −1, the snapshot's hold 0.
+TEST_F(LocomotionContactGateTest, TheSupportHoldHoldsTheClockAndTheOtherSoleWhileOneWaits) {
+  YAML::Node cfg = GateConfig(/*early=*/false, /*late=*/true);
+  YAML::Node sh = cfg["contact_observation"]["support_hold"];
+  sh["enabled"] = true;
+  sh["hold_max_s"] = 50.0;
+  BringUpWithLane(cfg);
+  ReachTheWait();
+  const std::int64_t held0 = ctrl_->LastDiag().hold_delay_ticks;
+  EXPECT_GE(held0, 1);
+  for (int k = 1; k <= 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, held0 + k) << k;
+  }
+  const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
+  ASSERT_GT(tick_s, 0.0);
+  ASSERT_TRUE(LaneTickUntil([this, tick_s] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s > 5.5 * tick_s;
+  })) << "the hold reaches the MPC";
+  const double sent = LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s;
+  EXPECT_NEAR(sent / tick_s, std::round(sent / tick_s), 1e-9) << "whole ticks";
+  EXPECT_LE(sent, static_cast<double>(ctrl_->LastDiag().hold_delay_ticks) * tick_s + 1e-12);
+  stub_->mask = 0b10U;  // the plan lifts sole 0 while sole 1 waits
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(0) == 5; })) << SourceName();
+  for (int k = 0; k < 10; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b11) << "sole 0 held, tick " << k;
+    EXPECT_EQ(Phase(0), 5) << k;
+    EXPECT_EQ(LocomotionControllerTestAccess::EstimatorPrior(*ctrl_) & 0b01U, 0b01U)
+        << "the estimator's prior holds it too, tick " << k;
+  }
+  EXPECT_EQ(ctrl_->LastDiag().support_holds, 1);
+  SetForce(1, 150.0);
+  ASSERT_TRUE(Applied(0b10U)) << SourceName();
+  EXPECT_EQ(Phase(1), 0);
+  EXPECT_EQ(Phase(0), 1) << "lifted once sole 1 is down";
+  const std::int64_t held = ctrl_->LastDiag().hold_delay_ticks;
+  last_out_ = LaneTick();
+  EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, held) << "no wait, no hold";
+  EXPECT_EQ(ctrl_->LastDiag().hold_caps, 0);
+}
+
+// stretch_plan: the clock is not held; the snapshot says how much longer the
+// support is to be — the wait so far, kept after the load for the next one.
+TEST_F(LocomotionContactGateTest, TheStretchedPlanIsAskedForTheWaitAndTheClockRuns) {
+  YAML::Node cfg = GateConfig(/*early=*/false, /*late=*/true);
+  YAML::Node sh = cfg["contact_observation"]["support_hold"];
+  sh["enabled"] = true;
+  sh["hold_max_s"] = 50.0;
+  sh["stretch_plan"] = true;
+  BringUpWithLane(cfg);
+  ReachTheWait();
+  const std::int32_t asked0 = ctrl_->LastDiag().support_extend_ticks;
+  EXPECT_GE(asked0, 1);
+  for (int k = 1; k <= 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, asked0 + k) << k;
+  }
+  const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
+  ASSERT_GT(tick_s, 0.0);
+  ASSERT_TRUE(LaneTickUntil([this, tick_s] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s > 5.5 * tick_s;
+  })) << "it reaches the MPC";
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s, 0.0);
+  SetForce(1, 150.0);
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) == 0; })) << SourceName();
+  const std::int32_t asked = ctrl_->LastDiag().support_extend_ticks;
+  EXPECT_GT(asked, asked0 + 5);
+  for (int k = 0; k < 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, asked) << "expected of the next one";
+  }
+  ctrl_->TriggerEstop();
+  last_out_ = LaneTick();
+  EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, 0) << "a restarted stream expects nothing";
+}
+
+TEST_F(LocomotionContactGateTest, WithoutTheSupportHoldTheClockIsThePlans) {
+  BringUpWithLane(GateConfig(/*early=*/false, /*late=*/true));
+  ReachTheWait();
+  for (int k = 0; k < 40; ++k) {
+    last_out_ = LaneTick();
+  }
+  EXPECT_EQ(ctrl_->LastDiag().hold_delay_ticks, -1);
+  EXPECT_EQ(ctrl_->LastDiag().support_holds, -1);
+  EXPECT_EQ(ctrl_->LastDiag().hold_caps, -1);
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s, 0.0);
+  EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, -1);
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s, 0.0);
+  stub_->mask = 0b10U;
+  ASSERT_TRUE(Applied(0b10U)) << "sole 0 lifts on the plan";
+}
+
 // The profile as shipped, unpinned: the estimated base and the residual
 // observation with late and settle, which configure accepts with the MPC on.
 TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidualObservation) {
@@ -1916,6 +2198,8 @@ TEST_F(LocomotionContactGateTest, TheShippedProfileRunsTheEstimateAndTheResidual
   EXPECT_EQ(co.source, integrated_bringup::ContactObservationSource::kResidual);
   EXPECT_TRUE(co.late);
   EXPECT_GT(co.settle_s, 0.0);
+  EXPECT_TRUE(co.support_hold.enabled);
+  EXPECT_TRUE(co.support_hold.stretch_plan);
   ConfigureWithDevices(cfg, ShippedDevices(cfg), rclcpp::NodeOptions{},
                        "test_locomotion_shipped_observation");
   EXPECT_TRUE(ctrl_->MpcEnabled());
@@ -2045,6 +2329,53 @@ TEST(LocomotionContactObservationConfig, TheResidualSectionIsRequiredAndChecked)
   }
   refused([](YAML::Node r) { r["confirm_ticks"] = 2.5; }, "confirm not whole");
   refused([](YAML::Node r) { r["damping"] = -1e-3; }, "negative damping");
+}
+
+TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndChecked) {
+  YAML::Node base = YAML::Clone(ShippedConfig());
+  ASSERT_TRUE(base["contact_observation"]["support_hold"]) << "shipped";
+  {
+    const auto sh = ParseLocomotionControllerConfig(base).contact_observation.support_hold;
+    EXPECT_TRUE(sh.enabled) << "shipped on (#1300 S3-6)";
+    EXPECT_TRUE(sh.stretch_plan) << "shipped on (#1300 S3-6)";
+    EXPECT_EQ(sh.hold_max_s,
+              base["contact_observation"]["support_hold"]["hold_max_s"].as<double>());
+  }
+  {
+    YAML::Node hold_only = YAML::Clone(base);
+    hold_only["contact_observation"]["support_hold"]["stretch_plan"] = false;
+    const auto sh = ParseLocomotionControllerConfig(hold_only).contact_observation.support_hold;
+    EXPECT_TRUE(sh.enabled);
+    EXPECT_FALSE(sh.stretch_plan);
+    hold_only["contact_observation"]["support_hold"]["enabled"] = false;
+    EXPECT_FALSE(
+        ParseLocomotionControllerConfig(hold_only).contact_observation.support_hold.enabled);
+  }
+  {
+    YAML::Node absent = YAML::Clone(base);
+    absent["contact_observation"].remove("support_hold");
+    EXPECT_FALSE(ParseLocomotionControllerConfig(absent).contact_observation.support_hold.enabled);
+  }
+  {
+    YAML::Node no_late = YAML::Clone(base);
+    no_late["contact_observation"]["late"] = false;
+    no_late["contact_observation"]["support_hold"]["enabled"] = true;
+    ExpectRefused(no_late, [](YAML::Node&) {}, "support_hold without the late wait");
+  }
+  const auto refused = [&base](const std::function<void(YAML::Node)>& spoil, const char* what) {
+    ExpectRefused(
+        base, [&spoil](YAML::Node& c) { spoil(c["contact_observation"]["support_hold"]); }, what);
+  };
+  refused([](YAML::Node h) { h["extra"] = 1; }, "unknown key");
+  refused([](YAML::Node h) { h.remove("enabled"); }, "enabled");
+  refused([](YAML::Node h) { h.remove("hold_max_s"); }, "hold_max_s");
+  refused([](YAML::Node h) { h["hold_max_s"] = 0.0; }, "no hold");
+  refused([](YAML::Node h) { h["hold_max_s"] = -0.1; }, "negative hold");
+  refused([](YAML::Node h) { h["hold_max_s"] = ".nan"; }, "NaN hold");
+  refused([](YAML::Node h) { h["enabled"] = 2; }, "enabled not a bool");
+  refused([](YAML::Node h) { h.remove("stretch_plan"); }, "stretch_plan");
+  refused([](YAML::Node h) { h["stretch_plan"] = 2; }, "stretch_plan not a bool");
+  refused([](YAML::Node h) { h["enabled"] = false; }, "stretch_plan without the hold");
 }
 
 // Asked for, the observation is there or configure fails — never a silent run

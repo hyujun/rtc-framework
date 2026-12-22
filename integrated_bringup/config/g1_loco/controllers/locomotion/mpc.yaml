@@ -56,7 +56,11 @@
 #                     joint range widened by joint_delta_rad [rad]; base speed
 #                     [m/s]; the total normal force at most wrench_scale × the
 #                     weight. The plan's accelerations are not judged (why:
-#                     LocomotionController::Plausible).
+#                     LocomotionController::Plausible). joint_gap says what
+#                     |q_ref − q| past joint_delta_rad does: refuse drops the
+#                     plan; saturate follows it with that joint held
+#                     joint_delta_rad from the measured angle, at no velocity
+#                     and acceleration (the range still refuses).
 #
 # solver: the tolerances the OCP's tests solve to, and the one budget every
 # solve runs on — the first after the build, a rebuild or a rejected solve
@@ -239,6 +243,7 @@ locomotion_controller:
         joint_velocity: 2.0           # [rad/s]
     sanity:
       joint_delta_rad: 0.5            # [rad]
+      joint_gap: saturate             # refuse | saturate (past joint_delta_rad from the measurement)
       base_speed: 3.0                 # [m/s] (command v_max 2.0)
       wrench_scale: 3.0               # × m·g
     ocp_type: "kinodynamic"

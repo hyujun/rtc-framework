@@ -140,6 +140,24 @@ double MinPhase(const GaitTable& table) noexcept {
   return std::isfinite(m) ? m : 0.0;
 }
 
+double SupportAfterTouchDown(const GaitTemplate& g) noexcept {
+  const std::size_t n = std::min<std::size_t>(g.n_phases, kMaxGaitPhases);
+  const std::uint32_t full = ModeUnion(g);
+  double shortest = std::numeric_limits<double>::infinity();
+  for (std::size_t j = 0; j < n; ++j) {
+    if (g.mode[j] != full || g.mode[(j + n - 1) % n] == full) {
+      continue;
+    }
+    double support = 0.0;
+    for (std::size_t m = 0; m < n && g.mode[(j + m) % n] == full; ++m) {
+      const std::size_t k = (j + m) % n;
+      support += g.switching_time[k + 1] - g.switching_time[k];
+    }
+    shortest = std::min(shortest, support);
+  }
+  return std::isfinite(shortest) ? shortest : 0.0;
+}
+
 bool EventsOnNodeGrid(const GaitTable& table, double dt) noexcept {
   if (!std::isfinite(dt) || !(dt > 0.0) || table.n_gaits == 0) {
     return false;

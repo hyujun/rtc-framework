@@ -84,6 +84,12 @@ struct LocomotionPlanSampleDiag {
   std::int32_t hold_joint{-1};  ///< its check-5 joint, as reject_joint; −1 = none
   /// Its max |q_plan − q_measured| over the body joints [rad]; NaN = not checked again
   double hold_dq_max{std::numeric_limits<double>::quiet_NaN()};
+  /// `sanity.joint_gap: saturate`, of the plan followed this tick (the earlier one when
+  /// it is held): the joints pulled to joint_delta_rad from the measured angle; −1 = off,
+  /// or no plan followed.
+  std::int32_t sat_joints{-1};
+  /// Their largest |q_plan − q_measured| before that [rad]; NaN = none
+  double sat_dq_max{std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct LocomotionDiagLogPod {
@@ -291,6 +297,15 @@ struct LocomotionDiagLogPod {
   std::int32_t obs_contact_touch{-1};
   /// Ticks since the observer last started its estimate anew; −1 = off or none.
   std::int32_t obs_seed_ticks{-1};
+  /// `contact_observation.support_hold` (contact_gate.hpp), since configure:
+  /// the gait clock's hold in all [ticks], the contacts held after the plan
+  /// opened them, and the waits held past `hold_max_s`; −1 = support_hold off.
+  std::int64_t hold_delay_ticks{-1};
+  std::int32_t support_holds{-1};
+  std::int32_t hold_caps{-1};
+  /// `support_hold.stretch_plan`: how much longer the MPC is told the support
+  /// is to be [ticks]; −1 = off.
+  std::int32_t support_extend_ticks{-1};
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -405,6 +420,9 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
         "sample_hold_dq_max";
   os << ",mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
         "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
+  os << ",hold_delay_ticks,support_holds,hold_caps";
+  os << ",ref_sat_joints,ref_sat_dq_max";
+  os << ",support_extend_ticks";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -547,6 +565,9 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << rt.psi0 << ',' << rt.psi1 << ',' << rt.psi1_rate_extension << ','
      << rt.anchor_engaged << ',' << rt.anchor_dx << ',' << rt.anchor_dy << ',' << rt.support_level0
      << ',' << rt.base_height_ref0;
+  os << ',' << p.hold_delay_ticks << ',' << p.support_holds << ',' << p.hold_caps;
+  os << ',' << s.sat_joints << ',' << s.sat_dq_max;
+  os << ',' << p.support_extend_ticks;
 }
 
 }  // namespace integrated_bringup

@@ -267,6 +267,8 @@ void MPCSolutionManager::WriteState(const Eigen::Ref<const Eigen::VectorXd>& q,
   snap.model_epoch = model_epoch_.load(std::memory_order_acquire);
   snap.state_epoch = state_epoch_.load(std::memory_order_acquire);
   snap.contact_mask = contact_mask_;
+  snap.schedule_delay_s = schedule_delay_s_;
+  snap.support_extension_s = support_extension_s_;
   snap.valid = true;
   state_lock_.Store(snap);
 }

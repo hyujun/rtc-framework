@@ -42,6 +42,23 @@
 /// Tiling: phase j of tile k starts at `anchor + k·T + switching_time[j]`
 /// (integer tile index, no accumulated sums).
 ///
+/// @ref ShiftClock runs the gait later by a given time from the next Advance on:
+/// every event still to come — of the running gait, and the pending switch
+/// with its target's tiling — moves by it, as does the time the running gait
+/// took over (@ref SwingStart's floor). It is how a touch-down that came late
+/// keeps the support that follows it as long as planned (the caller holds
+/// the clock while it waits).
+///
+/// @ref StretchSupport makes one full support longer and leaves the touch-down
+/// that starts it where it is: the gait's own time stands still for the added
+/// time from just after that touch-down on (or from `t`, when it has passed),
+/// so every event before it keeps its time and every event after it — the
+/// lift-off that ends the support, a pending switch, all later ones — comes
+/// that much later. The stretched support is the one under way at `t` when a
+/// touch-down started it, else the one the next touch-down starts; its length
+/// is counted once per touch-down and never taken back. The gait phase
+/// (@ref GaitPhase) stands still with it.
+///
 /// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
 /// running and pending gaits' anchors and periods, for @ref GaitPhase at any
 /// node time) and @ref SwingStart (the lift-off of a swing already under way
@@ -68,6 +85,11 @@ struct GaitPhaseInfo {
   bool pending{false};
   bool single_mode{false};       ///< running gait has one mode (no stride to phase)
   bool next_single_mode{false};  ///< target gait has one mode
+  /// A stretched support (@ref GaitScheduler::StretchSupport): the anchors hold
+  /// for `t ≥ pause_end`; before it the gait's own time is
+  /// `min(t + pause, pause_end)`. 0 = none.
+  double pause{0.0};      ///< [s]
+  double pause_end{0.0};  ///< [s] valid when `pause > 0`
 };
 
 /// @brief The gait phase at `t`: `((t − anchor) mod period) / period ∈ [0, 1)`
@@ -110,6 +132,20 @@ class GaitScheduler {
 
   [[nodiscard]] const ContactSchedule& schedule() const noexcept { return schedule_; }
 
+  /// @brief Owner thread: run the gait `delay_s` later (file comment), seen by
+  ///        the accessors at once and by the window at the next Advance. A
+  ///        delay not finite or ≤ 0, or nothing anchored yet, changes nothing.
+  void ShiftClock(double delay_s) noexcept;
+
+  /// @brief Owner thread, before the Advance at `t`: the full support under way
+  ///        at `t`, or the next one (file comment), is `total_s` longer than the
+  ///        gait table's in all. A total at or below what that support already
+  ///        has changes nothing; so do an input not finite, a total ≤ 0, `t`
+  ///        before the last Advance, nothing anchored, and a window without a
+  ///        touch-down into full support that a lift-off follows.
+  /// @return what was added [s].
+  double StretchSupport(double t, double total_s) noexcept;
+
   // ── Any thread ──────────────────────────────────────────────────────────────
   /// @brief Force gait `index` and turn the policy off (latched). An index out
   ///        of range is dropped at the next Advance.
@@ -129,7 +165,7 @@ class GaitScheduler {
 
   [[nodiscard]] bool switch_pending() const noexcept { return pending_; }
 
-  [[nodiscard]] double switch_time() const noexcept { return t_switch_; }
+  [[nodiscard]] double switch_time() const noexcept { return WallTime(t_switch_); }
 
   [[nodiscard]] bool initialized() const noexcept { return initialized_; }
 
@@ -158,6 +194,20 @@ class GaitScheduler {
   /// The pending target's entry phase (see file comment), which starts at t_s.
   [[nodiscard]] std::size_t EntryPhaseOfTarget() const noexcept;
   void CompleteIfDue(double t) noexcept;
+  /// Every time of the tiling moved by `delay_s`.
+  void ShiftTiling(double delay_s) noexcept;
+  /// The running gait's touch-down that started the full support at the gait
+  /// time `x`. false when `x` is in none, or no touch-down started it.
+  [[nodiscard]] bool LandingUnder(double x, double& landing) const noexcept;
+  /// A re-anchored tiling: no stretch, and never moved.
+  void ForgetStretch() noexcept;
+  /// Just before the pending switch, clear of its own event's rounding.
+  [[nodiscard]] double BeforeSwitch() const noexcept;
+  /// The tiling below (anchors, switch, take-over) is in the gait's own time,
+  /// which is the clock's from `pause_end_` on (@ref GaitPhaseInfo::pause):
+  /// a clock time in gait time, and a gait time (of an event) on the clock.
+  [[nodiscard]] double GaitTime(double t) const noexcept;
+  [[nodiscard]] double WallTime(double x) const noexcept;
 
   /// `t + horizon + switch_lead`, summed in that order (the documented window end).
   [[nodiscard]] double WindowEnd(double t) const noexcept {
@@ -177,7 +227,14 @@ class GaitScheduler {
   bool entry_taken_{false};
   std::size_t taken_phase_{0};
   double taken_start_{0.0};
-  double since_{0.0};  ///< when the running gait took over (SwingStart's floor)
+  bool entry_landing_{false};  ///< that phase started with a touch-down
+  bool moved_{false};          ///< a shift or a stretch moved the tiling since it was anchored
+  // The stretched support (file comment); pause_ 0 = none.
+  double pause_{0.0};            ///< [s]
+  double pause_end_{0.0};        ///< [s]
+  double stretch_landing_{0.0};  ///< its touch-down, in gait time
+  double stretch_total_{0.0};    ///< [s] how much longer it is in all; 0 = none yet
+  double since_{0.0};            ///< when the running gait took over (SwingStart's floor)
   double last_commit_{0.0};
   double last_t_{0.0};
   std::uint64_t epoch_{0};

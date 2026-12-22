@@ -209,7 +209,8 @@
 //                               # must be a whole number of control ticks (either mode)
 //     max_policy_age_s: s (≥ 0) # a plan older than this is dropped (0 = the horizon only)
 //     riccati: {enabled: bool, ...}   # rtc_mpc MPCSolutionManager
-//     sanity: {joint_delta_rad, base_speed, wrench_scale}   # all > 0, below
+//     sanity: {joint_delta_rad, base_speed, wrench_scale,   # all > 0, below
+//              joint_gap: refuse | saturate}                # below
 //     activation_height: config | measured   # optional; absent = config (below)
 //     ocp_type / solver / kinodynamic / max_stale_solutions   # rtc_mpc MPCFactory · manager
 //     sync:         # optional; absent = free_run
@@ -245,13 +246,20 @@
 // The plausibility check of a sampled plan: a contact mask of at least one of
 // the model's contacts; a unit base quaternion within sanity.joint_delta_rad
 // of the measured orientation; every joint inside its model range widened by
-// joint_delta_rad and within joint_delta_rad of its measured value; the base
+// joint_delta_rad and within joint_delta_rad of its measured value (see
+// sanity.joint_gap below); the base
 // height above the lowest contact frame inside [command.h_min, command.h_max];
 // the base speed at most sanity.base_speed [m/s]; no contact pulling by more
 // than 2 % of the weight, and the total normal force between
 // 1 / sanity.wrench_scale and sanity.wrench_scale × the robot's weight. The
 // plan's accelerations are not judged; the logged check numbers 6 and 11 are
 // retired (Plausible).
+// sanity.joint_gap: what a joint farther than joint_delta_rad from its measured
+// value does. refuse: the plan is refused. saturate: the plan is followed, that
+// joint's reference pulled to joint_delta_rad from the measured angle with no
+// velocity and no acceleration (the Riccati feedback's included) — before the
+// QP's foot, torso and CoM references are computed from it. The range, the base
+// orientation and every other check refuse as under refuse.
 // The MPC thread runs on the `mpc` layout role: activation is refused under a
 // launch profile that dropped it (enable_mpc:=false) while mpc.enabled is true.
 //
@@ -412,6 +420,7 @@ struct LocomotionMpcConfig {
   bool riccati_enabled{false};
   bool activation_height_measured{false};  ///< `activation_height: measured` (header comment)
   double sanity_joint_delta_rad{0.0};      ///< [rad]
+  bool sanity_joint_gap_saturate{false};   ///< `sanity.joint_gap: saturate` (header comment)
   double sanity_base_speed{0.0};           ///< [m/s]
   double sanity_wrench_scale{0.0};         ///< × the robot's weight
   bool lockstep{false};                    ///< `sync.mode: lockstep` (header comment)
@@ -441,6 +450,22 @@ struct LocomotionContactResidualConfig {
 
 /// `contact_observation:` (header). Every key is required once the section is
 /// there; `source: none` reads the rest and uses none of it.
+/// @brief `contact_observation.support_hold` — a touch-down that came late does
+/// not shorten the support after it (#1300 S3-4b, contact_gate.hpp). While a
+/// contact waits for its load (`late`), the gait clock is held: the MPC runs
+/// the gait that much later (in whole nodes, MPCStateSnapshot::schedule_delay_s),
+/// and a contact the plan opens meanwhile, or before the planned support has
+/// run from the touch-down, stays closed. A wait longer than `hold_max_s`
+/// stops the hold (counted). Off (the default, or no section): the plan's clock.
+/// `stretch_plan` (#1300 S3-5): the clock is not held — the MPC lengthens the
+/// support after the late touch-down, or the next expected one, and leaves the
+/// touch-down where it is (MPCStateSnapshot::support_extension_s).
+struct LocomotionSupportHoldConfig {
+  bool enabled{false};
+  double hold_max_s{0.0};  ///< > 0 [s], the longest wait the clock is held for
+  bool stretch_plan{false};
+};
+
 struct LocomotionContactObservationConfig {
   ContactObservationSource source{ContactObservationSource::kNone};
   bool enabled{false};           ///< source != none
@@ -454,6 +479,7 @@ struct LocomotionContactObservationConfig {
   double settle_s{0.0};        ///< >= 0 (0 = none)
   bool has_residual{false};    ///< the `residual:` section is there
   LocomotionContactResidualConfig residual;
+  LocomotionSupportHoldConfig support_hold;  ///< `support_hold:` (optional; off without it)
 };
 
 /// @brief The controller's own sections of its YAML (Pass 1, schema only).
@@ -800,6 +826,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// Idle follows nothing: no plan to go back to.
   void ForgetFollowedPlans() noexcept;
   void CopyPlan() noexcept;
+  /// `sanity.joint_gap: saturate` (header): bound the copied plan's joints about the measured ones.
+  void SaturateJointGap() noexcept;
   /// Hold exactly `mask`, with every contact's gate state and anchor gain
   /// back to "as planned" (a restarted stream, a lost plan).
   void ApplyContactMask(std::uint32_t mask) noexcept;
@@ -1047,6 +1075,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The observed contact (header): null observer = off.
   std::unique_ptr<locomotion::ContactObserver> contact_observer_;
   locomotion::ContactGate contact_gate_;
+  /// support_hold.stretch_plan: per gait, its support after a touch-down [ticks].
+  std::array<int, rtc::mpc::kMaxGaits> gait_support_ticks_{};
   locomotion::ContactObservation contact_obs_{};  ///< this tick's
   std::uint64_t rejected_plan_id_{0};
   std::uint64_t followed_id_{0};         ///< the plan followed last (0 = none since idle)

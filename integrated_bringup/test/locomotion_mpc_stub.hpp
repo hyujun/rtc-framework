@@ -42,6 +42,16 @@ struct LocomotionControllerTestAccess {
 
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
 
+  /// The last state the controller wrote for the MPC thread.
+  static rtc::mpc::MPCStateSnapshot MpcState(const LocomotionController& c) {
+    return c.mpc_manager_.ReadState();
+  }
+
+  /// The control tick [s].
+  static double TickS(const LocomotionController& c) {
+    return static_cast<double>(c.tick_dt_ns_) * 1e-9;
+  }
+
   static std::uint32_t EstimatorPrior(const LocomotionController& c) { return c.EstimatorPrior(); }
 
   // The MPC counters as the 1 Hz timer reads them, and the timer itself.
@@ -124,6 +134,12 @@ struct LocomotionControllerTestAccess {
   /// The dynamics model's state the tick handed the WBC and the MPC.
   static const rtc::tsid::ControlState& QpState(const LocomotionController& c) {
     return c.qp_state_;
+  }
+
+  /// The plausibility check of `r` against the last tick's state: 0 or the failed check.
+  static std::uint8_t Check(const LocomotionController& c, const rtc::mpc::WbcReference& r,
+                            LocomotionPlanCheckDiag* detail = nullptr) {
+    return c.Plausible(r, detail);
   }
 
   /// Guard refusals before kPoseGuard latches (round(0.5 s · control rate)).
@@ -223,6 +239,14 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
     out.model_epoch = state.model_epoch;
     out.state_epoch = state.state_epoch;
     out.horizon_offset_ns = std::llround(ctx.horizon_offset * 1e9);
+    if (const double gain = joint_gain.load(); gain != 0.0) {
+      // Every joint-acceleration row reads the first joint's position error.
+      out.gain_nodes = 1;
+      out.K_riccati[0].fill(0.0);
+      for (int row = kContactVars; row < kNu; ++row) {
+        out.K_riccati[0][static_cast<std::size_t>(row * out.ndx + 6)] = gain;
+      }
+    }
     const std::uint32_t m = mask.load();
     for (int k = 0; k <= kNodes; ++k) {
       auto& q = out.q_traj[static_cast<std::size_t>(k)];
@@ -307,6 +331,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> base_vx{0.0};     ///< [m/s] the plan's base velocity
   std::atomic<double> pull{0.0};        ///< [N] normal force moved between the soles
   std::atomic<double> joint_rate{0.0};  ///< the first joint's rate, flipping sign each node [rad/s]
+  std::atomic<double> joint_gain{0.0};  ///< the first joint's Riccati gain on every joint [1/s²]
   /// −1: solve freely; n ≥ 0: n more solves, then each waits (3 s at most)
   /// until the test allows another — one plan at a time, at a known tick.
   /// The MPC thread is its only decrementer; a waiting solve counts as a

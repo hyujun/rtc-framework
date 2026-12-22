@@ -748,6 +748,297 @@ TEST(GaitScheduler, ARequestedGaitLatchesUntilThePolicyIsEnabled) {
   EXPECT_EQ(s.target_gait(), 2U);
 }
 
+// ShiftClock(d) runs the gait d later: the window at t is, event for event,
+// the window an unshifted twin builds at t − d moved by d — with a pending
+// switch too (its time moves by d), and on every later tick. SwingStart moves
+// with it. A delay not finite or ≤ 0, or one before anything is anchored,
+// changes nothing.
+TEST(GaitScheduler, ShiftClockRunsTheGaitThatMuchLater) {
+  constexpr double kShift = 0.07;
+  const GaitTable table = Table({"walk", "wrap"}, 0.63);
+  for (const bool switching : {false, true}) {
+    GaitScheduler a;
+    GaitScheduler twin;
+    for (GaitScheduler* s : {&a, &twin}) {
+      ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+      s->SetPolicyEnabled(false);
+      ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      if (switching) {
+        s->RequestGait(1);
+      }
+      ASSERT_EQ(s->Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    }
+    ASSERT_EQ(a.switch_pending(), switching);
+    const double t_s = a.switch_time();
+    a.ShiftClock(kShift);
+    if (switching) {
+      EXPECT_NEAR(a.switch_time(), t_s + kShift, 1e-12);
+    }
+    for (int k = 0; k <= 300; ++k) {
+      // 3 ms off the table's 10 ms event grid: no tick on an event (SwingStart,
+      // the switch's completion).
+      const double t = 0.603 + k * kDt;
+      ASSERT_EQ(a.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      ASSERT_EQ(twin.Advance(t - kShift, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      // Events within a nanosecond of either end are left out: t − kShift and
+      // the window ends round, so such an event may fall on either side.
+      const ContactSchedule& w = a.schedule();
+      const ContactSchedule& o = twin.schedule();
+      const double lo = t + 1e-9;
+      const double hi = w.t_end - 1e-9;
+      const auto inside = [lo, hi](const ContactSchedule& s, double shift) {
+        std::vector<Edge> out;
+        for (std::uint32_t i = 0; i < s.n_events; ++i) {
+          const double e = s.event_time[i] + shift;
+          if (e > lo && e < hi) {
+            out.push_back({e, s.mode[i + 1]});
+          }
+        }
+        return out;
+      };
+      const std::vector<Edge> ea = inside(w, 0.0);
+      const std::vector<Edge> eo = inside(o, kShift);
+      ASSERT_EQ(ea.size(), eo.size()) << "t = " << t;
+      for (std::size_t i = 0; i < ea.size(); ++i) {
+        EXPECT_NEAR(ea[i].t, eo[i].t, 1e-9) << "t = " << t << ", " << i;
+        EXPECT_EQ(ea[i].mode, eo[i].mode) << "t = " << t << ", " << i;
+      }
+      EXPECT_EQ(rtc::mpc::ModeAt(w, t + 2e-9), rtc::mpc::ModeAt(o, t - kShift + 2e-9))
+          << "t = " << t;
+      EXPECT_EQ(a.current_gait(), twin.current_gait()) << "t = " << t;
+      for (std::size_t c = 0; c < 3; ++c) {
+        double lo_a = 0.0;
+        double lo_o = 0.0;
+        bool cl_a = false;
+        bool cl_o = false;
+        const bool sw = a.SwingStart(c, t, lo_a, cl_a);
+        ASSERT_EQ(sw, twin.SwingStart(c, t - kShift, lo_o, cl_o)) << "t = " << t << ", " << c;
+        if (sw) {
+          EXPECT_NEAR(lo_a, lo_o + kShift, 1e-9) << "t = " << t << ", " << c;
+          EXPECT_EQ(cl_a, cl_o);
+        }
+      }
+    }
+  }
+  // Nothing anchored, or a delay that is none: the windows stay the twin's.
+  GaitScheduler a;
+  GaitScheduler twin;
+  for (GaitScheduler* s : {&a, &twin}) {
+    ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+  }
+  a.ShiftClock(kShift);
+  double t = 0.2;
+  for (const double d : {std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::infinity(), 0.0, -0.1}) {
+    for (GaitScheduler* s : {&a, &twin}) {
+      ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    }
+    a.ShiftClock(d);
+    t += 0.1;
+    for (GaitScheduler* s : {&a, &twin}) {
+      ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    }
+    t += 0.1;
+    EXPECT_EQ(Content(a.schedule()), Content(twin.schedule())) << d;
+  }
+}
+
+TEST(GaitTable, TheSupportAfterATouchDownIsTheShortestFullSupport) {
+  const GaitTable t = Table({"stance", "walk", "wrap", "hop"}, 0.63);
+  EXPECT_EQ(rtc::mpc::SupportAfterTouchDown(t.gaits[0]), 0.0) << "never lifts";
+  EXPECT_NEAR(rtc::mpc::SupportAfterTouchDown(t.gaits[1]), 0.24, 1e-12);
+  EXPECT_EQ(rtc::mpc::SupportAfterTouchDown(t.gaits[2]), 0.0) << "no full support";
+  EXPECT_EQ(rtc::mpc::SupportAfterTouchDown(t.gaits[3]), 0.0) << "no full support";
+}
+
+// Events of `w` in (lo, hi), each moved by `shift(t)`.
+std::vector<Edge> Moved(const ContactSchedule& w, double lo, double hi,
+                        const std::function<double(double)>& shift) {
+  std::vector<Edge> out;
+  for (std::uint32_t i = 0; i < w.n_events; ++i) {
+    const double e = w.event_time[i] + shift(w.event_time[i]);
+    if (e > lo && e < hi) {
+      out.push_back({e, w.mode[i + 1]});
+    }
+  }
+  return out;
+}
+
+// StretchSupport at t: every event up to the touch-down that starts the
+// support keeps its time, every later one (a pending switch and the target's
+// tiling too) comes `d` later. Asked in the swing before it (the next
+// touch-down) and in the support (the one under way), then grown before,
+// inside and after the pause; the same or a smaller total adds nothing. The
+// walk: touch-downs at 0.13 · 0.52 + 0.9 k, lift-offs at 0.37 · 0.90 + 0.9 k.
+TEST(GaitScheduler, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
+  constexpr double kLanding = 0.9 + 0.52;
+  const GaitTable table = Table({"walk", "wrap"}, 0.63);
+
+  struct Ask {
+    double t;
+    double total;
+    double added;
+  };
+
+  const std::vector<std::vector<Ask>> cases = {
+      {{1.303, 0.07, 0.07}},                                          // ahead of it
+      {{1.443, 0.07, 0.07}},                                          // under way
+      {{1.303, 0.07, 0.07}, {1.343, 0.07, 0.0}, {1.443, 0.05, 0.0}},  // once
+      {{1.303, 0.035, 0.035}, {1.343, 0.07, 0.035}},                  // grown before
+      {{1.303, 0.035, 0.035}, {1.443, 0.07, 0.035}},                  // inside the pause
+      {{1.303, 0.035, 0.035}, {1.643, 0.105, 0.07}},                  // after it
+  };
+  for (const bool switching : {false, true}) {
+    for (std::size_t n = 0; n < cases.size(); ++n) {
+      SCOPED_TRACE(::testing::Message() << "switching " << switching << ", case " << n);
+      GaitScheduler a;
+      GaitScheduler twin;
+      for (GaitScheduler* s : {&a, &twin}) {
+        ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+        s->SetPolicyEnabled(false);
+        ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      }
+      double d = 0.0;
+      double phase_before = -1.0;
+      std::size_t next = 0;
+      for (int k = 0; k <= 300; ++k) {
+        const double t = 1.203 + k * kDt;
+        if (switching && k == 0) {
+          a.RequestGait(1);  // at 1.203 + 0.63: the switch is the touch-down at 1.93
+          twin.RequestGait(1);
+        }
+        if (next < cases[n].size() && t >= cases[n][next].t - 1e-9) {
+          const double added = a.StretchSupport(t, cases[n][next].total);
+          EXPECT_NEAR(added, cases[n][next].added, 1e-12) << "t = " << t;
+          d += added;
+          ++next;
+        }
+        ASSERT_EQ(a.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+        // The twin at the gait's own time: t up to the touch-down and through
+        // the stretch, t − d after it.
+        const double own = t <= kLanding ? t : std::max(kLanding + 0.001, t - d);
+        ASSERT_EQ(twin.Advance(std::max(own, twin.schedule().t0), Cmd(0.0), Meas(0.0)),
+                  GaitSchedulerError::kNoError);
+        const auto stretched = [d](double e) { return e <= kLanding + 1e-9 ? 0.0 : d; };
+        const double hi =
+            std::min(a.schedule().t_end, twin.schedule().t_end + stretched(twin.schedule().t_end)) -
+            1e-9;
+        const auto got = Moved(a.schedule(), t + 1e-9, hi, [](double) { return 0.0; });
+        const auto want = Moved(twin.schedule(), t + 1e-9, hi, stretched);
+        ASSERT_EQ(got.size(), want.size()) << "t = " << t;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+          EXPECT_NEAR(got[i].t, want[i].t, 1e-9) << "t = " << t << ", " << i;
+          EXPECT_EQ(got[i].mode, want[i].mode) << "t = " << t << ", " << i;
+        }
+        EXPECT_EQ(a.schedule().mode[0], twin.schedule().mode[0]) << "t = " << t;
+        EXPECT_EQ(a.current_gait(), twin.current_gait()) << "t = " << t;
+        for (std::size_t c = 0; c < 3; ++c) {
+          double lo_a = 0.0;
+          double lo_o = 0.0;
+          bool cl_a = false;
+          bool cl_o = false;
+          const bool sw = a.SwingStart(c, t, lo_a, cl_a);
+          ASSERT_EQ(sw, twin.SwingStart(c, twin.schedule().t0, lo_o, cl_o)) << t << ", " << c;
+          if (sw) {
+            EXPECT_NEAR(lo_a, lo_o + stretched(lo_o), 1e-9) << "t = " << t << ", " << c;
+            EXPECT_EQ(cl_a, cl_o);
+          }
+        }
+        // The gait phase follows: it never runs back and never faster than t.
+        rtc::mpc::GaitPhaseInfo info;
+        ASSERT_TRUE(a.PhaseInfo(info));
+        if (!switching) {
+          const double phase = rtc::mpc::GaitPhase(info, t);
+          const double step = phase - phase_before + (phase < phase_before - 0.5 ? 1.0 : 0.0);
+          if (phase_before >= 0.0) {
+            EXPECT_GE(step, -1e-9) << "t = " << t;
+            EXPECT_LE(step, kDt / 0.9 + 1e-9) << "t = " << t;
+          }
+          phase_before = phase;
+        }
+      }
+      EXPECT_EQ(next, cases[n].size());
+    }
+  }
+}
+
+// Each touch-down is counted by itself: the next support is stretched anew.
+TEST(GaitScheduler, EverySupportIsStretchedOnItsOwn) {
+  GaitScheduler s;
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  double added = 0.0;
+  std::vector<double> lengths;
+  double down = -1.0;
+  std::uint32_t before = s.schedule().mode[0];
+  for (int k = 0; k < 500; ++k) {
+    const double t = 0.003 + k * kDt;
+    added += s.StretchSupport(t, 0.05);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    const std::uint32_t mode = s.schedule().mode[0];
+    if (mode == 0b111U && before != 0b111U) {
+      down = t;
+    } else if (mode != 0b111U && before == 0b111U && down >= 0.0) {
+      lengths.push_back(t - down);
+    }
+    before = mode;
+  }
+  ASSERT_GE(lengths.size(), 8U);
+  for (std::size_t i = 0; i < lengths.size(); ++i) {
+    EXPECT_NEAR(lengths[i], (i % 2 == 0 ? 0.24 : 0.38) + 0.05, kDt + 1e-9) << i;
+  }
+  EXPECT_NEAR(added / 0.05, std::round(added / 0.05), 1e-9);
+}
+
+// Nothing to stretch, or nothing asked: the windows stay the twin's, byte for
+// byte. A stand's first support after the walk begins follows no touch-down,
+// so the one stretched is the next. A reset forgets the stretch.
+TEST(GaitScheduler, StretchSupportWithoutATouchDownOrATotalChangesNothing) {
+  for (const auto& seq : {std::vector<std::string>{"stance"}, std::vector<std::string>{"wrap"},
+                          std::vector<std::string>{"walk"}}) {
+    const GaitTable table = Table(seq, 0.63);
+    GaitScheduler a;
+    GaitScheduler twin;
+    for (GaitScheduler* s : {&a, &twin}) {
+      ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+    }
+    EXPECT_EQ(a.StretchSupport(0.0, 0.07), 0.0) << "nothing anchored";
+    const bool walk = seq[0] == "walk";
+    for (int k = 0; k < 200; ++k) {
+      const double t = 0.003 + k * kDt;
+      for (const double total :
+           {0.0, -0.1, std::numeric_limits<double>::quiet_NaN(), walk ? 0.0 : 0.07}) {
+        EXPECT_EQ(a.StretchSupport(t, total), 0.0);
+      }
+      for (GaitScheduler* s : {&a, &twin}) {
+        ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      }
+      ASSERT_EQ(Content(a.schedule()), Content(twin.schedule())) << seq[0] << " t = " << t;
+    }
+  }
+  GaitScheduler s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+  s.SetPolicyEnabled(false);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  s.RequestGait(1);
+  ASSERT_EQ(s.Advance(0.003, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  // The walk enters its support at 0.633 (0.24 s): lift-off, touch-down 0.15 s on.
+  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_GE(s.schedule().n_events, 3U);
+  const auto e = s.schedule().event_time;
+  EXPECT_NEAR(s.StretchSupport(0.703, 0.07), 0.07, 1e-12);
+  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  EXPECT_NEAR(s.schedule().event_time[0], e[0], 1e-9) << "the first lift-off";
+  EXPECT_NEAR(s.schedule().event_time[1], e[1], 1e-9) << "its touch-down";
+  EXPECT_NEAR(s.schedule().event_time[2], e[2] + 0.07, 1e-9);
+  s.RequestReset();
+  ASSERT_EQ(s.Advance(0.803, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  rtc::mpc::GaitPhaseInfo info;
+  ASSERT_TRUE(s.PhaseInfo(info));
+  EXPECT_EQ(info.pause, 0.0);
+  EXPECT_EQ(info.anchor, 0.803);
+}
+
 TEST(GaitScheduler, AResetReanchorsTheFirstGait) {
   GaitScheduler s;
   ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);

@@ -8,6 +8,21 @@
 namespace rtc::mpc {
 namespace {
 
+// [s] How far after its touch-down a stretched support's pause starts: past
+// the rounding of the touch-down's own time, short of any phase.
+constexpr double kPauseAfter = kEventSnap;
+
+// [s] Two touch-down times this close are one touch-down (the tiling's
+// rounding over its shifts, far under any phase).
+constexpr double kSameLanding = 1e-6;
+
+// The gait's own time at `t` with a pause of `pause` that ends at `end`: it
+// stands at `end` through the pause, and before it runs `pause` ahead (the
+// tiling is kept where it is after the pause).
+[[nodiscard]] double PausedTime(double t, double pause, double end) noexcept {
+  return pause > 0.0 && t < end ? std::min(t + pause, end) : t;
+}
+
 // First tile index worth visiting for time x on a gait anchored at `anchor`:
 // one tile early so every phase start ≤ x is seen, never before the anchor.
 [[nodiscard]] std::int64_t FirstTile(double anchor, double period, double x) noexcept {
@@ -155,7 +170,8 @@ GaitSchedulerError GaitScheduler::Init(const GaitTable& table, double horizon_s)
   schedule_.schedule_id = id;
   schedule_.epoch = epoch_;
   current_ = target_ = 0;
-  pending_ = anchored_ = entry_taken_ = false;
+  pending_ = anchored_ = entry_taken_ = entry_landing_ = false;
+  ForgetStretch();
   last_t_ = 0.0;
   requested_gait_.store(-1, std::memory_order_release);
   reset_requested_.store(false, std::memory_order_release);
@@ -177,12 +193,26 @@ void GaitScheduler::RequestReset() noexcept {
   reset_requested_.store(true, std::memory_order_release);
 }
 
+double GaitScheduler::GaitTime(double t) const noexcept {
+  return PausedTime(t, pause_, pause_end_);
+}
+
+double GaitScheduler::WallTime(double x) const noexcept {
+  return pause_ > 0.0 && x <= pause_end_ ? x - pause_ : x;
+}
+
+void GaitScheduler::ForgetStretch() noexcept {
+  pause_ = pause_end_ = 0.0;
+  stretch_landing_ = stretch_total_ = 0.0;
+  moved_ = false;
+}
+
 double GaitScheduler::SwitchTime(double t_r) const noexcept {
   const EntryStart taken{taken_phase_, taken_start_};
   const EntryStart* const entry = entry_taken_ ? &taken : nullptr;
   const GaitTemplate& g = table_.gaits[current_];
-  const double earliest = t_r + table_.switch_lead;
-  const double limit = WindowEnd(t_r);
+  const double earliest = GaitTime(t_r + table_.switch_lead);
+  const double limit = GaitTime(WindowEnd(t_r));
   const std::uint32_t full = ModeUnion(g);
   if (SingleMode(g)) {
     return earliest;
@@ -228,8 +258,119 @@ void GaitScheduler::Commit(std::uint32_t gait, double t) noexcept {
   }
 }
 
+void GaitScheduler::ShiftClock(double delay_s) noexcept {
+  if (!anchored_ || !std::isfinite(delay_s) || delay_s <= 0.0) {
+    return;
+  }
+  if (last_t_ >= pause_end_) {
+    pause_ = 0.0;  // it has run: nothing to come is before it
+  }
+  pause_end_ += delay_s;
+  ShiftTiling(delay_s);
+}
+
+double GaitScheduler::BeforeSwitch() const noexcept {
+  return moved_ ? t_switch_ - kEventSnap
+                : std::nextafter(t_switch_, -std::numeric_limits<double>::infinity());
+}
+
+void GaitScheduler::ShiftTiling(double delay_s) noexcept {
+  moved_ = true;
+  anchor_ += delay_s;
+  since_ += delay_s;
+  if (entry_taken_) {
+    taken_start_ += delay_s;
+  }
+  if (pending_) {
+    t_switch_ += delay_s;
+    next_anchor_ += delay_s;
+  }
+  stretch_landing_ += delay_s;
+}
+
+bool GaitScheduler::LandingUnder(double x, double& landing) const noexcept {
+  const EntryStart taken{taken_phase_, taken_start_};
+  const EntryStart* const entry = entry_taken_ ? &taken : nullptr;
+  const GaitTemplate& g = table_.gaits[current_];
+  const std::uint32_t full = ModeUnion(g);
+  if (SingleMode(g) || GaitModeAt(g, anchor_, x, entry) != full) {
+    return false;
+  }
+  bool found = false;
+  for (std::int64_t k = FirstTile(anchor_, g.period, x);; ++k) {
+    for (std::size_t j = 0; j < g.n_phases; ++j) {
+      const double start = PhaseStart(g, anchor_, k, j, entry);
+      if (start > x) {
+        return found;
+      }
+      if (g.mode[j] != full || start < since_ - kEventSnap) {
+        continue;
+      }
+      // The phase the gait took over in follows the previous gait's mode, or
+      // nothing at all (the first anchoring); any other one the table's.
+      const bool first = start <= since_ + kEventSnap;
+      if (first ? entry_landing_ : ModeBefore(g, j) != full) {
+        landing = start;
+        found = true;
+      } else if (first) {
+        found = false;
+      }
+    }
+  }
+}
+
+double GaitScheduler::StretchSupport(double t, double total_s) noexcept {
+  if (!anchored_ || !std::isfinite(t) || !std::isfinite(total_s) || total_s <= 0.0 || t < last_t_) {
+    return 0.0;
+  }
+  CompleteIfDue(t);
+  const double now = GaitTime(t);
+  double landing = 0.0;
+  if (!LandingUnder(now + kEventSnap, landing)) {
+    // The next touch-down into full support that a lift-off follows.
+    if (!Build(t, scratch_)) {
+      return 0.0;
+    }
+    bool found = false;
+    for (std::uint32_t i = 0; i + 1 < scratch_.n_events && !found; ++i) {
+      const double x = GaitTime(scratch_.event_time[i]);
+      const bool next = pending_ && x >= t_switch_ - kEventSnap;
+      const std::uint32_t full = ModeUnion(table_.gaits[next ? target_ : current_]);
+      if (scratch_.mode[i + 1] == full && scratch_.mode[i] != full) {
+        landing = x;
+        found = true;
+      }
+    }
+    if (!found) {
+      return 0.0;
+    }
+  } else if (pending_ && t_switch_ <= now + kEventSnap) {
+    return 0.0;  // the switch is due an ulp from now: the next Advance completes it
+  }
+  const bool same = stretch_total_ > 0.0 && std::fabs(landing - stretch_landing_) <= kSameLanding;
+  const double add = same ? total_s - stretch_total_ : total_s;
+  if (add <= kEventSnap) {
+    return 0.0;
+  }
+  if (same && pause_ > 0.0 && t < pause_end_) {
+    pause_ += add;  // still ahead, or under way: it runs on
+    pause_end_ += add;
+  } else {
+    pause_ = add;
+    pause_end_ = std::max(landing, now) + kPauseAfter + add;
+  }
+  stretch_landing_ = landing;
+  stretch_total_ = total_s;
+  ShiftTiling(add);
+  return add;
+}
+
 void GaitScheduler::CompleteIfDue(double t) noexcept {
-  if (pending_ && t_switch_ <= t) {
+  if (pending_ && t_switch_ <= GaitTime(t)) {
+    const EntryStart taken{taken_phase_, taken_start_};
+    entry_landing_ =
+        GaitModeAt(table_.gaits[current_], anchor_, BeforeSwitch(),
+                   entry_taken_ ? &taken : nullptr) != ModeUnion(table_.gaits[target_]);
     anchor_ = next_anchor_;
     since_ = t_switch_;
     current_ = target_;
@@ -249,10 +390,12 @@ bool GaitScheduler::PhaseInfo(GaitPhaseInfo& out) const noexcept {
   out.period = run.period;
   out.pending = pending_;
   out.single_mode = SingleMode(run);
-  out.t_switch = pending_ ? t_switch_ : 0.0;
+  out.t_switch = pending_ ? WallTime(t_switch_) : 0.0;
   out.next_anchor = pending_ ? next_anchor_ : 0.0;
   out.next_period = pending_ ? table_.gaits[target_].period : 0.0;
   out.next_single_mode = pending_ && SingleMode(table_.gaits[target_]);
+  out.pause = pause_;
+  out.pause_end = pause_ > 0.0 ? pause_end_ : 0.0;
   return true;
 }
 
@@ -267,6 +410,7 @@ double GaitPhase(const GaitPhaseInfo& info, double t) noexcept {
   if (!(period > 0.0) || !std::isfinite(t)) {
     return 0.0;
   }
+  t = PausedTime(t, info.pause, info.pause_end);
   const double k = std::floor((t - anchor) / period);
   double r = t - anchor - k * period;  // the tile's residue, no accumulated sums
   if (r < 0.0) {
@@ -285,6 +429,7 @@ bool GaitScheduler::SwingStart(std::size_t contact, double t, double& t_lo,
   if (!anchored_ || !std::isfinite(t) || contact >= table_.n_contacts) {
     return false;
   }
+  t = GaitTime(t);
   const GaitTemplate& g = table_.gaits[current_];
   const std::uint32_t bit = 1U << contact;
   if ((GaitModeAt(g, anchor_, t, entry) & bit) != 0) {
@@ -317,7 +462,7 @@ bool GaitScheduler::SwingStart(std::size_t contact, double t, double& t_lo,
       break;
     }
   }
-  t_lo = start_of_swing;
+  t_lo = WallTime(start_of_swing);
   clamped = at_floor;
   return true;
 }
@@ -326,8 +471,7 @@ std::size_t GaitScheduler::EntryPhaseOfTarget() const noexcept {
   const EntryStart taken{taken_phase_, taken_start_};
   const EntryStart* const entry = entry_taken_ ? &taken : nullptr;
   const GaitTemplate& run = table_.gaits[current_];
-  const std::uint32_t before = GaitModeAt(
-      run, anchor_, std::nextafter(t_switch_, -std::numeric_limits<double>::infinity()), entry);
+  const std::uint32_t before = GaitModeAt(run, anchor_, BeforeSwitch(), entry);
   return EntryPhase(table_.gaits[target_], before);
 }
 
@@ -340,17 +484,27 @@ bool GaitScheduler::Build(double t, ContactSchedule& out) const noexcept {
   out.n_contacts = table_.n_contacts;
   out.epoch = epoch_;
   const GaitTemplate& run = table_.gaits[current_];
-  out.mode[0] = GaitModeAt(run, anchor_, t, entry);
+  const double from = GaitTime(t);
+  const double to = GaitTime(out.t_end);
+  out.mode[0] = GaitModeAt(run, anchor_, from, entry);
   EventWriter w{out};
-  const bool switching = pending_ && t_switch_ < out.t_end;
-  TileEvents(run, anchor_, t, switching ? t_switch_ : out.t_end, w, entry);
+  const bool switching = pending_ && t_switch_ < to;
+  // Moved, the switch and the event it was set to are rounded apart: that
+  // event is the switch's, not one of its own an ulp before it.
+  TileEvents(run, anchor_, from, switching ? t_switch_ - (moved_ ? kEventSnap : 0.0) : to, w,
+             entry);
   if (switching) {
     // The entry phase starts at t_s: its mode, then the phases after it by
     // index — by time, their starts computed from the anchor can round to
     // either side of t_s and leave an interval of a few ulp around it.
     const GaitTemplate& next = table_.gaits[target_];
     w.Push(t_switch_, next.mode[entry_phase_]);
-    TileEventsAfterEntry(next, next_anchor_, entry_phase_, out.t_end, w);
+    TileEventsAfterEntry(next, next_anchor_, entry_phase_, to, w);
+  }
+  if (pause_ > 0.0) {
+    for (std::uint32_t i = 0; i < out.n_events; ++i) {
+      out.event_time[i] = WallTime(out.event_time[i]);
+    }
   }
   return !w.overflow;
 }
@@ -373,6 +527,8 @@ GaitSchedulerError GaitScheduler::Advance(double t, const FilteredCommand& cmd,
     current_ = target_ = 0;
     pending_ = false;
     entry_taken_ = false;
+    entry_landing_ = false;
+    ForgetStretch();
     last_commit_ = t;
     ++epoch_;
     anchored_ = true;

@@ -123,8 +123,18 @@ LocomotionMpcConfig ParseMpc(const YAML::Node& n, const std::string& where) {
             {"enabled"});
   out.riccati_enabled = ReadBool(r, "enabled", ric);
   const std::string san = where + ".sanity";
-  CheckKeys(n["sanity"], san, {"joint_delta_rad", "base_speed", "wrench_scale"});
+  CheckKeys(n["sanity"], san, {"joint_delta_rad", "joint_gap", "base_speed", "wrench_scale"});
   out.sanity_joint_delta_rad = ReadPositive(n["sanity"], "joint_delta_rad", san, false);
+  std::string gap;
+  try {
+    gap = n["sanity"]["joint_gap"].as<std::string>();
+  } catch (const YAML::Exception&) {
+    Refuse(san + ".joint_gap", "expected a string, got " + Spelling(n["sanity"]["joint_gap"]));
+  }
+  if (gap != "refuse" && gap != "saturate") {
+    Refuse(san + ".joint_gap", "must be refuse or saturate, got '" + gap + "'");
+  }
+  out.sanity_joint_gap_saturate = gap == "saturate";
   out.sanity_base_speed = ReadPositive(n["sanity"], "base_speed", san, false);
   out.sanity_wrench_scale = ReadPositive(n["sanity"], "wrench_scale", san, false);
   // `activation_height:` (optional; absent = config).
@@ -349,7 +359,7 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     const YAML::Node co = cfg["contact_observation"];
     CheckKeys(co, where,
               {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
-               "late_grace_s", "late_timeout_s", "settle_s", "residual"},
+               "late_grace_s", "late_timeout_s", "settle_s", "residual", "support_hold"},
               {"source", "load_threshold_n", "confirm_ticks", "early", "late", "early_window_s",
                "late_grace_s", "late_timeout_s", "settle_s"});
     const YAML::Node src = co["source"];
@@ -407,6 +417,25 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     }
     if (o.source == ContactObservationSource::kResidual && !o.has_residual) {
       Refuse(where + ".residual", "source residual needs the residual: section");
+    }
+    // `support_hold:` — optional (off without it); every key once it is there.
+    if (co["support_hold"]) {
+      const std::string hw = where + ".support_hold";
+      const YAML::Node hn = co["support_hold"];
+      CheckKeys(hn, hw, {"enabled", "hold_max_s", "stretch_plan"},
+                {"enabled", "hold_max_s", "stretch_plan"});
+      auto& h = o.support_hold;
+      h.enabled = ReadBool(hn, "enabled", hw);
+      h.hold_max_s = ReadPositive(hn, "hold_max_s", hw, /*zero_ok=*/false);
+      h.stretch_plan = ReadBool(hn, "stretch_plan", hw);
+      if (h.stretch_plan && !h.enabled) {
+        Refuse(hw + ".stretch_plan",
+               "stretch_plan is part of the support hold: needs enabled: true");
+      }
+      if (h.enabled && !o.late) {
+        Refuse(hw + ".enabled",
+               "support_hold holds the clock while a contact waits: needs late: true");
+      }
     }
   }
   return out;

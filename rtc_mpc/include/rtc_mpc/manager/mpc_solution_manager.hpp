@@ -189,6 +189,16 @@ class MPCSolutionManager {
   ///        contact frame, model-handler order). Same thread as WriteState.
   void SetContactMask(uint32_t mask) noexcept { contact_mask_ = mask; }
 
+  /// @brief The gait clock's total hold [s] stamped into the next
+  ///        @ref WriteState (`MPCStateSnapshot::schedule_delay_s`). Same
+  ///        thread as WriteState.
+  void SetScheduleDelay(double delay_s) noexcept { schedule_delay_s_ = delay_s; }
+
+  /// @brief How much longer the support is to be [s], stamped into the next
+  ///        @ref WriteState (`MPCStateSnapshot::support_extension_s`). Same
+  ///        thread as WriteState.
+  void SetSupportExtension(double extension_s) noexcept { support_extension_s_ = extension_s; }
+
   /// @brief Model generation the RT side runs. Stamped into every state
   ///        snapshot, carried back in the plan, and **enforced** in
   ///        @ref ComputeReference: a plan whose epoch differs from the
@@ -467,8 +477,10 @@ class MPCSolutionManager {
 
   WbLayout layout_{};
 
-  uint64_t state_sequence_{0};  // RT thread only (WriteState)
-  uint32_t contact_mask_{0};    // RT thread only (SetContactMask / WriteState)
+  uint64_t state_sequence_{0};       // RT thread only (WriteState)
+  uint32_t contact_mask_{0};         // RT thread only (SetContactMask / WriteState)
+  double schedule_delay_s_{0.0};     // RT thread only (SetScheduleDelay / WriteState)
+  double support_extension_s_{0.0};  // RT thread only (SetSupportExtension / WriteState)
   std::atomic<uint32_t> model_epoch_{0};
   std::atomic<uint32_t> state_epoch_{0};
   uint64_t plan_counter_{0};  // MPC thread only (PublishSolution)
