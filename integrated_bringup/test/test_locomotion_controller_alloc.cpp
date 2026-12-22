@@ -176,6 +176,9 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   co["late_grace_s"] = 0.0;
   co["late_timeout_s"] = 100.0;
   co["settle_s"] = 0.01;
+  co["support_hold"]["enabled"] = true;
+  co["support_hold"]["hold_max_s"] = 50.0;
+  co["support_hold"]["stretch_plan"] = true;
   const auto devices = ShippedLaneDevices(cfg);
   const auto stride =
       static_cast<std::size_t>(devices.at("g1").sensor_layout->inference_values_per_group);
@@ -222,6 +225,7 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   ASSERT_TRUE(until([&] { return phase1() == 3; }));
   force(1, 150.0);  // the load: re-latch, settle, re-latch
   ASSERT_TRUE(until([&] { return phase1() == 0; }));
+  EXPECT_GT(ctrl_->LastDiag().support_extend_ticks, 0);
   s->mask = 0b01U;
   force(1, 0.0);
   ASSERT_TRUE(until(applied(0b01U)));

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -363,6 +364,81 @@ TEST(ContactGate, WithoutTheSupportHoldTheOtherFootLiftsOnThePlan) {
   EXPECT_EQ(gate.DelayTicks(), 0);
   EXPECT_EQ(gate.SupportTicks(), 0);
   EXPECT_EQ(gate.SupportHoldCount(), 0U);
+}
+
+// stretch_plan: the support is asked longer by the wait under way or the
+// longest of the last two, whichever is more; within the grace time none, at
+// most hold_max_ticks; a reset forgets it.
+TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
+  ContactGateConfig cfg = HoldConfig(true, /*hold_max=*/12);
+  cfg.stretch_plan = true;
+  cfg.late_grace_ticks = 3;
+  ContactGate gate;
+  gate.Configure(cfg, 2);
+  // A step: `foot` swings 20 ticks, then is loaded on its `wait`-th waiting
+  // tick (0: on the planned touch-down). Returns the extension after it.
+  bool on = true;
+  const auto step = [&gate, &on](std::uint32_t foot, int wait) {
+    const std::uint32_t other = kBoth & ~foot;
+    const int before = gate.ExtendTicks();
+    for (int k = 0; k < 20; ++k) {
+      gate.SetPlannedSupport(kSupport);
+      static_cast<void>(gate.Step(other, Seen(other)));
+    }
+    EXPECT_EQ(gate.ExtendTicks(), before) << "kept through the swing";
+    for (int k = 1; k < wait; ++k) {
+      static_cast<void>(gate.Step(kBoth, Seen(other)));
+      EXPECT_EQ(gate.ExtendTicks(), std::max(before, on && k > 3 ? std::min(k, 12) : 0)) << k;
+    }
+    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+    const int now = gate.ExtendTicks();
+    for (int k = 0; k < 2 * kSupport; ++k) {
+      static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+    }
+    return now;
+  };
+  EXPECT_EQ(gate.ExtendTicks(), 0);
+  EXPECT_EQ(step(kA, 0), 0);
+  EXPECT_EQ(step(kB, 3), 0) << "within the grace time";
+  EXPECT_EQ(step(kA, 8), 8);
+  EXPECT_EQ(step(kB, 5), 8) << "the longer of the last two";
+  EXPECT_EQ(step(kA, 0), 5);
+  EXPECT_EQ(step(kB, 0), 0);
+  EXPECT_EQ(step(kA, 20), 12) << "bounded";
+  gate.Reset();
+  EXPECT_EQ(gate.ExtendTicks(), 0);
+  // Without stretch_plan, or without the support hold: never.
+  on = false;
+  for (const bool hold : {false, true}) {
+    ContactGateConfig off = cfg;
+    off.hold_support = hold;
+    off.stretch_plan = !hold;
+    gate.Configure(off, 2);
+    EXPECT_EQ(step(kA, 8), 0) << hold;
+  }
+}
+
+// stretch_plan: the planned support is the one given, whatever the lengthened
+// plan's was; the hold covers only what the plan does not.
+TEST(ContactGate, AStretchedPlanIsNotHeldAndAShortOneIsForTheGivenSupport) {
+  constexpr int kLate = 6;
+  ContactGateConfig cfg = HoldConfig(true);
+  cfg.stretch_plan = true;
+  for (const int lift : {kLate + kSupport, kSupport}) {
+    ContactGate gate;
+    gate.Configure(cfg, 2);
+    gate.SetPlannedSupport(kSupport);
+    OnTimeStepThenSwingB(gate);
+    int held = 0;
+    for (int k = 0; k <= kLate + kSupport; ++k) {
+      gate.SetPlannedSupport(kSupport);
+      const ContactGateOutput out = gate.Step(k < lift ? kBoth : kB, Seen(k < kLate ? kA : kBoth));
+      EXPECT_EQ(out.mask & kA, k < kLate + kSupport ? kA : 0U) << "tick " << k;
+      held += out.support_hold != 0 ? 1 : 0;
+    }
+    EXPECT_EQ(held, kLate + kSupport - lift);
+    EXPECT_EQ(gate.SupportTicks(), kSupport);
+  }
 }
 
 TEST(ContactGate, AContactNotSeenAtAllFollowsThePlan) {

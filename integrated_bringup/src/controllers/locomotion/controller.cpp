@@ -325,6 +325,17 @@ std::string LocomotionController::WireDevices() {
       const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
       gc.hold_quantum_ticks =
           mpc_dt_ > 0.0 ? std::max(static_cast<int>(std::ceil(mpc_dt_ / tick_s - 1e-9)) - 1, 0) : 0;
+      gc.stretch_plan = gc.hold_support && co.support_hold.stretch_plan;
+      // Whole ticks of each gait's planned support, rounded down: the plan's own
+      // lift-off comes within a tick of it and is not to be held.
+      gait_support_ticks_.fill(0);
+      if (gc.stretch_plan && phase_ != nullptr) {
+        const rtc::mpc::GaitTable& table = phase_->scheduler().table();
+        for (std::size_t g = 0; g < table.n_gaits && g < gait_support_ticks_.size(); ++g) {
+          gait_support_ticks_[g] = static_cast<int>(
+              std::floor(rtc::mpc::SupportAfterTouchDown(table.gaits[g]) / tick_s + 1e-6));
+        }
+      }
       contact_gate_.Configure(gc, contact_frames_full_.size());
     }
     if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {

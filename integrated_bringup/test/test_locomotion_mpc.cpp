@@ -2119,6 +2119,41 @@ TEST_F(LocomotionContactGateTest, TheSupportHoldHoldsTheClockAndTheOtherSoleWhil
   EXPECT_EQ(ctrl_->LastDiag().hold_caps, 0);
 }
 
+// stretch_plan: the clock is not held; the snapshot says how much longer the
+// support is to be — the wait so far, kept after the load for the next one.
+TEST_F(LocomotionContactGateTest, TheStretchedPlanIsAskedForTheWaitAndTheClockRuns) {
+  YAML::Node cfg = GateConfig(/*early=*/false, /*late=*/true);
+  YAML::Node sh = cfg["contact_observation"]["support_hold"];
+  sh["enabled"] = true;
+  sh["hold_max_s"] = 50.0;
+  sh["stretch_plan"] = true;
+  BringUpWithLane(cfg);
+  ReachTheWait();
+  const std::int32_t asked0 = ctrl_->LastDiag().support_extend_ticks;
+  EXPECT_GE(asked0, 1);
+  for (int k = 1; k <= 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, asked0 + k) << k;
+  }
+  const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
+  ASSERT_GT(tick_s, 0.0);
+  ASSERT_TRUE(LaneTickUntil([this, tick_s] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s > 5.5 * tick_s;
+  })) << "it reaches the MPC";
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s, 0.0);
+  SetForce(1, 150.0);
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) == 0; })) << SourceName();
+  const std::int32_t asked = ctrl_->LastDiag().support_extend_ticks;
+  EXPECT_GT(asked, asked0 + 5);
+  for (int k = 0; k < 5; ++k) {
+    last_out_ = LaneTick();
+    EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, asked) << "expected of the next one";
+  }
+  ctrl_->TriggerEstop();
+  last_out_ = LaneTick();
+  EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, 0) << "a restarted stream expects nothing";
+}
+
 TEST_F(LocomotionContactGateTest, WithoutTheSupportHoldTheClockIsThePlans) {
   BringUpWithLane(GateConfig(/*early=*/false, /*late=*/true));
   ReachTheWait();
@@ -2129,6 +2164,8 @@ TEST_F(LocomotionContactGateTest, WithoutTheSupportHoldTheClockIsThePlans) {
   EXPECT_EQ(ctrl_->LastDiag().support_holds, -1);
   EXPECT_EQ(ctrl_->LastDiag().hold_caps, -1);
   EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).schedule_delay_s, 0.0);
+  EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, -1);
+  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s, 0.0);
   stub_->mask = 0b10U;
   ASSERT_TRUE(Applied(0b10U)) << "sole 0 lifts on the plan";
 }
@@ -2285,6 +2322,9 @@ TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndCheck
     on["contact_observation"]["support_hold"]["enabled"] = true;
     const auto sh = ParseLocomotionControllerConfig(on).contact_observation.support_hold;
     EXPECT_TRUE(sh.enabled);
+    EXPECT_FALSE(sh.stretch_plan) << "shipped off";
+    on["contact_observation"]["support_hold"]["stretch_plan"] = true;
+    EXPECT_TRUE(ParseLocomotionControllerConfig(on).contact_observation.support_hold.stretch_plan);
     EXPECT_EQ(sh.hold_max_s,
               base["contact_observation"]["support_hold"]["hold_max_s"].as<double>());
   }
@@ -2310,6 +2350,9 @@ TEST(LocomotionContactObservationConfig, TheSupportHoldSectionIsOptionalAndCheck
   refused([](YAML::Node h) { h["hold_max_s"] = -0.1; }, "negative hold");
   refused([](YAML::Node h) { h["hold_max_s"] = ".nan"; }, "NaN hold");
   refused([](YAML::Node h) { h["enabled"] = 2; }, "enabled not a bool");
+  refused([](YAML::Node h) { h.remove("stretch_plan"); }, "stretch_plan");
+  refused([](YAML::Node h) { h["stretch_plan"] = 2; }, "stretch_plan not a bool");
+  refused([](YAML::Node h) { h["stretch_plan"] = true; }, "stretch_plan without the hold");
 }
 
 // Asked for, the observation is there or configure fails — never a silent run

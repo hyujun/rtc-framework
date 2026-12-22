@@ -46,6 +46,17 @@
 //          latency makes nearly every touch-down wait a few ticks). A wait held past
 //          `hold_max_ticks` stops the clock's hold and every support hold until the next wait
 //          (counted): a foot that never comes down cannot hold the gait.
+//   stretch (`stretch_plan`, with hold_support, #1300 S3-5 R2) the plan makes
+//          up for the wait instead of its clock being held: the MPC is told
+//          how much longer the support is to be (ExtendTicks), and lengthens
+//          the one the touch-down under way — or the next — starts, that
+//          touch-down unmoved. The time is the wait under way or the longest
+//          of the last two touch-downs' waits (any foot), whichever is more:
+//          a plan reaches the tick only a solve later, so the next wait is
+//          expected, not only the last one answered. A wait within the grace
+//          time counts as none, the most is `hold_max_ticks`. The support hold
+//          stays for what the plan does not cover; the planned support is then
+//          given (SetPlannedSupport), not measured on the lengthened plan.
 // The expected touch-down of a swing is the planned length of the last swing
 // that ended (any foot): no look-ahead into the plan is needed, and the first
 // swing of a walk takes no early contact.
@@ -221,6 +232,7 @@ struct ContactGateConfig {
   bool hold_support{false};   ///< the support hold (header)
   int hold_max_ticks{0};      ///< the longest wait the clock is held for (hold_support)
   int hold_quantum_ticks{0};  ///< the longest hold that leaves the plan's clock (header)
+  bool stretch_plan{false};   ///< the plan makes up for the wait (header, hold_support)
 };
 
 /// What the QP's contact set is to be on this tick.
@@ -258,6 +270,15 @@ class ContactGate {
     land_known_ = false;
     wait_run_ = 0;
     capped_ = false;
+    last_waits_ = {};
+  }
+
+  /// stretch_plan: the support the gait in force plans after a touch-down
+  /// [ticks], 0 = none. Before the tick's Step (a Reset forgets it).
+  void SetPlannedSupport(int ticks) noexcept {
+    if (cfg_.stretch_plan) {
+      support_ticks_ = std::max(ticks, 0);
+    }
   }
 
   /// One tick. `planned`: the plan's mask; `obs`: this tick's observation.
@@ -311,7 +332,7 @@ class ContactGate {
               f.phase = ContactGatePhase::kEarly;
               f.settle_left = cfg_.settle_ticks;
               ++early_count_;
-              NoteLanding();
+              NoteLanding(0);
             }
           }
         }
@@ -326,7 +347,7 @@ class ContactGate {
           } else {
             f.phase = ContactGatePhase::kHeld;
             f.settle_left = loaded ? cfg_.settle_ticks : 0;  // seen: it settles
-            NoteLanding();
+            NoteLanding(0);
           }
         } else if (f.phase == ContactGatePhase::kEarly) {
           expected_swing_ticks_ = f.swing_ticks;
@@ -338,7 +359,7 @@ class ContactGate {
         if (f.phase == ContactGatePhase::kWaiting) {
           ++f.wait_ticks;
           if (loaded) {
-            NoteLanding();
+            NoteLanding(f.wait_ticks);
             f.phase = ContactGatePhase::kHeld;
             if (f.wait_ticks > cfg_.late_grace_ticks) {
               out.relatch |= bit;
@@ -351,7 +372,7 @@ class ContactGate {
             out.relatch |= bit;
             f.phase = ContactGatePhase::kHeld;
             ++timeout_count_;
-            NoteLanding();  // held from here on, seen or not
+            NoteLanding(f.wait_ticks);  // held from here on, seen or not
           } else {
             out.free |= bit;
           }
@@ -401,13 +422,28 @@ class ContactGate {
   /// Configure, each wait up to `hold_max_ticks`. Never decreases (Reset keeps it).
   [[nodiscard]] std::int64_t DelayTicks() const noexcept { return delay_ticks_; }
 
+  /// stretch_plan: how much longer the support under way, or the next one, is
+  /// to be (header) [ticks]; 0 = as planned, or off.
+  [[nodiscard]] int ExtendTicks() const noexcept {
+    if (!cfg_.hold_support || !cfg_.stretch_plan) {
+      return 0;
+    }
+    int wait = std::max(last_waits_[0], last_waits_[1]);
+    for (std::size_t c = 0; c < contacts_; ++c) {
+      if (feet_[c].phase == ContactGatePhase::kWaiting) {
+        wait = std::max(wait, feet_[c].wait_ticks);
+      }
+    }
+    return wait > cfg_.late_grace_ticks ? std::min(wait, cfg_.hold_max_ticks) : 0;
+  }
+
   /// Waits held past `hold_max_ticks` (hold_support), since Configure.
   [[nodiscard]] std::uint32_t HoldCapCount() const noexcept { return hold_caps_; }
 
   /// Contacts held after the plan opened them (hold_support), since Configure.
   [[nodiscard]] std::uint32_t SupportHoldCount() const noexcept { return support_holds_; }
 
-  /// The planned support after a touch-down, as last measured [ticks]; 0 = none.
+  /// The planned support after a touch-down, as last measured or given [ticks]; 0 = none.
   [[nodiscard]] int SupportTicks() const noexcept { return support_ticks_; }
 
  private:
@@ -418,9 +454,11 @@ class ContactGate {
     on_known_ = true;
   }
 
-  // The touch-down the controller holds the contact from. A wait held past
+  // The touch-down the controller holds the contact from, `waited` ticks after
+  // the plan's (0: on it, or before). A wait held past
   // its bound holds nothing after it (header).
-  void NoteLanding() noexcept {
+  void NoteLanding(int waited) noexcept {
+    last_waits_ = {waited, last_waits_[0]};
     land_tick_ = tick_;
     land_known_ = !capped_;
   }
@@ -428,7 +466,8 @@ class ContactGate {
   // At a planned opening edge: the plan's support since its last touch-down
   // edge, kept when the clock was held no more than the plan's clock moves by.
   void MeasureSupport() noexcept {
-    if (on_known_ && delay_ticks_ - delay_at_on_ <= cfg_.hold_quantum_ticks && tick_ > on_tick_) {
+    if (!cfg_.stretch_plan && on_known_ && delay_ticks_ - delay_at_on_ <= cfg_.hold_quantum_ticks &&
+        tick_ > on_tick_) {
       support_ticks_ = static_cast<int>(
           std::min<std::int64_t>(tick_ - on_tick_, std::numeric_limits<int>::max()));
     }
@@ -483,13 +522,14 @@ class ContactGate {
   std::uint32_t late_count_{0};     ///< since Configure
   std::uint32_t timeout_count_{0};  ///< since Configure
   // The support hold (hold_support, header).
-  std::int64_t tick_{0};         ///< ticks stepped since construction
-  std::int64_t delay_ticks_{0};  ///< since Configure
-  std::int64_t on_tick_{0};      ///< the last planned touch-down edge
-  std::int64_t delay_at_on_{0};  ///< delay_ticks_ at it
-  std::int64_t land_tick_{0};    ///< the last touch-down held from
-  int support_ticks_{0};         ///< the planned support, measured; 0 = none
-  int wait_run_{0};              ///< ticks of the wait under way (any contact)
+  std::int64_t tick_{0};             ///< ticks stepped since construction
+  std::int64_t delay_ticks_{0};      ///< since Configure
+  std::int64_t on_tick_{0};          ///< the last planned touch-down edge
+  std::int64_t delay_at_on_{0};      ///< delay_ticks_ at it
+  std::int64_t land_tick_{0};        ///< the last touch-down held from
+  int support_ticks_{0};             ///< the planned support, measured or given; 0 = none
+  std::array<int, 2> last_waits_{};  ///< the last two touch-downs' waits [ticks]
+  int wait_run_{0};                  ///< ticks of the wait under way (any contact)
   bool on_known_{false};
   bool land_known_{false};
   bool capped_{false};              ///< the wait under way passed hold_max_ticks

@@ -844,6 +844,9 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
     d.support_holds = -1;
     d.hold_caps = -1;
   }
+  d.support_extend_ticks = contact_observer_ && cfg_.contact_observation.support_hold.stretch_plan
+                               ? static_cast<std::int32_t>(contact_gate_.ExtendTicks())
+                               : -1;
   // The command timer's last step (a new one when it published since the last
   // tick, else the one already held).
   static_cast<void>(command_log_.TryAcquireLatest());

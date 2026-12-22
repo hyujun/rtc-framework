@@ -457,9 +457,13 @@ struct LocomotionContactResidualConfig {
 /// and a contact the plan opens meanwhile, or before the planned support has
 /// run from the touch-down, stays closed. A wait longer than `hold_max_s`
 /// stops the hold (counted). Off (the default, or no section): the plan's clock.
+/// `stretch_plan` (#1300 S3-5): the clock is not held — the MPC lengthens the
+/// support after the late touch-down, or the next expected one, and leaves the
+/// touch-down where it is (MPCStateSnapshot::support_extension_s).
 struct LocomotionSupportHoldConfig {
   bool enabled{false};
   double hold_max_s{0.0};  ///< > 0 [s], the longest wait the clock is held for
+  bool stretch_plan{false};
 };
 
 struct LocomotionContactObservationConfig {
@@ -1071,6 +1075,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The observed contact (header): null observer = off.
   std::unique_ptr<locomotion::ContactObserver> contact_observer_;
   locomotion::ContactGate contact_gate_;
+  /// support_hold.stretch_plan: per gait, its support after a touch-down [ticks].
+  std::array<int, rtc::mpc::kMaxGaits> gait_support_ticks_{};
   locomotion::ContactObservation contact_obs_{};  ///< this tick's
   std::uint64_t rejected_plan_id_{0};
   std::uint64_t followed_id_{0};         ///< the plan followed last (0 = none since idle)

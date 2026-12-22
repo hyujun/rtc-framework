@@ -506,11 +506,16 @@ void LocomotionController::LogMpcTick() noexcept {
 
 void LocomotionController::WriteMpcState() noexcept {
   mpc_manager_.SetContactMask(contact_mask_);
-  // support_hold (header): how long the gait clock has been held in all.
-  mpc_manager_.SetScheduleDelay(contact_observer_
-                                    ? static_cast<double>(contact_gate_.DelayTicks()) *
-                                          static_cast<double>(tick_dt_ns_) * 1e-9
+  // support_hold (header): how long the gait clock has been held in all, or
+  // (stretch_plan) how much longer the support is to be, the clock unheld.
+  const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
+  const bool stretch = cfg_.contact_observation.support_hold.stretch_plan;
+  mpc_manager_.SetScheduleDelay(contact_observer_ && !stretch
+                                    ? static_cast<double>(contact_gate_.DelayTicks()) * tick_s
                                     : 0.0);
+  mpc_manager_.SetSupportExtension(contact_observer_ && stretch
+                                       ? static_cast<double>(contact_gate_.ExtendTicks()) * tick_s
+                                       : 0.0);
   mpc_manager_.WriteState(qp_state_.q, qp_state_.v, mpc_t_ns_, measured_.sequence);
 }
 
@@ -920,6 +925,13 @@ void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept 
   if (!contact_observer_) {
     WriteContactSet(planned);
     return;
+  }
+  if (cfg_.contact_observation.support_hold.stretch_plan && phase_ != nullptr) {
+    const int gait = phase_->CurrentPhaseId();
+    contact_gate_.SetPlannedSupport(gait >= 0 && static_cast<std::size_t>(gait) <
+                                                     gait_support_ticks_.size()
+                                        ? gait_support_ticks_[static_cast<std::size_t>(gait)]
+                                        : 0);
   }
   // The observation meets the plan before the gate (contact_gate.hpp).
   const locomotion::ContactGateOutput g = contact_gate_.Step(

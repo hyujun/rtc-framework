@@ -303,6 +303,9 @@ struct LocomotionDiagLogPod {
   std::int64_t hold_delay_ticks{-1};
   std::int32_t support_holds{-1};
   std::int32_t hold_caps{-1};
+  /// `support_hold.stretch_plan`: how much longer the MPC is told the support
+  /// is to be [ticks]; −1 = off.
+  std::int32_t support_extend_ticks{-1};
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -419,6 +422,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
         "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
   os << ",hold_delay_ticks,support_holds,hold_caps";
   os << ",ref_sat_joints,ref_sat_dq_max";
+  os << ",support_extend_ticks";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -563,6 +567,7 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
      << ',' << rt.base_height_ref0;
   os << ',' << p.hold_delay_ticks << ',' << p.support_holds << ',' << p.hold_caps;
   os << ',' << s.sat_joints << ',' << s.sat_dq_max;
+  os << ',' << p.support_extend_ticks;
 }
 
 }  // namespace integrated_bringup

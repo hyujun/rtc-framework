@@ -271,9 +271,16 @@ locomotion_controller:
     # planned 53 ticks of double support were left (#1300 S3-4b pilot). A
     # hold longer than hold_max_s (one wait, or waits back to back) stops it,
     # counted. Off: the plan's clock.
+    # stretch_plan (needs enabled: true): the clock is not held; the MPC makes
+    # the support after a late touch-down longer, in whole nodes rounded up,
+    # and leaves the touch-down where it is. The next touch-down is expected as
+    # late as the later of the last two (within late_grace_s: on time, not
+    # stretched), at most hold_max_s; what that misses, the other foot is held
+    # down for as above (#1300 S3-5 R2).
     support_hold:
       enabled: false
       hold_max_s: 0.14          # [s]
+      stretch_plan: false
 
   # Device slots, in this order: model.body_group, then model.hand_groups. The
   # joint_goal lanes are the ones the other controllers of the profile use;

@@ -422,10 +422,16 @@ LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg
     if (co["support_hold"]) {
       const std::string hw = where + ".support_hold";
       const YAML::Node hn = co["support_hold"];
-      CheckKeys(hn, hw, {"enabled", "hold_max_s"}, {"enabled", "hold_max_s"});
+      CheckKeys(hn, hw, {"enabled", "hold_max_s", "stretch_plan"},
+                {"enabled", "hold_max_s", "stretch_plan"});
       auto& h = o.support_hold;
       h.enabled = ReadBool(hn, "enabled", hw);
       h.hold_max_s = ReadPositive(hn, "hold_max_s", hw, /*zero_ok=*/false);
+      h.stretch_plan = ReadBool(hn, "stretch_plan", hw);
+      if (h.stretch_plan && !h.enabled) {
+        Refuse(hw + ".stretch_plan",
+               "stretch_plan is part of the support hold: needs enabled: true");
+      }
       if (h.enabled && !o.late) {
         Refuse(hw + ".enabled",
                "support_hold holds the clock while a contact waits: needs late: true");
