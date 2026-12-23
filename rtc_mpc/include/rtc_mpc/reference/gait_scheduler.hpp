@@ -59,6 +59,13 @@
 /// is counted once per touch-down and never taken back. The gait phase
 /// (@ref GaitPhase) stands still with it.
 ///
+/// @ref ShortenNextSwing makes one swing that has not started shorter: its
+/// touch-down and every event after it come that much earlier, and every event
+/// before that touch-down — its own lift-off too — keeps its time. No support
+/// gets shorter and no event is passed over. One swing at a time: the next can
+/// be shortened once that touch-down is behind. A reset or a completed switch
+/// drops it. The gait phase jumps forward by the cut at that touch-down.
+///
 /// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
 /// running and pending gaits' anchors and periods, for @ref GaitPhase at any
 /// node time) and @ref SwingStart (the lift-off of a swing already under way
@@ -90,6 +97,11 @@ struct GaitPhaseInfo {
   /// `min(t + pause, pause_end)`. 0 = none.
   double pause{0.0};      ///< [s]
   double pause_end{0.0};  ///< [s] valid when `pause > 0`
+  /// A shortened swing (@ref GaitScheduler::ShortenNextSwing): from the gait
+  /// time `cut_start` (its touch-down) on, the running gait is `cut` ahead of
+  /// its anchor. 0 = none.
+  double cut{0.0};        ///< [s]
+  double cut_start{0.0};  ///< [s] valid when `cut > 0`
 };
 
 /// @brief The gait phase at `t`: `((t − anchor) mod period) / period ∈ [0, 1)`
@@ -146,6 +158,33 @@ class GaitScheduler {
   /// @return what was added [s].
   double StretchSupport(double t, double total_s) noexcept;
 
+  /// @brief What is known at `t` of the swing that starts next.
+  struct NextSwing {
+    std::uint32_t contact{0};  ///< the contact that lifts
+    double lift_off{0.0};      ///< [s]
+    double touch_down{0.0};    ///< [s]
+    bool full_support{false};  ///< every contact of the running gait is down at `t`
+  };
+
+  /// @brief Owner thread: the first lift-off after `t` of the running gait and
+  ///        the touch-down that ends it. false (out untouched) when nothing is
+  ///        anchored, `t` is not finite, a switch is pending, the gait has one
+  ///        mode, or that lift-off takes more than one contact off.
+  [[nodiscard]] bool FindNextSwing(double t, NextSwing& out) const noexcept;
+
+  /// @brief Owner thread, before the Advance at `t` (after a StretchSupport):
+  ///        the swing @ref FindNextSwing gives lands `cut_s` earlier, and as
+  ///        much less as keeps it `min_swing_s` long (file comment). Nothing
+  ///        changes when that swing starts less than `lead_s` after `t`, a
+  ///        shortened swing has not landed yet, a stretched support's pause
+  ///        is still ahead of that lift-off, an input is not finite or
+  ///        `cut_s ≤ 0`, or `t` is before the last Advance.
+  /// @return what was taken off [s].
+  double ShortenNextSwing(double t, double cut_s, double lead_s, double min_swing_s) noexcept;
+
+  /// @brief Owner thread: what a shortened swing still to land takes off [s]; 0 = none.
+  [[nodiscard]] double pending_cut() const noexcept { return cut_; }
+
   // ── Any thread ──────────────────────────────────────────────────────────────
   /// @brief Force gait `index` and turn the policy off (latched). An index out
   ///        of range is dropped at the next Advance.
@@ -199,8 +238,14 @@ class GaitScheduler {
   /// The running gait's touch-down that started the full support at the gait
   /// time `x`. false when `x` is in none, or no touch-down started it.
   [[nodiscard]] bool LandingUnder(double x, double& landing) const noexcept;
-  /// A re-anchored tiling: no stretch, and never moved.
+  /// A re-anchored tiling: no stretch, no shortened swing, and never moved.
   void ForgetStretch() noexcept;
+  /// The shortened swing's touch-down is behind `t`: the anchors take the cut.
+  void FoldCutIfPassed(double t) noexcept;
+  /// The first lift-off of one contact after the gait time `x`, and the phase
+  /// (tile, index) that touches it down.
+  [[nodiscard]] bool NextSwingAfter(double x, NextSwing& out, std::int64_t& tile,
+                                    std::size_t& phase) const noexcept;
   /// Just before the pending switch, clear of its own event's rounding.
   [[nodiscard]] double BeforeSwitch() const noexcept;
   /// The tiling below (anchors, switch, take-over) is in the gait's own time,
@@ -234,7 +279,12 @@ class GaitScheduler {
   double pause_end_{0.0};        ///< [s]
   double stretch_landing_{0.0};  ///< its touch-down, in gait time
   double stretch_total_{0.0};    ///< [s] how much longer it is in all; 0 = none yet
-  double since_{0.0};            ///< when the running gait took over (SwingStart's floor)
+  // The shortened swing (file comment); cut_ 0 = none. From phase `cut_phase_`
+  // of tile `cut_tile_` on, the running gait's events are `cut_` earlier.
+  double cut_{0.0};  ///< [s]
+  std::int64_t cut_tile_{0};
+  std::size_t cut_phase_{0};
+  double since_{0.0};  ///< when the running gait took over (SwingStart's floor)
   double last_commit_{0.0};
   double last_t_{0.0};
   std::uint64_t epoch_{0};

@@ -1039,6 +1039,220 @@ TEST(GaitScheduler, StretchSupportWithoutATouchDownOrATotalChangesNothing) {
   EXPECT_EQ(info.anchor, 0.803);
 }
 
+// ── ShortenNextSwing ─────────────────────────────────────────────────────────
+// The two-contact walk of kOriginalYaml from its anchor t0: b swings
+// t0 … + 0.6, a + 0.7 … + 1.3, full supports of 0.1 between, period 1.4.
+
+GaitTable TwoContactTable() {
+  const std::vector<std::string> ab = {"contact_a", "contact_b"};
+  GaitTable t;
+  EXPECT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(kOriginalYaml), ab, t), GaitTableError::kNoError);
+  return t;
+}
+
+// The walk (gait 2) running from t = 0 on a fresh scheduler.
+void StartWalking(GaitScheduler& s, const GaitTable& table) {
+  ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
+  s.SetPolicyEnabled(false);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  s.RequestGait(2);
+  // stance has one mode: the switch is the lead after the request.
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(table.switch_lead, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.current_gait(), 2U);
+}
+
+// The lift-off of `contact`'s swing under way at x, from an edge list.
+bool OracleLiftOff(const std::vector<Edge>& starts, std::uint32_t contact, double x, double& lo) {
+  const std::uint32_t bit = 1U << contact;
+  if ((OracleMode(starts, x) & bit) != 0) {
+    return false;
+  }
+  for (std::size_t i = 1; i < starts.size() && starts[i].t <= x; ++i) {
+    if ((starts[i].mode & bit) == 0 && (starts[i - 1].mode & bit) != 0) {
+      lo = starts[i].t;
+    }
+  }
+  return true;
+}
+
+// A swing that has not started lands `cut` earlier, with everything after it;
+// its lift-off and every earlier event stay, and no support changes length.
+// Alone, with a stretched support asked before it, and with one asked while
+// the shortened swing is under way. The oracle is the explicit event list
+// with the two moves applied by hand.
+TEST(GaitScheduler, AShortenedSwingLandsEarlierAndTakesEveryLaterEventWithIt) {
+  const GaitTable table = TwoContactTable();
+  const double t0 = table.switch_lead - 0.6;  // the walk's anchor (it enters at 0.6)
+  constexpr double kCut = 0.2;
+  constexpr double kStretch = 0.1;
+  enum class Stretch { kNone, kBefore, kDuring };
+  for (const Stretch stretch : {Stretch::kNone, Stretch::kBefore, Stretch::kDuring}) {
+    SCOPED_TRACE(::testing::Message() << "stretch " << static_cast<int>(stretch));
+    GaitScheduler s;
+    StartWalking(s, table);
+    std::vector<Edge> oracle = PhaseStarts(table.gaits[2], t0, t0 + 20.0);
+    const auto move_from = [&oracle](double from, double by) {
+      for (Edge& e : oracle) {
+        if (e.t >= from - 1e-9) {
+          e.t += by;
+        }
+      }
+    };
+    bool cut_done = false;
+    bool stretch_done = false;
+    double phase_before = -1.0;
+    double jump = 0.0;
+    for (int k = 0; k <= 400; ++k) {
+      // b swings t0 + 1.4 … 2.0; a, the contact that lifts next, t0 + 2.1 … 2.7.
+      const double t = t0 + 1.403 + k * kDt;
+      if (stretch == Stretch::kBefore && !stretch_done) {
+        ASSERT_NEAR(s.StretchSupport(t, kStretch), kStretch, 1e-12);
+        move_from(t0 + 2.0 + 1e-6, kStretch);  // after b's touch-down
+        stretch_done = true;
+      }
+      if (!cut_done) {
+        GaitScheduler::NextSwing next;
+        ASSERT_TRUE(s.FindNextSwing(t, next));
+        const double shift = stretch_done ? kStretch : 0.0;
+        EXPECT_EQ(next.contact, 0U);
+        EXPECT_FALSE(next.full_support);
+        EXPECT_NEAR(next.lift_off, t0 + 2.1 + shift, 1e-9);
+        EXPECT_NEAR(next.touch_down, t0 + 2.7 + shift, 1e-9);
+        ASSERT_NEAR(s.ShortenNextSwing(t, kCut, 0.1, 0.3), kCut, 1e-12);
+        move_from(t0 + 2.7 + shift, -kCut);
+        EXPECT_NEAR(s.pending_cut(), kCut, 1e-12);
+        EXPECT_EQ(s.ShortenNextSwing(t, kCut, 0.1, 0.3), 0.0) << "one swing at a time";
+        cut_done = true;
+      }
+      if (stretch == Stretch::kDuring && !stretch_done && t > t0 + 2.2) {
+        ASSERT_NEAR(s.StretchSupport(t, kStretch), kStretch, 1e-12);
+        move_from(t0 + 2.5 + 1e-6, kStretch);  // after a's shortened touch-down
+        stretch_done = true;
+      }
+      ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      ExpectWindow(s.schedule(), OracleWindow(oracle, t, s.schedule().t_end));
+      for (std::uint32_t c = 0; c < 2; ++c) {
+        double lo = 0.0;
+        double want = 0.0;
+        bool clamped = false;
+        const bool swinging = OracleLiftOff(oracle, c, t, want);
+        ASSERT_EQ(s.SwingStart(c, t, lo, clamped), swinging) << "t = " << t << ", " << c;
+        if (swinging) {
+          EXPECT_NEAR(lo, want, 1e-9) << "t = " << t << ", " << c;
+          EXPECT_FALSE(clamped);
+        }
+      }
+      // The gait phase never runs back, and jumps ahead once by the cut.
+      rtc::mpc::GaitPhaseInfo info;
+      ASSERT_TRUE(s.PhaseInfo(info));
+      const double phase = rtc::mpc::GaitPhase(info, t);
+      if (phase_before >= 0.0) {
+        const double step = phase - phase_before + (phase < phase_before - 0.5 ? 1.0 : 0.0);
+        EXPECT_GE(step, -1e-9) << "t = " << t;
+        if (step > kDt / 1.4 + 1e-9) {
+          EXPECT_EQ(jump, 0.0) << "a second jump at t = " << t;
+          jump = step;
+        }
+      }
+      phase_before = phase;
+    }
+    EXPECT_NEAR(jump, kCut / 1.4, kDt / 1.4 + 1e-9);
+    EXPECT_EQ(s.pending_cut(), 0.0) << "the touch-down is behind";
+    EXPECT_NEAR(s.ShortenNextSwing(t0 + 5.5, kCut, 0.0, 0.3), kCut, 1e-12) << "the next one";
+  }
+}
+
+TEST(GaitScheduler, ShortenNextSwingKeepsTheSwingLongEnoughAndRefusesNextToAnAcceptedTwin) {
+  const GaitTable table = TwoContactTable();
+  const double t0 = table.switch_lead - 0.6;  // the walk's anchor (it enters at 0.6)
+  const double t = t0 + 1.403;                // a lifts 0.697 from here, for 0.6
+
+  struct Ask {
+    double cut, lead, min_swing, taken;
+  };
+
+  for (const Ask& a :
+       {Ask{0.2, 0.1, 0.3, 0.2},   // the twin
+        Ask{0.5, 0.1, 0.3, 0.3},   // as much as leaves min_swing
+        Ask{0.2, 0.1, 0.6, 0.0},   // nothing to take
+        Ask{0.2, 0.69, 0.3, 0.2},  // just in time
+        Ask{0.2, 0.70, 0.3, 0.0},  // too close to the lift-off
+        Ask{0.0, 0.1, 0.3, 0.0}, Ask{std::numeric_limits<double>::quiet_NaN(), 0.1, 0.3, 0.0}}) {
+    GaitScheduler s;
+    StartWalking(s, table);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    const ContactSchedule before = s.schedule();
+    EXPECT_NEAR(s.ShortenNextSwing(t, a.cut, a.lead, a.min_swing), a.taken, 1e-12)
+        << a.cut << ", " << a.lead << ", " << a.min_swing;
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(std::memcmp(&before, &s.schedule(), sizeof(ContactSchedule)) == 0, a.taken == 0.0);
+  }
+  {
+    GaitScheduler s;  // before the last Advance, and nothing anchored
+    EXPECT_EQ(s.ShortenNextSwing(t, 0.2, 0.1, 0.3), 0.0);
+    StartWalking(s, table);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.ShortenNextSwing(t - 0.01, 0.2, 0.1, 0.3), 0.0);
+  }
+  {
+    GaitScheduler s;  // a pending switch: its time is set on the tiling as it is
+    StartWalking(s, table);
+    s.RequestGait(1);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.switch_pending());
+    GaitScheduler::NextSwing next;
+    EXPECT_FALSE(s.FindNextSwing(t, next));
+    EXPECT_EQ(s.ShortenNextSwing(t, 0.2, 0.1, 0.3), 0.0);
+  }
+  {
+    GaitScheduler s;  // one mode: no swing
+    ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
+    s.SetPolicyEnabled(false);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    GaitScheduler::NextSwing next;
+    EXPECT_FALSE(s.FindNextSwing(0.0, next));
+    EXPECT_EQ(s.ShortenNextSwing(0.0, 0.2, 0.0, 0.3), 0.0);
+  }
+}
+
+// A switch asked after the cut is set on the shortened tiling; a reset or a
+// completed switch drops a cut still ahead.
+TEST(GaitScheduler, ASwitchFollowsTheShortenedTilingAndAResetDropsTheCut) {
+  const GaitTable table = TwoContactTable();
+  const double t0 = table.switch_lead - 0.6;  // the walk's anchor (it enters at 0.6)
+  const double t = t0 + 1.403;
+  {
+    GaitScheduler s;
+    StartWalking(s, table);
+    ASSERT_NEAR(s.ShortenNextSwing(t, 0.2, 0.1, 0.3), 0.2, 1e-12);
+    s.RequestGait(1);
+    // Earliest t + 1.0 = t0 + 2.403: the first touch-down after it is a's, at
+    // t0 + 2.7 − 0.2.
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.switch_pending());
+    EXPECT_NEAR(s.switch_time(), t0 + 2.5, 1e-9);
+    ASSERT_EQ(s.Advance(t0 + 2.6, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.current_gait(), 1U);
+    EXPECT_EQ(s.pending_cut(), 0.0);
+    EXPECT_EQ(s.schedule().mode[0], 0b11U);
+  }
+  {
+    GaitScheduler s;
+    GaitScheduler fresh;
+    StartWalking(s, table);
+    ASSERT_NEAR(s.ShortenNextSwing(t, 0.2, 0.1, 0.3), 0.2, 1e-12);
+    s.RequestReset();
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.pending_cut(), 0.0);
+    ASSERT_EQ(fresh.Init(table, kHorizon), GaitSchedulerError::kNoError);
+    fresh.SetPolicyEnabled(false);
+    ASSERT_EQ(fresh.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.schedule().n_events, fresh.schedule().n_events);
+    EXPECT_EQ(s.schedule().mode[0], fresh.schedule().mode[0]);
+  }
+}
+
 TEST(GaitScheduler, AResetReanchorsTheFirstGait) {
   GaitScheduler s;
   ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
