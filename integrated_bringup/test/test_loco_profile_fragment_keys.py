@@ -53,6 +53,8 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "barrier reads g1's capsule spec; b7 has no capsule spec yet (#1312)",
         "contact_observation.support_hold": "optional (absent = off); the support hold "
         "needs contact_observation.late, which b7_loco keeps off (#1300)",
+        "step_timing": "optional (absent = off); the rule needs every gait event on the "
+        "MPC node grid and was measured on g1_loco only (#1322)",
     },
     "b7_loco": {},
 }

@@ -33,6 +33,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -44,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -788,6 +790,256 @@ TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfter
 
 // The scheduler's measured velocity: the LOCAL linear velocity on the
 // yaw-aligned axes and the world yaw rate.
+// ── Step timing (the header's step 3c) ───────────────────────────────────────
+
+constexpr const char* kStepTimingOn =
+    "{enabled: true, dcm_outward_threshold: 0.02, cut_nodes: 4, min_swing_nodes: 8, "
+    "lead_nodes: 2, arrival_delay: 0.07}";
+
+YAML::Node WithStepTiming(const char* section) {
+  YAML::Node n = tu::ShippedLocomotionYaml();
+  n["step_timing"] = YAML::Load(section);
+  return n;
+}
+
+TEST_F(LocomotionPhaseManagerTest, StepTimingIsOptionalAndRefusedNextToAnAcceptedTwin) {
+  EXPECT_EQ(LoadWith(WithStepTiming(kStepTimingOn)), LocomotionPhaseError::kNoError);
+  const auto with = [](const char* key, const char* value) {
+    YAML::Node n = WithStepTiming(kStepTimingOn);
+    n["step_timing"][key] = YAML::Load(value);
+    return n;
+  };
+  EXPECT_EQ(LoadWith(with("enabled", "false")), LocomotionPhaseError::kNoError);
+  EXPECT_EQ(LoadWith(with("min_swing_nodes", "3")), LocomotionPhaseError::kNoError)
+      << "0.105 s: the table's shortest phase";
+  for (const auto& [key, value] : std::vector<std::pair<const char*, const char*>>{
+           {"min_swing_nodes", "2"},  // 0.07 s: under the shortest phase
+           {"cut_nodes", "0"},
+           {"lead_nodes", "0"},
+           {"cut_nodes", "1.5"},
+           {"arrival_delay", "-0.01"},
+           {"dcm_outward_threshold", ".nan"},
+           {"enabled", "1.0"},
+           {"spare", "1"}}) {
+    EXPECT_EQ(LoadWith(with(key, value)), LocomotionPhaseError::kInvalidStepTiming)
+        << key << ": " << value;
+  }
+  for (const char* key : {"enabled", "dcm_outward_threshold", "cut_nodes", "min_swing_nodes",
+                          "lead_nodes", "arrival_delay"}) {
+    YAML::Node n = WithStepTiming(kStepTimingOn);
+    n["step_timing"].remove(key);
+    EXPECT_EQ(LoadWith(n), LocomotionPhaseError::kInvalidStepTiming) << key;
+  }
+  // Off, the values are still read; the setup checks are the enabled rule's.
+  YAML::Node off = with("enabled", "false");
+  off["step_timing"]["min_swing_nodes"] = 2;
+  EXPECT_EQ(LoadWith(off), LocomotionPhaseError::kNoError);
+}
+
+class StepTimingTest : public LocomotionPhaseManagerTest {
+ protected:
+  static constexpr std::uint32_t kFull = 0b11U;
+
+  /// Managers walking (gait 2) in step, on to the first tick whose node 0 has
+  /// `stance` alone down; returns that tick's grid index.
+  std::int64_t WalkTo(const std::vector<LocomotionPhaseManager*>& all, std::uint32_t stance) {
+    const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    for (LocomotionPhaseManager* p : all) {
+      p->SetCommand(WalkCommand());
+      p->SetPolicyEnabled(false);
+      EXPECT_NE(Tick(*p, snap, 5.0).horizon, nullptr);
+      p->RequestGait(2);
+    }
+    for (std::int64_t index = 1; index < 400; ++index) {
+      const double t = all.front()->grid().Time(index);
+      for (LocomotionPhaseManager* p : all) {
+        EXPECT_NE(Tick(*p, snap, t).horizon, nullptr);
+      }
+      const LocomotionPhaseManager& m = *all.front();
+      if (m.scheduler().current_gait() == 2U && !m.scheduler().switch_pending() &&
+          m.builder().active().stages[0].mode == (1U << stance)) {
+        return index;
+      }
+    }
+    ADD_FAILURE() << "no single support of contact " << stance;
+    return 0;
+  }
+
+  /// The standing snapshot with the base moving sideways at `v_y` (the base is level).
+  [[nodiscard]] rtc::mpc::MPCStateSnapshot Pushed(double v_y) const {
+    rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    snap.v[1] = v_y;
+    return snap;
+  }
+
+  /// +1 when contact `c` stands on the +y side of the other at the standing pose.
+  [[nodiscard]] double Side(std::uint32_t c) const {
+    pinocchio::Data data(model_);
+    pinocchio::forwardKinematics(model_, data, stand_);
+    std::array<double, 2> y{};
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto fid = static_cast<pinocchio::FrameIndex>(handler_.contact_frames()[i].frame_id);
+      y[i] = pinocchio::updateFramePlacement(model_, data, fid).translation()[1];
+    }
+    return (y[c] > y[1 - c]) ? 1.0 : -1.0;
+  }
+
+  [[nodiscard]] static rtc::mpc::ReferenceTrace Trace(const LocomotionPhaseManager& m) {
+    rtc::mpc::ReferenceTrace trace;
+    EXPECT_TRUE(m.LastReferenceTrace(trace));
+    return trace;
+  }
+};
+
+// Off — the section absent or `enabled: false` — is the manager without it,
+// and so is the rule enabled on a walk that never crosses the threshold.
+TEST_F(StepTimingTest, OffAndNeverTriggeredGiveTheSameHorizonByteForByte) {
+  LocomotionPhaseManager absent(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager off(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager on(handler_, tu::ShippedContactNames());
+  YAML::Node off_yaml = WithStepTiming(kStepTimingOn);
+  off_yaml["step_timing"]["enabled"] = false;
+  ASSERT_EQ(absent.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(off.Load(off_yaml), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(on.Load(WithStepTiming(kStepTimingOn)), LocomotionPhaseError::kNoError);
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  const std::int64_t from = WalkTo({&absent, &off, &on}, 0);
+  int below = 0;
+  for (std::int64_t index = from + 1; index < from + 100; ++index) {
+    const double t = absent.grid().Time(index);
+    const PhaseContext a = Tick(absent, snap, t);
+    const PhaseContext b = Tick(off, snap, t);
+    const PhaseContext c = Tick(on, snap, t);
+    ASSERT_NE(a.horizon, nullptr);
+    ASSERT_NE(b.horizon, nullptr);
+    ASSERT_NE(c.horizon, nullptr);
+    const std::size_t size = sizeof(rtc::mpc::HorizonReference);
+    ASSERT_EQ(std::memcmp(a.horizon, b.horizon, size), 0) << "index " << index;
+    ASSERT_EQ(std::memcmp(a.horizon, c.horizon, size), 0) << "index " << index;
+    EXPECT_EQ(Trace(off).step_cut_nodes, -1);
+    EXPECT_TRUE(std::isnan(Trace(off).step_dcm_outward));
+    EXPECT_EQ(Trace(absent).step_cut_nodes, -1);
+    below += Trace(on).step_cut_nodes == 0;
+    EXPECT_LE(Trace(on).step_dcm_outward, 0.02);
+  }
+  EXPECT_EQ(below, 99) << "the rule ran on every tick and stayed under the threshold";
+  EXPECT_EQ(on.cut_nodes(), 0);
+}
+
+// With one contact down and the centre of mass heading past it on its outward
+// side, that contact's next swing comes down `cut_nodes` earlier — its lift-off
+// where it was, the support after it as long — once; heading inward, nothing.
+// For each contact, and with the swing leg crossed over to the stance side.
+TEST_F(StepTimingTest, AnOutwardDcmShortensTheStanceContactsNextSwingOnce) {
+  const double dt = tu::kKinoDt;
+  const pinocchio::JointIndex left_roll = model_.getJointId("left_hip_roll_joint");
+  const pinocchio::JointIndex right_roll = model_.getJointId("right_hip_roll_joint");
+  ASSERT_LT(left_roll, static_cast<pinocchio::JointIndex>(model_.njoints));
+  ASSERT_LT(right_roll, static_cast<pinocchio::JointIndex>(model_.njoints));
+  for (const std::uint32_t stance : {0U, 1U}) {
+    for (const bool crossed : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "stance " << stance << ", crossed " << crossed);
+      LocomotionPhaseManager plain(handler_, tu::ShippedContactNames());
+      LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+      ASSERT_EQ(plain.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+      ASSERT_EQ(m.Load(WithStepTiming(kStepTimingOn)), LocomotionPhaseError::kNoError);
+      const std::int64_t index = WalkTo({&plain, &m}, stance);
+      ASSERT_GT(index, 0);
+      const double side = Side(stance);
+      rtc::mpc::MPCStateSnapshot out = Pushed(side * 1.0);
+      rtc::mpc::MPCStateSnapshot in = Pushed(-side * 1.0);
+      if (crossed) {
+        // The swing leg's hip rolled 0.5 rad toward the stance leg: its sole is
+        // past the stance sole's.
+        const pinocchio::JointIndex roll = stance == 0 ? right_roll : left_roll;
+        const auto iq = static_cast<std::size_t>(model_.joints[roll].idx_q());
+        for (rtc::mpc::MPCStateSnapshot* s : {&out, &in}) {
+          s->q[iq] += side * 0.5;
+        }
+      }
+
+      double t = plain.grid().Time(index + 1);
+      ASSERT_NE(Tick(m, in, t).horizon, nullptr);
+      EXPECT_EQ(Trace(m).step_cut_nodes, 0) << "heading inward";
+      EXPECT_LT(Trace(m).step_dcm_outward, 0.0);
+      EXPECT_EQ(m.cut_nodes(), 0);
+      ASSERT_NE(Tick(plain, out, t).horizon, nullptr);
+
+      t = plain.grid().Time(index + 2);
+      ASSERT_NE(Tick(plain, out, t).horizon, nullptr);
+      ASSERT_NE(Tick(m, out, t).horizon, nullptr);
+      const rtc::mpc::ReferenceTrace trace = Trace(m);
+      EXPECT_EQ(trace.step_cut_nodes, 4);
+      EXPECT_EQ(trace.step_cut_total, 4);
+      EXPECT_EQ(m.cut_nodes(), 4);
+      // The measure, from the state: world y is the level sole's lateral axis.
+      {
+        pinocchio::Data data(model_);
+        const Eigen::Map<const Eigen::VectorXd> q(out.q.data(), model_.nq);
+        const Eigen::Map<const Eigen::VectorXd> v(out.v.data(), model_.nv);
+        pinocchio::centerOfMass(model_, data, q, v, false);
+        const auto fid =
+            static_cast<pinocchio::FrameIndex>(handler_.contact_frames()[stance].frame_id);
+        const pinocchio::SE3 sole = pinocchio::updateFramePlacement(model_, data, fid);
+        const Eigen::Vector3d d = data.com[0] - sole.translation();
+        const double omega = std::sqrt(9.81 / d.z());
+        const Eigen::Vector3d axis = sole.rotation().col(1);
+        const double level = std::hypot(axis.x(), axis.y());
+        const double y = (axis.x() * d.x() + axis.y() * d.y()) / level;
+        const double vy = (axis.x() * data.vcom[0].x() + axis.y() * data.vcom[0].y()) / level;
+        EXPECT_NEAR(trace.step_dcm_outward, side * (y + vy / omega) * std::exp(omega * 0.07), 1e-9);
+        EXPECT_GT(trace.step_dcm_outward, 0.02);
+      }
+
+      // The stance contact's next swing in the plain horizon: lift-off at node
+      // `lift`, touch-down at `land`.
+      const rtc::mpc::HorizonReference& was = plain.builder().active();
+      const rtc::mpc::HorizonReference& now = m.builder().active();
+      const std::uint32_t bit = 1U << stance;
+      std::uint32_t lift = 0;
+      while (lift < was.n_stages && (was.stages[lift].mode & bit) != 0) {
+        ++lift;
+      }
+      std::uint32_t land = lift;
+      while (land < was.n_stages && (was.stages[land].mode & bit) == 0) {
+        ++land;
+      }
+      ASSERT_LT(land + 4, was.n_stages);
+      ASSERT_EQ(land - lift, 13U) << "the shipped swing";
+      for (std::uint32_t k = 0; k + 4 < now.n_stages; ++k) {
+        const std::uint32_t want = k < land - 4 ? was.stages[k].mode : was.stages[k + 4].mode;
+        EXPECT_EQ(now.stages[k].mode, want) << "node " << k;
+      }
+
+      // Still over the threshold on the next tick: the cut stands, and no second one.
+      t = plain.grid().Time(index + 3);
+      ASSERT_NE(Tick(m, out, t).horizon, nullptr);
+      EXPECT_EQ(Trace(m).step_cut_nodes, -4);
+      EXPECT_EQ(m.cut_nodes(), 4);
+      EXPECT_NEAR(m.scheduler().pending_cut(), 4 * dt, 1e-12);
+    }
+  }
+}
+
+// Over the threshold with both contacts down, the rule records it and waits.
+TEST_F(StepTimingTest, InFullSupportTheRuleOnlyRecords) {
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(WithStepTiming(kStepTimingOn)), LocomotionPhaseError::kNoError);
+  std::int64_t index = WalkTo({&m}, 0);
+  ASSERT_GT(index, 0);
+  const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  while (m.builder().active().stages[0].mode != kFull) {
+    ++index;
+    ASSERT_NE(Tick(m, snap, m.grid().Time(index)).horizon, nullptr);
+  }
+  // Contact 0 was down alone: contact 1 landed, contact 0 lifts next.
+  ASSERT_NE(Tick(m, Pushed(Side(0) * 1.0), m.grid().Time(index + 1)).horizon, nullptr);
+  EXPECT_EQ(Trace(m).step_cut_nodes, -2);
+  EXPECT_GT(Trace(m).step_dcm_outward, 0.02);
+  EXPECT_EQ(m.cut_nodes(), 0);
+  EXPECT_EQ(m.scheduler().pending_cut(), 0.0);
+}
+
 TEST(LocomotionPhaseManagerVelocity, TheSnapshotVelocityOnTheYawAlignedAxes) {
   rtc::mpc::MPCStateSnapshot s{};
   s.nq = 7;

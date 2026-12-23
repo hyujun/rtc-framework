@@ -424,6 +424,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",ref_sat_joints,ref_sat_dq_max";
   os << ",support_extend_ticks";
   os << ",mpc_ref_heading_err";
+  os << ",mpc_step_dcm_out,mpc_step_cut,mpc_step_cut_total";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -570,6 +571,7 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << s.sat_joints << ',' << s.sat_dq_max;
   os << ',' << p.support_extend_ticks;
   os << ',' << rt.heading_error;
+  os << ',' << rt.step_dcm_outward << ',' << rt.step_cut_nodes << ',' << rt.step_cut_total;
 }
 
 }  // namespace integrated_bringup

@@ -131,5 +131,52 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
   EXPECT_GT(m.stretched_nodes(), 0) << "the stretched supports ran";
 }
 
+// The step timing rule enabled, on a walk pushed sideways back and forth so it
+// shortens swings: the measure (centre of mass, contact frame) and the
+// scheduler's cut allocate nothing.
+TEST_F(LocomotionPhaseManagerAllocGate, UpdateWithStepTimingAllocatesNothing) {
+  YAML::Node cfg = tu::ShippedLocomotionYaml();
+  cfg["step_timing"] = YAML::Load(
+      "{enabled: true, dcm_outward_threshold: 0.02, cut_nodes: 4, min_swing_nodes: 8, "
+      "lead_nodes: 2, arrival_delay: 0.07}");
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(cfg), LocomotionPhaseError::kNoError);
+  PhaseManagerBase& base = m;
+  MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  const Eigen::VectorXd q = stand_;
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  const Eigen::VectorXd sensor;
+  const pinocchio::SE3 tcp = pinocchio::SE3::Identity();
+  FilteredCommand cmd = tu::RegisteredCommand();
+  cmd.base_height = 0.7925;
+  m.SetCommand(cmd);
+  m.SetPolicyEnabled(false);
+
+  int ok = 0;
+  std::size_t malloc_count = 0;
+  AllocCounter::Arm();
+  {
+    const rtc::testing::ScopedMallocGate gate;
+    for (int k = 0; k < 600; ++k) {
+      if (k == 30) {
+        m.RequestGait(2);
+      } else if (k == 500) {
+        m.RequestReset();
+      }
+      snap.sequence = static_cast<std::uint64_t>(k);
+      snap.v[1] = (k / 7) % 2 == 0 ? 1.0 : -1.0;
+      snap.support_extension_s = k >= 200 ? 0.002 * (k % 60) : 0.0;
+      ok += base.Update(snap, q, v, sensor, tcp, 10.0 + 0.035 * k).horizon != nullptr;
+    }
+    malloc_count = gate.count();
+  }
+  AllocCounter::Disarm();
+  EXPECT_EQ(malloc_count, 0U);
+  EXPECT_EQ(AllocCounter::AllocCount(), 0);
+  EXPECT_EQ(ok, 600);
+  EXPECT_GT(m.cut_nodes(), 0) << "swings were shortened";
+  EXPECT_GT(m.stretched_nodes(), 0) << "next to stretched supports";
+}
+
 }  // namespace
 }  // namespace rtc::mpc

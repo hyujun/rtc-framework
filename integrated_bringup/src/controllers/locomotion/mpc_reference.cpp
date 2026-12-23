@@ -229,9 +229,12 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     pm[key] = YAML::Clone(Section(cfg, key));
   }
   pm["reference"] = ref_out;
+  if (const YAML::Node step = cfg["step_timing"]; step.IsDefined()) {
+    pm["step_timing"] = YAML::Clone(step);  // optional: absent is off
+  }
   phase_owned_ = std::make_unique<mpc::LocomotionPhaseManager>(*mpc_model_, contact_names_);
   if (const auto err = phase_owned_->Load(pm); err != mpc::LocomotionPhaseError::kNoError) {
-    Fail("the gait / swing / reference sections were refused (LocomotionPhaseError " +
+    Fail("the gait / swing / reference / step_timing sections were refused (LocomotionPhaseError " +
          std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
@@ -239,6 +242,17 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
   // the run's log says which one it ran (the load above accepted the name).
   RCLCPP_INFO(logger_, "[locomotion] swing.touch_down_reference: %s",
               Section(cfg, "swing")["touch_down_reference"].as<std::string>().c_str());
+  // So is the step timing rule, and a misspelt section name would leave it off
+  // without a word.
+  if (const auto& st = phase_->step_timing(); st.enabled) {
+    RCLCPP_INFO(logger_,
+                "[locomotion] step_timing: on (dcm_outward_threshold %.4f m, cut_nodes %d, "
+                "min_swing_nodes %d, lead_nodes %d, arrival_delay %.4f s)",
+                st.dcm_outward_threshold, st.cut_nodes, st.min_swing_nodes, st.lead_nodes,
+                st.arrival_delay);
+  } else {
+    RCLCPP_INFO(logger_, "[locomotion] step_timing: off");
+  }
   if (!phase_->events_on_node_grid()) {
     RCLCPP_WARN(logger_,
                 "[locomotion] gait switching_times / switch_lead are not whole multiples of the "
