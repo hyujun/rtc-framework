@@ -2,7 +2,10 @@
 // `pair_groups:`) on the two models that read it: the walking stack's dynamics model
 // (loco::BuildBodyModel — the hands locked, a free-flyer root; the WBC and the MPC both
 // run on it) and the manipulation profile's segment model (fixed base). Every group binds
-// on both, alone and with the base pairs; on the walking model the groups bind without
+// on the walking model. On the manipulation model a group binds, alone and with the base
+// pairs, unless one of its pairs has both links fixed to the base (the legs are fixed there:
+// such a pair has no distance to plan and the workspace refuses it, kBothOnUniverse — #1329);
+// on the walking model the groups bind without
 // the base pairs (the walking consumers' option), the group ranges tile the self pairs,
 // every group pair is apart at the shipped walking reference posture (reference.q_default),
 // and ∇_v d passes the floating-base central-difference gate. Both models are the
@@ -76,6 +79,24 @@ Eigen::VectorXd WalkingReference(const pinocchio::Model& model) {
   return q;
 }
 
+// True when a pair of group `g` has both capsules on links fixed to the base of `model`
+// (parent joint 0).
+bool HasPairFixedToTheBase(const rub::CapsuleModel& spec, std::size_t g,
+                           const pinocchio::Model& model) {
+  const auto on_base = [&](std::size_t capsule) {
+    const std::string& link = spec.Spec().capsules[capsule].link;
+    return model.existFrame(link, pinocchio::BODY) &&
+           model.frames[model.getFrameId(link, pinocchio::BODY)].parentJoint == 0;
+  };
+  for (std::size_t i = 0; i < spec.NumGroupPairs(g); ++i) {
+    const auto [a, b] = spec.GroupPairIndices(g, i);
+    if (on_base(a) && on_base(b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 TEST(G1SelfCollisionGroups, TheShippedSpecCarriesGroups) {
@@ -119,26 +140,41 @@ TEST(G1SelfCollisionGroups, EveryGroupBindsOnTheWalkingModelWithoutTheBasePairs)
   }
 }
 
-TEST(G1SelfCollisionGroups, EveryGroupBindsOnTheManipulationModel) {
+TEST(G1SelfCollisionGroups, EveryGroupWithAMovingPairBindsOnTheManipulationModel) {
   fx::G1CatchModels models = fx::LoadG1CatchModels();
   if (!models.segment.rig.arm.model) {
     GTEST_SKIP() << "no g1_p1b test model";
   }
   const pinocchio::Model& model = *models.segment.rig.arm.model;
   const auto spec = Spec();
+  // A group one of whose pairs has both links fixed to the base cannot bind on this model.
+  std::vector<std::string> movable;
+  for (std::size_t g = 0; g < spec->NumPairGroups(); ++g) {
+    const std::string& name = spec->PairGroupName(g);
+    if (!HasPairFixedToTheBase(*spec, g, model)) {
+      movable.push_back(name);
+      continue;
+    }
+    rub::CapsuleWorkspace fixed;
+    rub::CapsuleWorkspace::BindOptions o;
+    o.base_pairs = false;
+    o.pair_groups = {name};
+    EXPECT_EQ(fixed.Bind(spec, model, o), rub::CapsuleBindStatus::kBothOnUniverse) << name;
+  }
+  ASSERT_FALSE(movable.empty());
   // Groups on top of the shipped consumers' options (base pairs and the ball).
   rub::CapsuleWorkspace with_base;
   rub::CapsuleWorkspace::BindOptions opt;
   opt.with_ball = true;
   opt.catch_frame = models.segment.rig.arm.frame;
-  opt.pair_groups = AllGroups(*spec);
+  opt.pair_groups = movable;
   ASSERT_EQ(with_base.Bind(spec, model, opt), rub::CapsuleBindStatus::kOk) << with_base.BindError();
   EXPECT_EQ(with_base.NumBasePairs(), spec->NumPairs());
   // The groups alone.
   rub::CapsuleWorkspace groups_only;
   rub::CapsuleWorkspace::BindOptions o;
   o.base_pairs = false;
-  o.pair_groups = AllGroups(*spec);
+  o.pair_groups = movable;
   ASSERT_EQ(groups_only.Bind(spec, model, o), rub::CapsuleBindStatus::kOk)
       << groups_only.BindError();
 }
