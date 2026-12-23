@@ -65,6 +65,21 @@ collision_capsules:
     - {name: hip_roll_r, link: right_hip_roll_link, p0: [0.03, 0.0015, -0.1061], p1: [0.0456, 0.003, -0.0123], radius: 0.0397}
     - {name: hip_pitch_r, link: right_hip_pitch_link, p0: [-0.004, -0.0325, -0.009], p1: [0.0002, -0.0548, -0.0334], radius: 0.0403}
     - {name: thigh_r, link: right_hip_yaw_link, p0: [0.0071, 0.0004, -0.0096], p1: [-0.0745, 0.0037, -0.2047], radius: 0.0426}
+    # Leg-against-leg shapes (#1329), read only through the `leg_leg` group. One
+    # capsule per link, the left and right mirrored in y. They are fitted to
+    # the signed distance between the links' convex hulls (what the sim
+    # collides) so that they do not read a pair farther than it is: over leg
+    # postures with a pair within 0.03 m the capsule distance is at most
+    # 0.003 m above the hull's (99th percentile) and up to 0.036 m (thigh –
+    # shank) / 0.046 m (shank – shank) below it (1st percentile). The thigh
+    # capsule covers the knee half of the hip-yaw link — the part the other
+    # shank reaches; the shank's radius is the knee housing's, so it is wide
+    # over the lower shank. Not the arm_leg thighs above (those follow the
+    # side the hand reaches).
+    - {name: thigh_in_l, link: left_hip_yaw_link, p0: [-0.0256, -0.0008, -0.0937], p1: [-0.0765, -0.0067, -0.1722], radius: 0.0548}
+    - {name: shank_l, link: left_knee_link, p0: [0.0018, 0.0159, -0.2558], p1: [0.0102, 0.0045, -0.0138], radius: 0.0574}
+    - {name: thigh_in_r, link: right_hip_yaw_link, p0: [-0.0256, 0.0008, -0.0937], p1: [-0.0765, 0.0067, -0.1722], radius: 0.0548}
+    - {name: shank_r, link: right_knee_link, p0: [0.0018, -0.0159, -0.2558], p1: [0.0102, -0.0045, -0.0138], radius: 0.0574}
   pairs:
     # P_A — arm against arm
     - [l_upper, r_upper]
@@ -112,9 +127,13 @@ collision_capsules:
     - [r_hand, head]
   # The left arm keeps clear of the ball; the right (catching) arm must not.
   ball_capsules: [l_upper, l_fore, l_wrist, l_hand]
-  # Walking self-collision groups (#1312): the arm against the trunk and the
-  # base body, and against the same-side hip and thigh. Bound with the base
-  # pairs off (BindOptions::base_pairs = false); no consumer reads them yet.
+  # Walking self-collision groups, read by g1_loco's walking MPC
+  # (mpc.yaml `self_collision`), bound with the base pairs off
+  # (BindOptions::base_pairs = false). arm_torso · arm_leg (#1312): the arm
+  # against the trunk and the base body, and against the same-side hip and
+  # thigh. leg_leg (#1329): a shank against the other leg's thigh, and the two
+  # shanks; it binds only on a model whose legs move (on the fixed-base
+  # manipulation model both links of each pair are fixed to the base).
   pair_groups:
     arm_torso:
       - [upper_l, trunk_l]
@@ -140,3 +159,7 @@ collision_capsules:
       - [hand_r, hip_pitch_r]
       - [hand_r, hip_roll_r]
       - [hand_r, thigh_r]
+    leg_leg:
+      - [shank_l, thigh_in_r]
+      - [shank_r, thigh_in_l]
+      - [shank_l, shank_r]

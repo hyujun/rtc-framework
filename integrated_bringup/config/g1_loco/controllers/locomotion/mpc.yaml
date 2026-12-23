@@ -185,11 +185,13 @@
 # two points ±0.054 (0.6 of its half length) along the sole and the ankle (r 0.05), and the knees
 # (r 0.075), in the ankle-roll / knee joint frames; collision ships on (W8-F05).
 #
-# self_collision: the arms' capsule-pair barrier (#1312), a second collision
-# term beside the sphere pairs above. capsules_file is the capsule spec under
-# the share config dir (the controller resolves it; rtc_mpc takes it
-# absolute); its `pair_groups` name the pairs. arm_torso is an arm against the
-# trunk and the base body; arm_leg an arm against the same-side hip and thigh.
+# self_collision: the capsule-pair barrier (the arms #1312, the legs #1329), a
+# second collision term beside the sphere pairs above. capsules_file is the
+# capsule spec under the share config dir (the controller resolves it; rtc_mpc
+# takes it absolute); its `pair_groups` name the pairs. arm_torso is an arm
+# against the trunk and the base body; arm_leg an arm against the same-side
+# hip and thigh; leg_leg a shank against the other leg's thigh, and the two
+# shanks.
 # Unlike the foot / knee pairs it is evaluated on every node, in every contact
 # mode (standing included). Per enabled group the cost is the barrier
 # B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
@@ -215,6 +217,12 @@
 # there for seconds; at 0.02 it converges. With 0.02 the walking reference
 # posture (reference.yaml q_default) is inside arm_torso's band, so the cost
 # is not zero there: it holds the upper arms slightly out while standing.
+# leg_leg (#1329): the sphere pairs above know the knees only as two balls at
+# the joints, and nothing told the plan that a swing shank cannot pass through
+# the stance thigh. delta 0.04 is outside the flat walk: on the shipped walk,
+# the turn in place and the slow walk the three pairs stay 0.062 m apart or
+# more on these shapes (0.078 on the links' hulls; sim lock-step, 2026-12-24),
+# so the group costs nothing there.
 #
 # 32 nodes × 0.035 s = 1.12 s (the reference: 1.1 s, its last interval 0.015 s).
 # The reference integrates with RK4; the two offered here are semi-implicit
@@ -468,3 +476,4 @@ locomotion_controller:
           groups:
             arm_torso: {enabled: true, mu: 1500.0, delta: 0.02, margin: 0.0}
             arm_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
+            leg_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
