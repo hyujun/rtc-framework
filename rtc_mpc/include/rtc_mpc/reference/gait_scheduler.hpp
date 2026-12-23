@@ -177,8 +177,9 @@ class GaitScheduler {
   ///        much less as keeps it `min_swing_s` long (file comment). Nothing
   ///        changes when that swing starts less than `lead_s` after `t`, a
   ///        shortened swing has not landed yet, a stretched support's pause
-  ///        is still ahead of that lift-off, an input is not finite or
-  ///        `cut_s ≤ 0`, or `t` is before the last Advance.
+  ///        is still ahead of that lift-off, the swing runs over more than
+  ///        one phase of the table, an input is not finite or `cut_s ≤ 0`, or
+  ///        `t` is before the last Advance.
   /// @return what was taken off [s].
   double ShortenNextSwing(double t, double cut_s, double lead_s, double min_swing_s) noexcept;
 

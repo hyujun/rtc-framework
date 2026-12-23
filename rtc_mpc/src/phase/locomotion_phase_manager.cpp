@@ -216,8 +216,9 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
           static_cast<double>(step.min_swing_nodes) * dt < MinPhase(table) - kEventSnap) {
         return LocomotionPhaseError::kInvalidStepTiming;
       }
-      // Each contact's outward side: away from the other one as they stand at
-      // q_default. Fixed here — measured, it would turn over when the feet cross.
+      // Each contact's outward side on its own lateral axis: away from the
+      // other one as they stand at q_default. Fixed here — measured, it would
+      // turn over when the feet cross.
       Eigen::VectorXd qn = pinocchio::neutral(model);
       for (const auto& [name, value] : reference.q_default) {
         const pinocchio::JointIndex j = model.getJointId(name);
@@ -225,16 +226,19 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
       }
       step_data = std::make_unique<pinocchio::Data>(model);
       pinocchio::forwardKinematics(model, *step_data, qn);
-      std::array<double, 2> y{};
+      std::array<pinocchio::SE3, 2> sole;
       for (std::size_t c = 0; c < 2; ++c) {
         const auto fid = static_cast<pinocchio::FrameIndex>(model_->contact_frames()[c].frame_id);
-        y[c] = pinocchio::updateFramePlacement(model, *step_data, fid).translation()[1];
+        sole[c] = pinocchio::updateFramePlacement(model, *step_data, fid);
       }
-      if (!(std::abs(y[0] - y[1]) > kMinStanceWidth)) {
-        return LocomotionPhaseError::kInvalidStepTiming;
+      for (std::size_t c = 0; c < 2; ++c) {
+        const Eigen::Vector3d apart = sole[c].translation() - sole[1 - c].translation();
+        const double across = sole[c].rotation().col(1).dot(apart);
+        if (!(std::abs(across) > kMinStanceWidth)) {
+          return LocomotionPhaseError::kInvalidStepTiming;  // not side by side on that axis
+        }
+        outward[c] = across > 0.0 ? 1.0 : -1.0;
       }
-      outward[0] = y[0] > y[1] ? 1.0 : -1.0;
-      outward[1] = -outward[0];
     }
 
     if (scheduler_.Init(table, static_cast<double>(nodes) * dt) != GaitSchedulerError::kNoError) {

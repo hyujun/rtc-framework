@@ -1216,6 +1216,38 @@ TEST(GaitScheduler, ShortenNextSwingKeepsTheSwingLongEnoughAndRefusesNextToAnAcc
   }
 }
 
+// A swing over more than one phase of the table (a flight inside it) is left
+// alone: its touch-down cannot come earlier without passing the event in it.
+TEST(GaitScheduler, ShortenNextSwingLeavesASwingOverSeveralPhasesAlone) {
+  const std::vector<std::string> ab = {"contact_a", "contact_b"};
+  YAML::Node cfg = YAML::Load(kOriginalYaml);
+  // b is off 0.2 … 0.9 and a 0.7 … 1.4, with a flight 0.7 … 0.9 in both.
+  cfg["gaits"]["walk"]["modes"] =
+      YAML::Load("[[contact_a, contact_b], [contact_a], [], [contact_b]]");
+  cfg["gaits"]["walk"]["switching_times"] = YAML::Load("[0.0, 0.2, 0.7, 0.9, 1.4]");
+  GaitTable table;
+  ASSERT_EQ(rtc::mpc::LoadGaitTable(cfg, ab, table), GaitTableError::kNoError);
+  GaitScheduler s;
+  StartWalking(s, table);
+  int found = 0;
+  for (int i = 0; i < 40; ++i) {
+    const double t = table.switch_lead + 0.07 * i;
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    const ContactSchedule before = s.schedule();
+    GaitScheduler::NextSwing next;
+    if (!s.FindNextSwing(t, next)) {
+      continue;
+    }
+    ++found;
+    EXPECT_GT(next.touch_down - next.lift_off, 0.69);
+    EXPECT_EQ(s.ShortenNextSwing(t, 0.2, 0.0, 0.3), 0.0) << t;
+    EXPECT_EQ(s.pending_cut(), 0.0);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(std::memcmp(&before, &s.schedule(), sizeof(ContactSchedule)), 0) << t;
+  }
+  EXPECT_GT(found, 30);
+}
+
 // A switch asked after the cut is set on the shortened tiling; a reset or a
 // completed switch drops a cut still ahead.
 TEST(GaitScheduler, ASwitchFollowsTheShortenedTilingAndAResetDropsTheCut) {

@@ -82,7 +82,8 @@
 /// ```
 ///
 /// Enabled, `Load` also needs two contacts, every gait event on the node grid
-/// and the two contacts apart sideways at `q_default`.
+/// and each contact apart from the other along its own lateral axis at
+/// `q_default`.
 ///
 /// ## Threads and real time
 ///

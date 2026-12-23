@@ -480,6 +480,18 @@ double GaitScheduler::ShortenNextSwing(double t, double cut_s, double lead_s,
   if (pause_ > 0.0 && pause_end_ > swing.lift_off) {
     return 0.0;  // the stretched support's pause would end up inside the swing
   }
+  {
+    // The touch-down's phase must be the one right after the lift-off's: a
+    // swing over several phases (a flight in it) would have an event of its
+    // own passed over, or a phase cut under the table's shortest.
+    const GaitTemplate& g = table_.gaits[current_];
+    const EntryStart taken{entry_taken_, taken_phase_, taken_start_, cut_, cut_tile_, cut_phase_};
+    const std::int64_t k = phase > 0 ? tile : tile - 1;
+    const std::size_t j = phase > 0 ? phase - 1 : g.n_phases - 1;
+    if (std::abs(PhaseStart(g, anchor_, k, j, &taken) - swing.lift_off) > kEventSnap) {
+      return 0.0;
+    }
+  }
   const double cut = std::min(cut_s, swing.touch_down - swing.lift_off - min_swing_s);
   if (cut <= kEventSnap || WallTime(swing.lift_off) - t < lead_s - kEventSnap) {
     return 0.0;
