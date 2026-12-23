@@ -34,6 +34,16 @@
 # 3.1 mm after a side walk). Anchored — forward at the q_default offset from the
 # feet's midpoint, laterally the CoM over it — the rise is 1.4 / 0.3 mm. The
 # pre-walk stand moves 2.7 mm back and 0.4 mm laterally; the walk is unchanged.
+# The heading hold is on (#1300), together with the soles' yaw moment
+# (whole_body_qp.yaml torsional_friction_coeff): the yaw reference restarts
+# from the measured yaw on every solve, so without it a turn made by a slip is
+# never taken back. Sim, lock-step, the pair against neither: +5° uphill the
+# largest heading error fell from 16 – 17° to 5 – 6° (4 cells), on the flat from
+# 4.1° to 2.3°, and the commanded turns track closer; the yaw moment without the
+# hold made the uphill worse (17° to 95°). Known limit: downhill the pair is
+# worse. The body leans 1 – 4° more at −5° and −6°, and at −7° it fell in 2 of 4
+# runs where neither fell in none — the stance ankle roll reaches its margin.
+# It holds the estimated yaw: a drift of the estimate turns the robot with it.
 locomotion_controller:
   reference:
     intermediate_fraction: 0.7
@@ -83,7 +93,7 @@ locomotion_controller:
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
     heading_hold:
-      gain: 0.0                  # [1/s] the yaw reference's pull to the walk's heading, off (header, #1300)
+      gain: 0.5                  # [1/s] the yaw reference's pull to the walk's heading (header)
       rate_max: 0.25             # [rad/s] the most it adds to the yaw rate
       leash: 0.3                 # [rad] the most the target heading stays off the measured yaw
     stand_anchor:
