@@ -32,6 +32,17 @@
 ///     nodes, rounded up, goes to `GaitScheduler::StretchSupport` at `t_q` —
 ///     the full support after the touch-down under way, or the next one, is
 ///     that much longer, its touch-down unmoved. 0 or not finite: none;
+///  3c. step timing (`step_timing.enabled`): for the contact that lifts next,
+///     the divergent component of motion — the centre of mass plus its
+///     velocity over `ω = sqrt(g / h)`, `h` the centre of mass over that
+///     contact's frame along gravity — past the frame's origin on its outward
+///     side (its lateral axis, away from the other contact as they stand at
+///     `q_default`), carried `arrival_delay` ahead (`· exp(ω · arrival_delay)`).
+///     Over `dcm_outward_threshold` while that contact is the only one down,
+///     its next swing loses `cut_nodes` (`GaitScheduler::ShortenNextSwing`,
+///     `lead_nodes` before the lift-off at the latest, `min_swing_nodes`
+///     left): it comes down that much earlier. Where the touch-down goes is
+///     the OCP's;
 ///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -52,7 +63,8 @@
 /// @ref SetCommand before the thread starts, or the builder refuses the zero
 /// base height.
 ///
-/// ## YAML (`Load` / `Init`; every key required, an unknown key refused)
+/// ## YAML (`Load` / `Init`; every key required but `step_timing`, an unknown
+/// key refused)
 ///
 /// ```yaml
 /// horizon_nodes: 32   # the OCP's node count (1 … kMaxHorizon)
@@ -60,7 +72,17 @@
 /// gait: { … }         # LoadGaitTable — contact names given at construction
 /// swing: { … }        # LoadSwingConfig
 /// reference: { … }    # LoadReferenceConfig — the model's joints after the root
+/// step_timing:        # optional (absent: off); present, every key required
+///   enabled: false
+///   dcm_outward_threshold: 0.02  # [m] finite
+///   cut_nodes: 4                 # ≥ 1
+///   min_swing_nodes: 8           # ≥ 1, and · dt at least the table's shortest phase
+///   lead_nodes: 2                # ≥ 1
+///   arrival_delay: 0.07          # [s] ≥ 0: from a solve's node time to its plan in use
 /// ```
+///
+/// Enabled, `Load` also needs two contacts, every gait event on the node grid
+/// and the two contacts apart sideways at `q_default`.
 ///
 /// ## Threads and real time
 ///
@@ -88,8 +110,10 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -118,6 +142,18 @@ enum class LocomotionPhaseError {
   kNoSnapshot,            ///< the overload without a snapshot was called
   kAdvanceFailed,         ///< `GaitScheduler::Advance` refused the tick
   kReferenceBuildFailed,  ///< `StageReferenceBuilder::Build` refused the tick
+  // Load (later codes keep their numbers)
+  kInvalidStepTiming,  ///< `step_timing:` is malformed, or enabled on a setup it cannot run on
+};
+
+/// @brief `step_timing:` (file comment, step 3c).
+struct StepTimingConfig {
+  bool enabled{false};
+  double dcm_outward_threshold{0.0};  ///< [m]
+  int cut_nodes{0};
+  int min_swing_nodes{0};
+  int lead_nodes{0};
+  double arrival_delay{0.0};  ///< [s]
 };
 
 /// @brief The gait phase manager (file comment).
@@ -166,6 +202,9 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        built no reference). Owner thread only.
   [[nodiscard]] bool LastReferenceTrace(ReferenceTrace& out) const noexcept override {
     out = builder_.trace();
+    out.step_dcm_outward = step_dcm_;
+    out.step_cut_nodes = step_cut_;
+    out.step_cut_total = static_cast<int>(step_cut_total_);
     return true;
   }
 
@@ -235,6 +274,11 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        `Load`.
   [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
 
+  [[nodiscard]] const StepTimingConfig& step_timing() const noexcept { return step_; }
+
+  /// @return the whole nodes taken off swings (step 3c), since `Load`.
+  [[nodiscard]] std::int64_t cut_nodes() const noexcept { return step_cut_total_; }
+
   /// @return the snapshot's base velocity as the scheduler reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
@@ -250,6 +294,9 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   void SetLastError(LocomotionPhaseError e) noexcept {
     last_update_error_.store(static_cast<int>(e), std::memory_order_relaxed);
   }
+
+  /// Step 3c at `t_q`; sets `step_dcm_` and `step_cut_`.
+  void AdjustStepTiming(const MPCStateSnapshot& state, double t_q) noexcept;
 
   const RobotModelHandler* model_;
   std::vector<std::string> contact_names_;
@@ -273,6 +320,13 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::int64_t hold_applied_nodes_{0};  ///< given to the scheduler since then
   std::int64_t stretched_nodes_{0};     ///< step 3b, since Load
   bool hold_known_{false};              ///< counting has begun (first Update after Load)
+  // Step timing (file comment, step 3c).
+  StepTimingConfig step_{};
+  std::unique_ptr<pinocchio::Data> step_data_{};     ///< made in Load when enabled
+  std::array<double, kMaxContacts> step_outward_{};  ///< ±1: each contact's outward side
+  double step_dcm_{ReferenceTrace::kNoValue};        ///< the last Update's (ReferenceTrace)
+  int step_cut_{-1};                                 ///< the last Update's (ReferenceTrace)
+  std::int64_t step_cut_total_{0};                   ///< since Load
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};

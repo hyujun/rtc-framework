@@ -15,6 +15,10 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wsign-conversion"
 #include <Eigen/Geometry>
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#include <pinocchio/algorithm/joint-configuration.hpp>
+#include <pinocchio/algorithm/kinematics.hpp>
 #pragma GCC diagnostic pop
 
 #include <algorithm>
@@ -87,6 +91,57 @@ constexpr double kMaxHoldS = 1e6;
   return true;
 }
 
+// [m] the centre of mass this low over a contact is no walk's: no rule.
+constexpr double kMinDcmHeight = 0.1;
+
+// [m] two contacts closer sideways than this at q_default have no outward side.
+constexpr double kMinStanceWidth = 1e-3;
+
+/// A whole number in [lo, hi].
+[[nodiscard]] bool ReadCount(const YAML::Node& v, int lo, int hi, int& out) {
+  if (!internal::Present(v) || !v.IsScalar()) {
+    return false;
+  }
+  int n = 0;
+  try {
+    n = v.as<int>();
+  } catch (...) {
+    return false;
+  }
+  if (n < lo || n > hi) {
+    return false;
+  }
+  out = n;
+  return true;
+}
+
+/// `step_timing:` (header comment). Absent: off.
+[[nodiscard]] bool ReadStepTiming(const YAML::Node& node, StepTimingConfig& out) {
+  StepTimingConfig c;
+  if (!internal::Present(node)) {
+    out = c;
+    return true;
+  }
+  if (!node.IsMap() ||
+      !internal::HasOnlyKeys(node, {"enabled", "dcm_outward_threshold", "cut_nodes",
+                                    "min_swing_nodes", "lead_nodes", "arrival_delay"})) {
+    return false;
+  }
+  if (internal::ReadBool(internal::Child(node, "enabled"), c.enabled) != internal::FieldRead::kOk ||
+      internal::ReadScalar(internal::Child(node, "dcm_outward_threshold"),
+                           c.dcm_outward_threshold) != internal::FieldRead::kOk ||
+      internal::ReadScalar(internal::Child(node, "arrival_delay"), c.arrival_delay) !=
+          internal::FieldRead::kOk ||
+      !(c.arrival_delay >= 0.0) || !(c.arrival_delay <= 1.0) ||
+      !ReadCount(internal::Child(node, "cut_nodes"), 1, kMaxHorizon, c.cut_nodes) ||
+      !ReadCount(internal::Child(node, "min_swing_nodes"), 1, kMaxHorizon, c.min_swing_nodes) ||
+      !ReadCount(internal::Child(node, "lead_nodes"), 1, kMaxHorizon, c.lead_nodes)) {
+    return false;
+  }
+  out = c;
+  return true;
+}
+
 }  // namespace
 
 LocomotionPhaseManager::LocomotionPhaseManager(const RobotModelHandler& model,
@@ -100,7 +155,8 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     if (!cfg.IsDefined() || !cfg.IsMap()) {
       return LocomotionPhaseError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(cfg, {"horizon_nodes", "dt", "gait", "swing", "reference"})) {
+    if (!internal::HasOnlyKeys(
+            cfg, {"horizon_nodes", "dt", "gait", "swing", "reference", "step_timing"})) {
       return LocomotionPhaseError::kUnknownKey;
     }
     for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "reference"}) {
@@ -147,6 +203,40 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
       return LocomotionPhaseError::kInvalidReference;
     }
 
+    StepTimingConfig step;
+    if (!ReadStepTiming(internal::Child(cfg, "step_timing"), step)) {
+      return LocomotionPhaseError::kInvalidStepTiming;
+    }
+    std::unique_ptr<pinocchio::Data> step_data;
+    std::array<double, kMaxContacts> outward{};
+    if (step.enabled) {
+      // One contact down and one in swing, events on the nodes, and a swing
+      // the table's shortest phase bounds from below (the schedule's capacity).
+      if (model_->n_contacts() != 2 || !EventsOnNodeGrid(table, dt) ||
+          static_cast<double>(step.min_swing_nodes) * dt < MinPhase(table) - kEventSnap) {
+        return LocomotionPhaseError::kInvalidStepTiming;
+      }
+      // Each contact's outward side: away from the other one as they stand at
+      // q_default. Fixed here — measured, it would turn over when the feet cross.
+      Eigen::VectorXd qn = pinocchio::neutral(model);
+      for (const auto& [name, value] : reference.q_default) {
+        const pinocchio::JointIndex j = model.getJointId(name);
+        qn[model.joints[j].idx_q()] = value;
+      }
+      step_data = std::make_unique<pinocchio::Data>(model);
+      pinocchio::forwardKinematics(model, *step_data, qn);
+      std::array<double, 2> y{};
+      for (std::size_t c = 0; c < 2; ++c) {
+        const auto fid = static_cast<pinocchio::FrameIndex>(model_->contact_frames()[c].frame_id);
+        y[c] = pinocchio::updateFramePlacement(model, *step_data, fid).translation()[1];
+      }
+      if (!(std::abs(y[0] - y[1]) > kMinStanceWidth)) {
+        return LocomotionPhaseError::kInvalidStepTiming;
+      }
+      outward[0] = y[0] > y[1] ? 1.0 : -1.0;
+      outward[1] = -outward[0];
+    }
+
     if (scheduler_.Init(table, static_cast<double>(nodes) * dt) != GaitSchedulerError::kNoError) {
       return LocomotionPhaseError::kSchedulerInitFailed;
     }
@@ -165,6 +255,12 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     hold_last_s_ = 0.0;
     hold_applied_nodes_ = 0;
     stretched_nodes_ = 0;
+    step_ = step;
+    step_data_ = std::move(step_data);
+    step_outward_ = outward;
+    step_dcm_ = ReferenceTrace::kNoValue;
+    step_cut_ = step.enabled ? 0 : -1;
+    step_cut_total_ = 0;
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
   }
@@ -266,9 +362,19 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     const double added = scheduler_.StretchSupport(t_q, static_cast<double>(n) * dt_);
     stretched_nodes_ += std::llround(added / dt_);
   }
+  if (step_.enabled) {
+    AdjustStepTiming(state, t_q);
+  }
   if (scheduler_.Advance(t_q, command_, measured_) != GaitSchedulerError::kNoError) {
     SetLastError(LocomotionPhaseError::kAdvanceFailed);
     return Context(nullptr);
+  }
+  if (step_cut_ > 0) {
+    if (scheduler_.pending_cut() > 0.0) {
+      step_cut_total_ += step_cut_;
+    } else {
+      step_cut_ = -3;  // this Advance re-anchored or switched the gait: dropped
+    }
   }
   current_gait_.store(scheduler_.current_gait(), std::memory_order_relaxed);
   if (forget_levels_.exchange(false, std::memory_order_acq_rel)) {
@@ -281,6 +387,65 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
   node_index_ = m;
   SetLastError(LocomotionPhaseError::kNoError);
   return GridContext(&builder_.active(), m, std::max(0.0, t - t_q));  // +0 after a snap
+}
+
+void LocomotionPhaseManager::AdjustStepTiming(const MPCStateSnapshot& state, double t_q) noexcept {
+  step_dcm_ = ReferenceTrace::kNoValue;
+  step_cut_ = -3;
+  const pinocchio::Model& model = model_->model();
+  if (state.nq != model.nq || state.nv != model.nv) {
+    return;
+  }
+  for (int i = 0; i < state.nq; ++i) {
+    if (!std::isfinite(state.q[static_cast<std::size_t>(i)])) {
+      return;
+    }
+  }
+  for (int i = 0; i < state.nv; ++i) {
+    if (!std::isfinite(state.v[static_cast<std::size_t>(i)])) {
+      return;
+    }
+  }
+  GaitScheduler::NextSwing swing;
+  if (!scheduler_.FindNextSwing(t_q, swing) || swing.contact >= 2) {
+    return;
+  }
+  const Eigen::Map<const Eigen::VectorXd> q(state.q.data(), model.nq);
+  const Eigen::Map<const Eigen::VectorXd> v(state.v.data(), model.nv);
+  pinocchio::centerOfMass(model, *step_data_, q, v, false);  // world axes
+  const auto fid =
+      static_cast<pinocchio::FrameIndex>(model_->contact_frames()[swing.contact].frame_id);
+  const pinocchio::SE3& sole = pinocchio::updateFramePlacement(model, *step_data_, fid);
+  const Eigen::Vector3d up = -model.gravity.linear().normalized();
+  const Eigen::Vector3d d = step_data_->com[0] - sole.translation();
+  const double h = up.dot(d);
+  if (!(h > kMinDcmHeight)) {
+    return;
+  }
+  // The contact's lateral axis, level (across gravity).
+  Eigen::Vector3d lateral = sole.rotation().col(1);
+  lateral -= up * up.dot(lateral);
+  if (!(lateral.norm() > 0.5)) {
+    return;  // the contact lies on its side
+  }
+  lateral.normalize();
+  const double omega = std::sqrt(model.gravity.linear().norm() / h);
+  const double side = step_outward_[swing.contact];
+  const double dcm = side * (lateral.dot(d) + lateral.dot(step_data_->vcom[0]) / omega);
+  step_dcm_ = dcm * std::exp(omega * step_.arrival_delay);
+  if (!(step_dcm_ > step_.dcm_outward_threshold)) {
+    step_cut_ = std::isfinite(step_dcm_) ? 0 : -3;
+    return;
+  }
+  if (swing.full_support) {
+    step_cut_ = -2;
+    return;
+  }
+  const double cut = scheduler_.ShortenNextSwing(t_q, static_cast<double>(step_.cut_nodes) * dt_,
+                                                 static_cast<double>(step_.lead_nodes) * dt_,
+                                                 static_cast<double>(step_.min_swing_nodes) * dt_);
+  const auto n = static_cast<int>(std::llround(cut / dt_));
+  step_cut_ = n > 0 ? n : -4;
 }
 
 PhaseContext LocomotionPhaseManager::GridContext(const HorizonReference* horizon,
