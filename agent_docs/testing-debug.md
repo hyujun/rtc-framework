@@ -12,6 +12,48 @@
 - launch 를 고쳤으면 평가 센서 (`test_launch_description_evaluates`) 를 돌린다 — import 스모크로는 `OpaqueFunction` 본문이 실행되지 않는다.
 - 컨트롤러·프로필·backend 를 추가했으면 per-X 공유 스위트가 그 이름을 아는지 확인한다 (AP-PROC-7).
 
+## 테스트 작성 정책 — 계약만 고정한다
+
+단언한 것은 전부 동결된다. 의도한 결정 없이는 바뀌면 안 되는 것만 단언한다. 테스트 (`<pkg>/test/test_*.cpp` gtest · `<pkg>/test/test_*.py` pytest) 를 쓰기 전에 그것이 잡는 버그를 한 문장으로 말하고, 말할 수 없으면 쓰지 않는다.
+
+### 무엇에서 도출하는가
+
+- 구현을 읽어서가 아니라 문서화된 계약에서 도출한다 — public header 의 Doxygen, [invariants.md](invariants.md) 의 규칙 (RT-n · NUM-n · PROC-n · AP-*), [controllers.md](controllers.md) 의 컨트롤러 계약.
+- 각 테스트는 추적하는 계약을 이름이나 주석에 밝힌다 (예: RT-1, NUM-7, 헤더의 사후조건).
+- 기대값은 spec · 닫힌 식 · 독립 reference 에서 온다 (§테스트 설계 의 독립 oracle). 코드를 돌려 나온 출력을 기대값으로 옮기지 않는다. 다른 구현과의 동등성 (C++ ↔ Python 미러 — PROC-5, 기존 형제와의 등가성 — AP-PROC-7, 형태를 합칠 때의 비트 동치 — [design-principles.md](design-principles.md)) 은 독립 reference 대조이고, 그 규칙이 비트 동치를 요구하는 곳에서는 비트 동치가 계약이다.
+- 변경 뒤 테스트가 실패하면 어느 쪽이 틀렸는지부터 판정한다. 새 출력에 맞춰 기대값을 고치지 않는다 — 단언을 고쳐야 하면 PROC-6 이다.
+
+### 테스트보다 강한 수단이 먼저다
+
+"일어나면 안 된다" 는 제약은 아래에서 먼저 맞는 것으로 건다:
+
+1. 타입 · `static_assert` · concept (예: `SeqLock<T>` 의 `trivially_copyable`)
+2. 인터페이스 경계의 런타임 계약 — configure 거부 (AP-PROC-9), `[[nodiscard]]` status, 발행 직전 유한성 게이트 (NUM-7)
+3. sanitizer 빌드 (ASan · UBSan, lock-free primitive 는 TSan) — CI 가 아니라 로컬 별도 build base (§Coverage · sanitizer 빌드)
+4. 테스트
+
+### 테스트로 고정하는 것
+
+1. 안전 · RT 불변식 — 토크 · 속도 · 위치 한계를 넘지 않는다, NaN/Inf 가 명령에 닿지 않는다 (NUM-7), 특이점 근처 (NUM-1) 와 잘못된 입력에서의 동작이 정의돼 있다, E-STOP (PROC-4 · PROC-7), RT tick 의 무할당 (RT-1 — §RT-1 zero-allocation 게이트).
+2. public interface 계약 — frame · 부호 · 단위 규약 (Hamilton quaternion, body Jacobian, SI — [conventions.md](conventions.md) §Domain Conventions) 과 다른 패키지가 의존하는 사전 · 사후조건.
+3. 수치 정확성 — 허용오차를 명시한 성질로: 교차검증 (해석 Jacobian 대 중심차분, Pinocchio 대조), 대칭, round-trip.
+4. lock-free primitive (`SeqLock` · `SpscQueue`) 의 동시성 계약 — TSan 아래에서.
+5. 회귀 — 실제 버그 하나에 테스트 하나, 이름은 그 실패를 말한다. 대응하는 계약 문서가 없으면 이슈 번호나 그 실패가 추적 대상이다.
+
+### 고정하지 않는 것
+
+- 기본 파라미터 값 · 상수 · getter/setter · struct layout · 로그와 에러 문자열. 값이나 layout 이 곧 계약이면 예외다 (크기 tripwire, thread 배치의 리터럴 oracle). 거부 사유를 가르는 단언은 문자열 전문이 아니라 식별 토큰 · 코드 · 카운터에 건다. 출하 config 값은 §테스트 설계 의 성질 단언 규칙을 따른다.
+- 내부 호출 순서 · private helper · 중간값. public interface 로 구동하고, mock 상호작용이 아니라 결과 상태를 본다.
+- third-party (Pinocchio · Eigen · ProxQP · Aligator · MuJoCo · rclcpp) 자체의 동작.
+
+### 범위
+
+- 테스트 하나에 동작 하나 — 통과 대조군 · 양성 케이스 · 끈 경로의 이탈 확인은 같은 동작의 일부로 센다. coverage 는 목표가 아니다.
+- 동작을 보존하는 refactor 는 어떤 테스트도 깨지 않아야 한다. 깨진다면 그 테스트는 구조를 고정한 것이다 — 다시 쓰거나 지우되 PROC-6 의 절차 (E-6, 별도 commit) 로 한다. 회귀 테스트가 구조를 고정했으면 지우지 않고 다시 쓴다.
+- review 지적이나 coverage 공백에 답해 테스트를 더하지 않는다. 그 공백이 빠진 계약에 대응할 때만 더하고, 아니면 빠진 계약을 보고한다.
+- 계약인지 확신이 없으면 고정하지 말고 묻는다.
+- 위 1~5 의 테스트를 변경을 통과시키려고 약화하거나 지우지 않는다 (PROC-6).
+
 ## 테스트 설계
 
 - **바인딩 테스트는 법칙을 재검증하지 않고 배선을 검증한다** — 코어 법칙은 그것을 소유한 패키지가 검증하고, 바인딩은 입력에서 출력까지의 배선 (부호 · 축 · 순서 · 전달) 에 정확한 oracle 을 붙인다.
@@ -30,7 +72,7 @@
 
 가드 (검증·거부 경로) 와 그 테스트를 함께 추가하면 **테스트 통과는 가드가 동작한다는 증거가 아니다**. 추가한 가드마다 **하나씩 원복 → 대응 테스트가 실제로 실패하는지 확인 → 복구** 한다. 원복해도 green 인 형태는 셋이다:
 
-- **층이 겹치는 가드** — 다른 가드가 같은 입력을 이미 거부한다. 테스트를 "throw 하는가" 가 아니라 **그 가드만이 만드는 관측 가능한 차이** (진단 메시지, 거부 시점, 부작용) 로 옮긴다. 하나를 고쳤으면 대칭 위치의 나머지 절반 (publish ↔ subscribe 등) 도 같은 기준으로 다시 측정한다.
+- **층이 겹치는 가드** — 다른 가드가 같은 입력을 이미 거부한다. 테스트를 "throw 하는가" 가 아니라 **그 가드만이 만드는 관측 가능한 차이** (진단 메시지의 식별 토큰, 거부 시점, 부작용) 로 옮긴다. 하나를 고쳤으면 대칭 위치의 나머지 절반 (publish ↔ subscribe 등) 도 같은 기준으로 다시 측정한다.
 - **관측 채널이 fallback 에 가려진다** — assert 하는 값이 다른 경로로도 같은 값을 낸다. 관측을 fallback 이 건드리지 않는 채널로 옮긴다.
 - **게이트가 닫힌 쪽에서 수치적으로 inert 하다** — 곱셈으로 꺼지는 게인·플래그 (`k = 0`, `α = 0`) 는 게이트를 지워도 같은 출력을 낸다. 출력이 아니라 게이트 자체를 드러내는 진단 플래그로 pin 하고, 양성 케이스를 함께 둔다.
 
