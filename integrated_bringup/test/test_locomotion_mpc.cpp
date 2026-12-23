@@ -1353,7 +1353,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z,"
       "hold_delay_ticks,support_holds,hold_caps,"
       "ref_sat_joints,ref_sat_dq_max,"
-      "support_extend_ticks";
+      "support_extend_ticks,"
+      "mpc_ref_heading_err";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1366,7 +1367,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",nan,nan,nan,-1,nan,nan,nan,nan"  // the reference trace: no value
       ",-1,-1,-1"                        // the support hold: off
       ",-1,nan"                          // the joint saturation: off
-      ",-1";                             // the stretched plan: off
+      ",-1"                              // the stretched plan: off
+      ",nan";                            // the heading hold: off
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

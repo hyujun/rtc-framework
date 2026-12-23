@@ -85,10 +85,14 @@ struct G1 {
     joints = tu::ActuatedJointNames(model);
   }
 
-  [[nodiscard]] ReferenceConfig Config(bool on) const {
+  [[nodiscard]] ReferenceConfig Config(bool on,
+                                       std::array<double, 3> heading = {0.0, 0.25, 0.3}) const {
     ReferenceConfig c;
     YAML::Node y = YAML::Load(tu::kShippedReferenceYaml);
     y["foothold"]["enabled"] = on;
+    y["heading_hold"]["gain"] = heading[0];
+    y["heading_hold"]["rate_max"] = heading[1];
+    y["heading_hold"]["leash"] = heading[2];
     // hip yaws apart, so the soles' nominal yaws ψ_c differ from 0 and each other
     y["q_default"]["left_hip_yaw_joint"] = 0.12;
     y["q_default"]["right_hip_yaw_joint"] = -0.06;
@@ -1097,6 +1101,150 @@ TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
     }
   }
   EXPECT_GT(found, 0);
+}
+
+// ── Heading hold ──────────────────────────────────────────────────────────────
+
+/// The yaw of node k's base reference.
+double NodeYaw(const HorizonReference& h, std::uint32_t k) {
+  return PoseYaw(&h.stages[k].q[0]);
+}
+
+// Off (gain 0) the rate and leash change nothing; on, the first walking Build
+// takes the target at the measured yaw and is the off horizon byte for byte.
+TEST(HeadingHold, OffOrOnItsFirstBuildTheHorizonIsTheUnheldOne) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  GaitScheduler s;
+  ShippedWalkAt(s, 1700.0123, 0.2);
+  const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
+  const MPCStateSnapshot snap = g.Measured(0.4, true);
+  StageReferenceBuilder plain, other, held;
+  ASSERT_EQ(plain.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0),
+                       kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
+  ASSERT_EQ(other.Init(g.handler, g.Config(true, {0.0, 0.1, 0.2}), tu::ShippedSwing(),
+                       FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
+  ASSERT_EQ(held.Init(g.handler, g.Config(true, {0.5, 0.25, 0.3}), tu::ShippedSwing(),
+                      FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
+  ASSERT_EQ(plain.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(other.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(held.Build(s, snap, cmd), ReferenceError::kNoError);
+  EXPECT_EQ(std::memcmp(&plain.active(), &other.active(), sizeof(HorizonReference)), 0);
+  EXPECT_EQ(std::memcmp(&plain.active(), &held.active(), sizeof(HorizonReference)), 0);
+}
+
+// A yaw the robot was turned off its target: the next Build's yaw rate is
+// ω_z + clamp(K·e, ±rate_max), e = ψ* − ψ with ψ* integrated at ω_z, and the
+// knots carry it; past the leash e is the leash; a gap, ForgetLevels or an
+// invalid command drop the target.
+TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  constexpr double kK = 0.6;
+  constexpr double kRate = 0.1;
+  constexpr double kLeash = 0.3;
+  constexpr double kWz = 0.3;
+  const double H = (kShippedNodes - 1) * kShippedDt;
+
+  enum class Between { kNothing, kForget, kGap };
+
+  struct Case {
+    const char* what;
+    double turn;  // the robot's yaw change between the Builds, beyond ω_z·dt
+    Between between;
+    double expected_error;  // e of the second Build (NaN: computed)
+  };
+
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const Case cases[] = {
+      {"small, unclamped rate", 0.1, Between::kNothing, nan},
+      {"large, clamped rate", 0.25, Between::kNothing, nan},
+      {"past the leash", 0.45, Between::kNothing, -kLeash},
+      {"forgotten", 0.1, Between::kForget, 0.0},
+      {"a gap", 0.1, Between::kGap, 0.0},
+  };
+  for (const Case& k : cases) {
+    SCOPED_TRACE(k.what);
+    const double t0 = 1800.0;
+    GaitScheduler s;
+    ShippedWalkAt(s, t0, 0.2);
+    StageReferenceBuilder b;
+    ASSERT_EQ(b.Init(g.handler, g.Config(true, {kK, kRate, kLeash}), tu::ShippedSwing(),
+                     FlatSurface(0.0), kShippedNodes, kShippedDt),
+              ReferenceError::kNoError);
+    const FilteredCommand cmd = Command(0.5, 0.0, kWz);
+    const MPCStateSnapshot first = g.Measured(0.4, true);
+    ASSERT_EQ(b.Build(s, first, cmd), ReferenceError::kNoError);
+    if (k.between == Between::kForget) {
+      b.ForgetLevels();
+    }
+    const double step = k.between == Between::kGap ? kHeadingMaxGap + kShippedDt : kShippedDt;
+    ASSERT_EQ(s.Advance(t0 + step, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    const double yaw2 = 0.4 + kWz * step + k.turn;
+    const MPCStateSnapshot second = g.Measured(yaw2, true);
+    ASSERT_EQ(b.Build(s, second, cmd), ReferenceError::kNoError);
+    const BaseOracle unheld(second, cmd, H);
+    const BaseOracle first_base(first, cmd, H);
+    double e = k.expected_error;
+    if (std::isnan(e)) {
+      e = AngleDiff(first_base.psi0 + kWz * step, unheld.psi0);
+    }
+    const double wr = kWz + std::clamp(kK * e, -kRate, kRate);
+    const HorizonReference& h = b.active();
+    EXPECT_NEAR(b.trace().heading_error, e, kTol);
+    for (std::uint32_t n = 0; n < h.n_stages; ++n) {
+      EXPECT_NEAR(h.stages[n].v[5], wr, kTol);
+    }
+    // knot 1 (at f·H) and the last node (H): ψ₀ + f·H·(ω_m + ω_r)/2, + (1 − f)·H·ω_r
+    const double wm = 2.0 * (unheld.psi1 - unheld.psi0) / (kF * H) - kWz;
+    const double psi1 = unheld.psi0 + kF * H * (wm + wr) / 2.0;
+    const double psi2 = psi1 + (1.0 - kF) * H * wr;
+    EXPECT_NEAR(AngleDiff(NodeYaw(h, kShippedNodes - 1), psi2), 0.0, 1e-9);
+    if (k.turn == 0.25) {
+      EXPECT_EQ(std::abs(wr - kWz), kRate);  // the rate clamp binds
+    }
+    if (k.between == Between::kNothing && k.turn == 0.1) {
+      EXPECT_LT(std::abs(kK * e), kRate);  // unclamped
+    }
+  }
+  {  // an invalid command: no hold (the rate is the command's, 0)
+    GaitScheduler s;
+    ShippedWalkAt(s, 1900.0, 0.2);
+    StageReferenceBuilder b;
+    ASSERT_EQ(b.Init(g.handler, g.Config(true, {kK, kRate, kLeash}), tu::ShippedSwing(),
+                     FlatSurface(0.0), kShippedNodes, kShippedDt),
+              ReferenceError::kNoError);
+    FilteredCommand cmd = Command(0.5, 0.0, kWz);
+    ASSERT_EQ(b.Build(s, g.Measured(0.4, true), cmd), ReferenceError::kNoError);
+    cmd.valid = false;
+    ASSERT_EQ(s.Advance(1900.0 + kShippedDt, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(b.Build(s, g.Measured(0.6, true), cmd), ReferenceError::kNoError);
+    EXPECT_EQ(b.active().stages[3].v[5], 0.0);
+    EXPECT_TRUE(std::isnan(b.trace().heading_error));
+  }
+}
+
+// Init refuses a gain that corrects the whole error, or more, within the horizon.
+TEST(HeadingHold, AGainPastTheHorizonIsRefused) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  const double H = (kShippedNodes - 1) * kShippedDt;
+  StageReferenceBuilder b;
+  EXPECT_EQ(b.Init(g.handler, g.Config(true, {1.001 / H, 0.25, 0.3}), tu::ShippedSwing(),
+                   FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kInvalidHeadingHold);
+  EXPECT_EQ(b.Init(g.handler, g.Config(true, {0.999 / H, 0.25, 0.3}), tu::ShippedSwing(),
+                   FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
 }
 
 // ── Refusals ──────────────────────────────────────────────────────────────────

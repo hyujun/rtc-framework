@@ -77,6 +77,7 @@ arm_swing:
     - {name: right_elbow_joint, sign: 1}
 foothold: {enabled: true}
 stand_anchor: {enabled: true, still_below: [1.0e-3, 1.0e-3]}
+heading_hold: {gain: 0.5, rate_max: 0.25, leash: 0.3}
 )";
 
 /// The shipped swing section (the values of `ShippedSwing()`).

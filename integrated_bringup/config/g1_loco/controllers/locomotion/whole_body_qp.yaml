@@ -35,8 +35,14 @@
 # a few percent of the ticks of a gait, in chains, and can return SOLVED at a
 # non-optimal point on a support change.
 #
-# constraints.friction_cone.zero_torsion_equality: with torsional_friction_coeff
-# 0 each sole's yaw moment is held at 0 by one equality row instead of the pair
+# contact.torsional_friction_coeff: 0.01 lets a sole carry a yaw moment up to
+# 0.01 f_z. It ships with reference.yaml's heading_hold, which gives that moment
+# a heading to keep (#1300; the numbers and the known downhill limit are there).
+# At 0.02 the body leaned 3° more on a +5° uphill; at 0.01 it does not.
+#
+# constraints.friction_cone.zero_torsion_equality: idle at the shipped 0.01 and
+# kept set for a return to 0. With torsional_friction_coeff 0 each sole's yaw
+# moment is held at 0 by one equality row instead of the pair
 # ±m_z ≤ 0 (rtc_tsid friction_cone_constraint.hpp) — the same QP, fewer
 # iterations. On the sim (lock-step, the matched plant, stand / height / step /
 # walk × 4 against the pair at 25 × 25, 2026-11-27, 230 k ticks each) every
@@ -71,7 +77,7 @@ locomotion_controller:
       friction_faces: 4
       patch_half_length_x: 0.08        # [m] CoP bound, inside the sole half length (0.09)
       patch_half_length_y: 0.025       # [m] CoP bound, inside the sole half width (0.03)
-      torsional_friction_coeff: 0.0
+      torsional_friction_coeff: 0.01   # [m] sole yaw moment ≤ this × f_z (header)
       t_ramp: 0.0                      # [s] must be 0: a support change is instant
     tasks:
       posture: {kp: 55.0, kd: 10.4, weight: 0.2}

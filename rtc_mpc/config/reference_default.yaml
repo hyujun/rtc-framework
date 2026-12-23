@@ -92,6 +92,10 @@ reference:
       - {name: joint_b, sign: -1}
   foothold:
     enabled: false               # true: swing x · y · yaw planned to a landing target
+  heading_hold:                  # pull the yaw reference toward the walk's target heading
+    gain: 0.0                    # [1/s] >= 0 and gain·horizon < 1; 0 = off
+    rate_max: 0.25               # [rad/s] > 0 — the most it adds to the yaw rate
+    leash: 0.3                   # [rad] in (0, 0.5) — the most the target stays off the measured yaw
   stand_anchor:                  # in a stand (still command, every contact in stance at every
     enabled: false               # node) the base xy target sits over the contacts: forward the
     still_below: [1.0e-3, 1.0e-3]  # q_default offset, laterally the CoM over their midpoint.
