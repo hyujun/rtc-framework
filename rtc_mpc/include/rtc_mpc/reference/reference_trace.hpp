@@ -24,8 +24,12 @@ struct ReferenceTrace {
   double psi0{kNoValue};  ///< knot 0 yaw (the measured base yaw) [rad]
   double psi1{kNoValue};  ///< knot 1 yaw [rad]
   /// The part of `psi1 − psi0` contributed by extending the measured yaw rate,
-  /// `fraction · H · w_m / 2` [rad]. The rest is the commanded yaw rate's.
+  /// `fraction · H · w_m / 2` [rad]. The rest is the commanded yaw rate's
+  /// and the heading hold's.
   double psi1_rate_extension{kNoValue};
+  /// The heading hold's error, target − measured yaw after the leash [rad]; NaN
+  /// also when the hold is off or the window is not a walking one.
+  double heading_error{kNoValue};
   /// 1: the stand anchor put knots 0 and 1 over the contacts; 0: not; −1: no value.
   int anchor_engaged{-1};
   /// Knot 0 xy target − the measured base xy [m] when the anchor engaged;

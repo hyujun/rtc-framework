@@ -102,6 +102,19 @@
 /// lift-off pose (twist 0); one too short to fit a curve
 /// (`≤ kMinSwingDuration`) holds the landing target.
 ///
+/// **Heading hold** (`heading_hold.gain` `K`; 0, and the horizon is byte for
+/// byte the one above). The yaw reference starts at the measured yaw every
+/// Build, so nothing turns a heading the robot was pushed off back. With the
+/// hold on, a target heading `ψ*` is taken at the measured yaw when walking
+/// starts and integrated at the commanded `ω_z` from one Build's `t0` to the
+/// next; the yaw reference's rate is `ω_z + clamp(K·e, ±rate_max)` for the
+/// whole horizon (knots, the extension past `H`, the velocity reference's
+/// `ω`), `e = ψ* − ψ` wrapped to (−π, π] and, past `leash`, `ψ*` pulled to
+/// `ψ ± leash` (no wind-up). Walking = the command valid and a swing stretch
+/// sampled in the window; anything else, a `t0` step outside
+/// `[0, kHeadingMaxGap]` and @ref ForgetLevels drop `ψ*` (the next walking
+/// Build takes it anew). The landings' yaw keeps `ω_z`.
+///
 /// **Stand anchor** (`stand_anchor.enabled`; off, the horizon is byte for byte
 /// the one above). Knot 0 is the measured base, so in a stand the base xy
 /// reference restarts from wherever the base is: nothing pulls it back, and a
@@ -137,6 +150,10 @@
 ///     - {name: <joint>, sign: 1}
 /// foothold:
 ///   enabled: false             # plan swing x · y · yaw to a landing target (file comment)
+/// heading_hold:
+///   gain: 0.0                  # [1/s] >= 0 — K (file comment); 0 = off; K·H < 1
+///   rate_max: 0.25             # [rad/s] > 0 — the most it adds to the yaw rate
+///   leash: 0.3                 # [rad] in (0, kMaxHeadingLeash) — the most ψ* stays off ψ
 /// stand_anchor:
 ///   enabled: false             # in a stand, the base xy target over the contacts (file comment)
 ///   still_below: [1.0e-3, 1.0e-3]  # [m/s, rad/s] > 0 — |v_x| · |v_y|, |ω_z| a still command
@@ -211,7 +228,18 @@ enum class ReferenceError {
   kSwingFailed,       ///< @ref BuildSwing refused a stretch
   kOffGrid,           ///< the grid's spacing is not the builder's, or the window does not
                       ///< start at the grid node (@ref NodeGrid)
+  // loader (appended, so that the codes above keep their numbers)
+  kInvalidHeadingHold,  ///< `heading_hold.gain < 0`, `rate_max ≤ 0`, `leash ∉ (0,
+                        ///< kMaxHeadingLeash)`; Init: `gain·H ≥ 1`
 };
+
+/// @brief A step between two Builds' `t0` beyond this [s] drops the heading
+///        hold's target (the heading it holds is no longer the walk's).
+inline constexpr double kHeadingMaxGap = 0.5;
+
+/// @brief The heading hold's `leash` must stay below this [rad]: the yaw
+///        reference is never pulled further than this off the measured yaw.
+inline constexpr double kMaxHeadingLeash = 0.5;
 
 struct ArmSwingJoint {
   std::string name;
@@ -227,6 +255,9 @@ struct ReferenceConfig {
   double arm_swing_phase_offset{0.0};
   std::vector<ArmSwingJoint> arm_swing_joints;
   bool foothold_enabled{false};
+  double heading_hold_gain{0.0};       ///< [1/s] ≥ 0 (0 = off)
+  double heading_hold_rate_max{0.25};  ///< [rad/s] > 0
+  double heading_hold_leash{0.3};      ///< [rad] in (0, kMaxHeadingLeash)
   bool stand_anchor_enabled{false};
   std::array<double, 2> stand_anchor_still_below{1e-3, 1e-3};  ///< [m/s, rad/s]
 };
@@ -242,7 +273,9 @@ struct ReferenceConfig {
 
 /// @brief The value checks of the schema (fraction in (0, 1), finite gain and
 ///        offset, signs ±1, joints when enabled, still thresholds finite and
-///        > 0) — everything but names and limits.
+///        > 0, the heading hold's gain ≥ 0, rate limit > 0 and leash in
+///        (0, kMaxHeadingLeash)) — everything but names, limits and what
+///        needs the horizon.
 [[nodiscard]] ReferenceError ValidateReferenceConfig(const ReferenceConfig& cfg) noexcept;
 
 /// @brief The builder (file comment). Not copyable: it owns its slots.
@@ -281,8 +314,12 @@ class StageReferenceBuilder {
   /// @brief Drops the kept lift-off heights ("levels"): the next Build reads a
   ///        contact in the air at node 0 as lifted off from the level of the
   ///        contacts standing then. For a restart of the reference — the
-  ///        heights kept are those of the run before it. Same thread as Build.
-  void ForgetLevels() noexcept { lift_known_.fill(false); }
+  ///        heights kept are those of the run before it. The heading hold's
+  ///        target is dropped too (file comment). Same thread as Build.
+  void ForgetLevels() noexcept {
+    lift_known_.fill(false);
+    heading_known_ = false;
+  }
 
   /// @brief The last successfully built horizon (zeroed before the first).
   ///        Valid until the next Build.
@@ -362,9 +399,16 @@ class StageReferenceBuilder {
   int n_nodes_{0};
   bool foothold_{false};
   bool stand_anchor_{false};
-  double still_linear_{0.0};    ///< [m/s] stand_anchor.still_below[0]
-  double still_yaw_{0.0};       ///< [rad/s] stand_anchor.still_below[1]
-  double anchor_forward_{0.0};  ///< [m] the base ahead of the contacts' midpoint at q_default
+  double still_linear_{0.0};      ///< [m/s] stand_anchor.still_below[0]
+  double still_yaw_{0.0};         ///< [rad/s] stand_anchor.still_below[1]
+  double anchor_forward_{0.0};    ///< [m] the base ahead of the contacts' midpoint at q_default
+  double heading_gain_{0.0};      ///< [1/s] heading_hold.gain (0 = off)
+  double heading_rate_max_{0.0};  ///< [rad/s] heading_hold.rate_max
+  double heading_leash_{0.0};     ///< [rad] heading_hold.leash
+  /// The last successful walking Build's target heading ψ* and its window's t0.
+  double heading_target_{0.0};
+  double heading_t0_{0.0};
+  bool heading_known_{false};  ///< false: the next walking Build takes ψ* at the measured yaw
   bool initialized_{false};
 };
 

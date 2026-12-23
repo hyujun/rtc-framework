@@ -1177,6 +1177,7 @@ arm_swing:
     - {name: joint_b, sign: -1}
 foothold: {enabled: false}
 stand_anchor: {enabled: false, still_below: [1.0e-3, 1.0e-3]}
+heading_hold: {gain: 0.0, rate_max: 0.25, leash: 0.3}
 )";
 
 ReferenceConfig Sentinel() {
@@ -1466,6 +1467,22 @@ TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
       {"still_below nan",
        [](YAML::Node& n) { n["stand_anchor"]["still_below"][1] = YAML::Load(".nan"); },
        ReferenceError::kNonFinite},
+      {"heading_hold gain negative", [](YAML::Node& n) { n["heading_hold"]["gain"] = -0.1; },
+       ReferenceError::kInvalidHeadingHold},
+      {"heading_hold gain nan",
+       [](YAML::Node& n) { n["heading_hold"]["gain"] = YAML::Load(".nan"); },
+       ReferenceError::kNonFinite},
+      {"heading_hold rate_max 0", [](YAML::Node& n) { n["heading_hold"]["rate_max"] = 0.0; },
+       ReferenceError::kInvalidHeadingHold},
+      {"heading_hold leash 0", [](YAML::Node& n) { n["heading_hold"]["leash"] = 0.0; },
+       ReferenceError::kInvalidHeadingHold},
+      {"heading_hold leash at its bound",
+       [](YAML::Node& n) { n["heading_hold"]["leash"] = rtc::mpc::kMaxHeadingLeash; },
+       ReferenceError::kInvalidHeadingHold},
+      {"heading_hold unknown key", [](YAML::Node& n) { n["heading_hold"]["kp"] = 1.0; },
+       ReferenceError::kUnknownKey},
+      {"heading_hold missing", [](YAML::Node& n) { n.remove("heading_hold"); },
+       ReferenceError::kMissingKey},
       {"still_below one entry",
        [](YAML::Node& n) { n["stand_anchor"]["still_below"] = YAML::Load("[1.0e-3]"); },
        ReferenceError::kWrongType},

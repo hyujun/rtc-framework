@@ -82,6 +82,10 @@ locomotion_controller:
         - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
+    heading_hold:
+      gain: 0.0                  # [1/s] the yaw reference's pull to the walk's heading, off (header, #1300)
+      rate_max: 0.25             # [rad/s] the most it adds to the yaw rate
+      leash: 0.3                 # [rad] the most the target heading stays off the measured yaw
     stand_anchor:
       enabled: true              # the stand's base xy target over the feet (header)
       still_below: [1.0e-3, 1.0e-3]  # [m/s, rad/s] the filtered stop's decay below these

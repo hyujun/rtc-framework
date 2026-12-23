@@ -423,6 +423,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",hold_delay_ticks,support_holds,hold_caps";
   os << ",ref_sat_joints,ref_sat_dq_max";
   os << ",support_extend_ticks";
+  os << ",mpc_ref_heading_err";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -568,6 +569,7 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << p.hold_delay_ticks << ',' << p.support_holds << ',' << p.hold_caps;
   os << ',' << s.sat_joints << ',' << s.sat_dq_max;
   os << ',' << p.support_extend_ticks;
+  os << ',' << rt.heading_error;
 }
 
 }  // namespace integrated_bringup

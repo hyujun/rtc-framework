@@ -79,6 +79,10 @@ locomotion_controller:
         - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: false             # landing-target reference off, as g1_loco ships it
+    heading_hold:
+      gain: 0.0                  # off: not evaluated on this profile
+      rate_max: 0.25             # [rad/s] the most it adds to the yaw rate
+      leash: 0.3                 # [rad] the most the target heading stays off the measured yaw
     stand_anchor:
       enabled: false             # not evaluated on this profile (g1_loco ships it on)
       still_below: [1.0e-3, 1.0e-3]  # [m/s, rad/s]

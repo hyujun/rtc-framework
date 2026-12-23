@@ -150,7 +150,7 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
       return ReferenceError::kNotAMap;
     }
     if (!internal::HasOnlyKeys(node, {"intermediate_fraction", "q_default", "arm_swing", "foothold",
-                                      "stand_anchor"})) {
+                                      "stand_anchor", "heading_hold"})) {
       return ReferenceError::kUnknownKey;
     }
     ReferenceConfig c;
@@ -288,6 +288,26 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
         r != FieldRead::kOk) {
       return internal::ToError<ReferenceError>(r);
     }
+    const YAML::Node heading = internal::Child(node, "heading_hold");
+    if (!internal::Present(heading)) {
+      return ReferenceError::kMissingKey;
+    }
+    if (!heading.IsMap()) {
+      return ReferenceError::kNotAMap;
+    }
+    if (!internal::HasOnlyKeys(heading, {"gain", "rate_max", "leash"})) {
+      return ReferenceError::kUnknownKey;
+    }
+    const FieldRead heading_reads[] = {
+        internal::ReadScalar(internal::Child(heading, "gain"), c.heading_hold_gain),
+        internal::ReadScalar(internal::Child(heading, "rate_max"), c.heading_hold_rate_max),
+        internal::ReadScalar(internal::Child(heading, "leash"), c.heading_hold_leash),
+    };
+    for (const FieldRead r : heading_reads) {
+      if (r != FieldRead::kOk) {
+        return internal::ToError<ReferenceError>(r);
+      }
+    }
     const ReferenceError e = ValidateReferenceConfig(c);
     if (e == ReferenceError::kNoError) {
       out = std::move(c);
@@ -300,11 +320,16 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
 
 ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
   if (!std::isfinite(c.intermediate_fraction) || !std::isfinite(c.arm_swing_gain) ||
-      !std::isfinite(c.arm_swing_phase_offset)) {
+      !std::isfinite(c.arm_swing_phase_offset) || !std::isfinite(c.heading_hold_gain) ||
+      !std::isfinite(c.heading_hold_rate_max) || !std::isfinite(c.heading_hold_leash)) {
     return ReferenceError::kNonFinite;
   }
   if (!(c.intermediate_fraction > 0.0 && c.intermediate_fraction < 1.0)) {
     return ReferenceError::kInvalidFraction;
+  }
+  if (!(c.heading_hold_gain >= 0.0) || !(c.heading_hold_rate_max > 0.0) ||
+      !(c.heading_hold_leash > 0.0 && c.heading_hold_leash < kMaxHeadingLeash)) {
+    return ReferenceError::kInvalidHeadingHold;
   }
   for (const ArmSwingJoint& j : c.arm_swing_joints) {
     if (j.sign != 1.0 && j.sign != -1.0) {
@@ -353,6 +378,11 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   }
   if (const ReferenceError e = ValidateReferenceConfig(cfg); e != ReferenceError::kNoError) {
     return e;
+  }
+  // The heading hold corrects at most K·H of the error over the horizon: K·H ≥ 1 would turn
+  // the reference past its target.
+  if (cfg.heading_hold_gain * static_cast<double>(n_nodes - 1) * dt >= 1.0) {
+    return ReferenceError::kInvalidHeadingHold;
   }
 
   // q_default: every joint after the root is 1-DoF and has an entry inside its limits.
@@ -426,6 +456,10 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   still_linear_ = cfg.stand_anchor_still_below[0];
   still_yaw_ = cfg.stand_anchor_still_below[1];
   anchor_forward_ = anchor_forward;
+  heading_gain_ = cfg.heading_hold_gain;
+  heading_rate_max_ = cfg.heading_hold_rate_max;
+  heading_leash_ = cfg.heading_hold_leash;
+  heading_known_ = false;  // a re-Init holds no heading
   swing_ = swing;
   terrain_ = terrain;
   n_nodes_ = n_nodes;
@@ -699,6 +733,36 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   const double vcy = s0 * vx + c0 * vy;
   const double f = fraction_;
   const double H = static_cast<double>(n_nodes_ - 1) * dt_;
+  // Heading hold (file comment): the yaw reference's rate, ω_z plus a pull
+  // toward the target heading ψ* while walking. Off, `wr` is `wz` itself.
+  double wr = wz;
+  bool heading_held = false;  // ψ* this Build (kept for the next one)
+  double heading_target = 0.0;
+  double heading_error = ReferenceTrace::kNoValue;
+  if (heading_gain_ > 0.0) {
+    bool walking = cmd.valid;
+    bool swinging = false;
+    for (std::size_t c = 0; walking && c < n_contacts; ++c) {
+      swinging = swinging || (n_swings[c] > 0 && intervals[c][0].lift_off <= t_last);
+    }
+    if (walking && swinging) {
+      const double step = schedule.t0 - heading_t0_;
+      double target = psi0;
+      if (heading_known_ && step >= 0.0 && step <= kHeadingMaxGap) {
+        target = heading_target_ + step * wz;
+      }
+      double err = std::remainder(target - psi0, 2.0 * std::numbers::pi);
+      if (std::fabs(err) > heading_leash_) {
+        err = std::copysign(heading_leash_, err);  // no wind-up past the leash
+      }
+      heading_target = psi0 + err;
+      heading_held = std::isfinite(heading_target);
+      if (heading_held) {
+        heading_error = err;
+        wr = wz + std::clamp(heading_gain_ * err, -heading_rate_max_, heading_rate_max_);
+      }
+    }
+  }
   // Stand anchor (file comment): a still command and every node in full
   // stance put knots 0 and 1 over the measured contacts.
   double a0x = p0x;
@@ -726,15 +790,15 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   }
   const double p1x = anchored ? a0x : p0x + f * H * (v_m[0] + vcx) / 2.0;
   const double p1y = anchored ? a0y : p0y + f * H * (v_m[1] + vcy) / 2.0;
-  const double psi1 = psi0 + f * H * (w_m + wz) / 2.0;
+  const double psi1 = psi0 + f * H * (w_m + wr) / 2.0;
   const double p2x = p1x + (1.0 - f) * H * vcx;
   const double p2y = p1y + (1.0 - f) * H * vcy;
-  const double psi2 = psi1 + (1.0 - f) * H * wz;
+  const double psi2 = psi1 + (1.0 - f) * H * wr;
   if (!std::isfinite(a0x) || !std::isfinite(a0y) || !std::isfinite(p1x) || !std::isfinite(p1y) ||
       !std::isfinite(psi1) || !std::isfinite(p2x) || !std::isfinite(p2y) || !std::isfinite(psi2)) {
     return ReferenceError::kNonFiniteInput;  // finite but huge velocities overflowed a knot
   }
-  const BaseKnots knots{a0x, a0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2, f, H, vcx, vcy, wz};
+  const BaseKnots knots{a0x, a0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2, f, H, vcx, vcy, wr};
 
   // Foothold (file comment): every stretch the z plan above covers, in time
   // order, each lifting off where the one before landed.
@@ -847,6 +911,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   trace.psi0 = psi0;
   trace.psi1 = psi1;
   trace.psi1_rate_extension = f * H * w_m / 2.0;
+  trace.heading_error = heading_error;
   trace.anchor_engaged = anchored ? 1 : 0;
   trace.anchor_dx = anchored ? a0x - p0x : 0.0;
   trace.anchor_dy = anchored ? a0y - p0y : 0.0;
@@ -886,7 +951,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     st.v[2] = 0.0;
     st.v[3] = 0.0;
     st.v[4] = 0.0;
-    st.v[5] = wz;
+    st.v[5] = wr;
 
     // joints
     for (int i = 7; i < nq; ++i) {
@@ -992,6 +1057,11 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   out.n_contact_vars = static_cast<std::uint32_t>(layout.n_contact_vars);
   active_ = 1 - active_;
   trace_ = trace;
+  heading_known_ = heading_held;
+  if (heading_held) {
+    heading_target_ = heading_target;
+    heading_t0_ = schedule.t0;
+  }
   for (std::size_t c = 0; c < n_contacts; ++c) {
     if ((modes_[0] & (1U << c)) != 0) {
       lift_z_[c] = foot[c].z;  // where it will have lifted off from

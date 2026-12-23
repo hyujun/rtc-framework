@@ -59,7 +59,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `reference/` | `swing_trajectory.hpp` | swing 발 z 참조 (두 구간 cubic Hermite, apex 50 %, 짧은 swing 은 축소) + impact proximity — YAML `swing:` 로더, 이륙 · 착지 높이는 호출자가 준다, `BuildSwing` · `Evaluate` 는 할당 0 |
 | `reference/` | `surface_frame.hpp` · `support_level.hpp` | 법선 · 지지 높이 |
 | `reference/` | `stage_reference.hpp` | `StageReference` · `HorizonReference` POD — 노드별 q · v (base 3 knot) · 접촉 pose · twist · wrench · impact proximity (padding 없음, 두 slot) |
-| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — scheduler 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · arm swing · foothold 착지 목표 · stand_anchor) |
+| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — scheduler 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · arm swing · foothold · heading_hold · stand_anchor) |
 | `logging/` | `mpc_timing_logger.hpp` | `<session>/timing/mpc_timing_log.csv` writer (아래 관측성) |
 
 ### 설계 약속

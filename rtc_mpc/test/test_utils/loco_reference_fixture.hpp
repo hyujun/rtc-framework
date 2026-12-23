@@ -149,6 +149,9 @@ inline YAML::Node ReferenceYaml(const pinocchio::Model& model, const std::vector
   n["arm_swing"]["gain"] = 0.15;
   n["arm_swing"]["phase_offset"] = 0.15;
   n["foothold"]["enabled"] = false;
+  n["heading_hold"]["gain"] = 0.0;
+  n["heading_hold"]["rate_max"] = 0.25;
+  n["heading_hold"]["leash"] = 0.3;
   n["stand_anchor"]["enabled"] = false;
   n["stand_anchor"]["still_below"].push_back(1e-3);
   n["stand_anchor"]["still_below"].push_back(1e-3);
