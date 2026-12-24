@@ -1063,7 +1063,7 @@ class DemoControllerGUI(Node):
                         reordered[idx[name]] = msg.position[mi]
                 self.current_hand_positions = reordered
             else:
-                self.current_hand_positions = list(msg.joint_positions[:hand_dof])
+                self.current_hand_positions = list(msg.position[:hand_dof])
             self._hand_state_stamp = time.monotonic()
 
     def _estop_cb(self, msg: Bool):
