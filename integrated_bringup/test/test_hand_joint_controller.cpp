@@ -1,32 +1,13 @@
-// ── HandJointController: the feedforward lane and the reference lane ────────
-//
-// The claim this file pins is the one the shipped p2 profile stands on: the
-// torque on the wire is the hand's gravity term at the measured pose, with the
-// loop closures accounted for, under the hold policy the header states. The
-// oracle for the closed chain is the PHYSICS, not another call of the same
-// code: the reduced gravity force of a constrained mechanism is the gradient
-// of its potential energy along the loop-consistent configuration manifold,
-//     g_a = ∂U(q_full(q_a)) / ∂q_a,
-// and that gradient is taken here by central differences of pinocchio's
-// potential energy on configurations the non-RT ClosedChainHandle converges
-// to. It shares no projection step, no reduction matrix and no joint order
-// with the RT handle the controller uses. The plain tree's oracle is
-// pinocchio's own gravity vector on the tree model, addressed by joint NAME.
-//
-// The inertia term k_M · M(q) · q̈_ref has its own two oracles, again sharing
-// nothing with the controller's path: the closed chain's reduced inertia is
-// G_fdᵀ · M_full · G_fd, with the reduction map G_fd taken by central
-// differences of the non-RT projection and M_full · x by pinocchio's RNEA at
-// zero velocity (no CRBA, no RT handle); the plain tree's is RNEA on the tree
-// model by joint NAME. q̈_ref itself is checked against the second difference
-// of the reference the controller put on the wire.
-//
-// Everything else: the hold policy (zero before the first valid term, last
-// value through a held / unreadable tick, zero under E-STOP and with the lane
-// off), the clamp against the YAML bound, the goal lane, the three modes
-// (tracking / damping / damping_feedforward: what the two lanes carry), the
-// refusals at configure, the shipped p2 YAML, and on_configure on a real
-// LifecycleNode.
+// HandJointController: the feedforward lane and the reference lane. The wire
+// torque is the hand's gravity term at the measured pose, loop closures
+// included, under the header's hold policy. The oracles share nothing with the
+// RT handle:
+//   - closed chain gravity: ∂U/∂q_a by central differences on the configurations
+//     the non-RT ClosedChainHandle converges to;
+//   - closed chain inertia: G_fdᵀ·M_full·G_fd, G_fd by central differences of
+//     that projection, M_full·x by RNEA at zero velocity;
+//   - plain tree: pinocchio gravity / RNEA on the tree model by joint NAME;
+//   - q̈_ref: second difference of the reference put on the wire.
 #include "hand_joint_test_rig.hpp"
 #include "integrated_bringup/support/controller_log_registration.hpp"
 #include "rtc_base/testing/isolated_session_dir.hpp"
@@ -74,6 +55,36 @@ using integrated_bringup::JointFeedforwardLogPod;
 using integrated_bringup::ParseHandJointConfig;
 using integrated_bringup::ParseHandJointMode;
 
+using LifecycleReturn = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+
+std::size_t NDof(const HandJointController& ctrl) {
+  return static_cast<std::size_t>(ctrl.Dof());
+}
+
+/// One tick on the measurement `q`.
+ControllerOutput Step(HandJointController& ctrl, const std::vector<double>& q, std::uint64_t t,
+                      bool valid = true) {
+  return ctrl.Compute(MakeState(q, valid, t));
+}
+
+/// Largest |inertia term| of the last tick.
+double PeakInertiaTerm(const HandJointController& ctrl) {
+  double peak = 0.0;
+  for (std::size_t i = 0; i < NDof(ctrl); ++i) {
+    peak = std::max(peak, std::abs(ctrl.LastInertiaTerm()[i]));
+  }
+  return peak;
+}
+
+std::map<std::string, double> ByName(const std::vector<std::string>& names,
+                                     const std::vector<double>& values) {
+  std::map<std::string, double> out;
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    out[names[i]] = values[i];
+  }
+  return out;
+}
+
 void SetMode(HandJointController& ctrl, HandJointMode mode) {
   auto gains = ctrl.GetGains();
   gains.mode = mode;
@@ -88,9 +99,7 @@ std::size_t IndexOf(const std::vector<std::string>& names, const std::string& na
   return static_cast<std::size_t>(it - names.begin());
 }
 
-// ── The closed-chain oracle: ∂U/∂q_a by central differences ─────────────────
-// `q_a` in the ORACLE handle's independent order; the result is mapped to the
-// controller's device order by name.
+// Closed-chain oracle ∂U/∂q_a: by independent-joint name in and out.
 std::map<std::string, double> PotentialGradient(const Rig& rig,
                                                 const std::map<std::string, double>& q_by_name) {
   const auto model = rig.builder->GetFullModel();
@@ -121,9 +130,7 @@ std::map<std::string, double> PotentialGradient(const Rig& rig,
   return grad;
 }
 
-// ── The closed-chain inertia oracle: G_fdᵀ · M_full · G_fd · a ──────────────
-// `a_by_name` is the reduced acceleration by independent-joint name; the
-// result is the reduced inertia torque by the same names.
+// Closed-chain inertia oracle G_fdᵀ·M_full·G_fd·a, by independent-joint name.
 std::map<std::string, double> ReducedInertiaTimes(const Rig& rig,
                                                   const std::map<std::string, double>& q_by_name,
                                                   const std::map<std::string, double>& a_by_name) {
@@ -170,8 +177,8 @@ std::map<std::string, double> ReducedInertiaTimes(const Rig& rig,
   return out;
 }
 
-/// A goal off `q` by a different amount (and sign) on every joint, so a
-/// swapped joint or a dropped off-diagonal term changes the inertia torque.
+/// A goal off `q` by a different amount and sign per joint: a swapped joint or
+/// dropped off-diagonal term changes the inertia torque.
 std::vector<double> StaggeredGoal(const std::vector<double>& q) {
   std::vector<double> goal = q;
   for (std::size_t i = 0; i < goal.size(); ++i) {
@@ -180,8 +187,8 @@ std::vector<double> StaggeredGoal(const std::vector<double>& q) {
   return goal;
 }
 
-/// Three consecutive ticks a few ticks into the goal: the middle one is where
-/// the term is judged, the outer two give the reference's second difference.
+/// Three ticks into a goal: the middle one is judged, the outer two give the
+/// reference's second difference.
 struct MidMotion {
   std::vector<double> q_ref_prev, q_ref, q_ref_next;
   std::vector<double> qdd, tau_m, tau_ff, g;
@@ -229,8 +236,7 @@ MidMotion RunIntoAGoal(HandJointController& ctrl, const std::vector<double>& q, 
   return m;
 }
 
-/// q̈_ref is the acceleration of the reference on the wire: its second
-/// difference over the three ticks (O(dt²) truncation, ~1e-4 relative here).
+/// q̈_ref is the second difference of the wire reference (O(dt²) truncation).
 void ExpectAccelerationIsTheReferences(const MidMotion& m) {
   double scale = 0.0;
   for (const double a : m.qdd) {
@@ -242,8 +248,6 @@ void ExpectAccelerationIsTheReferences(const MidMotion& m) {
     EXPECT_NEAR(m.qdd[i], fd, 1e-3 * scale) << i;
   }
 }
-
-// ── Configure ───────────────────────────────────────────────────────────────
 
 TEST(HandJointConfigure, ClosedChainRigWires) {
   const Rig rig = ClosedRig();
@@ -311,10 +315,8 @@ TEST(HandJointConfigure, TheYamlRefusesWhatItCannotRun) {
   EXPECT_NO_THROW(make(Yaml()));
 }
 
-// The block and its gravity key were renamed (gravity_ff.gain →
-// dynamics_feedforward.gravity_gain). A YAML left on either old spelling must
-// stop at configure: the old block is a missing block, and the old key would
-// otherwise leave k_g at its seed without a word.
+// Old spellings (gravity_ff.gain → dynamics_feedforward.gravity_gain) must stop
+// at configure: the old key would otherwise silently leave k_g at its seed.
 TEST(HandJointConfigure, StaleFeedforwardSpellingsAreRefused) {
   const std::string good = Yaml();
   ASSERT_NO_THROW((void)ParseHandJointConfig(YAML::Load(good)));
@@ -345,8 +347,6 @@ TEST(HandJointConfigure, TaskGoalsAreNotAccepted) {
   EXPECT_FALSE(ctrl->AcceptedGoalKinds(0).task);
 }
 
-// ── The feedforward against the physics ─────────────────────────────────────
-
 TEST(HandJointFeedforward, ClosedChainTorqueIsThePotentialEnergyGradient) {
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
@@ -358,10 +358,7 @@ TEST(HandJointFeedforward, ClosedChainTorqueIsThePotentialEnergyGradient) {
   ASSERT_TRUE(tick.ff_finite);
   EXPECT_EQ(out.command_type, rtc::CommandType::kPdFeedforward);
 
-  std::map<std::string, double> q_by_name;
-  for (std::size_t i = 0; i < rig.joints.size(); ++i) {
-    q_by_name[rig.joints[i]] = rig.q[i];
-  }
+  const auto q_by_name = ByName(rig.joints, rig.q);
   const auto grad = PotentialGradient(rig, q_by_name);
   double largest = 0.0;
   for (std::size_t i = 0; i < rig.joints.size(); ++i) {
@@ -376,10 +373,8 @@ TEST(HandJointFeedforward, ClosedChainTorqueIsThePotentialEnergyGradient) {
 }
 
 TEST(HandJointFeedforward, TheLoopsChangeTheTorque) {
-  // The tree-only gravity (loop-passive joints at the projected pose, no
-  // constraint forces) is NOT the reduced g_a on the joints that drive a
-  // loop: if it were, the closed-chain path would be a detour. Measured on
-  // the oracle side alone so the claim does not depend on the controller.
+  // Tree-only gravity (no constraint forces) must differ from the reduced g_a, or
+  // the closed-chain path is a detour. Oracle side only.
   const Rig rig = ClosedRig();
   const auto model = rig.builder->GetFullModel();
   rub::ClosedChainHandle oracle(model, rig.builder->GetConstraintModels(),
@@ -390,11 +385,7 @@ TEST(HandJointFeedforward, TheLoopsChangeTheTorque) {
   pinocchio::Data data(*model);
   const Eigen::VectorXd g_full =
       pinocchio::computeGeneralizedGravity(*model, data, oracle.GetFullConfiguration());
-  std::map<std::string, double> q_by_name;
-  for (std::size_t k = 0; k < indep.size(); ++k) {
-    q_by_name[indep[k]] = q_a[k];
-  }
-  const auto grad = PotentialGradient(rig, q_by_name);
+  const auto grad = PotentialGradient(rig, ByName(indep, q_a));
   double max_gap = 0.0;
   for (const auto& name : indep) {
     const auto jid = model->getJointId(name);
@@ -430,8 +421,6 @@ TEST(HandJointFeedforward, PlainTreeTorqueIsPinocchioGravityInDeviceOrder) {
   }
 }
 
-// ── Inertia term ────────────────────────────────────────────────────────────
-
 TEST(HandJointInertia, ClosedChainTermIsTheReducedInertiaTimesTheReferenceAcceleration) {
   const Rig rig = ClosedRig(Yaml(10.0, true, 1.0, "pd_feedforward", 1.0));
   auto ctrl = BringUp(rig);
@@ -440,24 +429,17 @@ TEST(HandJointInertia, ClosedChainTermIsTheReducedInertiaTimesTheReferenceAccele
   (void)TickUntilFresh(*ctrl, rig.q);
   // Let the projection settle (it refines by a Newton step per tick).
   for (std::uint64_t t = 3000; t < 3100; ++t) {
-    (void)ctrl->Compute(MakeState(rig.q, true, t));
+    (void)Step(*ctrl, rig.q, t);
   }
   // At rest the term is 0 and the torque is gravity alone.
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(ctrl->LastInertiaTerm()[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(ctrl->LastTick().tau_ff[ui], ctrl->LastTick().g[ui]) << ui;
   }
   // The measurement stays at rig.q, so M is the one at rig.q throughout.
   const MidMotion m = RunIntoAGoal(*ctrl, rig.q, 3100);
   ExpectAccelerationIsTheReferences(m);
-  std::map<std::string, double> q_by_name;
-  std::map<std::string, double> a_by_name;
-  for (std::size_t i = 0; i < rig.joints.size(); ++i) {
-    q_by_name[rig.joints[i]] = rig.q[i];
-    a_by_name[rig.joints[i]] = m.qdd[i];
-  }
-  const auto want = ReducedInertiaTimes(rig, q_by_name, a_by_name);
+  const auto want = ReducedInertiaTimes(rig, ByName(rig.joints, rig.q), ByName(rig.joints, m.qdd));
   double scale = 0.0;
   for (const auto& [name, v] : want) {
     scale = std::max(scale, std::abs(v));
@@ -506,8 +488,7 @@ TEST(HandJointInertia, PlainTreeTermIsPinocchioInertiaInDeviceOrder) {
 }
 
 TEST(HandJointInertia, GainZeroIsGravityAloneThroughAMotion) {
-  // The shipped default: during a goal the wire is k_g · g, bit for bit, and
-  // the term reports 0 — the lane is the gravity-only one it was before.
+  // The shipped default: through a goal the wire is k_g·g bit for bit.
   for (const bool closed : {true, false}) {
     const Rig rig = closed ? ClosedRig() : PlainRig();
     auto ctrl = BringUp(rig);
@@ -525,10 +506,8 @@ TEST(HandJointInertia, GainZeroIsGravityAloneThroughAMotion) {
 }
 
 TEST(HandJointInertia, AnUnreadableTickFreezesTheReferenceAtRest) {
-  // Mid-motion, the device goes unreadable: the reference is frozen, and a
-  // frozen reference is at rest — q̈_ref and the inertia term are 0 for the
-  // whole outage, the held gravity term stays. When the device is back, the
-  // trajectory resumes and so does the term.
+  // Unreadable mid-motion: the frozen reference is at rest (q̈_ref and inertia
+  // term 0), the gravity term is held; both resume when the device is back.
   for (const bool closed : {true, false}) {
     const std::string yaml = Yaml(10.0, true, 1.0, "pd_feedforward", 1.0);
     const Rig rig = closed ? ClosedRig(yaml) : PlainRig(yaml);
@@ -536,11 +515,10 @@ TEST(HandJointInertia, AnUnreadableTickFreezesTheReferenceAtRest) {
     (void)TickUntilFresh(*ctrl, rig.q);
     (void)RunIntoAGoal(*ctrl, rig.q, 3000);
     for (std::uint64_t t = 3100; t < 3110; ++t) {
-      const ControllerOutput frozen = ctrl->Compute(MakeState(rig.q, false, t));
+      const ControllerOutput frozen = Step(*ctrl, rig.q, t, false);
       ASSERT_FALSE(ctrl->LastTick().readable);
       ASSERT_TRUE(ctrl->LastTick().traj_active) << "the trajectory is paused, not dropped";
-      for (int i = 0; i < ctrl->Dof(); ++i) {
-        const auto ui = static_cast<std::size_t>(i);
+      for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
         EXPECT_DOUBLE_EQ(ctrl->LastReferenceAcceleration()[ui], 0.0) << closed << " " << ui;
         EXPECT_DOUBLE_EQ(ctrl->LastInertiaTerm()[ui], 0.0) << closed << " " << ui;
         // Gain 1, no clamp, no inertia: the wire is the held gravity term.
@@ -548,13 +526,9 @@ TEST(HandJointInertia, AnUnreadableTickFreezesTheReferenceAtRest) {
             << closed << " " << ui;
       }
     }
-    (void)ctrl->Compute(MakeState(rig.q, true, 3110));
+    (void)Step(*ctrl, rig.q, 3110);
     ASSERT_TRUE(ctrl->LastTick().traj_active);
-    double back = 0.0;
-    for (int i = 0; i < ctrl->Dof(); ++i) {
-      back = std::max(back, std::abs(ctrl->LastInertiaTerm()[static_cast<std::size_t>(i)]));
-    }
-    EXPECT_GT(back, 0.0) << closed;
+    EXPECT_GT(PeakInertiaTerm(*ctrl), 0.0) << closed;
   }
 }
 
@@ -563,45 +537,38 @@ TEST(HandJointInertia, HoldPolicy) {
   auto ctrl = BringUp(rig);
   (void)TickUntilFresh(*ctrl, rig.q);
   (void)RunIntoAGoal(*ctrl, rig.q, 3000);
-  // A non-finite measurement mid-motion: the projection holds, the model terms
-  // keep their last valid values, and q̈_ref is still the running reference's.
+  // Non-finite measurement mid-motion: the projection holds the model terms;
+  // q̈_ref is still the running reference's.
   std::vector<double> bad = rig.q;
   bad[3] = std::numeric_limits<double>::quiet_NaN();
-  (void)ctrl->Compute(MakeState(bad, true, 3100));
+  (void)Step(*ctrl, bad, 3100);
   ASSERT_TRUE(ctrl->LastTick().held);
   ASSERT_TRUE(ctrl->LastTick().traj_active);
-  double through_hold = 0.0;
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    through_hold =
-        std::max(through_hold, std::abs(ctrl->LastInertiaTerm()[static_cast<std::size_t>(i)]));
-  }
-  EXPECT_GT(through_hold, 0.0) << "the term follows the reference through a held projection";
+  EXPECT_GT(PeakInertiaTerm(*ctrl), 0.0)
+      << "the term follows the reference through a held projection";
   // damping_feedforward: no trajectory, so no inertia term — gravity alone.
   SetMode(*ctrl, HandJointMode::kDampingFeedforward);
   (void)TickUntilFresh(*ctrl, rig.q);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(ctrl->LastInertiaTerm()[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(ctrl->LastReferenceAcceleration()[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(ctrl->LastTick().tau_ff[ui], ctrl->LastTick().g[ui]) << ui;
   }
   // Back to tracking (re-seeded at rest), into a goal, then E-STOP: every term 0.
   SetMode(*ctrl, HandJointMode::kTracking);
-  (void)ctrl->Compute(MakeState(rig.q, true, 3103));
+  (void)Step(*ctrl, rig.q, 3103);
   (void)RunIntoAGoal(*ctrl, rig.q, 3200);
   ctrl->TriggerEstop();
-  const ControllerOutput stop = ctrl->Compute(MakeState(rig.q, true, 3300));
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  const ControllerOutput stop = Step(*ctrl, rig.q, 3300);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(stop.devices[0].feedforward[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(ctrl->LastInertiaTerm()[ui], 0.0) << ui;
   }
 }
 
 TEST(HandJointInertia, TheGainTakesEffectOnTheTickItIsSet) {
-  // Mid-motion, the gain goes 0 → 1: the plain path computes M on that very
-  // tick (EvaluateModel and the law read the same tick's gains), so the term
-  // is there at once — and 1 → 0 removes it at once.
+  // Gain 0 → 1 → 0 mid-motion acts on that very tick: EvaluateModel and the law
+  // read the same tick's gains.
   for (const bool closed : {true, false}) {
     const Rig rig = closed ? ClosedRig() : PlainRig();
     auto ctrl = BringUp(rig);
@@ -610,60 +577,50 @@ TEST(HandJointInertia, TheGainTakesEffectOnTheTickItIsSet) {
     auto gains = ctrl->GetGains();
     gains.inertia_gain = 1.0;
     ctrl->SetGains(gains);
-    (void)ctrl->Compute(MakeState(rig.q, true, 3100));
+    (void)Step(*ctrl, rig.q, 3100);
     ASSERT_TRUE(ctrl->LastTick().traj_active);
-    double on = 0.0;
-    for (int i = 0; i < ctrl->Dof(); ++i) {
-      on = std::max(on, std::abs(ctrl->LastInertiaTerm()[static_cast<std::size_t>(i)]));
-    }
-    EXPECT_GT(on, 0.0) << closed;
+    EXPECT_GT(PeakInertiaTerm(*ctrl), 0.0) << closed;
     gains.inertia_gain = 0.0;
     ctrl->SetGains(gains);
-    (void)ctrl->Compute(MakeState(rig.q, true, 3101));
-    for (int i = 0; i < ctrl->Dof(); ++i) {
-      const auto ui = static_cast<std::size_t>(i);
+    (void)Step(*ctrl, rig.q, 3101);
+    for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
       EXPECT_DOUBLE_EQ(ctrl->LastInertiaTerm()[ui], 0.0) << closed << " " << ui;
       EXPECT_DOUBLE_EQ(ctrl->LastTick().tau_ff[ui], ctrl->LastTick().g[ui]) << closed << " " << ui;
     }
   }
 }
 
-// ── Hold policy ─────────────────────────────────────────────────────────────
-
 TEST(HandJointHold, ZeroBeforeTheFirstValidTermThenTheLastValueThroughAHeldTick) {
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
-  // Tick 1: the projection walks in from its seed (held), so the term is not
-  // yet valid — the torque is 0 and says so.
-  ControllerOutput out = ctrl->Compute(MakeState(rig.q, true, 1));
+  // Tick 1: the projection walks in from its seed (held): torque 0, not finite.
+  ControllerOutput out = Step(*ctrl, rig.q, 1);
   EXPECT_TRUE(ctrl->LastTick().held) << "the fixture's first tick is expected to walk in";
   EXPECT_FALSE(ctrl->LastTick().ff_finite);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    EXPECT_DOUBLE_EQ(out.devices[0].feedforward[static_cast<std::size_t>(i)], 0.0);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
+    EXPECT_DOUBLE_EQ(out.devices[0].feedforward[ui], 0.0);
   }
   // Converge.
   out = TickUntilFresh(*ctrl, rig.q);
   ASSERT_TRUE(ctrl->LastTick().model_fresh);
   std::vector<double> held_tau(static_cast<std::size_t>(ctrl->Dof()));
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    held_tau[static_cast<std::size_t>(i)] = out.devices[0].feedforward[static_cast<std::size_t>(i)];
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
+    held_tau[ui] = out.devices[0].feedforward[ui];
   }
   // An unreadable tick: the last torque and the last reference stay.
-  const ControllerOutput held = ctrl->Compute(MakeState(rig.q, /*valid=*/false, 900));
+  const ControllerOutput held = Step(*ctrl, rig.q, 900, false);
   EXPECT_FALSE(ctrl->LastTick().readable);
   EXPECT_FALSE(ctrl->LastTick().model_fresh);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(held.devices[0].feedforward[ui], held_tau[ui]);
     EXPECT_DOUBLE_EQ(held.devices[0].commands[ui], out.devices[0].commands[ui]);
   }
   // A non-finite measurement: the projection holds, the torque stays.
   std::vector<double> bad = rig.q;
   bad[3] = std::numeric_limits<double>::quiet_NaN();
-  const ControllerOutput nan_tick = ctrl->Compute(MakeState(bad, true, 901));
+  const ControllerOutput nan_tick = Step(*ctrl, bad, 901);
   EXPECT_TRUE(ctrl->LastTick().held);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(nan_tick.devices[0].feedforward[ui], held_tau[ui]);
   }
 }
@@ -675,19 +632,18 @@ TEST(HandJointHold, TheEnableSwitchZeroesTheTorqueAndKeepsTheLane) {
   auto gains = ctrl->GetGains();
   gains.ff_enabled = false;
   ctrl->SetGains(gains);
-  const ControllerOutput off = ctrl->Compute(MakeState(rig.q, true, 1000));
+  const ControllerOutput off = Step(*ctrl, rig.q, 1000);
   EXPECT_EQ(off.command_type, rtc::CommandType::kPdFeedforward);
   EXPECT_FALSE(ctrl->LastTick().ff_enabled);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    EXPECT_DOUBLE_EQ(off.devices[0].feedforward[static_cast<std::size_t>(i)], 0.0);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
+    EXPECT_DOUBLE_EQ(off.devices[0].feedforward[ui], 0.0);
   }
   gains.ff_enabled = true;
   gains.gravity_gain = 0.5;
   ctrl->SetGains(gains);
-  const ControllerOutput half = ctrl->Compute(MakeState(rig.q, true, 1001));
+  const ControllerOutput half = Step(*ctrl, rig.q, 1001);
   const auto& tick = ctrl->LastTick();
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_NEAR(half.devices[0].feedforward[ui], 0.5 * tick.g[ui], 1e-12);
   }
 }
@@ -700,11 +656,10 @@ TEST(HandJointHold, TheBoundClampsAndIsVisibleInTheRecord) {
   const auto& tick = ctrl->LastTick();
   ASSERT_TRUE(tick.ff_finite);
   EXPECT_NE(tick.clamped_mask, 0u);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_LE(std::abs(out.devices[0].feedforward[ui]), 1e-4 + 1e-15);
     if (std::abs(tick.g[ui]) > 1e-4) {
-      EXPECT_TRUE((tick.clamped_mask >> i) & 1u) << ui;
+      EXPECT_TRUE((tick.clamped_mask >> ui) & 1u) << ui;
     }
   }
 }
@@ -719,36 +674,32 @@ TEST(HandJointHold, EstopHoldsTheMeasurementZeroesTheTorqueAndReseedsOnRelease) 
     v += 0.1;
   }
   ctrl->SetDeviceTarget(0, goal);
-  (void)ctrl->Compute(MakeState(rig.q, true, 2000));
+  (void)Step(*ctrl, rig.q, 2000);
   ASSERT_TRUE(ctrl->LastTick().traj_active);
   ctrl->TriggerEstop();
   std::vector<double> moved = rig.q;
   moved[0] += 0.02;
-  const ControllerOutput stop = ctrl->Compute(MakeState(moved, true, 2001));
+  const ControllerOutput stop = Step(*ctrl, moved, 2001);
   EXPECT_TRUE(ctrl->LastTick().estop);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(stop.devices[0].commands[ui], moved[ui]);
     EXPECT_DOUBLE_EQ(stop.devices[0].feedforward[ui], 0.0);
   }
   // A goal sent during the E-STOP is dropped, not applied on release.
   ctrl->SetDeviceTarget(0, goal);
-  (void)ctrl->Compute(MakeState(moved, true, 2002));
+  (void)Step(*ctrl, moved, 2002);
   ctrl->ClearEstop();
-  const ControllerOutput released = ctrl->Compute(MakeState(moved, true, 2003));
+  const ControllerOutput released = Step(*ctrl, moved, 2003);
   EXPECT_FALSE(ctrl->LastTick().estop);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(released.devices[0].commands[ui], moved[ui]);
   }
   // The torque comes back on its own once the projection is fresh again.
   (void)TickUntilFresh(*ctrl, moved);
   EXPECT_TRUE(ctrl->LastTick().ff_finite);
 }
-
-// ── The reference lane ──────────────────────────────────────────────────────
 
 TEST(HandJointGoals, AGoalIsFollowedToTheClampedTargetAndAShortOneIsRefused) {
   const Rig rig = PlainRig();
@@ -757,7 +708,7 @@ TEST(HandJointGoals, AGoalIsFollowedToTheClampedTargetAndAShortOneIsRefused) {
   // A short goal: refused and counted.
   const std::vector<double> short_goal(5, 0.1);
   ctrl->SetDeviceTarget(0, short_goal);
-  (void)ctrl->Compute(MakeState(rig.q, true, 10));
+  (void)Step(*ctrl, rig.q, 10);
   EXPECT_EQ(ctrl->GoalRejectCount(), 1u);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
   // A full goal, one entry beyond the device limit (+3): reached, clamped.
@@ -769,28 +720,25 @@ TEST(HandJointGoals, AGoalIsFollowedToTheClampedTargetAndAShortOneIsRefused) {
   ctrl->SetDeviceTarget(0, goal);
   ControllerOutput out{};
   for (std::uint64_t t = 11; t < 11 + 5000; ++t) {
-    out = ctrl->Compute(MakeState(rig.q, true, t));
+    out = Step(*ctrl, rig.q, t);
     if (!ctrl->LastTick().traj_active && t > 12) {
       break;
     }
   }
   EXPECT_FALSE(ctrl->LastTick().traj_active);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     const double want = std::min(goal[ui], 3.0);
     EXPECT_DOUBLE_EQ(out.devices[0].commands[ui], want) << ui;
     EXPECT_DOUBLE_EQ(out.devices[0].goal_positions[ui], want) << ui;
   }
-  // The reference moved at most max_traj_velocity (4 rad/s) × dt per tick is
-  // implied by the duration rule; here: the peak step over the run.
 }
 
 TEST(HandJointGoals, TheReferenceSpeedIsBoundedByTheCap) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
   (void)TickUntilFresh(*ctrl, rig.q, 5);
-  // A runtime speed set above the cap: the tick clamps it to the cap (the
-  // parameter callback refuses it too, but SetGains is the raw path).
+  // SetGains is the raw path (the parameter callback would refuse): the tick
+  // clamps a speed above the cap.
   auto gains = ctrl->GetGains();
   gains.trajectory_speed = 50.0;
   ctrl->SetGains(gains);
@@ -800,7 +748,7 @@ TEST(HandJointGoals, TheReferenceSpeedIsBoundedByTheCap) {
   double prev = rig.q[0];
   double max_step = 0.0;
   for (std::uint64_t t = 1; t < 2000; ++t) {
-    const ControllerOutput out = ctrl->Compute(MakeState(rig.q, true, t));
+    const ControllerOutput out = Step(*ctrl, rig.q, t);
     max_step = std::max(max_step, std::abs(out.devices[0].commands[0] - prev));
     prev = out.devices[0].commands[0];
     if (!ctrl->LastTick().traj_active && t > 2) {
@@ -826,7 +774,7 @@ TEST(HandJointGoals, APerJointDeviceRatingBelowTheYamlCapBoundsThatJoint) {
   double step0 = 0.0;
   double step1 = 0.0;
   for (std::uint64_t t = 1; t < 5000; ++t) {
-    const ControllerOutput out = ctrl->Compute(MakeState(rig.q, true, t));
+    const ControllerOutput out = Step(*ctrl, rig.q, t);
     step0 = std::max(step0, std::abs(out.devices[0].commands[0] - prev0));
     step1 = std::max(step1, std::abs(out.devices[0].commands[1] - prev1));
     prev0 = out.devices[0].commands[0];
@@ -835,8 +783,7 @@ TEST(HandJointGoals, APerJointDeviceRatingBelowTheYamlCapBoundsThatJoint) {
       break;
     }
   }
-  // One duration for every joint: the slow joint's cap stretches the whole
-  // trajectory, so joint 1 (same distance) moves at the same bounded speed.
+  // One duration for every joint: the slow joint's cap stretches joint 1 too.
   EXPECT_LE(step0 / kDt, 0.5 + 1e-6);
   EXPECT_LE(step1 / kDt, 0.5 + 1e-6);
   EXPECT_GT(step0 / kDt, 0.1);
@@ -852,14 +799,14 @@ TEST(HandJointGoals, AGoalJustAheadAtPeakSpeedIsReachedWithinTheCap) {
   // Run to roughly the peak of the first quintic, then retarget close by.
   double prev = rig.q[0];
   for (std::uint64_t t = 1; t < 260; ++t) {
-    prev = ctrl->Compute(MakeState(rig.q, true, t)).devices[0].commands[0];
+    prev = Step(*ctrl, rig.q, t).devices[0].commands[0];
   }
   std::vector<double> near = rig.q;
   near[0] = prev + 0.01;
   ctrl->SetDeviceTarget(0, near);
   double max_step = 0.0;
   for (std::uint64_t t = 260; t < 3000; ++t) {
-    const ControllerOutput out = ctrl->Compute(MakeState(rig.q, true, t));
+    const ControllerOutput out = Step(*ctrl, rig.q, t);
     max_step = std::max(max_step, std::abs(out.devices[0].commands[0] - prev));
     prev = out.devices[0].commands[0];
     if (!ctrl->LastTick().traj_active && t > 262) {
@@ -870,10 +817,8 @@ TEST(HandJointGoals, AGoalJustAheadAtPeakSpeedIsReachedWithinTheCap) {
   EXPECT_NEAR(prev, near[0], 1e-9);
 }
 
-// ── Continuous retarget ─────────────────────────────────────────────────────
-
-/// The rest-to-rest duration the controller computes from `from` to `to` on
-/// the plain rig (speed 2, every joint capped at 4 rad/s, one tick at least).
+/// The controller's rest-to-rest duration on the plain rig (speed 2, cap
+/// 4 rad/s, one tick at least).
 double RestToRestDuration(const std::vector<double>& from, const std::vector<double>& to,
                           double speed = 2.0, double cap = 4.0) {
   double max_dist = 0.0;
@@ -891,9 +836,8 @@ std::vector<double> Commands(const ControllerOutput& out, int dof) {
   return {out.devices[0].commands.begin(), out.devices[0].commands.begin() + dof};
 }
 
-/// `ref` (the commands from the first tick on the goal) is the old
-/// rest-to-rest quintic from `from` to `to` over `duration`, sample for sample:
-/// the trajectory clock summed as the controller sums it, the limits clamped.
+/// `ref` (commands from the first tick on the goal) is the rest-to-rest quintic
+/// sample for sample: clock summed as the controller does, limits clamped.
 void ExpectTheRestToRestQuintic(const std::vector<std::vector<double>>& ref,
                                 const std::vector<double>& from, const std::vector<double>& to,
                                 double duration, const char* what) {
@@ -915,10 +859,9 @@ void ExpectTheRestToRestQuintic(const std::vector<std::vector<double>>& ref,
   }
 }
 
-/// A wave switch on the plain rig: goal 1 moves every joint 0.8 rad (signs
-/// alternating), 0.4 s at speed 2; at `switch_tick` goal 2 sends the even
-/// joints back to the start (a reversal) and the odd ones on to 1.6 rad (the
-/// same direction). The reference is recorded every tick to the end.
+/// Goal 1 moves every joint 0.8 rad (signs alternating); at `switch_tick` goal 2
+/// sends the even joints back to the start (reversal) and the odd ones on to
+/// 1.6 rad. The reference is recorded every tick.
 struct Switch {
   std::vector<std::vector<double>> ref;  // commands per tick; ref[0] = before goal 1
   std::size_t at{0};                     // index of the first tick on goal 2
@@ -938,17 +881,17 @@ Switch RunASwitch(HandJointController& ctrl, const std::vector<double>& q, int s
     sw.goal2[i] += (i % 2 == 0) ? 0.0 : 1.6 * sign;
   }
   std::uint64_t t = 100;
-  sw.ref.push_back(Commands(ctrl.Compute(MakeState(q, true, t++)), ctrl.Dof()));
+  sw.ref.push_back(Commands(Step(ctrl, q, t++), ctrl.Dof()));
   ctrl.SetDeviceTarget(0, goal1);
   for (int k = 0; k < switch_tick; ++k) {
-    sw.ref.push_back(Commands(ctrl.Compute(MakeState(q, true, t++)), ctrl.Dof()));
+    sw.ref.push_back(Commands(Step(ctrl, q, t++), ctrl.Dof()));
   }
   EXPECT_TRUE(ctrl.LastTick().traj_active) << "goal 1 ended before the switch";
   sw.base = RestToRestDuration(sw.ref.back(), sw.goal2);
   ctrl.SetDeviceTarget(0, sw.goal2);
   sw.at = sw.ref.size();
   for (int k = 0; k < 5000; ++k) {
-    sw.ref.push_back(Commands(ctrl.Compute(MakeState(q, true, t++)), ctrl.Dof()));
+    sw.ref.push_back(Commands(Step(ctrl, q, t++), ctrl.Dof()));
     if (k == 0) {
       sw.plan = ctrl.LastRetarget();
     }
@@ -975,10 +918,8 @@ void ExpectWithinCapAndLimitsAndReached(const Switch& sw) {
   }
 }
 
-// At 40 % of goal 1 every joint moves at ≈ 1.73 × its mean speed and still
-// accelerates. On: the reference velocity carries over the switch (it changes
-// by about one tick of acceleration), the continuing joints are slowed so as
-// not to pass goal 2, and the cap and the limits hold to the end.
+// Switch at 40 % of goal 1, joints fast and accelerating. On: the reference
+// velocity carries over, continuing joints do not pass goal 2, cap and limits hold.
 TEST(HandJointRetarget, AMidMotionGoalKeepsTheReferenceVelocity) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
@@ -1004,8 +945,7 @@ TEST(HandJointRetarget, AMidMotionGoalKeepsTheReferenceVelocity) {
   }
 }
 
-// Off: the old rest-to-rest restart, sample for sample — the reference
-// velocity drops to (nearly) 0 at the switch.
+// Off: rest-to-rest restart sample for sample, velocity drops to ~0.
 TEST(HandJointRetarget, OffAMidMotionGoalRestartsFromRestAsBefore) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
@@ -1027,8 +967,7 @@ TEST(HandJointRetarget, OffAMidMotionGoalRestartsFromRestAsBefore) {
   ExpectWithinCapAndLimitsAndReached(sw);
 }
 
-// A goal from rest is the rest-to-rest quintic whether the switch is on or
-// not: nothing to carry, the base duration, the same samples.
+// A goal from rest is the rest-to-rest quintic with the switch on or off.
 TEST(HandJointRetarget, AGoalFromRestIsUnchanged) {
   const Rig rig = PlainRig();
   for (const bool on : {true, false}) {
@@ -1041,7 +980,7 @@ TEST(HandJointRetarget, AGoalFromRestIsUnchanged) {
     ctrl->SetDeviceTarget(0, goal);
     std::vector<std::vector<double>> ref;
     for (std::uint64_t t = 10; t < 40; ++t) {
-      ref.push_back(Commands(ctrl->Compute(MakeState(rig.q, true, t)), ctrl->Dof()));
+      ref.push_back(Commands(Step(*ctrl, rig.q, t), ctrl->Dof()));
     }
     EXPECT_EQ(ctrl->LastRetarget().kept, 0);
     const double base = RestToRestDuration(rig.q, goal);
@@ -1050,8 +989,8 @@ TEST(HandJointRetarget, AGoalFromRestIsUnchanged) {
   }
 }
 
-// An unreadable tick freezes the reference: a goal after it starts at rest,
-// not with the velocity from before the outage.
+// A goal after an unreadable (frozen) tick starts at rest, not with the velocity
+// from before the outage.
 TEST(HandJointRetarget, AGoalAfterAFrozenTickStartsAtRest) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
@@ -1059,23 +998,23 @@ TEST(HandJointRetarget, AGoalAfterAFrozenTickStartsAtRest) {
   ctrl->SetDeviceTarget(0, StaggeredGoal(rig.q));
   std::uint64_t t = 10;
   for (int k = 0; k < 20; ++k) {
-    (void)ctrl->Compute(MakeState(rig.q, true, t++));
+    (void)Step(*ctrl, rig.q, t++);
   }
-  (void)ctrl->Compute(MakeState(rig.q, false, t++));  // unreadable
+  (void)Step(*ctrl, rig.q, t++, false);  // unreadable
   ctrl->SetDeviceTarget(0, rig.q);
-  (void)ctrl->Compute(MakeState(rig.q, true, t++));
+  (void)Step(*ctrl, rig.q, t++);
   EXPECT_EQ(ctrl->LastRetarget().kept, 0);
   // One readable tick later the same goal mid-motion keeps the velocity.
   for (int k = 0; k < 5; ++k) {
-    (void)ctrl->Compute(MakeState(rig.q, true, t++));
+    (void)Step(*ctrl, rig.q, t++);
   }
   ctrl->SetDeviceTarget(0, StaggeredGoal(rig.q));
-  (void)ctrl->Compute(MakeState(rig.q, true, t++));
+  (void)Step(*ctrl, rig.q, t++);
   EXPECT_GT(ctrl->LastRetarget().kept, 0);
 }
 
-// A reversal next to a limit would carry the joint past it before it turns:
-// that joint starts at rest instead, and the reference never leaves [−3, 3].
+// A reversal next to a limit would overshoot it before turning: that joint
+// starts at rest and the reference stays in [−3, 3].
 TEST(HandJointRetarget, AReversalNextToALimitStartsThatJointAtRest) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
@@ -1086,7 +1025,7 @@ TEST(HandJointRetarget, AReversalNextToALimitStartsThatJointAtRest) {
   std::uint64_t t = 10;
   double ref0 = rig.q[0];
   while (ref0 < 2.9) {
-    ref0 = ctrl->Compute(MakeState(rig.q, true, t++)).devices[0].commands[0];
+    ref0 = Step(*ctrl, rig.q, t++).devices[0].commands[0];
     ASSERT_LT(t, 5000u);
   }
   ASSERT_TRUE(ctrl->LastTick().traj_active);
@@ -1095,7 +1034,7 @@ TEST(HandJointRetarget, AReversalNextToALimitStartsThatJointAtRest) {
   ctrl->SetDeviceTarget(0, down);
   double highest = ref0;
   for (int k = 0; k < 5000; ++k) {
-    const double r = ctrl->Compute(MakeState(rig.q, true, t++)).devices[0].commands[0];
+    const double r = Step(*ctrl, rig.q, t++).devices[0].commands[0];
     if (k == 0) {
       EXPECT_EQ(ctrl->LastRetarget().dropped, 1);
     }
@@ -1108,8 +1047,7 @@ TEST(HandJointRetarget, AReversalNextToALimitStartsThatJointAtRest) {
   EXPECT_LE(highest, ref0 + 1e-12) << "started at rest: monotone down from the switch";
 }
 
-// Two goals drained on one tick both start from the same reference; the last
-// one wins and still carries the velocity.
+// Two goals on one tick: the last wins and still carries the velocity.
 TEST(HandJointRetarget, TwoGoalsOnOneTickTheLastWins) {
   const Rig rig = PlainRig();
   auto ctrl = BringUp(rig);
@@ -1117,16 +1055,15 @@ TEST(HandJointRetarget, TwoGoalsOnOneTickTheLastWins) {
   ctrl->SetDeviceTarget(0, StaggeredGoal(rig.q));
   std::uint64_t t = 10;
   for (int k = 0; k < 20; ++k) {
-    (void)ctrl->Compute(MakeState(rig.q, true, t++));
+    (void)Step(*ctrl, rig.q, t++);
   }
   std::vector<double> last = rig.q;
   last[3] += 0.4;
   ctrl->SetDeviceTarget(0, rig.q);
   ctrl->SetDeviceTarget(0, last);
-  const ControllerOutput out = ctrl->Compute(MakeState(rig.q, true, t++));
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    EXPECT_DOUBLE_EQ(out.devices[0].goal_positions[static_cast<std::size_t>(i)],
-                     last[static_cast<std::size_t>(i)]);
+  const ControllerOutput out = Step(*ctrl, rig.q, t++);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
+    EXPECT_DOUBLE_EQ(out.devices[0].goal_positions[ui], last[ui]);
   }
   EXPECT_GT(ctrl->LastRetarget().kept, 0);
 }
@@ -1151,8 +1088,6 @@ TEST(HandJointRetarget, TheYamlKeyIsABooleanDefaultingToOn) {
   EXPECT_FALSE(BringUp(rig)->GetGains().continuous_retarget);
 }
 
-// ── Modes ───────────────────────────────────────────────────────────────────
-
 TEST(HandJointModes, DampingCommandsTheMeasurementZeroesTheTorqueAndRefusesGoals) {
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
@@ -1163,25 +1098,23 @@ TEST(HandJointModes, DampingCommandsTheMeasurementZeroesTheTorqueAndRefusesGoals
   std::vector<double> moved = rig.q;
   moved[1] += 0.05;
   moved[7] -= 0.03;
-  const ControllerOutput out = ctrl->Compute(MakeState(moved, true, 3000));
+  const ControllerOutput out = Step(*ctrl, moved, 3000);
   EXPECT_TRUE(out.valid);
   EXPECT_EQ(out.command_type, rtc::CommandType::kPdFeedforward);
   EXPECT_EQ(ctrl->LastTick().mode, 1u);
   EXPECT_FALSE(ctrl->LastTick().estop);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
   EXPECT_FALSE(ctrl->LastTick().ff_finite);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(out.devices[0].commands[ui], moved[ui]) << ui;
     EXPECT_DOUBLE_EQ(out.devices[0].trajectory_velocities[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(out.devices[0].goal_positions[ui], moved[ui]) << ui;
     EXPECT_DOUBLE_EQ(out.devices[0].feedforward[ui], 0.0) << ui;
   }
-  // A goal in this mode is drained and refused (counted) — not E-STOP's
-  // silent discard — and the command stays the measurement.
+  // A goal is drained, refused and counted (unlike E-STOP's silent discard).
   const auto rejects = ctrl->GoalRejectCount();
   ctrl->SetDeviceTarget(0, rig.q);
-  const ControllerOutput next = ctrl->Compute(MakeState(moved, true, 3001));
+  const ControllerOutput next = Step(*ctrl, moved, 3001);
   EXPECT_EQ(ctrl->GoalRejectCount(), rejects + 1);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
   EXPECT_DOUBLE_EQ(next.devices[0].commands[1], moved[1]);
@@ -1191,24 +1124,22 @@ TEST(HandJointModes, DampingFeedforwardCommandsTheMeasurementAndKeepsTrackingsTo
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
   (void)TickUntilFresh(*ctrl, rig.q);
-  // Let the projection settle past its first "fresh" tick (it keeps refining
-  // by a Newton step per tick for a while) so the two outputs compared below
-  // differ by the mode alone.
+  // Let the projection settle (a Newton step per tick) so the two outputs
+  // compared below differ by the mode alone.
   ControllerOutput tracking{};
   for (std::uint64_t t = 3000; t < 3100; ++t) {
-    tracking = ctrl->Compute(MakeState(rig.q, true, t));
+    tracking = Step(*ctrl, rig.q, t);
   }
   ASSERT_TRUE(ctrl->LastTick().ff_finite);
   SetMode(*ctrl, HandJointMode::kDampingFeedforward);
-  const ControllerOutput ff = ctrl->Compute(MakeState(rig.q, true, 3100));
+  const ControllerOutput ff = Step(*ctrl, rig.q, 3100);
   EXPECT_TRUE(ff.valid);
   EXPECT_EQ(ctrl->LastTick().mode, 2u);
   EXPECT_TRUE(ctrl->LastTick().ff_finite);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(ff.devices[0].commands[ui], rig.q[ui]) << ui;
-    // The same law on the same tick's term (gain 1, no clamp): exact. Against
-    // the settled tracking tick: the lane, not the mode, decides the torque.
+    // Exact against this tick's term (gain 1, no clamp); against the settled
+    // tracking tick, the lane — not the mode — decides the torque.
     EXPECT_DOUBLE_EQ(ff.devices[0].feedforward[ui], ctrl->LastTick().g[ui]) << ui;
     EXPECT_NEAR(ff.devices[0].feedforward[ui], tracking.devices[0].feedforward[ui], 1e-9) << ui;
   }
@@ -1216,19 +1147,18 @@ TEST(HandJointModes, DampingFeedforwardCommandsTheMeasurementAndKeepsTrackingsTo
   auto gains = ctrl->GetGains();
   gains.ff_enabled = false;
   ctrl->SetGains(gains);
-  const ControllerOutput off = ctrl->Compute(MakeState(rig.q, true, 3101));
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    EXPECT_DOUBLE_EQ(off.devices[0].feedforward[static_cast<std::size_t>(i)], 0.0);
+  const ControllerOutput off = Step(*ctrl, rig.q, 3101);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
+    EXPECT_DOUBLE_EQ(off.devices[0].feedforward[ui], 0.0);
   }
   gains.ff_enabled = true;
   ctrl->SetGains(gains);
   // E-STOP dominates the mode: every joint 0.
   ctrl->TriggerEstop();
-  const ControllerOutput stop = ctrl->Compute(MakeState(rig.q, true, 3102));
+  const ControllerOutput stop = Step(*ctrl, rig.q, 3102);
   EXPECT_TRUE(ctrl->LastTick().estop);
   EXPECT_EQ(ctrl->LastTick().mode, 2u);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(stop.devices[0].feedforward[ui], 0.0) << ui;
     EXPECT_DOUBLE_EQ(stop.devices[0].commands[ui], rig.q[ui]) << ui;
   }
@@ -1238,23 +1168,21 @@ TEST(HandJointModes, DampingFeedforwardCommandsTheMeasurementAndKeepsTrackingsTo
 }
 
 TEST(HandJointModes, ActivatedInDampingTheOutputIsValidFromTheFirstReadableTick) {
-  // The hold counts as a seed: an output invalid for 0.1 s would be a global
-  // E-STOP by the controller manager.
+  // The hold counts as a seed: 0.1 s of invalid output is a global E-STOP.
   const Rig rig = PlainRig(Yaml() + "mode: damping\n");
   auto ctrl = BringUp(rig);
   ASSERT_EQ(ctrl->ConfigError(), "");
   EXPECT_EQ(ctrl->GetGains().mode, HandJointMode::kDamping);
-  const ControllerOutput first = ctrl->Compute(MakeState(rig.q, true, 1));
+  const ControllerOutput first = Step(*ctrl, rig.q, 1);
   EXPECT_TRUE(first.valid);
   EXPECT_TRUE(ctrl->LastTick().seeded);
   EXPECT_EQ(ctrl->LastTick().mode, 1u);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(first.devices[0].commands[ui], rig.q[ui]) << ui;
     EXPECT_DOUBLE_EQ(first.devices[0].feedforward[ui], 0.0) << ui;
   }
   // An unreadable tick holds the last command, as in tracking.
-  const ControllerOutput held = ctrl->Compute(MakeState(rig.q, false, 2));
+  const ControllerOutput held = Step(*ctrl, rig.q, 2, false);
   EXPECT_TRUE(held.valid);
   EXPECT_DOUBLE_EQ(held.devices[0].commands[0], rig.q[0]);
 }
@@ -1267,27 +1195,25 @@ TEST(HandJointModes, ReturningToTrackingReseedsFromTheMeasurementAndAcceptsGoals
   std::vector<double> goal = rig.q;
   goal[0] += 1.0;
   ctrl->SetDeviceTarget(0, goal);
-  (void)ctrl->Compute(MakeState(rig.q, true, 10));
+  (void)Step(*ctrl, rig.q, 10);
   ASSERT_TRUE(ctrl->LastTick().traj_active);
   SetMode(*ctrl, HandJointMode::kDamping);
   std::vector<double> moved = rig.q;
   moved[0] += 0.2;
-  (void)ctrl->Compute(MakeState(moved, true, 11));
+  (void)Step(*ctrl, moved, 11);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
-  // Back to tracking: the first tick re-seeds at the measurement (goal =
-  // "here"), nothing moves, and the next goal is accepted.
+  // Back to tracking: re-seed at the measurement, then the next goal is taken.
   SetMode(*ctrl, HandJointMode::kTracking);
-  const ControllerOutput back = ctrl->Compute(MakeState(moved, true, 12));
+  const ControllerOutput back = Step(*ctrl, moved, 12);
   EXPECT_EQ(ctrl->LastTick().mode, 0u);
   EXPECT_FALSE(ctrl->LastTick().traj_active);
-  for (int i = 0; i < ctrl->Dof(); ++i) {
-    const auto ui = static_cast<std::size_t>(i);
+  for (std::size_t ui = 0; ui < NDof(*ctrl); ++ui) {
     EXPECT_DOUBLE_EQ(back.devices[0].commands[ui], moved[ui]) << ui;
     EXPECT_DOUBLE_EQ(back.devices[0].goal_positions[ui], moved[ui]) << ui;
   }
   const auto rejects = ctrl->GoalRejectCount();
   ctrl->SetDeviceTarget(0, goal);
-  (void)ctrl->Compute(MakeState(moved, true, 13));
+  (void)Step(*ctrl, moved, 13);
   EXPECT_EQ(ctrl->GoalRejectCount(), rejects);
   EXPECT_TRUE(ctrl->LastTick().traj_active);
 }
@@ -1309,12 +1235,8 @@ TEST(HandJointModes, TheModeParsesFromTheYamlAndATypoIsRefused) {
   EXPECT_THROW((void)ParseHandJointConfig(YAML::Load(Yaml() + "mode: hold\n")), std::runtime_error);
 }
 
-// ── The shipped p2 / p2_left YAML ───────────────────────────────────────────
-
-// One hand per profile: the right hand's p2 (group p2_right) and the left
-// hand's p2_left (group p2_left). The tuned values are each rig's and change
-// with it, so these tests hold what the controller needs of them, not the
-// values themselves.
+// One hand per profile. Tuned values change per rig, so hold what the controller
+// needs of them, not the values.
 class HandJointShipped : public ::testing::TestWithParam<std::pair<const char*, const char*>> {};
 
 TEST_P(HandJointShipped, TheYamlParsesAndNamesOneGroup) {
@@ -1331,8 +1253,7 @@ TEST_P(HandJointShipped, TheYamlParsesAndNamesOneGroup) {
             integrated_bringup::kHandJointModeNames.size() - 1)
       << "the shipped mode names a valid HandJointMode";
   EXPECT_TRUE(parsed.ff.enabled);
-  // A shipped gravity gain must compensate (> 0; 0 would leave the hand to
-  // sag) and stay in the range the runtime parameter accepts.
+  // Gravity gain > 0 (0 lets the hand sag) and in the runtime parameter's range.
   EXPECT_TRUE(std::isfinite(parsed.ff.gravity_gain));
   EXPECT_GT(parsed.ff.gravity_gain, 0.0);
   EXPECT_LE(parsed.ff.gravity_gain, rtc::params::kDynamicsFeedforwardGainMax);
@@ -1345,14 +1266,13 @@ TEST_P(HandJointShipped, TheYamlParsesAndNamesOneGroup) {
   // The bound covers the sum of the gravity and the inertia term.
   EXPECT_TRUE(std::isfinite(parsed.ff.max_abs));
   EXPECT_GT(parsed.ff.max_abs, 0.0);
-  // The bound is an explicit choice well under the device's placeholder
-  // rating (1.0 N·m in _base.yaml): the YAML, not the rating, bounds the wire.
+  // Well under the device's placeholder rating (1.0 N·m in _base.yaml): the
+  // YAML, not the rating, bounds the wire.
   EXPECT_LT(parsed.ff.max_abs, 1.0);
   ASSERT_TRUE(cfg["topics"]);
   EXPECT_EQ(cfg["topics"].size(), 1u);
   EXPECT_TRUE(cfg["topics"][group]);
-  // The log instances the judge and the plotter look for, and the generic
-  // per-device state file the controller requires as <group>_state.
+  // Log instances the judge/plotter read, plus the required <group>_state.
   bool has_joint_ff = false;
   bool has_state = false;
   for (const auto& e : cfg["logs"]) {
@@ -1371,16 +1291,13 @@ INSTANTIATE_TEST_SUITE_P(Profiles, HandJointShipped,
                          ::testing::Values(std::make_pair("p2", "p2_right"),
                                            std::make_pair("p2_left", "p2_left")));
 
-// ── Lifecycle on a real node ────────────────────────────────────────────────
-
 TEST(HandJointLifecycle, ConfiguresDeclaresParametersAndCleansUp) {
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
   ASSERT_EQ(ctrl->ConfigError(), "");
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("hand_joint_controller");
   const rclcpp_lifecycle::State unconfigured;
-  ASSERT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)), LifecycleReturn::SUCCESS);
   EXPECT_TRUE(node->has_parameter("dynamics_feedforward.enabled"));
   EXPECT_TRUE(node->has_parameter("dynamics_feedforward.gravity_gain"));
   EXPECT_TRUE(node->has_parameter("dynamics_feedforward.inertia_gain"));
@@ -1432,18 +1349,14 @@ TEST(HandJointLifecycle, ConfiguresDeclaresParametersAndCleansUp) {
   EXPECT_DOUBLE_EQ(ctrl->GetGains().trajectory_speed, 2.0);
   EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("trajectory_speed", 3.0)).successful);
   EXPECT_DOUBLE_EQ(ctrl->GetGains().trajectory_speed, 3.0);
-  ASSERT_EQ(ctrl->on_activate(unconfigured),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl->on_deactivate(unconfigured),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl->on_cleanup(unconfigured),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_activate(unconfigured), LifecycleReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_deactivate(unconfigured), LifecycleReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_cleanup(unconfigured), LifecycleReturn::SUCCESS);
 }
 
 TEST(HandJointLifecycle, AWrongTypedInertiaGainOverrideCostsThatParameterAlone) {
-  // An integer `1` where a double is declared throws inside declare_parameter.
-  // It must not abort the declares after it: `mode` is still declared and
-  // settable, and the YAML inertia gain stays in force.
+  // An integer override of a double throws in declare_parameter; it must not
+  // abort later declares, and the YAML inertia gain stays in force.
   const Rig rig = ClosedRig();
   auto ctrl = BringUp(rig);
   ASSERT_EQ(ctrl->ConfigError(), "");
@@ -1451,15 +1364,13 @@ TEST(HandJointLifecycle, AWrongTypedInertiaGainOverrideCostsThatParameterAlone) 
   opts.parameter_overrides({rclcpp::Parameter("dynamics_feedforward.inertia_gain", 1)});
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("hand_joint_controller", opts);
   const rclcpp_lifecycle::State unconfigured;
-  ASSERT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)), LifecycleReturn::SUCCESS);
   EXPECT_FALSE(node->has_parameter("dynamics_feedforward.inertia_gain"));
   EXPECT_DOUBLE_EQ(ctrl->GetGains().inertia_gain, 0.0);
   ASSERT_TRUE(node->has_parameter("mode"));
   EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("mode", "damping")).successful);
   EXPECT_EQ(ctrl->GetGains().mode, HandJointMode::kDamping);
-  ASSERT_EQ(ctrl->on_cleanup(unconfigured),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->on_cleanup(unconfigured), LifecycleReturn::SUCCESS);
 }
 
 TEST(HandJointLifecycle, AConfigErrorRefusesConfigure) {
@@ -1471,13 +1382,8 @@ TEST(HandJointLifecycle, AConfigErrorRefusesConfigure) {
   ASSERT_FALSE(ctrl->ConfigError().empty());
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("hand_joint_controller_refused");
   const rclcpp_lifecycle::State unconfigured;
-  EXPECT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)),
-            rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(ctrl->on_configure(unconfigured, node, YAML::Load(rig.yaml)), LifecycleReturn::FAILURE);
 }
-
-// ── Session logging switch and the `logs:` parse (#1126) ───────────────────
-
-using LifecycleReturn = rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
 
 // Every regular file under `dir`, relative — empty when the session is clean.
 std::vector<std::string> FilesUnder(const std::filesystem::path& dir) {
@@ -1515,8 +1421,7 @@ TEST(HandJointSessionLogging, OffOpensNothingUnderTheSessionAcrossReconfigure) {
   EXPECT_EQ(FilesUnder(session.Dir()), std::vector<std::string>{});
 }
 
-// The control for the test above: the same rig with the switch left on does
-// reach the session, so "nothing there" is the switch and not the rig.
+// Control for the test above: switch on does reach the session.
 TEST(HandJointSessionLogging, OnRegistersTheShippedChannels) {
   const rtc::testing::ScopedSessionDir session{"hj_log_on"};
   const Rig rig = ClosedRig();
@@ -1528,8 +1433,7 @@ TEST(HandJointSessionLogging, OnRegistersTheShippedChannels) {
       std::filesystem::is_directory(session.Dir() / "controllers" / "hand_joint_controller"));
 }
 
-// `logs:` with its items deleted (a null value) is no logs, not a refusal; a
-// scalar is still refused with the reason.
+// A null `logs:` is no logs; a scalar is still refused with the reason.
 TEST(HandJointSessionLogging, ANullLogsSectionConfiguresWithNoChannel) {
   const rtc::testing::ScopedSessionDir session{"hj_logs_null"};
   std::string yaml = Yaml();

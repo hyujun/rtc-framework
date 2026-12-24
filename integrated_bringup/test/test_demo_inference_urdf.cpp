@@ -1,35 +1,17 @@
-// ── DemoInferenceController on the ur5e_p1b test model + the SHIPPED config ──
+// DemoInferenceController on the ur5e_p1b test model + the SHIPPED config: does
+// it observe the robot the way the policy was trained to (link poses,
+// closed-chain fingertips, the base <-> base_link half turn)? The model is the
+// profile's test model (p1b_surrogate_models.hpp): UR5e and palm frame are real,
+// the hand past the palm is synthetic. The engine is the fake, sized from the
+// shipped declaration; the only edit to the config is `model_path`.
 //
-// The roster-fixture suite (test_demo_inference_controller.cpp) pins the
-// binding's contracts on made-up joint names. What it cannot see is whether the
-// shipped config, read against a URDF with the shipped joint and link names,
-// observes the robot the way the policy was trained to: that needs a model
-// (link poses, the closed-chain fingertips, the base ↔ base_link half turn) and
-// the shipped YAML itself. The model is the profile's test model
-// (p1b_surrogate_models.hpp): the UR5e and the palm frame are the real ones, the
-// hand past the palm is synthetic.
-//
-// The engine is still the fake — sized from the shipped declaration, not from
-// a literal — so everything here runs in CI without the policy file. The only
-// edit made to the shipped config is `model_path`, so the fake engine is
-// "loaded" instead of the policy directory being required.
-//
-// ORACLE. Arm at the policy's pregrasp arm constant (C18) and hand at the
-// policy's synergy-0 hand constant (C20) mapped through the training asset's
-// joint signs, positions in the MJCF body `base` frame (= URDF `base_link`).
-// The PALM is where MuJoCo puts it on the training asset (mj_kinematics,
-// 2026-09-11): it is upstream of the hand, so the synthetic hand does not move
-// it, and ±1 mm covers the four decimals. The FINGERTIPS and brackets cannot
-// come from that asset — the test model's hand is not the real one — so they
-// are the test model's own, computed outside this binding: python pinocchio on
-// the xacro-expanded URDF, every loop solved by Newton continuation from the
-// reference q = 0 (2026-10-25, #952). ±2 mm is kept from the MuJoCo oracle.
-//
-// The constants below are kept in the frame they were MEASURED in and crossed
-// into the policy frame (URDF `base`) with `fx::BaseFromBaseLink` at the point
-// of comparison, rather than re-typed with their signs flipped: a transcribed
-// number no longer says where it came from, and this suite exists because the
-// frame is exactly the thing that is easy to get wrong.
+// ORACLE. Arm at C18, hand at C20 through the training asset's joint signs,
+// positions in MJCF `base` (= URDF `base_link`). The PALM is MuJoCo's
+// mj_kinematics on the training asset (upstream of the hand), ±1 mm. FINGERTIPS
+// and brackets are the test model's own, computed outside this binding (python
+// pinocchio on the expanded URDF, loops solved by Newton continuation from q = 0,
+// #952), ±2 mm. Constants stay in the frame they were MEASURED in and cross into
+// the policy frame with `fx::BaseFromBaseLink` at the point of comparison.
 
 #include "inference_fake_engine.hpp"
 #include "inference_shipped_fixture.hpp"
@@ -97,9 +79,8 @@ const std::map<std::string, std::array<double, 3>> kTipPos = {
     {"l_index_tip_link", {0.6122, -0.0171, 0.0904}},
     {"l_middle_tip_link", {0.5908, -0.0273, 0.0879}},
     {"l_ring_tip_link", {0.5737, -0.0463, 0.1098}}};
-/// The fingertip BRACKETS at the same posture, computed the same way. The reach
-/// gate reads these, not the tip links behind them (22.8 mm on the test hand):
-/// the recorded contact points sit on the face that touches, the bracket's.
+/// The fingertip BRACKETS (22.8 mm from the tip links). The reach gate reads
+/// these: the recorded contact points sit on the bracket's touching face.
 const std::map<std::string, std::array<double, 3>> kBracketPos = {
     {"l_thumb_tip_bracket", {0.6141, 0.1703, 0.1616}},
     {"l_index_tip_bracket", {0.6046, -0.0102, 0.0701}},
@@ -108,11 +89,8 @@ const std::map<std::string, std::array<double, 3>> kBracketPos = {
 constexpr double kPalmTol = 1e-3;
 constexpr double kTipTol = 2e-3;
 
-/// The trained nominal object IN THE POLICY FRAME (which is also the sim
-/// world): the pole standing on a z = 0 floor under the reset posture's palm.
-/// Read in `base_link` the same pole is at (0.5, 0.05, 0.075) — a frame slip
-/// does not look like an error, it looks like an object on the other side of
-/// the robot.
+/// Trained nominal object in the POLICY frame (= sim world): a pole on a z = 0
+/// floor. A frame slip puts it on the other side of the robot without erroring.
 const Eigen::Vector3d kNominalObject(-0.5, -0.05, 0.075);
 
 void SetForce(ControllerState& s, int group, float fz) {
@@ -139,13 +117,11 @@ class RclcppEnv : public ::testing::Environment {
 
 const auto* const kEnv = ::testing::AddGlobalTestEnvironment(new RclcppEnv);
 
-// The shipped config opens its CSV logs at configure; the package-wide
-// IsolatedSessionDir (rtc_base/testing/isolated_session_dir.hpp) keeps them
-// out of the workspace's real session tree, and SessionDir() is where they land.
+// CSV logs opened at configure land in rtc_base's IsolatedSessionDir, not the real
+// session tree.
 
-/// The scene_world (#779) of a shipped params file's RT node, added to the
-/// fixture model — the frame the shipped object lane names. `file` is relative
-/// to config/ur5e_p1b.
+/// The fixture model plus the scene_world (#779) of a shipped params file's RT
+/// node — the frame the shipped object lane names. `file` is under config/ur5e_p1b.
 rtc_urdf_bridge::ModelConfig ModelWithSceneWorldOf(const std::string& file) {
   rtc_urdf_bridge::ModelConfig cfg = fx::MakeUr5eP1bModelConfig();
   const YAML::Node doc =
@@ -183,9 +159,8 @@ rtc_urdf_bridge::ModelConfig ModelWithSceneWorldOf(const std::string& file) {
   return cfg;
 }
 
-/// The scene the policy was trained in and the shipped object lane is run
-/// with (`sim_overlay:=inference_pole`): scene.xml, the arm base at the world
-/// origin. One builder per process, like fx::SharedUr5eP1bBuilder.
+/// The policy's trained scene (`sim_overlay:=inference_pole`), arm base at the
+/// world origin. One builder per process.
 const rtc_urdf_bridge::ModelConfig& PoleSceneModelConfig() {
   static const rtc_urdf_bridge::ModelConfig cfg =
       ModelWithSceneWorldOf("sim_overlays/inference_pole.yaml");
@@ -233,19 +208,23 @@ class ShippedInference : public ::testing::Test {
     ASSERT_EQ(ctrl_->on_activate(rclcpp_lifecycle::State{}), CR::SUCCESS);
   }
 
-  /// Hook for the one case that needs the shipped config with a single key
-  /// moved (the object lane's source frame). Everything else in this suite runs
-  /// the config exactly as it ships, which is the point of the suite.
+  /// For the few cases that move a shipped key; the rest run the config as shipped.
   virtual void AdjustShippedConfig(YAML::Node& /*cfg*/) {}
 
-  /// The model the bring-up hands over: the policy's scene by default. A case
-  /// that runs the shipped config in another scene overrides both.
+  /// The policy's scene by default; another scene overrides both.
   [[nodiscard]] virtual const rtc_urdf_bridge::ModelConfig& ModelConfig() const {
     return PoleSceneModelConfig();
   }
 
   [[nodiscard]] virtual std::shared_ptr<rtc_urdf_bridge::PinocchioModelBuilder> Builder() const {
     return PoleSceneBuilder();
+  }
+
+  void TickRepublishing(const ControllerState& state, int ticks) {
+    for (int t = 0; t < ticks; ++t) {
+      Republish();
+      last_out_ = ctrl_->Compute(state);
+    }
   }
 
   [[nodiscard]] std::size_t In(const std::string& name) const {
@@ -270,9 +249,8 @@ class ShippedInference : public ::testing::Test {
     return outs.size();
   }
 
-  /// Tick until a policy step is accepted (the closed-chain projection walks in
-  /// from its reference seed first, and those ticks hold by design). Bounded,
-  /// so a projection that never converges fails here instead of hanging.
+  /// Tick until a policy step is accepted; the closed-chain walk-in holds first.
+  /// Bounded so a non-converging projection fails instead of hanging.
   ::testing::AssertionResult RunUntilAccepted(const ControllerState& state, int max_ticks = 600) {
     const auto before = ctrl_->InferenceCountForTesting();
     for (int t = 0; t < max_ticks; ++t) {
@@ -301,14 +279,10 @@ class ShippedInference : public ::testing::Test {
     return engine_->last_inputs[In(name)];
   }
 
-  /// Publish the object in `world` and keep republishing it on every tick the
-  /// run helpers drive, the way the sim does — the lane goes stale after
-  /// `timeout_sec` (100 ticks here), which a walk-in can outlast.
-  ///
-  /// Under the shipped config `world` IS the policy frame (both name URDF
-  /// `base`), so these coordinates are also what the policy is shown. The one
-  /// case where they differ overrides `source_frame_link` and says so.
-  void InjectObjectInWorld(const Eigen::Vector3d& p_world, const Eigen::Quaterniond& q_world) {
+  /// Publish the object in `world` and republish it on every driven tick (the
+  /// lane goes stale after `timeout_sec`). As shipped, `world` IS the policy frame.
+  void InjectObjectInWorld(const Eigen::Vector3d& p_world,
+                           const Eigen::Quaterniond& q_world = Eigen::Quaterniond::Identity()) {
     object_msg_ = MakeObjectTf(p_world, q_world);
     Republish();
   }
@@ -331,13 +305,19 @@ class ShippedInference : public ::testing::Test {
   bool configured_{false};
 };
 
+/// Set @p fz on the thumb, index and middle groups (not the ring).
+void SetThreeFingerForce(ControllerState& s, float fz) {
+  const auto devices = fx::MakeInferenceDeviceConfigs();
+  const auto& groups = devices.at("p1b").sensor_names;
+  for (const char* g : {"thumb", "index", "middle"}) {
+    SetForce(s, static_cast<int>(IndexOfName(groups, g)), fz);
+  }
+}
+
 }  // namespace
 
-// ── The shipped config itself ───────────────────────────────────────────────
-//
-// Values AND presence, separately: a key that went missing would otherwise be
-// read at its default, and several defaults (decimation 1, identity sign, the
-// reach constants) are plausible enough to pass a value check by accident.
+// The shipped config itself. Presence AND values: several defaults are plausible
+// enough to pass a value check when the key is missing.
 
 TEST_F(ShippedInference, DeclaresTheExportsTensorsByNameInOrder) {
   const auto& io = ctrl_->IoParamsForTesting();
@@ -385,14 +365,10 @@ TEST_F(ShippedInference, CarriesTheTrainedCadenceFrameAndModelLocation) {
   EXPECT_EQ(inf["policy_frame"].as<std::string>(), "base")
       << "shown base_link poses the policy anti-tracks the object and never reaches it";
   ASSERT_TRUE(inf["object_pose"]["source_frame_link"]);
-  // The scene's world (#779): the model supplies the transform per scene —
-  // identity in the policy's scene, the pedestal's 0.7 m in sim.yaml's (both
-  // pinned below). The rotation is pinned below too, on a config whose source
-  // frame moves.
+  // Scene world (#779): the model supplies the transform per scene (pinned below).
   EXPECT_EQ(inf["object_pose"]["source_frame_link"].as<std::string>(), "scene_world");
   EXPECT_EQ(inf["object_pose"]["source_frame_id"].as<std::string>(), "world");
-  // The model stays out of the repo and is found through the environment: the
-  // path is relative to ${RTC_POLICY_DIR}, never an absolute path.
+  // The model stays out of the repo: relative to ${RTC_POLICY_DIR}.
   EXPECT_EQ(shipped_model_path_.rfind("${RTC_POLICY_DIR}/", 0), 0U) << shipped_model_path_;
   EXPECT_GT(shipped_model_path_.size(), std::string("${RTC_POLICY_DIR}/.onnx").size());
   EXPECT_EQ(shipped_model_path_.substr(shipped_model_path_.size() - 5), ".onnx");
@@ -417,8 +393,7 @@ TEST_F(ShippedInference, CarriesTheTrainingAssetsJointSigns) {
 TEST_F(ShippedInference, CarriesTheReachGateTheModelWasTrainedWith) {
   const auto gate = cfg_["inference"]["reach_gate"];
   ASSERT_TRUE(gate);
-  // The BRACKETS, not the tip links: the gate measures to the recorded contact
-  // points, which sit on the face that touches (see the YAML's own note).
+  // BRACKETS, not tip links: the recorded contact points sit on the touching face.
   const std::vector<std::string> links = {"l_thumb_tip_bracket", "l_index_tip_bracket",
                                           "l_middle_tip_bracket", "l_ring_tip_bracket"};
   const std::vector<std::string> groups = {"thumb", "index", "middle", "ring"};
@@ -448,18 +423,15 @@ TEST_F(ShippedInference, ServesTheFingertipsThroughTheClosedChain) {
       << "the fingertips are downstream of loop-passive joints; the serial pose is wrong";
 }
 
-// ── A projection that never walks in (the quiet failure) ───────────────────
+// A projection that never walks in (the quiet failure)
 
 TEST_F(ShippedInference, TheOrdinaryWalkInIsNotWorthWarningAbout) {
   using integrated_bringup::InferenceHoldReason;
   EXPECT_EQ(cfg_["inference"]["closed_chain_warn_ticks"].as<int>(), 250)
       << "the shipped bound must clear the measured walk-in (43 ticks) by a wide margin";
   const auto state = MakePregraspState();
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
-  for (int t = 0; t < 10; ++t) {
-    Republish();
-    last_out_ = ctrl_->Compute(state);
-  }
+  InjectObjectInWorld(kNominalObject);
+  TickRepublishing(state, 10);
   ASSERT_EQ(ctrl_->LastHoldReasonForTesting(), InferenceHoldReason::kClosedChain)
       << "this case is about the walk-in, so it has to still be in one";
   ctrl_->PollDiagnosticsForTesting();
@@ -469,8 +441,7 @@ TEST_F(ShippedInference, TheOrdinaryWalkInIsNotWorthWarningAbout) {
       << "bring-up holds by design; warning on it teaches the operator to ignore the warning";
 }
 
-/// The same bring-up under a bound the ordinary walk-in crosses — the shape of
-/// a projection that is stuck, without having to build one.
+/// A bound the ordinary walk-in crosses: the shape of a stuck projection.
 class ShippedInferenceWithAnEagerStallWarning : public ShippedInference {
  protected:
   void AdjustShippedConfig(YAML::Node& cfg) override {
@@ -481,11 +452,8 @@ class ShippedInferenceWithAnEagerStallWarning : public ShippedInference {
 TEST_F(ShippedInferenceWithAnEagerStallWarning, AHeldProjectionIsReportedOncePerActivation) {
   using integrated_bringup::InferenceHoldReason;
   const auto state = MakePregraspState();
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
-  for (int t = 0; t < 10; ++t) {
-    Republish();
-    last_out_ = ctrl_->Compute(state);
-  }
+  InjectObjectInWorld(kNominalObject);
+  TickRepublishing(state, 10);
   ASSERT_EQ(ctrl_->LastHoldReasonForTesting(), InferenceHoldReason::kClosedChain);
   for (int poll = 0; poll < 5; ++poll) {
     ctrl_->PollDiagnosticsForTesting();
@@ -499,18 +467,17 @@ TEST_F(ShippedInferenceWithAnEagerStallWarning, AHeldProjectionIsReportedOncePer
       << "a new activation is a new robot situation and gets a new budget";
 }
 
-// ── §5 criterion 3: frame, convention and closed chain against MuJoCo ──────
+// §5 criterion 3: frame, convention and closed chain against MuJoCo
 
 TEST_F(ShippedInference, ObservesTheTrainingPregraspWhereMuJoCoPutsIt) {
   const auto state = MakePregraspState();
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld(kNominalObject);
   ASSERT_TRUE(RunUntilAccepted(state));
 
   const auto& io = ctrl_->IoParamsForTesting();
 
-  // Joint table: the arm at C18 and the hand at C20 — i.e. the DEVICE values
-  // (s ⊙ C20) came back through the convention. An identity convention reads
-  // s ⊙ C20 here and fails on eight joints.
+  // The DEVICE values (s ⊙ C20) must come back through the convention; an
+  // identity convention fails on eight joints.
   {
     const auto& names = io.inputs[In("robot_joint_pos")].element_names;
     const auto& pos = Tensor("robot_joint_pos");
@@ -534,9 +501,7 @@ TEST_F(ShippedInference, ObservesTheTrainingPregraspWhereMuJoCoPutsIt) {
     }
   }
 
-  // Body table: palm and fingertips where MuJoCo puts them. The oracle was
-  // measured in MJCF `base` (= URDF `base_link`) and the policy frame is URDF
-  // `base`, so every expectation crosses the half turn on the way in.
+  // Oracle is MJCF `base`, the policy frame URDF `base`: cross the half turn.
   {
     const auto& names = io.inputs[In("robot_body_pos_w")].element_names;
     const auto& pos = Tensor("robot_body_pos_w");
@@ -561,8 +526,7 @@ TEST_F(ShippedInference, ObservesTheTrainingPregraspWhereMuJoCoPutsIt) {
     const auto& qnames = io.inputs[In("robot_body_quat_w")].element_names;
     const auto& quat = Tensor("robot_body_quat_w");
     const std::size_t prow = 4 * IndexOfName(qnames, "l_palm_link");
-    // The oracle carries four decimals, so compare ROTATION ANGLE against the
-    // normalised oracle rather than components (q ≡ −q).
+    // Four-decimal oracle, so compare rotation angle (q ≡ −q).
     const Eigen::Quaterniond oracle =
         fx::BaseFromBaseLink(Eigen::Quaterniond(kPalmQuatXyzw[3], kPalmQuatXyzw[0],
                                                 kPalmQuatXyzw[1], kPalmQuatXyzw[2])
@@ -580,10 +544,8 @@ TEST_F(ShippedInference, ObservesTheTrainingPregraspWhereMuJoCoPutsIt) {
   EXPECT_FLOAT_EQ(Tensor("robot_root_quat_w")[3], 1.0F);
 }
 
-/// The shipped profile publishes the object in the policy frame itself, so it
-/// never exercises the rotation. This moves ONLY the object lane's source frame
-/// to `base_link` — the shape of a perception stack that publishes in a
-/// different frame than the policy reads — and leaves everything else shipped.
+/// The shipped profile publishes in the policy frame and never rotates, so move
+/// ONLY the object lane's source frame to `base_link`.
 class ShippedInferenceWithObjectSourceInBaseLink : public ShippedInference {
  protected:
   void AdjustShippedConfig(YAML::Node& cfg) override {
@@ -593,13 +555,10 @@ class ShippedInferenceWithObjectSourceInBaseLink : public ShippedInference {
 
 TEST_F(ShippedInferenceWithObjectSourceInBaseLink,
        TheObjectPoseIsRotatedIntoThePolicyFrameByTheModel) {
-  // The point (1, 2, 3) read in base_link is (−1, −2, 3) in the policy frame
-  // (URDF `base`), a half turn about z away. The rotation used to be typed into
-  // the YAML (`base_pose_in_world`); it comes from the URDF now, and this is the
-  // same assertion against that source — a hand-typed constant would not follow
-  // the policy frame when it moves, which is exactly what it just did.
+  // (1, 2, 3) in base_link is (−1, −2, 3) in URDF `base`. The rotation must come
+  // from the URDF, not from a typed constant.
   const auto state = MakePregraspState();
-  InjectObjectInWorld({1.0, 2.0, 3.0}, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld({1.0, 2.0, 3.0});
   ASSERT_TRUE(RunUntilAccepted(state));
   const auto& p = Tensor("object_root_pos_w");
   EXPECT_NEAR(p[0], -1.0F, 1e-5);
@@ -609,11 +568,8 @@ TEST_F(ShippedInferenceWithObjectSourceInBaseLink,
   EXPECT_NEAR(std::abs(q[2]), 1.0F, 1e-5) << "identity in world is a half turn about z here";
 }
 
-/// The shipped config in the shipped sim scene (sim.yaml: the arm on a 0.7 m
-/// pedestal) instead of the policy's. The object lane reads scene_world from
-/// the model, so the same world point is shown 0.7 m lower in the policy frame
-/// — before #779 the lane named `base` and took the world AS the policy frame,
-/// which the YAML itself warned was wrong in this scene.
+/// The shipped config in the sim.yaml scene (arm on a 0.7 m pedestal). The lane
+/// reads scene_world from the model (#779), so a world point shows 0.7 m lower.
 class ShippedInferenceInThePedestalScene : public ShippedInference {
  protected:
   [[nodiscard]] const rtc_urdf_bridge::ModelConfig& ModelConfig() const override {
@@ -630,7 +586,7 @@ class ShippedInferenceInThePedestalScene : public ShippedInference {
 
 TEST_F(ShippedInferenceInThePedestalScene, TheObjectPoseIsReadThroughTheScenesWorld) {
   const auto state = MakePregraspState();
-  InjectObjectInWorld({0.4, -0.1, 0.8}, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld({0.4, -0.1, 0.8});
   ASSERT_TRUE(RunUntilAccepted(state));
   const auto& p = Tensor("object_root_pos_w");
   EXPECT_NEAR(p[0], 0.4F, 1e-5);
@@ -638,10 +594,8 @@ TEST_F(ShippedInferenceInThePedestalScene, TheObjectPoseIsReadThroughTheScenesWo
   EXPECT_NEAR(p[2], 0.1F, 1e-5) << "the pedestal lifts the base 0.7 m above the world";
 }
 
-/// A bring-up without a scene world (the real arm: `_base.yaml` +
-/// `robot.yaml`). The shipped object lane cannot place the object, so it goes
-/// inert — and the controller still configures, because the CM refuses every
-/// controller when one fails (#779 V3).
+/// Without a scene world (the real arm) the object lane goes inert but the
+/// controller still configures: the CM refuses all controllers if one fails (#779 V3).
 TEST(ShippedInferenceWithoutASceneWorld, ConfiguresWithTheObjectLaneInert) {
   YAML::Node cfg = fx::ShippedControllerNode("ur5e_p1b", "demo_inference_controller");
   cfg["inference"]["model_path"] = "fake_policy.onnx";
@@ -665,11 +619,11 @@ TEST(ShippedInferenceWithoutASceneWorld, ConfiguresWithTheObjectLaneInert) {
   ASSERT_EQ(ctrl.on_cleanup(rclcpp_lifecycle::State{}), CR::SUCCESS);
 }
 
-// ── §5 criterion 4 on the shipped heads ─────────────────────────────────────
+// §5 criterion 4 on the shipped heads
 
 TEST_F(ShippedInference, TheGripperHeadReachesTheHandInDeviceOrderWithSignsUndone) {
   const auto state = MakePregraspState();
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld(kNominalObject);
 
   std::vector<float> grip(out_sizes_[Out("gripper_action")]);
   for (std::size_t k = 0; k < grip.size(); ++k) {
@@ -708,11 +662,11 @@ TEST_F(ShippedInference, TheGripperHeadReachesTheHandInDeviceOrderWithSignsUndon
   }
 }
 
-// ── §5 criterion 5 on the shipped recurrent tensors ─────────────────────────
+// §5 criterion 5 on the shipped recurrent tensors
 
 TEST_F(ShippedInference, TheArmIntegratorStartsAtTheMeasuredArm) {
   const auto state = MakePregraspState();
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld(kNominalObject);
   ASSERT_TRUE(RunUntilAccepted(state));
   const auto& applied = Tensor("arm_applied_target_in");
   for (std::size_t i = 0; i < kC18.size(); ++i) {
@@ -729,16 +683,12 @@ TEST_F(ShippedInference, TheArmIntegratorStartsAtTheMeasuredArm) {
   EXPECT_FLOAT_EQ(Tensor("arm_applied_target_in")[0], 0.123F) << "then the feedback owns it";
 }
 
-// ── Reach gate: wiring against the model (the formula is unit-tested) ──────
+// Reach gate: wiring against the model (the formula is unit-tested)
 
-/// The shipped `contact_obj` points were recorded on the real hand, and the
-/// test model's hand does not fit them (58 mm mean, the thumb 115 mm: the gate
-/// is shut). This case gives the controller a pattern built on the test hand's
-/// own brackets instead — each bracket moved kPatternOffset off it, at right
-/// angles to its tip link and the policy x axis, with the signs kPatternSign
-/// (picked so the four offsets do not cancel in the object fit) — which puts
-/// the gate on its ramp with the brackets and the tip links far apart in what
-/// they would read.
+/// The shipped `contact_obj` points do not fit the test hand (gate stays shut),
+/// so build a pattern on its own brackets: each moved kPatternOffset off, at right
+/// angles to its tip link and policy x, signs picked so the offsets do not cancel
+/// in the object fit. The gate sits on its ramp; brackets and tips read far apart.
 class ShippedInferenceOnTheTestHandsPattern : public ShippedInference {
  protected:
   static constexpr double kPatternOffset = 0.012;  // m
@@ -791,7 +741,7 @@ TEST_F(ShippedInferenceOnTheTestHandsPattern,
        ReachPhaseMeasuresFromTheFingertipBracketsNotTheTipLinks) {
   const auto state = MakePregraspState();
   // First step: object far away, to learn where the observed tip links are.
-  InjectObjectInWorld({2.0, 2.0, 2.0}, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld({2.0, 2.0, 2.0});
   ASSERT_TRUE(RunUntilAccepted(state));
   EXPECT_LT(Tensor("reach_phase")[0], 1e-6F) << "two metres away is no proximity";
 
@@ -811,9 +761,8 @@ TEST_F(ShippedInferenceOnTheTestHandsPattern,
     bracket[i] = fx::BaseFromBaseLink(Eigen::Vector3d(b[0], b[1], b[2]));
   }
 
-  // Place the object where the contact points sit closest to the BRACKETS (the
-  // pole upside down, as trained — Rx(pi) in the policy frame): the
-  // least-squares origin for a fixed orientation is the mean of p_i − R·c_i.
+  // Object where the contact points sit closest to the BRACKETS (pole upside
+  // down, Rx(pi)): the least-squares origin is the mean of p_i − R·c_i.
   const Eigen::Quaterniond q_obj = ObjectRotation();
   const auto pattern = Pattern();
   const auto contact = [&](std::size_t i) { return pattern[i]; };
@@ -838,11 +787,8 @@ TEST_F(ShippedInferenceOnTheTestHandsPattern,
   ASSERT_GT(gate, 0.05) << "the fixture must put the gate on its ramp, or this proves nothing";
   ASSERT_LT(gate, 0.999);
 
-  // Invert the gate to recover the distance the controller actually measured:
-  // gate = exp(−(d/sigma)²) with no tactile hold armed, so d = sigma·sqrt(−ln gate).
-  // Comparing DISTANCES rather than gate values is what makes this test about
-  // the frame: the two candidates are 22.8 mm apart, far outside the oracle's
-  // own couple of millimetres.
+  // Invert gate = exp(−(d/sigma)²) (no tactile hold armed) and compare
+  // DISTANCES: the two frame candidates are 22.8 mm apart.
   constexpr double kSigma = 0.030;
   const double d_seen = kSigma * std::sqrt(-std::log(gate));
   EXPECT_NEAR(d_seen, d_bracket, 3e-3)
@@ -853,18 +799,13 @@ TEST_F(ShippedInferenceOnTheTestHandsPattern,
 
 TEST_F(ShippedInference, TheTactileHoldCountsPolicyStepsAndReadsTheRightFingers) {
   auto state = MakePregraspState();
-  InjectObjectInWorld({2.0, 2.0, 2.0}, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld({2.0, 2.0, 2.0});
   ASSERT_TRUE(RunUntilAccepted(state));
 
-  // Thumb + index + middle pressing, ring not: a grasp only if the FIRST tip
-  // reads the thumb group. A reversed mapping would put the silent ring first.
-  const auto devices = fx::MakeInferenceDeviceConfigs();
-  const auto& groups = devices.at("p1b").sensor_names;
-  SetForce(state, static_cast<int>(IndexOfName(groups, "thumb")), 1.0F);
-  SetForce(state, static_cast<int>(IndexOfName(groups, "index")), 1.0F);
-  SetForce(state, static_cast<int>(IndexOfName(groups, "middle")), 1.0F);
+  // Ring silent: a grasp only if the FIRST tip reads the thumb group.
+  SetThreeFingerForce(state, 1.0F);
 
-  // Four policy steps = twenty ticks. Counting ticks would have latched by now.
+  // Four policy steps = twenty ticks; counting ticks would have latched.
   for (int step = 1; step <= 4; ++step) {
     RunOnePolicyStep(state);
     EXPECT_FALSE(ctrl_->ReachHoldForTesting()) << "grasped step " << step;
@@ -875,9 +816,7 @@ TEST_F(ShippedInference, TheTactileHoldCountsPolicyStepsAndReadsTheRightFingers)
   EXPECT_FLOAT_EQ(Tensor("reach_phase")[0], 1.0F);
 
   // Release: the hold survives 99 empty steps and drops on the 100th.
-  for (const char* g : {"thumb", "index", "middle"}) {
-    SetForce(state, static_cast<int>(IndexOfName(groups, g)), 0.0F);
-  }
+  SetThreeFingerForce(state, 0.0F);
   for (int step = 1; step <= 99; ++step) {
     RunOnePolicyStep(state);
   }
@@ -888,20 +827,13 @@ TEST_F(ShippedInference, TheTactileHoldCountsPolicyStepsAndReadsTheRightFingers)
 }
 
 TEST_F(ShippedInference, AReactivationDoesNotInheritTheTactileHold) {
-  // The latch is cross-tick state like the recurrent buffers, and the gap makes
-  // the same statement about it: the hand has been out of this controller's
-  // hands since, so a grasp it latched before cannot speak for now. Every held
-  // tick of the new activation (the closed-chain walk-in is dozens of them)
-  // reports `reach_hold` on its diagnostic row before the first accepted step.
+  // The latch is cross-tick state: the hand was out of this controller's hands
+  // during the gap, so an earlier grasp cannot speak for now.
   auto state = MakePregraspState();
-  InjectObjectInWorld({2.0, 2.0, 2.0}, Eigen::Quaterniond::Identity());
+  InjectObjectInWorld({2.0, 2.0, 2.0});
   ASSERT_TRUE(RunUntilAccepted(state));
 
-  const auto devices = fx::MakeInferenceDeviceConfigs();
-  const auto& groups = devices.at("p1b").sensor_names;
-  for (const char* g : {"thumb", "index", "middle"}) {
-    SetForce(state, static_cast<int>(IndexOfName(groups, g)), 1.0F);
-  }
+  SetThreeFingerForce(state, 1.0F);
   for (int step = 0; step < 5; ++step) {
     RunOnePolicyStep(state);
   }
@@ -913,8 +845,7 @@ TEST_F(ShippedInference, AReactivationDoesNotInheritTheTactileHold) {
 }
 
 TEST_F(ShippedInference, AStaleObjectPoseHolds) {
-  // The reach gate and the object tensors both need it; without a sample the
-  // policy must not run.
+  // Without an object sample the policy must not run.
   const auto state = MakePregraspState();
   for (int t = 0; t < 20; ++t) {
     static_cast<void>(ctrl_->Compute(state));
@@ -923,12 +854,9 @@ TEST_F(ShippedInference, AStaleObjectPoseHolds) {
   EXPECT_EQ(engine_->run_count, 0);
 }
 
-// ── Observability: the CSV lane and hold reasons (Phase 4) ─────────────────
-//
-// A hold commands the same latched position whatever caused it, so without a
-// recorded reason a run that held on every tick reads like a policy that chose
-// to stand still. These pin that each hold is named, that a policy step is
-// marked, and that what the row reports is what the policy was actually shown.
+// Observability: the CSV lane and hold reasons. A hold commands the same latched
+// position whatever caused it, so each hold must be named, a policy step marked,
+// and the row must report what the policy was shown.
 
 TEST_F(ShippedInference, ShipsItsCsvLogs) {
   const YAML::Node logs = cfg_["logs"];
@@ -952,8 +880,7 @@ TEST_F(ShippedInference, TheDiagFileIsOpenedUnderTheSessionWithTheReachTipColumn
   ASSERT_TRUE(fs::exists(diag)) << "configure must open " << diag;
   EXPECT_TRUE(fs::exists(dir / "ur5e_state.csv"));
   EXPECT_TRUE(fs::exists(dir / "p1b_state.csv"));
-  // Earlier tests in this binary append to the same file; only rows written
-  // from here on belong to this controller.
+  // Earlier tests append to the same file; only rows from here on are ours.
   const auto offset = fs::file_size(diag);
 
   const auto state = MakePregraspState();
@@ -993,10 +920,8 @@ TEST_F(ShippedInference, EveryHeldTickNamesItsReason) {
   using integrated_bringup::InferenceHoldReason;
   const auto state = MakePregraspState();
 
-  // No object yet. The projection first walks in from its reference seed —
-  // those ticks hold on the closed chain, whose fingertip poses are not yet
-  // this configuration's — and then, with the chain converged, the missing
-  // object is what holds.
+  // No object yet: the walk-in holds on the closed chain first, then, converged,
+  // the missing object holds.
   InferenceHoldReason reason = InferenceHoldReason::kNone;
   for (int t = 0; t < 600 && reason != InferenceHoldReason::kObject; ++t) {
     last_out_ = ctrl_->Compute(state);
@@ -1034,18 +959,16 @@ TEST_F(ShippedInference, TheDiagRowReportsWhatThePolicyWasShown) {
   };
 
   auto state = MakePregraspState();
-  // Distinct sub-threshold forces, so each column is traceable to its group
-  // without arming the tactile hold.
+  // Distinct sub-threshold forces: traceable per group without arming the hold.
   const auto sensors = fx::MakeInferenceDeviceConfigs().at("p1b").sensor_names;
   const std::vector<std::pair<std::string, float>> forces = {
       {"thumb", 0.1F}, {"index", 0.2F}, {"middle", 0.3F}, {"ring", 0.4F}};
   for (const auto& [group, f] : forces) {
     SetForce(state, static_cast<int>(IndexOfName(sensors, group)), f);
   }
-  InjectObjectInWorld(kNominalObject, Eigen::Quaterniond::Identity());
-  // A NON-zero arm head, distinct per joint: with the default zeros the policy
-  // target coincides with an unset `goal_positions`, and both the goal and the
-  // lag checks below would pass with those lanes not written at all.
+  InjectObjectInWorld(kNominalObject);
+  // Non-zero arm head: with zeros the target equals an unset `goal_positions`
+  // and the goal and lag checks would pass with those lanes never written.
   std::array<double, 6> arm_target{};
   auto& arm_head = engine_->next_output[Out("arm_action")];
   for (std::size_t i = 0; i < arm_target.size(); ++i) {
@@ -1084,17 +1007,15 @@ TEST_F(ShippedInference, TheDiagRowReportsWhatThePolicyWasShown) {
   for (std::size_t i = 0; i < forces.size(); ++i) {
     EXPECT_NEAR(step.tip_force[i], forces[i].second, 1e-6) << forces[i].first;
   }
-  // The arm stands at C18 and the target is C18 + 0.01·(i+1), so the lag is the
-  // last joint's 0.06 — and goal_positions carries the target itself, not the
-  // rate-bounded command (which may only step one tick of v_max from C18).
+  // Lag is the last joint's 0.06; goal_positions carries the target itself, not
+  // the rate-bounded command.
   EXPECT_NEAR(step.arm_lag_max, 0.06, 1e-6);
   for (std::size_t i = 0; i < arm_target.size(); ++i) {
     EXPECT_NEAR(last_out_.devices[0].goal_positions[i], arm_target[i], 1e-6)
         << "goal_positions carries the policy's own target, joint " << i;
   }
 
-  // Between steps the action is replayed: not held, not a step, and the gate
-  // value the policy saw stays on the row.
+  // Between steps the action is replayed: not held, not a step, gate unchanged.
   last_out_ = ctrl_->Compute(state);
   drain();
   const auto replay = rows.back();
@@ -1103,11 +1024,8 @@ TEST_F(ShippedInference, TheDiagRowReportsWhatThePolicyWasShown) {
   EXPECT_DOUBLE_EQ(replay.reach_phase, step.reach_phase);
 }
 
-// ── The shipped pole overlay (sim_overlays/inference_pole.yaml) ─────────────
-//
-// It exists to put the sim where the policy was trained, and every value in it
-// is derived from something this suite already pins — so derive them again here
-// instead of trusting the file.
+// The shipped pole overlay: every value in it derives from something pinned
+// above, so derive them again instead of trusting the file.
 
 namespace {
 
@@ -1121,9 +1039,7 @@ YAML::Node PoleOverlay() {
 
 TEST(ShippedPoleOverlay, StartsTheHandAtThePolicysSynergyZeroShapeInThisHandsConvention) {
   const YAML::Node overlay = PoleOverlay();
-  // The sim's command order comes from the profile's own sim config, not from
-  // a literal, so a reordered roster fails here instead of shipping a hand
-  // whose joints are shuffled.
+  // Command order from the profile's sim config, so a reordered roster fails.
   const std::string sim_path =
       std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/ur5e_p1b/mujoco_simulator.yaml";
   const auto order = YAML::LoadFile(sim_path)["mujoco_simulator"]["ros__parameters"]
@@ -1154,14 +1070,11 @@ TEST(ShippedPoleOverlay, PutsThePoleAtTheTrainingNominalInThePolicyFrame) {
   const auto rpy = pool["rpy"].as<std::vector<double>>();
   ASSERT_EQ(p.size(), 3U);
   ASSERT_EQ(rpy.size(), 3U);
-  // The sim world IS the policy frame (both are URDF `base`), so what the
-  // overlay spawns is literally what the policy will be shown — the pole under
-  // the reset posture's palm, not on the far side of the robot.
+  // Sim world IS the policy frame (URDF `base`): spawned == shown.
   const Eigen::Vector3d p_pf(p[0], p[1], p[2]);
   EXPECT_NEAR(p_pf.x(), kNominalObject.x(), 1e-9);
   EXPECT_NEAR(p_pf.y(), kNominalObject.y(), 1e-9);
-  // The centre rests at 0.075 (h 0.15 on a z = 0 floor); a few mm above so the
-  // spawn does not start interpenetrating, and no more than that.
+  // Centre rests at 0.075 (h 0.15 on z = 0); spawn at most 1 cm above.
   EXPECT_GT(p_pf.z(), kNominalObject.z());
   EXPECT_LE(p_pf.z(), kNominalObject.z() + 0.010);
   // ZYX: R = Rz(yaw) Ry(pitch) Rx(roll). The training pole's axis points DOWN.

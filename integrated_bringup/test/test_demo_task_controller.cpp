@@ -1,23 +1,10 @@
-// ── DemoTaskController unit tests (#149) ─────────────────────────────────────
-//
-// Two tiers, no ROS node / DDS involved (deterministic; no domain isolation
-// needed):
-//
+// DemoTaskController unit tests (#149); no ROS node / DDS.
 //   1. URDF-backed fixture (iiwa7_leap serial profile, mirroring
-//      test_task_arm_cache_equivalence's model topology): drives the CM
-//      bring-up sequence by hand (SetSystemModelConfig → SetSharedModelBuilder
-//      → SetControlRate → LoadConfig → SetDeviceNameConfigs) so the combined
-//      -model cache is fresh and ComputeControl's CLIK / trajectory / grasp /
-//      contact_stop / ToF paths actually run — unlike the joint/wbc sister
-//      tests, DemoTaskController gates ALL of ComputeControl behind the cache
-//      (compute.cpp E-stop/cache-readiness check), so an empty-URDF controller
-//      exercises none of it.
-//   2. Model-less tests: E-STOP wire path without arm_handle_ and the
-//      LoadConfig YAML validation throws.
-//
-// The arm is closed-loop simulated as a perfect position tracker (measured ←
-// commanded each tick); the hand is optionally pinned (external object) for
-// the contact_stop scenarios, mirroring test_demo_joint_controller.
+//      test_task_arm_cache_equivalence's model topology): CM bring-up by hand.
+//      This controller gates ALL of ComputeControl behind the combined-model
+//      cache, so an empty-URDF controller would exercise none of it.
+//   2. Model-less tests: E-STOP wire path without arm_handle_, LoadConfig throws.
+// The arm is a perfect position tracker; the hand is optionally pinned (object).
 
 #include "csv_log_fixture.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
@@ -79,10 +66,8 @@ using integrated_bringup::testfx::SetFingertipForce;
 using integrated_bringup::testfx::SharedIiwa7LeapBuilder;
 using integrated_bringup::testfx::SharedIiwa7LeapModelConfig;
 
-// ── Controller YAML (inline — required keys + test-friendly speeds) ──────────
-// estop.arm_safe_position is all-zero so the E-STOP test observes motion away
-// from kArmHome. Trajectory speeds are faster than the shipped iiwa7_leap
-// config to keep tick counts small; the control law is speed-agnostic.
+// Zero arm_safe_position makes E-STOP motion away from kArmHome observable.
+// Speeds exceed the shipped config to keep tick counts small.
 const char* const kTaskYaml = R"(
 arm_dof: 7
 kp_translation: [5.0, 5.0, 5.0]
@@ -117,16 +102,12 @@ topics:
 logs:
   - msg_type: rtc_msgs/DeviceStateLog
     instance: iiwa7_state
-  # #310: pins the TaskDiagLog msg_type string against LoadConfig's closed set.
-  # The deployed YAMLs carry this entry, so a drift between the literal here and
-  # kTaskDiagLogMsgType would otherwise only surface as a configure throw at
-  # launch — this fixture turns that into a test failure.
+  # #310: pins the TaskDiagLog msg_type against LoadConfig's closed set.
   - msg_type: integrated_bringup/TaskDiagLog
     instance: task_diag
 )";
 
-// ZYX (yaw·pitch·roll) rotation — matches DrainTargetSlot's 6-DOF target
-// composition and pinocchio::rpy::matrixToRpy.
+// ZYX (yaw·pitch·roll), matching DrainTargetSlot and pinocchio::rpy::matrixToRpy.
 Eigen::Matrix3d RpyToMatrix(double r, double p, double y) {
   return (Eigen::AngleAxisd(y, Eigen::Vector3d::UnitZ()) *
           Eigen::AngleAxisd(p, Eigen::Vector3d::UnitY()) *
@@ -138,48 +119,97 @@ double GeodesicAngle(const Eigen::Matrix3d& a, const Eigen::Matrix3d& b) {
   return Eigen::AngleAxisd(a.transpose() * b).angle();
 }
 
+// Production bring-up order (rt_controller_node_params.cpp): system model +
+// shared builder → LoadConfig → control rate → device configs.
+void BringUp(
+    DemoTaskController& ctrl, const std::string& yaml,
+    const std::map<std::string, rtc::DeviceNameConfig>& configs = MakeIiwa7LeapDeviceConfigs()) {
+  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
+  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
+  ctrl.SetControlRate(1.0 / kDt);
+  ctrl.LoadConfig(YAML::Load(yaml));
+  ctrl.SetDeviceNameConfigs(configs);
+}
+
+// Translation offset from `tcp0`; values[3..] are null-space references around home.
+template <typename Tcp>
+std::array<double, kArmDof> ArmTarget(const Tcp& tcp0, double dx, double dy, double dz,
+                                      double posture_offset = 0.0) {
+  std::array<double, kArmDof> target{};
+  target[0] = tcp0[0] + dx;
+  target[1] = tcp0[1] + dy;
+  target[2] = tcp0[2] + dz;
+  for (int i = 3; i < kArmDof; ++i) {
+    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)] + posture_offset;
+  }
+  return target;
+}
+
+void ExpectArmAtHome(const ControllerOutput& out, double tol, const char* what) {
+  for (int i = 0; i < kArmDof; ++i) {
+    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
+                kArmHome[static_cast<std::size_t>(i)], tol)
+        << "arm joint " << i << " " << what;
+  }
+}
+
+rclcpp_lifecycle::State InactiveState() {
+  return rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "inactive");
+}
+
+constexpr auto kSuccess = rtc::RTControllerInterface::CallbackReturn::SUCCESS;
+constexpr auto kIdlePhase = static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle);
+
 // ── URDF-backed fixture ──────────────────────────────────────────────────────
 
 class TaskControllerUrdfTest : public ::testing::Test {
  protected:
-  /// YAML LoadConfig receives. Overridden by fixtures that need extra blocks
-  /// (e.g. `force_pi_grasp`); the default keeps every existing test byte-identical.
+  /// YAML LoadConfig receives; overridden to add blocks (e.g. `force_pi_grasp`).
   virtual std::string ControllerYaml() const { return kTaskYaml; }
 
-  /// Grasp mode the controller runs under from its FIRST tick, applied after
-  /// LoadConfig. Overridden to build a history with no force_pi tick in it — some
-  /// published grasp fields are FSM latches, so "never published" and "published
-  /// then switched away from" are different states. The default returns what
-  /// LoadConfig resolved, so the base fixture stays a no-op rather than pinning
-  /// the mode behind the YAML's back.
+  /// Grasp mode from the FIRST tick. Overridable because some published grasp
+  /// fields are FSM latches: "never published" differs from "published, then
+  /// switched away". The default is what LoadConfig resolved.
   virtual integrated_bringup::GraspHandMode InitialMode() const {
     return ctrl_->get_gains().grasp_hand_mode;
   }
 
   void SetUp() override {
     ctrl_ = std::make_unique<DemoTaskController>("", DemoTaskController::Gains{});
-    // Production bring-up sequence (rt_controller_node_params.cpp): system
-    // model + shared builder → PreConfigure(LoadConfig) → control rate →
-    // device configs (triggers OnDeviceConfigsSet: reorder map + TCP frame
-    // registration on the combined cache).
-    ctrl_->SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-    ctrl_->SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-    ctrl_->SetControlRate(1.0 / kDt);
-    ctrl_->LoadConfig(YAML::Load(ControllerYaml()));
-    ctrl_->SetDeviceNameConfigs(MakeIiwa7LeapDeviceConfigs());
-    {
-      auto g = ctrl_->get_gains();
-      g.grasp_hand_mode = InitialMode();
-      ctrl_->set_gains(g);
-    }
+    BringUp(*ctrl_, ControllerYaml());
+    SetHandMode(InitialMode());
 
     state_ = MakeIiwa7LeapState();
     // First tick: cache Update + arm/hand hold self-init.
     last_out_ = ctrl_->Compute(state_);
   }
 
-  // Closed-loop tick: the plant is a perfect position tracker. The hand can be
-  // pinned (feedback_hand=false) to emulate an object blocking the fingers.
+  void SetHandMode(integrated_bringup::GraspHandMode mode) {
+    auto g = ctrl_->get_gains();
+    g.grasp_hand_mode = mode;
+    ctrl_->set_gains(g);
+  }
+
+  void SetPairForce(float fz) {
+    SetFingertipForce(state_, 0, fz);
+    SetFingertipForce(state_, 1, fz);
+  }
+
+  // Force-only stream: inference groups, no raw sensor lane.
+  void SetForceOnlyLane(int groups = 2) {
+    state_.devices[1].num_inference_groups = groups;
+    state_.devices[1].num_sensor_channels = 0;
+  }
+
+  template <typename Target>
+  void ExpectTcpAt(const Target& target, double tol) {
+    const auto tcp = ctrl_->tcp_position();
+    for (std::size_t i = 0; i < 3; ++i) {
+      EXPECT_NEAR(tcp[i], target[i], tol) << "tcp axis " << i;
+    }
+  }
+
+  // Closed-loop tick; feedback_hand=false pins the hand (object blocking it).
   ControllerOutput RunTicks(int n, bool feedback_hand = true) {
     for (int i = 0; i < n; ++i) {
       state_.iteration += 1;
@@ -211,19 +241,14 @@ class TaskControllerUrdfTest : public ::testing::Test {
 
 // ── Self-init & hold ─────────────────────────────────────────────────────────
 
-// First tick seeds the TCP hold from the fresh combined-model cache; with no
-// target the arm must hold the measured pose and publish a valid arm-tip TF +
-// all four (serial-FK) fingertip TFs.
+// With no target the arm holds the measured pose and publishes the arm-tip and
+// all four serial-FK fingertip TFs.
 TEST_F(TaskControllerUrdfTest, SelfInitHoldsMeasuredPoseAndPublishesTf) {
   auto out = RunTicks(5);
   EXPECT_TRUE(out.valid);
   EXPECT_EQ(out.num_devices, 2);
   EXPECT_EQ(out.devices[0].goal_type, rtc::GoalType::kTask);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " drifted while holding";
-  }
+  ExpectArmAtHome(out, 1e-6, "drifted while holding");
   EXPECT_TRUE(out.arm_tip_pose_valid);
   EXPECT_FALSE(out.virtual_tcp_pose_valid);
   for (std::size_t f = 0; f < 4; ++f) {
@@ -237,35 +262,22 @@ TEST_F(TaskControllerUrdfTest, SelfInitHoldsMeasuredPoseAndPublishesTf) {
 
 // ── CLIK tracking ────────────────────────────────────────────────────────────
 
-// 3-DOF mode: a translation-only TCP target (values[0..2]) with null-space
-// references (values[3..6]) converges through the quintic trajectory + damped
-// pseudoinverse + null-space secondary task.
+// 3-DOF: values[0..2] is the TCP target, values[3..6] null-space references.
 TEST_F(TaskControllerUrdfTest, Clik3DofConvergesToTranslationTarget) {
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.03;
-  target[1] = tcp0[1] - 0.02;
-  target[2] = tcp0[2] + 0.02;
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.03, -0.02, 0.02);
   ctrl_->SetDeviceTarget(0, target);
 
   RunTicks(600);
 
-  const auto tcp = ctrl_->tcp_position();
-  EXPECT_NEAR(tcp[0], target[0], 1e-3);
-  EXPECT_NEAR(tcp[1], target[1], 1e-3);
-  EXPECT_NEAR(tcp[2], target[2], 1e-3);
+  ExpectTcpAt(target, 1e-3);
   const auto err = ctrl_->position_error();
   EXPECT_LT(std::abs(err[0]), 1e-3);
   // Publish-side goal mirrors the commanded TCP target.
   EXPECT_NEAR(last_out_.task_goal_positions[0], target[0], 1e-12);
 }
 
-// 6-DOF mode: position + orientation target (rpy). The goal rotation is the
-// current tool rotation composed with a 0.3 rad Z rotation — well under the
-// π-split margin, so the single-segment path runs.
+// 6-DOF: 0.3 rad about Z is well under the π-split margin (single segment).
 TEST_F(TaskControllerUrdfTest, Clik6DofConvergesToPoseTarget) {
   auto gains = ctrl_->get_gains();
   gains.control_6dof = true;
@@ -298,36 +310,20 @@ TEST_F(TaskControllerUrdfTest, Clik6DofConvergesToPoseTarget) {
 // test_task_dls_convergence.cpp. What has to be pinned HERE is that the shipped
 // controller reaches that law at all, on the surfaces that bypass configure.
 //
-// Each of these drives one tick from a fixed state and reads the arm command,
-// which is desired_q_ after integrating dq_. The plant is a perfect tracker, so
-// a single tick from an identical start makes the command a direct readout of
-// the joint velocity the law produced.
+// From one fixed state the arm command is a direct readout of the joint velocity.
 
 namespace {
 
-// One tick from a chosen arm state under the given gains; returns the arm
-// command. Fresh controller each time so no trajectory/seed state carries over
-// between the gain settings being compared.
+// Arm command under the given gains, from a fresh controller.
 //
-// `six_dof` is a parameter rather than kTaskYaml's value because all three
-// shipped robot configs run `control_6dof: true`. A suite that only drove the
-// YAML's 3-DOF default would leave the lane that actually ships uncovered and
-// stay green for a mutation of the 6-D arm of the ternary alone.
-//
-// `extended` puts the arm at q = 0 — iiwa7 fully extended, where every joint
-// axis is either on the tool's line or parallel to its neighbours' and the
-// Jacobian collapses to σ_min = EXACTLY 0 (the same pose sits at the bottom of
-// test_task_dls_convergence.cpp's recorded σ_min range). It is the only pose at
-// which the σ₀ floor is observable: everywhere else σ_min far exceeds both a
-// sub-floor σ₀ and its floor, and λ² is 0 on either side of the comparison.
+// `six_dof`: all shipped robot configs run `control_6dof: true`, so both lanes
+// are driven. `extended`: q = 0, where σ_min is EXACTLY 0 (the same pose sits at
+// the bottom of test_task_dls_convergence.cpp's recorded σ_min range) — the only
+// pose at which the σ₀ floor is observable.
 std::array<double, kArmDof> CommandUnderGains(
     bool six_dof, bool extended, const std::function<void(DemoTaskController::Gains&)>& mutate) {
   DemoTaskController ctrl("", DemoTaskController::Gains{});
-  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-  ctrl.SetControlRate(1.0 / kDt);
-  ctrl.LoadConfig(YAML::Load(kTaskYaml));
-  ctrl.SetDeviceNameConfigs(MakeIiwa7LeapDeviceConfigs());
+  BringUp(ctrl, kTaskYaml);
 
   auto state = MakeIiwa7LeapState();
   if (extended) {
@@ -337,23 +333,18 @@ std::array<double, kArmDof> CommandUnderGains(
   }
   static_cast<void>(ctrl.Compute(state));  // seed the hold target from the measured pose
 
-  // set_gains() writes the POD straight into the SeqLock: no LoadConfig, no
-  // parameter callback. This is exactly the surface the point-of-use halves of
-  // NUM-1 (λ_max) and NUM-2 (σ₀) exist for.
+  // set_gains() bypasses LoadConfig and the parameter callback: the surface the
+  // point-of-use halves of NUM-1 (λ_max) and NUM-2 (σ₀) exist for.
   auto g = ctrl.get_gains();
   g.control_6dof = six_dof;
   mutate(g);
   ctrl.set_gains(g);
 
-  // One tick under the selected branch before the goal is authored: the 6-DOF
-  // read path is what fills the rpy entries of actual_task_positions, and the
-  // pose target below is expressed relative to them.
+  // The 6-DOF read path fills the rpy entries the pose target is relative to.
   state.iteration += 1;
   const ControllerOutput seed = ctrl.Compute(state);
 
-  // A target the law has to work against — otherwise the task velocity is zero
-  // and every damping setting produces the same (zero) command, which would
-  // make every test below vacuous.
+  // A zero task velocity would make every damping setting give the same command.
   const auto tcp0 = ctrl.tcp_position();
   if (six_dof) {
     const std::array<double, 6> target = {tcp0[0] + 0.05,
@@ -364,26 +355,12 @@ std::array<double, kArmDof> CommandUnderGains(
                                           seed.actual_task_positions[5] + 0.2};
     ctrl.SetDeviceTarget(0, target);
   } else {
-    std::array<double, kArmDof> target{};
-    target[0] = tcp0[0] + 0.05;
-    target[1] = tcp0[1] - 0.04;
-    target[2] = tcp0[2] + 0.03;
-    for (int i = 3; i < kArmDof; ++i) {
-      target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)] + 0.2;
-    }
-    ctrl.SetDeviceTarget(0, target);
+    ctrl.SetDeviceTarget(0, ArmTarget(tcp0, 0.05, -0.04, 0.03, 0.2));
   }
 
-  // Ticked WITHOUT feeding the command back into the state, for two reasons.
-  // The pose stays exactly where it was put, so `extended`'s rank-deficient
-  // Jacobian is still rank-deficient on the tick that is measured — a perfect
-  // tracker would walk straight off it. And the measurement stays the
-  // trajectory's start, so the task error is the trajectory's own displacement:
-  // one tick would leave it at zero (a rest-to-rest quintic has zero position
-  // AND zero velocity at t = 0), which made the whole comparison read the
-  // null-space term alone and collapse to nothing on the 6-DOF lane, which has
-  // no posture task at all. kTrialTicks lands mid-trajectory, where the error
-  // and the feedforward are both largest.
+  // No command feedback: a tracker would walk off the `extended` singularity, and
+  // the task error would not be the trajectory's own displacement. A
+  // rest-to-rest quintic is zero at t = 0, so measure mid-trajectory.
   constexpr int kTrialTicks = 40;
   ControllerOutput out{};
   for (int t = 0; t < kTrialTicks; ++t) {
@@ -398,15 +375,24 @@ std::array<double, kArmDof> CommandUnderGains(
   return cmd;
 }
 
-// Non-finite input reads as infinity (max_abs.hpp): a naive running max would
-// report 0 for two all-NaN commands and pass every `== 0` assertion below —
-// the same laundering FloorMaxDamping exists to prevent.
+// NaN reads as infinity (max_abs.hpp), so all-NaN commands cannot pass `== 0`.
 using integrated_bringup::testfx::MaxAbsDiff;
+
+// Shell of radius `sigma0` with ceiling `lambda_max`; 100.0 puts every pose inside.
+std::function<void(DemoTaskController::Gains&)> Shell(double sigma0, double lambda_max) {
+  return [=](DemoTaskController::Gains& g) {
+    g.singularity_threshold = sigma0;
+    g.max_damping = lambda_max;
+  };
+}
+
+bool AnyNonFinite(const std::array<double, kArmDof>& values) {
+  return std::any_of(values.begin(), values.end(), [](double v) { return !std::isfinite(v); });
+}
 
 }  // namespace
 
-// Every case below runs on BOTH task dimensions. The 3-DOF lane is kTaskYaml's
-// default; the 6-DOF lane is what config/{ur5e_p1a,ur5e_p1b,iiwa7_leap} ship.
+// Both task dimensions: 3-DOF is kTaskYaml, 6-DOF is what the robot configs ship.
 class TaskControllerDlsBinding : public ::testing::TestWithParam<bool> {
  protected:
   [[nodiscard]] std::array<double, kArmDof> Command(
@@ -420,12 +406,8 @@ INSTANTIATE_TEST_SUITE_P(BothTaskDimensions, TaskControllerDlsBinding, ::testing
                            return info.param ? "SixDof" : "ThreeDof";
                          });
 
-// Tier 1, in the binding's own units. At a well-conditioned pose the §6.5 ramp
-// damps by EXACTLY zero, so λ_max is not read at all and changing it must leave
-// the command bit-identical. Under the retired constant-λ law every λ change
-// moved the command, so this is a direct discriminator between the two laws —
-// not a restatement of AdaptiveDampingSquared's unit test, which cannot see
-// whether this controller calls it.
+// At a well-conditioned pose the §6.5 ramp damps by exactly zero, so λ_max must
+// not move the command (a constant-λ law would).
 TEST_P(TaskControllerDlsBinding, LambdaMaxIsInertOutsideTheSingularityShell) {
   const auto a = Command([](DemoTaskController::Gains& g) { g.max_damping = 0.05; });
   const auto b = Command([](DemoTaskController::Gains& g) { g.max_damping = 0.5; });
@@ -434,41 +416,21 @@ TEST_P(TaskControllerDlsBinding, LambdaMaxIsInertOutsideTheSingularityShell) {
          "§6.5 ramp (which is exactly 0 there), it is running something that always damps";
 }
 
-// The partner: inflate σ₀ past the pose's σ_min so the whole workspace is inside
-// the shell, and λ_max must now move the command. Without this the test above
-// would also pass on a controller that ignored λ_max entirely.
+// Partner of the test above, which a controller ignoring λ_max would also pass.
 TEST_P(TaskControllerDlsBinding, LambdaMaxMovesTheCommandInsideTheShell) {
-  const auto a = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = 0.05;
-  });
-  const auto b = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = 0.5;
-  });
+  const auto a = Command(Shell(100.0, 0.05));
+  const auto b = Command(Shell(100.0, 0.5));
   EXPECT_GT(MaxAbsDiff(a, b), 1e-9)
       << "inside the shell λ² = λ_max²(1 − (σ_min/σ₀)²), so λ_max must reach the command";
 }
 
-// NUM-1's point-of-use half, which this controller is the first in-tree consumer
-// of (modification-guide §Adding a New Controller, gain-floor rule). A λ_max below
-// kMinMaxDamping arriving through set_gains() never passes LoadConfig or the
-// parameter callback, so only the tick's own FloorMaxDamping can catch it: the
-// command must equal the FLOORED one, not the raw one. σ₀ is inflated so λ² is
-// non-zero and the floor is observable at all.
+// NUM-1 point-of-use: a sub-floor λ_max from set_gains() passes neither
+// LoadConfig nor the parameter callback, so only the tick's FloorMaxDamping
+// can raise it.
 TEST_P(TaskControllerDlsBinding, PointOfUseFloorsLambdaMaxFromSetGains) {
-  const auto below = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = 1e-9;  // below kMinMaxDamping
-  });
-  const auto at_floor = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = rtc::compliance::kMinMaxDamping;
-  });
-  const auto unfloored = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = 1e-3;  // a value the floor does NOT change
-  });
+  const auto below = Command(Shell(100.0, 1e-9));  // below kMinMaxDamping
+  const auto at_floor = Command(Shell(100.0, rtc::compliance::kMinMaxDamping));
+  const auto unfloored = Command(Shell(100.0, 1e-3));  // a value the floor does NOT change
 
   EXPECT_EQ(MaxAbsDiff(below, at_floor), 0.0)
       << "a sub-floor λ_max from set_gains() must be raised to kMinMaxDamping on the tick";
@@ -477,31 +439,13 @@ TEST_P(TaskControllerDlsBinding, PointOfUseFloorsLambdaMaxFromSetGains) {
          "equality above would hold for any floor or none";
 }
 
-// NUM-2's point-of-use half, the σ₀ partner of the test above. σ₀ ≤ 0 arriving
-// through set_gains() is NOT a stricter shell — AdaptiveDampingSquared
-// short-circuits on `sigma0 <= 0.0` and returns λ² = 0 for every σ_min, so §6.5
-// is disarmed at every pose INCLUDING a genuinely singular one, where J Jᵀ is
-// only positive semi-definite and Eigen's LLT still reports Success. Nothing
-// else in the chain reports it either; the arm just gets an undamped J⁺.
-//
-// Read the assertion as the mutation it is written against: with the floor, σ₀
-// becomes kMinSigma0 > σ_min = 0, the pose is inside the shell, and λ_max
-// reaches the command. Delete the floor and λ² is 0, which makes λ_max inert and
-// collapses this difference to exactly zero — the same signature
-// LambdaMaxIsInertOutsideTheSingularityShell asserts on purpose one pose over.
+// NUM-2 point-of-use: σ₀ ≤ 0 is not a stricter shell — λ² is 0 for every σ_min,
+// so §6.5 is disarmed even at a singular pose, unreported (Eigen's LLT still
+// says Success). With the floor the extended pose is inside the shell and λ_max
+// reaches the command; without it the difference is exactly zero.
 TEST_P(TaskControllerDlsBinding, PointOfUseFloorsSigma0FromSetGains) {
-  const auto a = Command(
-      [](DemoTaskController::Gains& g) {
-        g.singularity_threshold = 0.0;  // disarms §6.5 everywhere if it survives
-        g.max_damping = 0.05;
-      },
-      /*extended=*/true);
-  const auto b = Command(
-      [](DemoTaskController::Gains& g) {
-        g.singularity_threshold = 0.0;
-        g.max_damping = 0.5;
-      },
-      /*extended=*/true);
+  const auto a = Command(Shell(0.0, 0.05), /*extended=*/true);
+  const auto b = Command(Shell(0.0, 0.5), /*extended=*/true);
 
   EXPECT_GT(MaxAbsDiff(a, b), 1e-9)
       << "λ_max was inert at a rank-deficient pose under σ₀ = 0, i.e. λ² = 0: the σ₀ ≤ 0 that "
@@ -512,69 +456,36 @@ TEST_P(TaskControllerDlsBinding, PointOfUseFloorsSigma0FromSetGains) {
   }
 }
 
-// A non-finite λ_max is NOT laundered into a plausible one — FloorMaxDamping
-// passes it through so the corruption stays visible downstream instead of the
-// controller quietly running a damping shell that looks armed.
+// FloorMaxDamping passes a non-finite λ_max through so the corruption stays
+// visible instead of running a shell that looks armed.
 TEST_P(TaskControllerDlsBinding, NonFiniteLambdaMaxIsNotLaunderedIntoTheFloor) {
-  const auto nan_gain = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = std::numeric_limits<double>::quiet_NaN();
-  });
-  const auto floored = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = 100.0;
-    g.max_damping = rtc::compliance::kMinMaxDamping;
-  });
-  bool any_non_finite = false;
-  for (const double v : nan_gain) {
-    any_non_finite = any_non_finite || !std::isfinite(v);
-  }
+  const auto nan_gain = Command(Shell(100.0, std::numeric_limits<double>::quiet_NaN()));
+  const auto floored = Command(Shell(100.0, rtc::compliance::kMinMaxDamping));
+  const bool any_non_finite = AnyNonFinite(nan_gain);
   EXPECT_TRUE(any_non_finite)
       << "std::max(1e-4, NaN) == 1e-4 would have laundered this into a finite command; the "
          "non-finite value must survive to the downstream finite check";
   EXPECT_GT(MaxAbsDiff(nan_gain, floored), 0.0);
 }
 
-// The σ₀ twin of the case above, and the reason FloorSigma0 is a symbol rather
-// than a `std::max` at each site: `max(1e-6, NaN) == 1e-6` is a shell of radius
-// 1e-6, which no reachable pose enters — so the corrupt gain reads back as a
-// controller that is armed and simply never triggers, with no fault and no log.
-// Passed through, the NaN reaches λ² and then the command, where
-// ValidateControllerOutput rejects the tick at the actuator boundary.
+// σ₀ twin, and why FloorSigma0 is a symbol: `max(1e-6, NaN) == 1e-6` is a shell
+// no pose enters. Passed through, the NaN reaches the command and
+// ValidateControllerOutput rejects the tick.
 TEST_P(TaskControllerDlsBinding, NonFiniteSigma0IsNotLaunderedIntoTheFloor) {
-  const auto nan_gain = Command([](DemoTaskController::Gains& g) {
-    g.singularity_threshold = std::numeric_limits<double>::quiet_NaN();
-    g.max_damping = 0.05;
-  });
-  bool any_non_finite = false;
-  for (const double v : nan_gain) {
-    any_non_finite = any_non_finite || !std::isfinite(v);
-  }
+  const auto nan_gain = Command(Shell(std::numeric_limits<double>::quiet_NaN(), 0.05));
+  const bool any_non_finite = AnyNonFinite(nan_gain);
   EXPECT_TRUE(any_non_finite)
       << "a NaN σ₀ was laundered into 1e-6 — the operator's corrupt gain has been traded for a "
          "silently disarmed singularity guard";
 }
 
-// The ok=false lane. A NaN joint state reaches FK and makes the Jacobian
-// non-finite; DifferentialIk then reports ok=false and keeps the PREVIOUS
-// tick's J+ and N on purpose. Solving with those would command a
-// plausible-looking velocity derived from a stale inverse, so the binding holds
-// explicitly instead — dq_ = 0 and desired_q_ tracks the measurement, the same
-// shape #292's kHoldExternal uses.
-//
-// The observable is NaN CONTAINMENT. The pre-#282 inline had no guard: a single
-// NaN column makes every entry of J J^T non-finite, so the materialised inverse
-// and therefore all seven joint commands went NaN. With the hold, only the joint
-// whose own measurement is NaN carries it (that is the hold copying the state,
-// not the law spreading it) and the other six stay pinned to where they were.
+// A non-finite Jacobian makes DifferentialIk report ok=false and keep the
+// PREVIOUS J+ and N; solving with them commands a plausible velocity from a
+// stale inverse, so the binding holds (dq_ = 0, #292 kHoldExternal shape). The
+// observable is NaN containment: only the joint whose measurement is NaN.
 TEST_F(TaskControllerUrdfTest, NonFiniteJacobianHoldsInsteadOfSolvingWithAStaleInverse) {
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.05;
-  target[1] = tcp0[1];
-  target[2] = tcp0[2];
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.05, 0.0, 0.0);
   ctrl_->SetDeviceTarget(0, target);
   RunTicks(20);  // in motion, so a stale J+ would produce visible drift
 
@@ -592,13 +503,8 @@ TEST_F(TaskControllerUrdfTest, NonFiniteJacobianHoldsInsteadOfSolvingWithAStaleI
   state_.iteration += 1;
   const auto out = ctrl_->Compute(state_);
 
-  // The hold must not advance the clock it is holding against. The §6.5 solve
-  // sits AHEAD of `traj_state_ = trajectory_.compute(...)` / `trajectory_time_
-  // += dt` for exactly this: with the hold on the far side of them the reference
-  // kept running for the whole outage while the arm stood still, and whatever
-  // resumed the law would have been handed the entire accumulated gap as task
-  // error — a max-velocity dash to catch up, the jerk #292's hold-then-resume
-  // shape exists to avoid. kHoldExternal returns ahead of the same two lines.
+  // The hold must not advance the trajectory clock, or resuming would dash to
+  // catch up the accumulated task error.
   for (std::size_t i = 0; i < traj_before.size(); ++i) {
     EXPECT_DOUBLE_EQ(out.trajectory_task_positions[i], traj_before[i])
         << "trajectory reference component " << i
@@ -621,8 +527,7 @@ TEST_F(TaskControllerUrdfTest, NonFiniteJacobianHoldsInsteadOfSolvingWithAStaleI
   }
 }
 
-// Near-π rotation triggers the split-trajectory defense (two rest-to-rest
-// segments through the midpoint) and the segment-transition handover.
+// Near-π rotation triggers the split trajectory (two segments via the midpoint).
 TEST_F(TaskControllerUrdfTest, PiRotationSplitTrajectoryConverges) {
   auto gains = ctrl_->get_gains();
   gains.control_6dof = true;
@@ -649,8 +554,7 @@ TEST_F(TaskControllerUrdfTest, PiRotationSplitTrajectoryConverges) {
 
 // ── Hand trajectory ──────────────────────────────────────────────────────────
 
-// With no contact, the hand quintic trajectory drives every finger to the
-// commanded target (contact_stop stays disengaged).
+// With no contact every finger reaches the target.
 TEST_F(TaskControllerUrdfTest, HandTrajectoryReachesTarget) {
   std::array<double, kHandDof> target{};
   target.fill(0.5);
@@ -668,14 +572,11 @@ TEST_F(TaskControllerUrdfTest, HandTrajectoryReachesTarget) {
 
 // ── Grasp detection (force-only capability) ──────────────────────────────────
 
-// leap declares has_native_contact=false → detection falls back to |F| >
-// grasp_force_threshold and publishes a derived binary contact_flag. A
-// disabled fingertip (inference_enable=false) must contribute nothing.
+// leap has_native_contact=false → |F| > grasp_force_threshold, derived binary
+// contact_flag. A disabled fingertip contributes nothing.
 TEST_F(TaskControllerUrdfTest, ForceOnlyGraspDetectionDerivesContactFlag) {
-  state_.devices[1].num_inference_groups = 3;
-  state_.devices[1].num_sensor_channels = 0;
-  SetFingertipForce(state_, 0, 5.0f);
-  SetFingertipForce(state_, 1, 5.0f);
+  SetForceOnlyLane(3);
+  SetPairForce(5.0f);
   state_.devices[1].inference_enable[2] = false;
 
   RunTicks(2);
@@ -702,22 +603,33 @@ constexpr double kHandGoal = 0.8;
 
 class TaskContactStopTest : public TaskControllerUrdfTest {
  protected:
-  // Hand at 0.3 with 2 fingertips in firm contact, commanded toward 0.8. The
-  // hand is pinned at 0.3 (object blocks it) — feedback_hand=false in ticks.
-  void PrimeContact() {
+  // Hand pinned at 0.3 and commanded toward 0.8, by default with 2 tips in firm
+  // contact. Tick with feedback_hand=false.
+  void PrimeContact(bool contact = true) {
     for (int i = 0; i < kHandDof; ++i) {
       state_.devices[1].positions[static_cast<std::size_t>(i)] = kHandStart;
     }
-    state_.devices[1].num_inference_groups = 2;
-    state_.devices[1].num_sensor_channels = 0;
-    SetFingertipForce(state_, 0, 5.0f);
-    SetFingertipForce(state_, 1, 5.0f);
+    SetForceOnlyLane();
+    if (contact) {
+      SetPairForce(5.0f);
+    }
 
     std::array<double, kHandDof> target{};
     target.fill(kHandGoal);
     ctrl_->SetDeviceTarget(1, target);
   }
+
+  // 0.5 N/s creep on both tips. The stiffness estimator samples only while force
+  // changes, so a constant force would leave it at its seed.
+  void CreepForce(int ticks) {
+    for (int i = 0; i < ticks; ++i) {
+      SetPairForce(0.5F + 0.001F * static_cast<float>(i));
+      (void)RunTicks(1, /*feedback_hand=*/false);
+    }
+  }
 };
+
+// Contact → the hand freezes at the LPF'd measured position, not the 0.8 goal.
 
 // Contact present → the hand freezes at the LPF'd measured position instead of
 // following the trajectory to the 0.8 goal.
@@ -729,12 +641,9 @@ TEST_F(TaskContactStopTest, ContactFreezesHandAtMeasuredPosition) {
   EXPECT_NEAR(out.devices[1].commands[0], kHandStart, 1e-4);
 }
 
-// The mode reaches the RT tick through the Gains SeqLock snapshot, not a plain
-// member (B-1 RT handoff): the tick loads Gains once, so the mode and the
-// thresholds it is read against can never be observed half-applied. This drives
-// the branch through the PUBLIC gains path only, away from the kContactStop
-// default — asking for contact_stop would prove nothing, since that is what an
-// ignored Gains field leaves behind anyway.
+// The mode reaches the tick through the Gains SeqLock snapshot (B-1 RT handoff).
+// Only a non-default mode through the PUBLIC gains path proves it: contact_stop
+// is what an ignored field leaves behind.
 TEST_F(TaskContactStopTest, GraspModeTravelsThroughTheGainsSnapshot) {
   auto g = ctrl_->get_gains();
   g.grasp_hand_mode = integrated_bringup::GraspHandMode::kNone;
@@ -749,14 +658,12 @@ TEST_F(TaskContactStopTest, GraspModeTravelsThroughTheGainsSnapshot) {
   EXPECT_GT(out.devices[1].commands[0], 0.5);
 }
 
-// Latch: after contact drops (object slips) the hold persists — the command
-// must NOT snap to the goal-advanced trajectory.
+// The latch survives contact loss (object slips): no snap to the goal.
 TEST_F(TaskContactStopTest, LatchHoldsAfterContactLost) {
   PrimeContact();
   RunTicks(150, /*feedback_hand=*/false);
 
-  SetFingertipForce(state_, 0, 0.0f);
-  SetFingertipForce(state_, 1, 0.0f);
+  SetPairForce(0.0f);
   auto out = RunTicks(300, /*feedback_hand=*/false);
 
   EXPECT_FALSE(ctrl_->GetGraspStateForTesting().grasp_detected);
@@ -764,9 +671,8 @@ TEST_F(TaskContactStopTest, LatchHoldsAfterContactLost) {
   EXPECT_LT(out.devices[1].commands[0], 0.5);
 }
 
-// Release-phase gate: an opening goal on every gate joint (idx {1,4,7}, signs
-// {+1,-1,-1} — built-in shared defaults) drops the latch even while contact
-// force persists, and the trajectory drives the gated joints off the hold.
+// An opening goal on every gate joint (idx {1,4,7}, signs {+1,-1,-1}) drops the
+// latch even with contact force present.
 TEST_F(TaskContactStopTest, ReleaseGateClearsLatchDespiteContact) {
   PrimeContact();
   RunTicks(150, /*feedback_hand=*/false);
@@ -783,14 +689,12 @@ TEST_F(TaskContactStopTest, ReleaseGateClearsLatchDespiteContact) {
   EXPECT_LT(out.devices[1].commands[4], kHandStart - 0.1);
 }
 
-// Hand E-STOP (independent of the arm E-STOP) drops the contact latch so a
-// post-clear resume honours fresh trajectory goals instead of the stale hold.
+// Hand E-STOP (independent of the arm one) drops the contact latch.
 TEST_F(TaskContactStopTest, HandEstopDropsLatch) {
   PrimeContact();
   RunTicks(150, /*feedback_hand=*/false);
 
-  SetFingertipForce(state_, 0, 0.0f);  // contact gone, latch persists…
-  SetFingertipForce(state_, 1, 0.0f);
+  SetPairForce(0.0f);  // contact gone, latch persists…
   RunTicks(50, /*feedback_hand=*/false);
 
   ctrl_->SetHandEstop(true);          // …until the hand E-STOP clears it
@@ -803,8 +707,7 @@ TEST_F(TaskContactStopTest, HandEstopDropsLatch) {
   EXPECT_GT(out.devices[1].commands[0], 0.5);
 }
 
-// Hand-state dropout while latched: the last hold position is kept (safety)
-// and the controller survives the invalid-device tick.
+// Hand-state dropout while latched keeps the last hold position.
 TEST_F(TaskContactStopTest, HandDropoutWhileLatchedHoldsPosition) {
   PrimeContact();
   RunTicks(150, /*feedback_hand=*/false);
@@ -820,21 +723,15 @@ TEST_F(TaskContactStopTest, HandDropoutWhileLatchedHoldsPosition) {
 
 // ── contact_stop force LPF ───────────────────────────────────────────────────
 
-// The freeze decision reads LPF'd force while the published GraspState keeps
-// the raw value. Both halves matter: without the first, a single noisy sample
-// can latch a freeze; without the second, every BT consumer of
-// GraspState.max_force silently inherits the filter's group delay.
+// The freeze reads LPF'd force (one noisy sample must not latch) while published
+// GraspState stays raw (BT consumers must not inherit the filter delay).
 TEST_F(TaskContactStopTest, FilteredForceLagsRawWhilePublishedStaysRaw) {
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;
-  // Valid but unloaded, long enough for the filter to settle at 0 — the step
-  // below therefore starts from a primed filter rather than from a seed.
-  SetFingertipForce(state_, 0, 0.0f);
-  SetFingertipForce(state_, 1, 0.0f);
+  SetForceOnlyLane();
+  // Settle at 0 first, so the step starts from a primed filter, not a seed.
+  SetPairForce(0.0f);
   RunTicks(60);
 
-  SetFingertipForce(state_, 0, 5.0f);
-  SetFingertipForce(state_, 1, 5.0f);
+  SetPairForce(5.0f);
   RunTicks(1);
 
   const auto gs = ctrl_->GetGraspStateForTesting();
@@ -842,28 +739,21 @@ TEST_F(TaskContactStopTest, FilteredForceLagsRawWhilePublishedStaysRaw) {
   EXPECT_NEAR(gs.max_force, 5.0f, 1e-4f) << "published aggregate must stay raw";
   EXPECT_LT(agg.max_force, 5.0f * 0.9f) << "contact_stop aggregate must lag the step";
 
-  // …and converge to the same steady state, so the filter costs delay, not gain.
+  // Same steady state: the filter costs delay, not gain.
   RunTicks(120);
   EXPECT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 5.0f, 1e-2f);
 }
 
-// Task-side wiring of the shared-guard / own-bank change. The laws it protects
-// (rectification bias, wire spike, NaN) are pinned once in
-// test_demo_joint_controller.cpp; what this pins is that THIS controller's
-// Force-PI feed is the filtered bank rather than grasp_state_.force_magnitude.
-// The swap lives in two files and only a per-file assertion catches one of them
-// being missed.
+// The filtering laws are pinned in test_demo_joint_controller.cpp; this pins that
+// THIS controller's Force-PI feed is the filtered bank, not the raw magnitude
+// (the wiring lives in two files).
 TEST_F(TaskContactStopTest, ForcePiFeedIsTheFilteredBankNotTheRawMagnitude) {
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;
-  SetFingertipForce(state_, 0, 0.0f);
-  SetFingertipForce(state_, 1, 0.0f);
+  SetForceOnlyLane();
+  SetPairForce(0.0f);
   RunTicks(60);
 
-  SetFingertipForce(state_, 0, 5.0f);
-  SetFingertipForce(state_, 1, 5.0f);
-  // Past the guard's max_hold_ticks, so what remains between raw and feed is the
-  // filter and nothing else.
+  SetPairForce(5.0f);
+  // Past the guard's max_hold_ticks, so only the filter separates raw and feed.
   RunTicks(5);
 
   EXPECT_NEAR(ctrl_->GetGraspStateForTesting().max_force, 5.0f, 1e-4f)
@@ -876,15 +766,12 @@ TEST_F(TaskContactStopTest, ForcePiFeedIsTheFilteredBankNotTheRawMagnitude) {
       << "…and converge, so the filter costs delay, not gain";
 }
 
-// An invalid fingertip must not advance its filter with the zeroed force
-// ReadState writes: an IIR would carry that phantom sample for several ticks
-// after the lane recovers. Re-entry seeds to the live force instead — erring
-// toward an early freeze, which is the fail-safe direction for this latch.
+// An invalid fingertip must not advance its filter with a zeroed force (the IIR
+// would carry it after recovery). Re-entry seeds to the live force: an early
+// freeze is the fail-safe direction.
 TEST_F(TaskContactStopTest, InvalidFingertipFreezesFilterAndReEntrySeeds) {
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;
-  SetFingertipForce(state_, 0, 5.0f);
-  SetFingertipForce(state_, 1, 5.0f);
+  SetForceOnlyLane();
+  SetPairForce(5.0f);
   RunTicks(150);
   ASSERT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 5.0f, 1e-2f);
 
@@ -894,29 +781,22 @@ TEST_F(TaskContactStopTest, InvalidFingertipFreezesFilterAndReEntrySeeds) {
   EXPECT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 0.0f, 1e-6f)
       << "invalid fingertips report no force";
 
-  // One tick back at a much lower force: seeded, so no residue of the old 5 N.
-  SetFingertipForce(state_, 0, 0.2f);
-  SetFingertipForce(state_, 1, 0.2f);
+  // Seeded at a much lower force: no residue of the old 5 N.
+  SetPairForce(0.2f);
   RunTicks(1);
   EXPECT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 0.2f, 1e-4f);
 }
 
 // ── contact_stop force delta-spike guard ─────────────────────────────────────
 //
-// Wiring only (the guard's laws live in test_fingertip_force_guard.cpp): the LPF
-// must be fed the GUARDED triplet while the raw lane stays the driver's value.
-// Duplicated from the joint controller's suite on purpose — the two controllers
-// hold independent guard arrays, and a wiring mistake in one is invisible in the
-// other.
+// Wiring only (laws: test_fingertip_force_guard.cpp): the LPF gets the GUARDED
+// triplet, the raw lane stays. Duplicated with the joint suite on purpose: each
+// controller holds its own guard arrays.
 
-// The 260730_1017 p1b failure mode: a 2-tick fz spike (6.406 then 6.058 N) on an
-// otherwise ~0.02 N lane, which fed straight into the Bessel LPF left ~0.170 N of
-// filtered tail behind it.
+// p1b failure mode: a 2-tick fz spike on a ~0.02 N lane left a filtered tail.
 TEST_F(TaskContactStopTest, TwoTickForceSpikeIsHeldOutOfTheFilterWhileRawIsUntouched) {
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;
-  SetFingertipForce(state_, 0, 0.02f);
-  SetFingertipForce(state_, 1, 0.02f);
+  SetForceOnlyLane();
+  SetPairForce(0.02f);
   RunTicks(80);
   ASSERT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 0.02f, 1e-3f)
       << "filter must be settled before the spike";
@@ -968,12 +848,10 @@ TEST_F(TaskContactStopTest, SustainedForceStepReachesTheFilterAfterTheHoldCap) {
   EXPECT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 6.0f, 1e-2f);
 }
 
-// NaN gets no hold cap: one admitted sample poisons the IIR delay line for good.
+// NaN gets no hold cap: one admitted sample poisons the IIR for good.
 TEST_F(TaskContactStopTest, NonFiniteForceNeverReachesTheFilter) {
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;
-  SetFingertipForce(state_, 0, 0.5f);
-  SetFingertipForce(state_, 1, 0.5f);
+  SetForceOnlyLane();
+  SetPairForce(0.5f);
   RunTicks(80);
   ASSERT_NEAR(ctrl_->GetContactStopAggregatesForTesting().max_force, 0.5f, 1e-3f);
 
@@ -999,20 +877,12 @@ TEST_F(TaskContactStopTest, NonFiniteForceNeverReachesTheFilter) {
 
 // ── "contact_stop never runs the PI law" — at the compute level ─────────────
 //
-// Today this guarantee is held by a BUILD-TIME fact: BuildGraspController only
-// constructs the Force-PI controller when the type is "force_pi", so under
-// contact_stop `grasp_controller_` is null and the `grasp_controller_ && mode ==
-// kForcePi` branch cannot be taken whatever the mode says. That is about to stop
-// being true — making the build mode-independent is the next commit — so the
-// guarantee needs an owner in ComputeSecondary BEFORE it loses the one it has.
-//
-// Sister block to the joint controller's; the branch is written out once per
-// controller, so it needs a copy per controller.
+// ComputeSecondary must own this guarantee itself, even with the PI controller
+// built. Sister block to the joint controller's (the branch is written per
+// controller).
 namespace {
-// Appended to kTaskYaml (a flat map, so top-level keys concatenate). Supplies the
-// two conditions BuildGraspController ANDs: the whitelisted type AND a
-// `force_pi_grasp` block. f_target=2.5 is the PI law's fingerprint in the
-// published GraspState — FillLogOutput copies it only on the force_pi branch.
+// Appended to kTaskYaml: the two conditions BuildGraspController ANDs.
+// f_target=2.5 is the PI law's fingerprint in the published GraspState.
 const char* const kForcePiBlock = R"(
 grasp_controller_type: "force_pi"
 force_pi_grasp:
@@ -1035,9 +905,8 @@ class TaskForcePiBuiltTest : public TaskContactStopTest {
   std::string ControllerYaml() const override { return std::string(kTaskYaml) + kForcePiBlock; }
 
   integrated_bringup::GraspHandMode InitialMode() const override {
-    // Precondition check lives here rather than in a test body: if the block
-    // stopped building the PI controller, every assertion would pass for the
-    // wrong reason. LoadConfig has already run when this is called.
+    // Precondition: without a built PI controller every assertion here would
+    // pass for the wrong reason.
     EXPECT_EQ(ctrl_->get_gains().grasp_hand_mode, integrated_bringup::GraspHandMode::kForcePi);
     return integrated_bringup::GraspHandMode::kForcePi;
   }
@@ -1051,9 +920,8 @@ class TaskContactStopWithPiBuiltTest : public TaskForcePiBuiltTest {
   }
 };
 
-// Control arm. With the PI controller built and the mode left at force_pi, the
-// contact_stop freeze must NOT run: the FSM sits in kIdle (nothing commanded a
-// grasp), so the PI law overwrites no finger and the trajectory reaches its goal.
+// Control arm: under force_pi the freeze must NOT run; the FSM sits in kIdle, so
+// the trajectory reaches its goal.
 TEST_F(TaskForcePiBuiltTest, ForcePiModeSkipsTheFreezeAndPublishesPiDiagnostics) {
   PrimeContact();
   auto out = RunTicks(300, /*feedback_hand=*/false);
@@ -1063,14 +931,10 @@ TEST_F(TaskForcePiBuiltTest, ForcePiModeSkipsTheFreezeAndPublishesPiDiagnostics)
   EXPECT_NEAR(ctrl_->GetGraspStateForTesting().grasp_target_force, 2.5F, 1e-5F);
 }
 
-// The pin. Same built PI controller, mode moved to contact_stop after the fixture
-// ticked in force_pi — the runtime-switch shape. The hand must freeze at the
-// measured position, reachable only through the `else if` branch; a tick that let
-// a non-null grasp_controller_ decide on its own would sail to the 0.8 goal.
+// The pin: same built PI controller, mode switched to contact_stop at runtime.
+// The hand must freeze; a non-null grasp_controller_ must not decide on its own.
 TEST_F(TaskForcePiBuiltTest, ContactStopModeFreezesEvenWhenThePiControllerExists) {
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kContactStop;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kContactStop);
 
   PrimeContact();
   auto out = RunTicks(300, /*feedback_hand=*/false);
@@ -1079,11 +943,8 @@ TEST_F(TaskForcePiBuiltTest, ContactStopModeFreezesEvenWhenThePiControllerExists
   EXPECT_NEAR(out.devices[1].commands[0], kHandStart, 1e-4);
 }
 
-// Same branch, config-time shape: contact_stop in force from tick 1. Distinct
-// history through the same gate, and the only shape in which the published-
-// diagnostics half is meaningful — grasp_phase / grasp_target_force / finger_s are
-// FSM latches, so a fixture that ticked force_pi first would leave a stale 2.5 N
-// behind however correct the gate is.
+// Config-time shape: contact_stop from tick 1. Only here is the diagnostics half
+// meaningful — grasp_phase / target_force / finger_s are FSM latches.
 TEST_F(TaskContactStopWithPiBuiltTest, ContactStopFromTheFirstTickFreezesAndPublishesNothing) {
   PrimeContact();
   auto out = RunTicks(300, /*feedback_hand=*/false);
@@ -1103,9 +964,8 @@ TEST_F(TaskContactStopWithPiBuiltTest, ContactStopFromTheFirstTickFreezesAndPubl
 //
 // Sibling block to the joint controller's; the rationale lives there.
 
-// The latch mirror the non-RT quiet gate reads. Its own test rather than a rider
-// on the freeze assertions: a tick that freezes the hand but never mirrors leaves
-// the gate believing the hand is quiet, and no command assertion can see that.
+// The latch mirror the non-RT quiet gate reads. No command assertion can see a
+// tick that freezes but never mirrors.
 TEST_F(TaskContactStopWithPiBuiltTest, LatchMirrorTracksTheLatchForTheQuietGate) {
   EXPECT_FALSE(ctrl_->GetContactLatchedMirrorForTesting()) << "mirror set before any contact";
 
@@ -1114,8 +974,7 @@ TEST_F(TaskContactStopWithPiBuiltTest, LatchMirrorTracksTheLatchForTheQuietGate)
   EXPECT_TRUE(ctrl_->GetContactLatchedMirrorForTesting())
       << "hold engaged but the gate cannot see it";
 
-  // Release intent on every gate joint drops the latch with contact still
-  // present — the mirror has to follow that path too, not just the engage path.
+  // Releasing drops the latch with contact present; the mirror must follow.
   std::array<double, kHandDof> open{};
   open.fill(kHandStart);
   open[1] = kHandStart + 0.3;
@@ -1126,18 +985,14 @@ TEST_F(TaskContactStopWithPiBuiltTest, LatchMirrorTracksTheLatchForTheQuietGate)
   EXPECT_FALSE(ctrl_->GetContactLatchedMirrorForTesting());
 }
 
-// The gate's OTHER input, and the one that would otherwise go unverified until a
-// live robot: the FSM phase. GraspController::Update() mutates the FSM on the RT
-// tick, so the callback reads a mirror instead of phase() — and a mirror that never
-// leaves 0 is indistinguishable from an idle hand, which is exactly the state the
-// gate treats as "safe to switch".
+// The gate's OTHER input, the FSM phase mirror: stuck at 0 it reads as an idle
+// hand, the state the gate treats as safe to switch.
 TEST_F(TaskForcePiBuiltTest, PhaseMirrorLeavesIdleOnceAGraspIsCommanded) {
   ASSERT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
             static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle));
 
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0)) << "fixture built no PI controller";
-  // CommandGrasp only arms the transition; the FSM steps inside Update(), which
-  // only the force_pi branch calls — so the mirror can only move via a tick.
+  // CommandGrasp only arms; the FSM steps inside Update(), i.e. on a force_pi tick.
   PrimeContact();
   RunTicks(5, /*feedback_hand=*/false);
 
@@ -1146,29 +1001,23 @@ TEST_F(TaskForcePiBuiltTest, PhaseMirrorLeavesIdleOnceAGraspIsCommanded) {
       << "the quiet gate would admit a mode change mid-grasp";
 }
 
-// The race the quiet gate cannot close by itself: the callback checks the mirror,
-// contact engages, and only then does the mode Store land. The tick that observes
-// the new mode stops running the hold, and hand_computed_ falls back to a
-// trajectory still aimed at the PRE-CONTACT goal — a resumed squeeze on a held
-// object. set_gains() here IS the race: it skips the gate the way a gate with a
-// hole would.
+// The race the quiet gate cannot close: contact engages between its mirror check
+// and the mode Store. The hand would fall back to a trajectory aimed at the
+// PRE-CONTACT goal. set_gains() here IS the race (it skips the gate).
 TEST_F(TaskContactStopWithPiBuiltTest, SwitchingAwayWhileLatchedDoesNotSnapBackToTheOldGoal) {
   PrimeContact();
   auto out = RunTicks(300, /*feedback_hand=*/false);
   ASSERT_NEAR(out.devices[1].commands[0], kHandStart, 1e-4) << "fixture never latched";
   ASSERT_TRUE(ctrl_->GetContactLatchedMirrorForTesting());
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kForcePi;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kForcePi);
 
   out = RunTicks(1, /*feedback_hand=*/false);
   EXPECT_NEAR(out.devices[1].commands[0], kHandStart, 1e-3) << "snapped back on the switch tick";
   out = RunTicks(300, /*feedback_hand=*/false);
   EXPECT_NEAR(out.devices[1].commands[0], kHandStart, 1e-3) << "ramped toward the old goal after";
 
-  // The goal itself was re-seeded, not just the command — otherwise the next
-  // re-plan walks back to 0.8 and the hold above was only a reprieve.
+  // The goal is re-seeded too, or the next re-plan walks back to 0.8.
   EXPECT_NEAR(out.devices[1].goal_positions[0], kHandStart, 1e-3);
   EXPECT_FALSE(ctrl_->GetContactLatchedMirrorForTesting());
 }
@@ -1189,23 +1038,14 @@ TEST_F(TaskContactStopWithPiBuiltTest, ReconfigureClearsTheLatchMirror) {
             static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle));
 }
 
-// #424 — same contract as the joint controller's
-// PublishedStiffnessEstimateTracksTheControllersOwn, and it has to stay
-// symmetric: the fill is duplicated in the two compute paths, so a fix applied
-// to one of them is exactly the drift this pair exists to catch. Rationale for
-// the lifted pin and the creeping force lives there.
+// #424 — same contract as the joint controller's twin (rationale there); the fill
+// is duplicated in the two compute paths.
 TEST_F(TaskForcePiBuiltTest, PublishedStiffnessEstimateTracksTheControllersOwn) {
   ASSERT_TRUE(ctrl_->SetGraspKEstMaxForTesting(400.0)) << "fixture built no PI controller";
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0));
   PrimeContact();
 
-  constexpr int kTicks = 800;
-  for (int i = 0; i < kTicks; ++i) {
-    const float f = 0.5F + 0.001F * static_cast<float>(i);  // 0.5 N/s at 500 Hz
-    SetFingertipForce(state_, 0, f);
-    SetFingertipForce(state_, 1, f);
-    (void)RunTicks(1, /*feedback_hand=*/false);
-  }
+  CreepForce(800);  // 0.5 N/s at 500 Hz
 
   const auto fs = ctrl_->GetGraspFingerStatesForTesting();
   ASSERT_FALSE(fs.empty());
@@ -1223,18 +1063,12 @@ TEST_F(TaskForcePiBuiltTest, PublishedStiffnessEstimateTracksTheControllersOwn) 
                             "tell a live mirror from a constant";
 }
 
-// Symmetric with the joint controller's EstopClearsAPopulatedForcePiDiagnostic;
-// rationale for why the base-fixture E-STOP test cannot cover this lives there.
+// Symmetric with the joint twin (rationale there).
 TEST_F(TaskForcePiBuiltTest, EstopClearsAPopulatedForcePiDiagnostic) {
   ASSERT_TRUE(ctrl_->SetGraspKEstMaxForTesting(400.0)) << "fixture built no PI controller";
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0));
   PrimeContact();
-  for (int i = 0; i < 800; ++i) {
-    const float f = 0.5F + 0.001F * static_cast<float>(i);
-    SetFingertipForce(state_, 0, f);
-    SetFingertipForce(state_, 1, f);
-    (void)RunTicks(1, /*feedback_hand=*/false);
-  }
+  CreepForce(800);
 
   const auto fs = ctrl_->GetGraspFingerStatesForTesting();
   ASSERT_FALSE(fs.empty());
@@ -1277,45 +1111,35 @@ TEST_F(TaskForcePiBuiltTest, ReconfigureClearsThePhaseMirror) {
 }
 
 // ── FSM ownership when the PI law is not running (review C2) ─────────────────
-// Same four properties as the joint controller, same order. Rationale lives there;
-// the pair has to stay symmetric because the fix is in shared code
-// (GraspController::Reset) driven from two independent compute paths.
+// Symmetric with the joint controller (rationale there): the fix is shared
+// (GraspController::Reset), driven from two independent compute paths.
 
 TEST_F(TaskForcePiBuiltTest, LeavingForcePiMidGraspReleasesTheQuietGate) {
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0)) << "fixture built no PI controller";
   PrimeContact();
   (void)RunTicks(5, /*feedback_hand=*/false);
-  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
+  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase)
       << "fixture never left Idle — the lock cannot be constructed";
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kContactStop;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kContactStop);
   (void)RunTicks(1, /*feedback_hand=*/false);
 
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase)
       << "the quiet gate is still waiting on an FSM nobody steps";
 }
 
-// `none` is the other away-mode, and ur5e_p1b ships block + "none" — a reset keyed
-// on "the freeze runs" rather than "the PI law does not" would lock that config.
+// `none` is the other away-mode, and ur5e_p1b ships block + "none": the reset
+// must key on "the PI law does not run", not on "the freeze runs".
 TEST_F(TaskForcePiBuiltTest, LeavingForcePiForNoneAlsoReleasesTheQuietGate) {
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0));
   PrimeContact();
   (void)RunTicks(5, /*feedback_hand=*/false);
-  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle));
+  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase);
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kNone;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kNone);
   (void)RunTicks(1, /*feedback_hand=*/false);
 
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
-      << "mode none left the gate locked";
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase) << "mode none left the gate locked";
 }
 
 TEST_F(TaskForcePiBuiltTest, ReturningToForcePiDoesNotResumeTheInterruptedGrasp) {
@@ -1323,17 +1147,13 @@ TEST_F(TaskForcePiBuiltTest, ReturningToForcePiDoesNotResumeTheInterruptedGrasp)
   PrimeContact();
   (void)RunTicks(5, /*feedback_hand=*/false);
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kContactStop;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kContactStop);
   (void)RunTicks(1, /*feedback_hand=*/false);
 
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kForcePi;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kForcePi);
   (void)RunTicks(50, /*feedback_hand=*/false);
 
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase)
       << "the old grasp resumed itself on the way back";
 }
 
@@ -1342,54 +1162,40 @@ TEST_F(TaskContactStopWithPiBuiltTest, AGraspArmedUnderAnotherLawIsDisarmed) {
   PrimeContact();
   (void)RunTicks(1, /*feedback_hand=*/false);
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kForcePi;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kForcePi);
   (void)RunTicks(50, /*feedback_hand=*/false);
 
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase)
       << "a request armed under another law fired on the switch";
 }
 
 TEST_F(TaskForcePiBuiltTest, ActivationResetsTheFsmAndArmsTheServiceGate) {
-  const rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
-                                         "inactive");
-  // Activate FIRST — see the joint twin: asserting `false` without a preceding
-  // activation only re-reads the initial value and lets a dropped on_deactivate
-  // store survive.
+  const auto inactive = InactiveState();
+  // Activate FIRST — see the joint twin.
   EXPECT_FALSE(ctrl_->IsActiveForTesting()) << "active before any activation";
-  ASSERT_EQ(ctrl_->on_activate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_activate(inactive), kSuccess);
   ASSERT_TRUE(ctrl_->IsActiveForTesting()) << "activation did not open the service gate";
 
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0));
   PrimeContact();
   (void)RunTicks(5, /*feedback_hand=*/false);
-  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle));
+  ASSERT_NE(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase);
 
-  ASSERT_EQ(ctrl_->on_deactivate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_deactivate(inactive), kSuccess);
   EXPECT_FALSE(ctrl_->IsActiveForTesting()) << "grasp_command still accepted while Inactive";
-  ASSERT_EQ(ctrl_->on_activate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_activate(inactive), kSuccess);
 
   EXPECT_TRUE(ctrl_->IsActiveForTesting());
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle))
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase)
       << "re-activation resumed a mid-grasp FSM";
   (void)RunTicks(50, /*feedback_hand=*/false);
-  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(),
-            static_cast<uint8_t>(rtc::grasp::GraspPhase::kIdle));
+  EXPECT_EQ(ctrl_->GetGraspPhaseMirrorForTesting(), kIdlePhase);
 }
 
-// The regression this controller actually had: the mode comparison was hoisted
-// into Compute(), beside the tick's single gains Load and therefore AHEAD of the
-// `!estop_active_` gate on ComputeSecondary — while the closure that is the edge's
-// only consumer sits behind it. A switch landing on an E-STOP tick advanced the
-// cache with nobody to act on it, and the next live tick saw no edge: the hold
-// stopped and the hand resumed a trajectory still aimed at the pre-contact goal.
-// The justification in the header was itself false (FillLogOutput E-STOP-early-
-// returns, so it never reads the cache on those ticks). Same test on the joint
-// controller keeps the pair symmetric.
+// Guards the mode-edge comparison staying behind the `!estop_active_` gate with
+// its only consumer: hoisted into Compute(), an E-STOP tick advanced the cache
+// with nobody to act, and the hand resumed toward the pre-contact goal. Same test
+// on the joint controller.
 TEST_F(TaskContactStopWithPiBuiltTest, EstopTickDoesNotSwallowTheModeEdge) {
   PrimeContact();
   auto out = RunTicks(300, /*feedback_hand=*/false);
@@ -1412,24 +1218,14 @@ TEST_F(TaskContactStopWithPiBuiltTest, EstopTickDoesNotSwallowTheModeEdge) {
   EXPECT_FALSE(ctrl_->GetContactLatchedMirrorForTesting());
 }
 
-// The reachable half of the closure's guard: on a QUIET switch — the normal path,
-// the one the gate admits — the closure must stay out of the way. Keyed on the
-// mode edge alone it would discard the operator's pending target every time.
+// The other half of the closure's guard: on a QUIET switch it must stay out of
+// the way, or every switch discards the operator's pending target.
 TEST_F(TaskContactStopWithPiBuiltTest, QuietSwitchKeepsTheOperatorsGoal) {
-  for (int i = 0; i < kHandDof; ++i) {
-    state_.devices[1].positions[static_cast<std::size_t>(i)] = kHandStart;
-  }
-  state_.devices[1].num_inference_groups = 2;
-  state_.devices[1].num_sensor_channels = 0;  // no contact → no latch
-  std::array<double, kHandDof> target{};
-  target.fill(kHandGoal);
-  ctrl_->SetDeviceTarget(1, target);
+  PrimeContact(/*contact=*/false);  // no contact → no latch
   RunTicks(50, /*feedback_hand=*/false);
   ASSERT_FALSE(ctrl_->GetContactLatchedMirrorForTesting()) << "fixture latched without contact";
 
-  auto g = ctrl_->get_gains();
-  g.grasp_hand_mode = integrated_bringup::GraspHandMode::kForcePi;
-  ctrl_->set_gains(g);
+  SetHandMode(integrated_bringup::GraspHandMode::kForcePi);
   auto out = RunTicks(300, /*feedback_hand=*/false);
 
   EXPECT_NEAR(out.devices[1].goal_positions[0], kHandGoal, 1e-9)
@@ -1439,9 +1235,8 @@ TEST_F(TaskContactStopWithPiBuiltTest, QuietSwitchKeepsTheOperatorsGoal) {
 
 // ── ToF snapshot ─────────────────────────────────────────────────────────────
 
-// A real raw sensor lane (baro+ToF stride) alongside ≥3 inference groups
-// populates the 3-finger × 2-sensor snapshot with metre-converted distances
-// and fingertip poses.
+// A raw sensor lane with ≥3 inference groups fills the 3-finger × 2-sensor
+// snapshot (metres) and fingertip poses.
 TEST_F(TaskControllerUrdfTest, ToFSnapshotPopulatedFromSensorLane) {
   auto& dev1 = state_.devices[1];
   dev1.num_inference_groups = 3;
@@ -1471,8 +1266,7 @@ TEST_F(TaskControllerUrdfTest, ToFSnapshotPopulatedFromSensorLane) {
 
 // A force-only stream (no raw sensor lane) must NOT publish a junk snapshot.
 TEST_F(TaskControllerUrdfTest, ToFSnapshotWithheldWithoutSensorLane) {
-  state_.devices[1].num_inference_groups = 4;
-  state_.devices[1].num_sensor_channels = 0;
+  SetForceOnlyLane(4);
   for (int f = 0; f < 4; ++f) {
     SetFingertipForce(state_, f, 0.5f);
   }
@@ -1482,8 +1276,7 @@ TEST_F(TaskControllerUrdfTest, ToFSnapshotWithheldWithoutSensorLane) {
 
 // ── Virtual TCP ──────────────────────────────────────────────────────────────
 
-// Constant-offset virtual TCP: the control point shifts by |offset| from the
-// arm tip and is published as a valid TF source.
+// Constant offset: the control point shifts by |offset| from the arm tip.
 TEST_F(TaskControllerUrdfTest, VirtualTcpConstantOffsetPublishes) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kConstant;
@@ -1499,38 +1292,22 @@ TEST_F(TaskControllerUrdfTest, VirtualTcpConstantOffsetPublishes) {
   const double dz = out.virtual_tcp_pose.position[2] - out.arm_tip_pose.position[2];
   EXPECT_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), 0.05, 1e-6);
 
-  // Turning the vtcp on moved the control point but must not have moved the ARM
-  // (#292): the hold seed follows the frame, so the offset is never spent as
-  // task error. Added, not relaxed — the offset assertions above are unchanged.
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " moved when the control frame changed";
-  }
+  // The ARM must not move (#292): the hold seed follows the frame.
+  ExpectArmAtHome(out, 1e-6, "moved when the control frame changed");
 }
 
 // ── Control-frame contract (#292) ────────────────────────────────────────────
 //
-// These pin the WIRING. The transition law itself is pinned exhaustively by
-// ClassifyFrameTransition's tests in test_virtual_tcp.cpp, which is the only
-// place it can be: iiwa7_leap's _base.yaml leaves `extended`/`closure_path`
-// commented out and ships no closure sidecar, so this fixture's hand FK is
-// serial — all four fingertips are valid from tick 1 and the member mask never
-// moves. kReplanExternal and kBindExternal-after-a-mask-change are unreachable
-// here, and a controller-level test pretending otherwise would pass without
-// executing anything.
+// These pin the WIRING; the transition law is pinned by ClassifyFrameTransition's
+// tests in test_virtual_tcp.cpp. This fixture's hand FK is serial (member mask
+// never moves), so kReplanExternal and kBindExternal-after-a-mask-change are
+// unreachable here.
 //
-// The lever for "the control frame is tool0 while the intended frame is vtcp"
-// is device 1's validity: RunHandForwardKinematics' serial path requires a
-// valid hand device, so such a tick produces no fingertip poses and leaves
-// vtcp_valid_ false while gains.vtcp.mode stays enabled. That is held for a
-// different reason than a closed-chain walk-in tick, but it is the same shape
-// from ComputeControl's side, which is the side under test.
+// Lever for "control frame is tool0 while vtcp is intended": device 1 validity —
+// without it there are no fingertip poses and vtcp_valid_ is false.
 
-// The observed p1b defect, reduced: the control point moves from tool0 to a
-// virtual TCP 0.2 m and ~90° away in one tick, with the measured joints
-// unchanged. SetUp's first Compute ran with the default Gains (vtcp disabled),
-// so the self-init latched a tool0 hold — enabling the vtcp now IS the
+// The p1b defect reduced: the control point jumps 0.2 m / ~90° in one tick with
+// joints unchanged. SetUp latched a tool0 hold, so enabling vtcp now IS the
 // first-valid edge.
 TEST_F(TaskControllerUrdfTest, VtcpFirstValidDoesNotInjectArmMotion) {
   auto gains = ctrl_->get_gains();
@@ -1542,28 +1319,18 @@ TEST_F(TaskControllerUrdfTest, VtcpFirstValidDoesNotInjectArmMotion) {
 
   auto out = RunTicks(1);  // the edge tick itself
   ASSERT_TRUE(out.virtual_tcp_pose_valid);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-9)
-        << "arm joint " << i << " moved on the first-valid edge";
-  }
-  // The goal was re-seeded into the frame now being controlled, so the two
-  // agree — the condition whose absence let computePoseError see 0.2 m of error.
+  ExpectArmAtHome(out, 1e-9, "moved on the first-valid edge");
+  // The goal is re-seeded into the controlled frame, so goal and actual agree.
   for (std::size_t i = 0; i < 6; ++i) {
     EXPECT_NEAR(out.task_goal_positions[i], out.actual_task_positions[i], 1e-9)
         << "task goal and actual disagree in component " << i;
   }
 
   out = RunTicks(20);  // and no drift accumulates afterwards
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " drifted after the frame transition";
-  }
+  ExpectArmAtHome(out, 1e-6, "drifted after the frame transition");
 }
 
-// A goal that arrives while the control frame is still tool0 is held, not
-// reinterpreted, and fires unchanged once its frame arrives.
+// A goal arriving while the frame is still tool0 is held, then fires unchanged.
 TEST_F(TaskControllerUrdfTest, ExternalTargetBeforeFirstValidIsHeldThenExecuted) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kCentroid;
@@ -1574,33 +1341,19 @@ TEST_F(TaskControllerUrdfTest, ExternalTargetBeforeFirstValidIsHeldThenExecuted)
   ASSERT_FALSE(last_out_.virtual_tcp_pose_valid);
 
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.03;
-  target[1] = tcp0[1] - 0.02;
-  target[2] = tcp0[2] + 0.02;
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.03, -0.02, 0.02);
   ctrl_->SetDeviceTarget(0, target);
 
   auto out = RunTicks(30);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-9)
-        << "arm joint " << i << " moved while the goal's frame was unavailable";
-  }
+  ExpectArmAtHome(out, 1e-9, "moved while the goal's frame was unavailable");
 
   state_.devices[1].valid = true;  // frame arrives → the preserved goal executes
   RunTicks(1200);
   ASSERT_TRUE(last_out_.virtual_tcp_pose_valid);
-  const auto tcp = ctrl_->tcp_position();
-  EXPECT_NEAR(tcp[0], target[0], 2e-3);
-  EXPECT_NEAR(tcp[1], target[1], 2e-3);
-  EXPECT_NEAR(tcp[2], target[2], 2e-3);
+  ExpectTcpAt(target, 2e-3);
 }
 
-// Losing the frame mid-flight holds the arm and preserves the goal verbatim —
-// it is never re-read as a goal in whatever frame happens to be live.
+// Losing the frame mid-flight holds the arm and preserves the goal verbatim.
 TEST_F(TaskControllerUrdfTest, VtcpLossHoldsExternalGoalAndDoesNotReinterpret) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kCentroid;
@@ -1609,13 +1362,7 @@ TEST_F(TaskControllerUrdfTest, VtcpLossHoldsExternalGoalAndDoesNotReinterpret) {
   ASSERT_TRUE(last_out_.virtual_tcp_pose_valid);
 
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.03;
-  target[1] = tcp0[1];
-  target[2] = tcp0[2] + 0.02;
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.03, 0.0, 0.02);
   ctrl_->SetDeviceTarget(0, target);
   RunTicks(100);  // part-way through the trajectory
 
@@ -1643,15 +1390,11 @@ TEST_F(TaskControllerUrdfTest, VtcpLossHoldsExternalGoalAndDoesNotReinterpret) {
 
   state_.devices[1].valid = true;
   RunTicks(1200);
-  const auto tcp = ctrl_->tcp_position();
-  EXPECT_NEAR(tcp[0], target[0], 2e-3);
-  EXPECT_NEAR(tcp[1], target[1], 2e-3);
-  EXPECT_NEAR(tcp[2], target[2], 2e-3);
+  ExpectTcpAt(target, 2e-3);
 }
 
-// A frame that flickers every single tick still produces no motion while the
-// goal is a hold seed — each tick re-seeds to zero error, which is why the
-// design needs no latch or hysteresis anywhere.
+// A frame flickering every tick causes no motion for a hold seed (each tick
+// re-seeds to zero error), so no latch or hysteresis is needed.
 TEST_F(TaskControllerUrdfTest, VtcpFlickerWithHoldSeedProducesNoMotion) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kCentroid;
@@ -1668,8 +1411,7 @@ TEST_F(TaskControllerUrdfTest, VtcpFlickerWithHoldSeedProducesNoMotion) {
   }
 }
 
-// R1: a goal whose frame never returns expires and the arm goes back to holding
-// the frame it DOES have, instead of being frozen for the rest of the session.
+// R1: a goal whose frame never returns expires; the arm is not frozen for good.
 TEST_F(TaskControllerUrdfTest, ExternalGoalExpiresInsteadOfFreezingTheArm) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kCentroid;
@@ -1680,69 +1422,43 @@ TEST_F(TaskControllerUrdfTest, ExternalGoalExpiresInsteadOfFreezingTheArm) {
   ASSERT_FALSE(last_out_.virtual_tcp_pose_valid);
 
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.05;
-  target[1] = tcp0[1];
-  target[2] = tcp0[2];
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.05, 0.0, 0.0);
   ctrl_->SetDeviceTarget(0, target);
 
-  // Still inside the budget: the goal is intact and distinct from the actual
-  // pose, so the expiry below is observably a change and not a no-op.
+  // Inside the budget the goal differs from actual, so the expiry is observable.
   auto out = RunTicks(10);
   EXPECT_NEAR(out.task_goal_positions[0], target[0], 1e-12);
   EXPECT_GT(std::abs(out.task_goal_positions[0] - out.actual_task_positions[0]), 1e-3);
 
   out = RunTicks(static_cast<int>(integrated_bringup::kVtcpFrameWaitTicks) + 5);
-  // Expired: the goal is now the hold seed at the frame actually being
-  // controlled, so goal and actual agree again...
+  // Expired: goal is the hold seed at the controlled frame...
   for (std::size_t i = 0; i < 3; ++i) {
     EXPECT_NEAR(out.task_goal_positions[i], out.actual_task_positions[i], 1e-9)
         << "component " << i << " did not fall back to a hold seed";
   }
   // ...and the arm never moved to get there.
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " moved across goal expiry";
-  }
+  ExpectArmAtHome(out, 1e-6, "moved across goal expiry");
 }
 
-// `virtual_tcp_mode: disabled` must behave exactly as before: both frames are
-// permanently tool0, so every tick classifies as kNone and nothing new runs.
+// `virtual_tcp_mode: disabled`: both frames are always tool0 (kNone every tick).
 TEST_F(TaskControllerUrdfTest, VirtualTcpDisabledPathUnchanged) {
   ASSERT_EQ(ctrl_->get_gains().vtcp.mode, VirtualTcpMode::kDisabled);
   EXPECT_FALSE(ctrl_->GetControlFrameIdForTesting().is_vtcp);
 
   auto out = RunTicks(20);
   EXPECT_FALSE(out.virtual_tcp_pose_valid);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6);
-  }
+  ExpectArmAtHome(out, 1e-6, "moved with the virtual TCP disabled");
 
   // An external goal still executes with no frame ceremony in the way.
   const auto tcp0 = ctrl_->tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.03;
-  target[1] = tcp0[1];
-  target[2] = tcp0[2] + 0.02;
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  const auto target = ArmTarget(tcp0, 0.03, 0.0, 0.02);
   ctrl_->SetDeviceTarget(0, target);
   RunTicks(600);
-  const auto tcp = ctrl_->tcp_position();
-  EXPECT_NEAR(tcp[0], target[0], 1e-3);
-  EXPECT_NEAR(tcp[1], target[1], 1e-3);
-  EXPECT_NEAR(tcp[2], target[2], 1e-3);
+  ExpectTcpAt(target, 1e-3);
 }
 
-// The member mask reaches behaviour only through ClassifyFrameTransition, which
-// ignores it in the two cases below — so a wrong derivation would leave no other
-// trace. Read it directly.
+// ClassifyFrameTransition ignores the member mask in the two cases below, so a
+// wrong derivation leaves no other trace.
 TEST_F(TaskControllerUrdfTest, ControlFrameIdReportsMemberMaskPerMode) {
   auto gains = ctrl_->get_gains();
   gains.vtcp.mode = VirtualTcpMode::kCentroid;
@@ -1752,8 +1468,7 @@ TEST_F(TaskControllerUrdfTest, ControlFrameIdReportsMemberMaskPerMode) {
   EXPECT_TRUE(id.is_vtcp);
   EXPECT_EQ(id.member_mask, 0b1111) << "all four serial-FK fingertips participate";
 
-  // kConstant does not read the fingertips, so its mask is pinned: a fingertip
-  // dropping out must not flip a constant-offset vtcp's frame identity.
+  // kConstant does not read fingertips: its mask is pinned across dropouts.
   gains.vtcp.mode = VirtualTcpMode::kConstant;
   gains.vtcp.offset = {0.0, 0.0, 0.05};
   ctrl_->set_gains(gains);
@@ -1762,8 +1477,7 @@ TEST_F(TaskControllerUrdfTest, ControlFrameIdReportsMemberMaskPerMode) {
   EXPECT_TRUE(id.is_vtcp);
   EXPECT_EQ(id.member_mask, 0xFF);
 
-  // No hand FK this tick → no frame and no members. A mask surviving from the
-  // previous tick here would be a stale participating set.
+  // No hand FK → no members; a surviving mask would be a stale set.
   state_.devices[1].valid = false;
   RunTicks(1);
   id = ctrl_->GetControlFrameIdForTesting();
@@ -1773,21 +1487,18 @@ TEST_F(TaskControllerUrdfTest, ControlFrameIdReportsMemberMaskPerMode) {
 
 // ── virtual_tcp_* parameters (#847) ─────────────────────────────────────────
 //
-// The set-parameters callback is the only runtime writer of gains.vtcp. This
-// fixture has no node, so the callback is driven directly; the node half is
-// pinned by the compliance suite's real-node test. Together the two tests below
-// are the inactive-only contract: a value stored while inactive is the frame the
-// hold seed is taken in after activation, and a set while active is refused
-// without touching the gains.
+// The set-parameters callback is the only runtime writer of gains.vtcp; it is
+// driven directly (the compliance suite covers the node half). Inactive-only
+// contract: stored values seed the hold after activation; a set while active is
+// refused without touching the gains.
 
 TEST_F(TaskControllerUrdfTest, VtcpParamSetInactiveSeedsAfterActivate) {
-  const rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
-                                         "inactive");
+  const auto inactive = InactiveState();
   ASSERT_FALSE(ctrl_->IsActiveForTesting());
   ASSERT_EQ(ctrl_->get_gains().vtcp.mode, VirtualTcpMode::kDisabled)
       << "the fixture must start on tool0 for the set to move the control point";
 
-  // One batch, as the GUI sends it (set_parameters_atomically → one callback).
+  // One batch, as the GUI sends it.
   const auto r = ctrl_->OnGainParametersSetForTesting({
       rclcpp::Parameter(integrated_bringup::kVirtualTcpModeParam, "constant"),
       rclcpp::Parameter(integrated_bringup::kVirtualTcpOffsetParam,
@@ -1800,10 +1511,9 @@ TEST_F(TaskControllerUrdfTest, VtcpParamSetInactiveSeedsAfterActivate) {
   ASSERT_EQ(vtcp.mode, VirtualTcpMode::kConstant);
   ASSERT_EQ(vtcp.offset, (std::array<double, 3>{0.0, 0.0, 0.05}));
 
-  ASSERT_EQ(ctrl_->on_activate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_activate(inactive), kSuccess);
 
-  // Same tolerances as VtcpFirstValidDoesNotInjectArmMotion: the first tick
-  // after activation is the seed tick, and it must not spend the 5 cm as error.
+  // The seed tick must not spend the 5 cm as error.
   auto out = RunTicks(1);
   ASSERT_TRUE(out.virtual_tcp_pose_valid);
   ASSERT_TRUE(out.arm_tip_pose_valid);
@@ -1812,23 +1522,14 @@ TEST_F(TaskControllerUrdfTest, VtcpParamSetInactiveSeedsAfterActivate) {
   const double dz = out.virtual_tcp_pose.position[2] - out.arm_tip_pose.position[2];
   EXPECT_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), 0.05, 1e-6)
       << "the stored offset is not the one the controller runs with";
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-9)
-        << "arm joint " << i << " moved on the first tick after activation";
-  }
+  ExpectArmAtHome(out, 1e-9, "moved on the first tick after activation");
   out = RunTicks(20);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " drifted after activation";
-  }
+  ExpectArmAtHome(out, 1e-6, "drifted after activation");
 }
 
 TEST_F(TaskControllerUrdfTest, VtcpParamSetRefusedWhileActive) {
-  const rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
-                                         "inactive");
-  ASSERT_EQ(ctrl_->on_activate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  const auto inactive = InactiveState();
+  ASSERT_EQ(ctrl_->on_activate(inactive), kSuccess);
   const auto before = ctrl_->get_gains();
 
   // Each key alone, each with a value that would be accepted while inactive.
@@ -1843,8 +1544,7 @@ TEST_F(TaskControllerUrdfTest, VtcpParamSetRefusedWhileActive) {
     EXPECT_FALSE(r.successful) << p.get_name() << " accepted while active";
     EXPECT_EQ(r.reason, integrated_bringup::kVtcpRefusedActiveReason);
   }
-  // A batch that also carries an ordinary gain stores neither: one refusal
-  // aborts the whole set before the single Store.
+  // One refusal aborts the whole batch, ordinary gain included.
   const auto r = ctrl_->OnGainParametersSetForTesting({
       rclcpp::Parameter("null_kp", before.null_kp + 1.0),
       rclcpp::Parameter(integrated_bringup::kVirtualTcpOffsetParam,
@@ -1859,7 +1559,7 @@ TEST_F(TaskControllerUrdfTest, VtcpParamSetRefusedWhileActive) {
   EXPECT_EQ(after.null_kp, before.null_kp);
 
   // The gate is the activity flag, not a latch: deactivation reopens it.
-  ASSERT_EQ(ctrl_->on_deactivate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_deactivate(inactive), kSuccess);
   const auto reopened = ctrl_->OnGainParametersSetForTesting({rclcpp::Parameter(
       integrated_bringup::kVirtualTcpOffsetParam, std::vector<double>{0.0, 0.0, 0.05})});
   EXPECT_TRUE(reopened.successful) << reopened.reason;
@@ -1867,9 +1567,8 @@ TEST_F(TaskControllerUrdfTest, VtcpParamSetRefusedWhileActive) {
 
 // ── E-STOP ───────────────────────────────────────────────────────────────────
 
-// E-STOP drives the arm toward the YAML safe position (all-zero here) at the
-// per-joint velocity limit while keeping the arm-tip TF alive and withholding
-// vtcp/fingertip TFs; the hand holds its measured position.
+// E-STOP drives the arm toward the YAML safe position at the velocity limit,
+// keeps the arm-tip TF, withholds vtcp/fingertip TFs; the hand holds.
 TEST_F(TaskControllerUrdfTest, EstopDrivesTowardSafePositionKeepsTf) {
   for (int i = 0; i < kHandDof; ++i) {
     state_.devices[1].positions[static_cast<std::size_t>(i)] = 0.4;
@@ -1900,30 +1599,20 @@ TEST_F(TaskControllerUrdfTest, EstopDrivesTowardSafePositionKeepsTf) {
 
 // ── Single-device configuration ──────────────────────────────────────────────
 
-// num_devices == 1: every devices[1] block is skipped and the hand self-init
-// latches immediately — no crash, valid arm output.
+// num_devices == 1: every devices[1] block is skipped.
 TEST_F(TaskControllerUrdfTest, SingleDeviceStateSkipsHandPaths) {
   state_.num_devices = 1;
   auto out = RunTicks(5);
   EXPECT_TRUE(out.valid);
   EXPECT_EQ(out.num_devices, 1);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6);
-  }
+  ExpectArmAtHome(out, 1e-6, "moved on a single-device state");
 }
 
 // ── Over-reported device channels (#265 S-A / #172) ──────────────────────────
 
-// `num_channels` is wire-derived — WriteJointStateToCache sets it from the
-// JointState message length, not from the device config's joint_state_names —
-// so it is independent of the arm model's nv. A state topic carrying extra
-// joints (the exact regression the sim configs' `state_joint_names` comments
-// warn about) makes nc0 > nv, and every arm loop that indexes desired_q_ / dq_
-// / traj_dq_ (nv-wide Eigen vectors) by a device channel index must intersect
-// the two. Channels past the model carry no model joint: they hold at the
-// measured position, never the fresh-zero that means "go to the origin" on a
-// position lane.
+// `num_channels` is wire-derived and can exceed the model's nv, so every arm loop
+// over nv-wide vectors must intersect the two. Channels past the model hold at
+// measured, never 0 ("go to the origin" on a position lane).
 TEST_F(TaskControllerUrdfTest, OverReportedChannelsHoldMeasuredAndStayInModelBounds) {
   constexpr int kExtra = 3;
   constexpr std::array<double, kExtra> kSpare = {0.31, -0.42, 0.53};
@@ -1933,19 +1622,13 @@ TEST_F(TaskControllerUrdfTest, OverReportedChannelsHoldMeasuredAndStayInModelBou
         kSpare[static_cast<std::size_t>(k)];
   }
 
-  // RunTicks feeds back only the first kArmDof channels, so the spare slots keep
-  // the measured values written above.
+  // RunTicks feeds back only kArmDof channels; the spares keep their values.
   auto out = RunTicks(5);
 
   EXPECT_TRUE(out.valid);
   EXPECT_EQ(out.devices[0].num_channels, kArmDof + kExtra);
-  // Model-backed channels are unaffected: the arm still holds its measured pose,
-  // exactly as in SelfInitHoldsMeasuredPoseAndPublishesTf (nc0 == nv).
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i << " drifted once the device over-reported channels";
-  }
+  // Model-backed channels are unaffected.
+  ExpectArmAtHome(out, 1e-6, "drifted once the device over-reported channels");
   // Channels beyond the model hold at measured — not 0.0.
   for (int k = 0; k < kExtra; ++k) {
     EXPECT_DOUBLE_EQ(out.devices[0].commands[static_cast<std::size_t>(kArmDof + k)],
@@ -1956,8 +1639,7 @@ TEST_F(TaskControllerUrdfTest, OverReportedChannelsHoldMeasuredAndStayInModelBou
 
 // ── Model-less tier ──────────────────────────────────────────────────────────
 
-// Without LoadConfig/model the E-STOP wire path must still produce a safe
-// command from the zero-initialized safe position, skipping the arm-tip FK.
+// Without LoadConfig/model, E-STOP still commands toward the zero safe position.
 TEST(TaskControllerNoModelTest, EstopComputeWithoutModelIsSafe) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   ctrl.TriggerEstop();
@@ -1994,13 +1676,9 @@ TEST(TaskControllerLoadConfigTest, MinimalYamlLoads) {
   EXPECT_NO_THROW(ctrl.LoadConfig(MinimalValidYaml()));
 }
 
-// The grasp mode rides the Gains snapshot (B-1 RT handoff), so LoadConfig has to
-// resolve it BEFORE the Store it shares with every other gain — assigned after,
-// the value lands in a local nothing reads again and the RT tick silently runs
-// the default law. Only a non-default YAML value can tell those apart: both the
-// Gains default and the shared-config default are contact_stop. Sister pin to
-// JointControllerLoadConfigTest.GraspControllerTypeReachesGains — the ordering is
-// written out once per controller, so it needs a copy per controller.
+// LoadConfig must resolve the mode BEFORE the gains Store (B-1); only a
+// non-default value can tell. Sister pin on the joint controller (ordering is
+// written per controller).
 TEST(TaskControllerLoadConfigTest, GraspControllerTypeReachesGains) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2011,12 +1689,8 @@ TEST(TaskControllerLoadConfigTest, GraspControllerTypeReachesGains) {
 
 // ── #277 / NUM-6: the sixth posture-gain consumer ───────────────────────────
 //
-// q̇₀ = K_p·(q_null − q) with K_p < 0 drives the null-space posture AWAY from its
-// target, and the (I − J⁺J) projector keeps that off the Cartesian task — so it
-// is a silent drift, never a fault. This controller is the most exposed of the
-// six: `null_kp` is a declared ROS parameter, so `ros2 param set` and the BT
-// SetGains node reach it at runtime, where the five rtc_controllers siblings are
-// only reachable through a YAML reload or a direct set_gains() handle.
+// K_p < 0 silently drifts the null-space posture AWAY from its target, and
+// `null_kp` is a runtime ROS parameter here.
 TEST(TaskControllerLoadConfigTest, NegativeNullKpIsFlooredByTheLoader) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2030,8 +1704,7 @@ TEST(TaskControllerLoadConfigTest, NegativeNullKpIsFlooredByTheLoader) {
   ASSERT_NO_THROW(ctrl.LoadConfig(cfg));
   EXPECT_DOUBLE_EQ(ctrl.get_gains().null_kp, 0.5);
 
-  // Unconditional, so an ABSENT key cannot leave a negative value from the
-  // constructor or a previous `ros2 param set` in the POD.
+  // Unconditional: an ABSENT key must not leave a negative value in the POD.
   auto g = ctrl.get_gains();
   g.null_kp = -0.5;
   ctrl.set_gains(g);
@@ -2042,13 +1715,10 @@ TEST(TaskControllerLoadConfigTest, NegativeNullKpIsFlooredByTheLoader) {
       << "an absent key left a negative posture gain in the POD";
 }
 
-// ── #282: the retired `damping` key is reported, never mapped ───────────────
+// ── #282: the retired `damping` key is ignored, never mapped ────────────────
 //
-// The five rtc_controllers schemas retired the same key on the ground that a
-// constant λ and the ceiling of a σ_min-adaptive ramp are not the same quantity,
-// so any mapping would be a guess (rtc_controllers/README.md). This controller
-// ships in three robot configs, so a stale key must not stop a bring-up either —
-// it is ignored, and the ramp runs on ITS OWN keys.
+// A constant λ is not the λ_max of an adaptive ramp (rtc_controllers/README.md),
+// and a stale key must not stop a shipped config's bring-up.
 TEST(TaskControllerLoadConfigTest, RetiredDampingKeyIsIgnoredAndNotMappedOntoMaxDamping) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2062,9 +1732,7 @@ TEST(TaskControllerLoadConfigTest, RetiredDampingKeyIsIgnoredAndNotMappedOntoMax
   EXPECT_DOUBLE_EQ(g.singularity_threshold, DemoTaskController::Gains{}.singularity_threshold);
 }
 
-// Both §6.5 keys are read, and both are floored by the loader. The floors are
-// the shared symbols (NUM-1 / NUM-2), so this also pins that a future edit
-// cannot quietly swap them for a hand-written std::max.
+// Both §6.5 keys are read and floored with the shared symbols (NUM-1 / NUM-2).
 TEST(TaskControllerLoadConfigTest, DlsKeysAreParsedAndFlooredByTheLoader) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2074,27 +1742,20 @@ TEST(TaskControllerLoadConfigTest, DlsKeysAreParsedAndFlooredByTheLoader) {
   EXPECT_DOUBLE_EQ(ctrl.get_gains().max_damping, 0.07);
   EXPECT_DOUBLE_EQ(ctrl.get_gains().singularity_threshold, 0.03);
 
-  // λ_max below kMinMaxDamping: floored. σ₀ ≤ 0 does not narrow the shell, it
-  // makes AdaptiveDampingSquared return 0 for every σ_min — i.e. it disarms
-  // §6.5 everywhere — so it is floored rather than accepted.
+  // Sub-floor values are floored (σ₀ ≤ 0 would disarm §6.5 everywhere).
   cfg["max_damping"] = 1e-9;
   cfg["singularity_threshold"] = -1.0;
   ASSERT_NO_THROW(ctrl.LoadConfig(cfg));
   EXPECT_DOUBLE_EQ(ctrl.get_gains().max_damping, rtc::compliance::kMinMaxDamping);
   EXPECT_DOUBLE_EQ(ctrl.get_gains().singularity_threshold, rtc::compliance::kMinSigma0);
 
-  // A floor is not a clamp: a non-finite value passes through UNCHANGED so the
-  // downstream finite check still sees it. `std::max(1e-4, NaN) == 1e-4` would
-  // have laundered it into a plausible value.
+  // A floor is not a clamp: non-finite passes through for the downstream check.
   cfg["max_damping"] = ".nan";
   ASSERT_NO_THROW(ctrl.LoadConfig(cfg));
   EXPECT_TRUE(std::isnan(ctrl.get_gains().max_damping))
       << "a non-finite λ_max was laundered into the floor";
 
-  // Same for σ₀, and this is the half a hand-written `std::max(kMinSigma0, ·)`
-  // got wrong until #282's review: `1e-6 < NaN` is false, so it returned 1e-6 —
-  // a shell no reachable pose enters, i.e. the operator's corrupt gain silently
-  // traded for a §6.5 that never engages.
+  // Same for σ₀: `std::max(kMinSigma0, NaN)` would return 1e-6.
   cfg["max_damping"] = 0.05;
   cfg["singularity_threshold"] = ".nan";
   ASSERT_NO_THROW(ctrl.LoadConfig(cfg));
@@ -2102,49 +1763,39 @@ TEST(TaskControllerLoadConfigTest, DlsKeysAreParsedAndFlooredByTheLoader) {
       << "a non-finite σ₀ was laundered into the floor";
 }
 
-// ── #302: the two surfaces of this controller must agree on gain length ─────
-//
-// OnGainParametersSet already rejected `v.size() != 3` ("kp_translation requires
-// 3 values"), so `ros2 param set` and the BT SetGains node could not install a
-// mis-shaped gain. LoadConfig used `min(size, 3)` and accepted from a file
-// exactly what the parameter surface refuses — the same key, the same
-// controller, opposite verdicts.
-//
-// Message-matched, not a bare EXPECT_THROW: `[1, 2, 3, 4]` reaches no
-// past-the-end index, so nothing else in this loader would have thrown, and for
-// the short case yaml-cpp must not be allowed to satisfy the assertion for a
-// reason unrelated to length.
-TEST(TaskControllerLoadConfigTest, MisShapedCartesianGainSequenceThrows) {
-  auto load_error = [](const YAML::Node& cfg) {
-    DemoTaskController ctrl{"", DemoTaskController::Gains{}};
-    try {
-      ctrl.LoadConfig(cfg);
-    } catch (const std::exception& e) {
-      return std::string(e.what());
-    }
-    return std::string{};
-  };
+// Runs LoadConfig(cfg) on a fresh controller; returns the error message or "".
+std::string TaskLoadError(const YAML::Node& cfg) {
+  DemoTaskController ctrl{"", DemoTaskController::Gains{}};
+  try {
+    ctrl.LoadConfig(cfg);
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return "";
+}
 
+// ── #302: LoadConfig and OnGainParametersSet must agree on gain length ──────
+//
+// The parameter surface rejects size != 3, so the file loader must too.
+// Message-matched so no unrelated throw can satisfy the assertion.
+TEST(TaskControllerLoadConfigTest, MisShapedCartesianGainSequenceThrows) {
   auto over_long = MinimalValidYaml();
   over_long["kp_translation"] = std::vector<double>{1.0, 2.0, 3.0, 4.0};
-  EXPECT_NE(load_error(over_long).find("kp_translation"), std::string::npos);
-  EXPECT_NE(load_error(over_long).find("3-entry"), std::string::npos);
+  EXPECT_NE(TaskLoadError(over_long).find("kp_translation"), std::string::npos);
+  EXPECT_NE(TaskLoadError(over_long).find("3-entry"), std::string::npos);
 
   auto short_seq = MinimalValidYaml();
   short_seq["kp_rotation"] = std::vector<double>{1.0, 2.0};
-  EXPECT_NE(load_error(short_seq).find("kp_rotation"), std::string::npos);
+  EXPECT_NE(TaskLoadError(short_seq).find("kp_rotation"), std::string::npos);
 
   auto scalar = MinimalValidYaml();
   scalar["kp_translation"] = 0.5;
-  EXPECT_NE(load_error(scalar).find("kp_translation"), std::string::npos);
+  EXPECT_NE(TaskLoadError(scalar).find("kp_translation"), std::string::npos);
 }
 
 TEST(TaskControllerLoadConfigTest, ExactWidthCartesianGainsAreAppliedAndAbsentKeysKeepDefaults) {
-  // Non-vacuity under the case above, and the specific regression the `min(size,
-  // 3)` spelling produced: a two-entry sequence used to write entries 0 and 1
-  // from YAML and leave entry 2 at its default, so the POD held a gain no
-  // operator ever wrote and get_gains() reported it as if deliberate. Asserting
-  // the whole triple is what makes a partial fill visible.
+  // Non-vacuity for the case above. The whole triple is asserted: a partial fill
+  // would leave a gain no operator wrote.
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   const auto defaults = ctrl.get_gains();
 
@@ -2201,9 +1852,8 @@ TEST(TaskControllerLoadConfigTest, LpfCutoffAboveNyquistThrows) {
   EXPECT_THROW(ctrl.LoadConfig(cfg), std::runtime_error);
 }
 
-// The guard keys are optional (absent → Gains defaults), so a typo in the key
-// name silently keeps 4.0 N / 2 ticks and the session looks configured. These
-// three tests are what separate "the YAML was honoured" from "the YAML parsed".
+// The guard keys are optional, so a typo silently keeps the defaults: these three
+// separate "YAML honoured" from "YAML parsed".
 TEST(TaskControllerLoadConfigTest, ForceGuardKeysReachGains) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2217,7 +1867,7 @@ TEST(TaskControllerLoadConfigTest, ForceGuardKeysReachGains) {
 TEST(TaskControllerLoadConfigTest, ForceGuardDeltaOutOfRangeThrows) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
-  // 0 would reject every triplet whose axis moved at all — not a usable guard.
+  // 0 would reject every triplet whose axis moved at all.
   cfg["fsm"]["contact_stop_force_guard_delta_n"] = 0.0;
   EXPECT_THROW(ctrl.LoadConfig(cfg), std::runtime_error);
 }
@@ -2236,8 +1886,7 @@ TEST(TaskControllerLoadConfigTest, UnknownLogMsgTypeThrows) {
   EXPECT_THROW(ctrl.LoadConfig(cfg), std::runtime_error);
 }
 
-// Since #340 this lands on the length cross-check (arm_dof stays 7) rather than
-// on the old range check the length itself used to trip.
+// Lands on the arm_dof/length cross-check (#340).
 TEST(TaskControllerLoadConfigTest, OversizedSafePositionThrows) {
   DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
@@ -2249,27 +1898,15 @@ TEST(TaskControllerLoadConfigTest, OversizedSafePositionThrows) {
   EXPECT_THROW(ctrl.LoadConfig(cfg), std::runtime_error);
 }
 
-// ── #340: `arm_dof` is the DoF source, and the cross-check is finally live ────
+// ── #340: `arm_dof` is the DoF source, cross-checked against the safe position ─
 //
-// arm_dof_ used to BE the length of estop.arm_safe_position, so the two could
-// not disagree and every throw inside ParseArmSafePosition was unreachable from
-// production. Each config below is one the old code accepted in silence.
-//
-// The message is asserted, not just the throw: LoadConfig has many other ways
-// to fail and a bare EXPECT_THROW would go green on any of them.
+// The message is asserted too: LoadConfig has many other ways to throw.
 
-// Applies `mutate` to MinimalValidYaml() and returns LoadConfig's error
-// message, or "" on success.
+// TaskLoadError of MinimalValidYaml() after `mutate`.
 std::string TaskLoadConfigError(const std::function<void(YAML::Node&)>& mutate) {
-  DemoTaskController ctrl{"", DemoTaskController::Gains{}};
   auto cfg = MinimalValidYaml();
   mutate(cfg);
-  try {
-    ctrl.LoadConfig(cfg);
-  } catch (const std::exception& e) {
-    return e.what();
-  }
-  return "";
+  return TaskLoadError(cfg);
 }
 
 TEST(TaskArmDofSourceTest, UnmutatedFixtureLoads) {
@@ -2304,11 +1941,8 @@ TEST(TaskArmDofSourceTest, ArmDofAboveTheControllerCapThrows) {
 
 // ── E-STOP telemetry freshness (#234 P-1) ──────────────────────────────────
 //
-// The CM stamps a publish snapshot every tick and the publish thread re-Loads
-// the controller-owned SeqLock, so an E-STOP tick that stores nothing ships
-// the pre-E-STOP body under the current stamp. Read through the SeqLock, not
-// the staging buffer: that is the only way to tell "filled but never stored"
-// from "published".
+// An E-STOP tick that stores nothing ships the pre-E-STOP body under the current
+// stamp. Read through the SeqLock: only that tells "filled, never stored" apart.
 TEST_F(TaskControllerUrdfTest, EstopTickPublishesThisTicksBody) {
   state_.devices[1].num_inference_groups = 3;
   state_.devices[1].num_sensor_channels = 0;
@@ -2322,11 +1956,8 @@ TEST_F(TaskControllerUrdfTest, EstopTickPublishesThisTicksBody) {
   SetFingertipForce(state_, 1, 0.0f);
   RunTicks(2);
 
-  // NOTE: this fixture never loads the force_pi block, so grasp_hand_mode is the
-  // kContactStop default and the Force-PI fill below never ran in the first
-  // place. The zeros asserted here therefore pin "never filled", not "cleared"
-  // — the clearing itself is pinned by EstopClearsAPopulatedForcePiDiagnostic
-  // on the force_pi fixture, which is where a missing fill() actually shows up.
+  // NOTE: no force_pi block here, so these zeros pin "never filled", not
+  // "cleared" — EstopClearsAPopulatedForcePiDiagnostic pins the clearing.
   const auto published = ctrl_->GetPublishedGraspStateForTesting();
   EXPECT_EQ(published.num_active_contacts, 0);
   EXPECT_FALSE(published.grasp_detected);
@@ -2337,10 +1968,8 @@ TEST_F(TaskControllerUrdfTest, EstopTickPublishesThisTicksBody) {
     EXPECT_FLOAT_EQ(published.finger_s[i], 0.0f) << "finger " << i;
     EXPECT_FLOAT_EQ(published.finger_filtered_force[i], 0.0f) << "finger " << i;
     EXPECT_FLOAT_EQ(published.finger_force_error[i], 0.0f) << "finger " << i;
-    // The stiffness estimate is the one field here that reads as live when
-    // frozen: it barely moves tick to tick, so a stale sample looks exactly
-    // like a fresh one. 0.0 is unreachable while the servo runs, which is what
-    // makes it a usable not-computed marker (#424).
+    // A frozen stiffness estimate would read as live; 0.0 is unreachable while
+    // the servo runs, so it marks not-computed (#424).
     EXPECT_FLOAT_EQ(published.finger_stiffness_est[i], 0.0f) << "finger " << i;
   }
 }
@@ -2349,14 +1978,9 @@ TEST_F(TaskControllerUrdfTest, EstopTickPublishesThisTicksBody) {
 
 // ── grasp_diag.csv (#428), task lane ────────────────────────────────────────
 //
-// Symmetric to the joint controller's JointGraspDiagLogTest. The push site is
-// duplicated across the two controllers' Compute() tails, so a fix or a
-// deletion applied to only one of them is exactly the drift this pair exists to
-// catch — the same reason the #424 stiffness-mirror tests come in a pair.
-//
-// The task lane has a structural difference worth pinning: it has NO separate
-// E-STOP early-return, so its valid=0 rows come from ComputeSecondary being
-// skipped rather than from an explicit estop push. Both must reach the file.
+// Symmetric with JointGraspDiagLogTest (the push site is duplicated). The task
+// lane has NO E-STOP early-return: its valid=0 rows come from ComputeSecondary
+// being skipped.
 
 namespace {
 
@@ -2414,18 +2038,15 @@ TEST_F(TaskGraspDiagLogTest, EveryTickProducesOneRowAndKEstTracksTheControllersO
   ASSERT_TRUE(ctrl_->CommandGraspForTesting(2.0));
   PrimeContact();
 
-  // 800, matching the sibling #424 test: the task lane's hand feedback path
-  // moves the estimate more slowly than the joint lane's, and at 400 the
-  // estimate is still sitting on its 1.0 seed — which would make the equality
-  // above pass against a column hardcoded to the seed.
+  // 800: at 400 this lane's estimate is still on its 1.0 seed, and the equality
+  // below would pass against a column hardcoded to the seed.
   constexpr int kTicks = 800;
   for (int i = 0; i < kTicks; ++i) {
     const float f = 0.5F + 0.001F * static_cast<float>(i);
     SetFingertipForce(state_, 0, f);
     SetFingertipForce(state_, 1, f);
     (void)RunTicks(1, /*feedback_hand=*/false);
-    // Production drains on a 10 Hz timer; a single trailing drain would overrun
-    // the 512-deep ring and silently truncate the tail.
+    // A single trailing drain would overrun the 512-deep ring.
     if (i % 100 == 99) {
       log_set_.DrainAll();
     }
@@ -2455,10 +2076,8 @@ TEST_F(TaskGraspDiagLogTest, EveryTickProducesOneRowAndKEstTracksTheControllersO
                             "column from a constant";
 }
 
-// The task lane reaches valid=0 by a different route than the joint lane: there
-// is no E-STOP early return here, ComputeSecondary is simply skipped, so the
-// per-tick `ran` flag is the only thing marking the row. Pin that the row still
-// appears and still reports not-computed.
+// valid=0 by a different route than the joint lane: the per-tick `ran` flag is
+// the only thing marking the row.
 TEST_F(TaskGraspDiagLogTest, EstopTickStillLeavesAValidZeroRow) {
   BindGraspDiag();
   ASSERT_TRUE(bound_);
@@ -2486,10 +2105,7 @@ TEST_F(TaskGraspDiagLogTest, EstopTickStillLeavesAValidZeroRow) {
 
 // ── §7.3 joint tail: the arm command is bounded by the joint limits (#478) ───
 //
-// This binding published `desired_q_` straight to the wire until #478 — the
-// hand half of the same function clamped its device and both sibling bindings
-// (`demo_joint`, `demo_wbc`) clamped theirs. The tail's algebra and its ORDER
-// belong to rtc_controllers (test_joint_command_tail); what is asserted here is
+// The tail's algebra and ORDER are test_joint_command_tail's; asserted here is
 // that this binding CALLS it, on the arm device, with its configured limits.
 namespace {
 
@@ -2505,29 +2121,19 @@ std::map<std::string, rtc::DeviceNameConfig> NarrowArmBandForTask(double half) {
   return configs;
 }
 
-/// Runs the same CLIK program under the given device configs and returns the
-/// arm's final joint command. Only the configs differ between the two calls
-/// below, which is what makes the second one attributable to the band.
+/// Final arm command of one CLIK program under `configs`; only the configs differ
+/// between the two runs.
 std::array<double, kArmDof> RunToTargetUnderConfigs(
     const std::map<std::string, rtc::DeviceNameConfig>& configs, double* worst_step) {
   DemoTaskController ctrl("", DemoTaskController::Gains{});
-  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-  ctrl.SetControlRate(1.0 / kDt);
-  ctrl.LoadConfig(YAML::Load(kTaskYaml));
-  ctrl.SetDeviceNameConfigs(configs);
+  BringUp(ctrl, kTaskYaml, configs);
 
   auto state = MakeIiwa7LeapState();
   auto out = ctrl.Compute(state);  // seed the hold target from the measured pose
 
   const auto tcp0 = ctrl.tcp_position();
-  std::array<double, kArmDof> target{};
-  target[0] = tcp0[0] + 0.10;  // well past what a 0.005 rad band can reach
-  target[1] = tcp0[1] - 0.08;
-  target[2] = tcp0[2] + 0.06;
-  for (int i = 3; i < kArmDof; ++i) {
-    target[static_cast<std::size_t>(i)] = kArmHome[static_cast<std::size_t>(i)];
-  }
+  // +0.10 m is well past what a 0.005 rad band can reach.
+  const auto target = ArmTarget(tcp0, 0.10, -0.08, 0.06);
   ctrl.SetDeviceTarget(0, target);
 
   std::array<double, kArmDof> prev = kArmHome;
@@ -2557,8 +2163,7 @@ std::array<double, kArmDof> RunToTargetUnderConfigs(
 TEST(TaskControllerJointTail, TheArmCommandStaysInsideTheConfiguredBand) {
   constexpr double kHalf = 0.005;
 
-  // POSITIVE CONTROL FIRST: with the shipped band the same program must travel
-  // FURTHER than kHalf on some joint, or the bounded run below proves nothing.
+  // POSITIVE CONTROL FIRST: the shipped band must let the program travel past kHalf.
   double free_step = 0.0;
   const auto free_run = RunToTargetUnderConfigs(MakeIiwa7LeapDeviceConfigs(), &free_step);
   double free_excursion = 0.0;
@@ -2576,31 +2181,18 @@ TEST(TaskControllerJointTail, TheArmCommandStaysInsideTheConfiguredBand) {
     EXPECT_GE(bounded[ui], kArmHome[ui] - kHalf - 1e-12) << "arm joint " << i << " below its band";
     EXPECT_LE(bounded[ui], kArmHome[ui] + kHalf + 1e-12) << "arm joint " << i << " above its band";
   }
-  // The rebound bounds the step that SURVIVES the clamp — the half a velocity
-  // clamp on the solve output cannot reach, since the clamp runs after it.
+  // The rebound bounds the step that SURVIVES the clamp.
   EXPECT_LE(bounded_step, kDt + 1e-12) << "a bounded command stepped past max_velocity·dt";
 }
 
-// ── §7.3 joint tail: what the band did is REPORTED here too (#484) ──────────
+// ── §7.3 joint tail: what the band did is REPORTED too (#484) ───────────────
 //
-// The test above pins that this binding CALLS the tail. This pins that it
-// consumes the tail's REPORT, which both position-output bindings discarded
-// until #484 — and what was lost was a reading: an arm held against its band
-// and an arm that has settled produce the same flat trajectory everywhere else
-// in this controller's output.
-//
-// The compliance sibling carries the same pair of assertions against the same
-// shared accumulator; joint_tail_stats.hpp owns why this is a counter and a log
-// line rather than a diagnostic column.
+// An arm held against its band and a settled arm look identical in every other
+// output (joint_tail_stats.hpp).
 namespace {
 
-/// The shipped arm configs with every arm joint's band moved entirely BELOW
-/// `kArmHome`, so `desired_q_` starts outside it on the first tick.
-///
-/// This is the only shape that reaches the REBOUND half. The solve output is
-/// velocity-clamped before the tail, so an in-band command can never hand the
-/// rebound a step too large — the only source of one is a clamp that WIDENS the
-/// step, which needs a base outside the band. Hence `gap` > max_velocity·dt.
+/// Every arm joint's band moved entirely BELOW `kArmHome`. Only a base outside
+/// the band lets the clamp WIDEN a step for the rebound; hence gap > v_max·dt.
 std::map<std::string, rtc::DeviceNameConfig> ArmBandBelowHomeForTask(double gap, double width) {
   auto configs = MakeIiwa7LeapDeviceConfigs();
   auto& limits = configs["iiwa7"].joint_limits.value();
@@ -2612,18 +2204,11 @@ std::map<std::string, rtc::DeviceNameConfig> ArmBandBelowHomeForTask(double gap,
   return configs;
 }
 
-/// Holds at the measured pose for `ticks` under the given band and returns what
-/// the tail counted. No target is authored: with the band moved off `kArmHome`
-/// the clamp fires on the hold command itself, so the two runs below differ in
-/// exactly one thing — the band.
+/// Holds at the measured pose under the band and returns the tail's counts.
 void HoldUnderBand(const std::map<std::string, rtc::DeviceNameConfig>& configs, int ticks,
                    std::uint64_t* clamp_ticks, std::uint64_t* rebound_ticks) {
   DemoTaskController ctrl("", DemoTaskController::Gains{});
-  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-  ctrl.SetControlRate(1.0 / kDt);
-  ctrl.LoadConfig(YAML::Load(kTaskYaml));
-  ctrl.SetDeviceNameConfigs(configs);
+  BringUp(ctrl, kTaskYaml, configs);
 
   auto state = MakeIiwa7LeapState();
   auto out = ctrl.Compute(state);  // seed the hold target from the measured pose
@@ -2643,11 +2228,7 @@ void HoldUnderBand(const std::map<std::string, rtc::DeviceNameConfig>& configs, 
 }  // namespace
 
 TEST(TaskControllerJointTail, TheTailReportIsCountedAndIsSilentOnAShippedBand) {
-  // The narrowest arm max_velocity is 1.71 rad/s, so one tick of travel is
-  // ~3.4 mrad. 50 mrad is an order of magnitude past that, which is what makes
-  // the clamp's pull to the boundary a step the rebound must cut down. Derived
-  // rather than written as a bare number so a changed fixture limit still says
-  // why this value was chosen.
+  // 50 mrad is far past one tick of travel (~3.4 mrad at 1.71 rad/s).
   constexpr double kGap = 0.05;
   constexpr int kTicks = 20;
   const auto& limits = MakeIiwa7LeapDeviceConfigs()["iiwa7"].joint_limits.value();
@@ -2657,9 +2238,7 @@ TEST(TaskControllerJointTail, TheTailReportIsCountedAndIsSilentOnAShippedBand) {
   }
   ASSERT_GT(kGap, slowest_step) << "the gap no longer outruns one tick of travel";
 
-  // Asserted as a PAIR, the same call ComplianceMarginGate makes: "the counter
-  // moved" on its own could be a counter stuck on, and the two runs differ in
-  // exactly one thing.
+  // Asserted as a PAIR (cf. ComplianceMarginGate): a stuck-on counter would move too.
   std::uint64_t shipped_clamp = 0;
   std::uint64_t shipped_rebound = 0;
   HoldUnderBand(MakeIiwa7LeapDeviceConfigs(), kTicks, &shipped_clamp, &shipped_rebound);
@@ -2672,9 +2251,8 @@ TEST(TaskControllerJointTail, TheTailReportIsCountedAndIsSilentOnAShippedBand) {
                 &shifted_rebound);
   EXPECT_GT(shifted_clamp, 0U)
       << "the hold command sat outside the band and nothing counted the clamp";
-  // The ORDER, observed at the binding. Run the rebound FIRST and it bounds the
-  // tiny pre-clamp step (a no-op); the clamp then discards that and moves the
-  // command kGap in one tick — this counter would read 0 while the arm jumped.
+  // The ORDER: rebound-first bounds the tiny pre-clamp step, then the clamp jumps
+  // kGap and this counter reads 0.
   EXPECT_GT(shifted_rebound, 0U)
       << "the clamp widened the step and nothing rebounded it — 7.3's order is reversed";
 }

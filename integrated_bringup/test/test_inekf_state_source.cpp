@@ -1,9 +1,7 @@
-// The inekf state source on its own: the start, the cadence (hold, gap), the
-// joint / IMU coherence, the reset policy, the IMU-frame kinematics against
-// the full model, the output map against hand-written formulas, determinism,
-// and the `estimator.inekf` section. The model is the installed g1_loco one
-// (a controller configured with truth lends its models and device layout);
-// ticks run on a synthetic clock so receipt gaps are exact.
+// The inekf state source alone: start, cadence (hold, gap), joint / IMU
+// coherence, reset policy, IMU-frame kinematics vs the full model, output map vs
+// hand formulas, determinism, and the `estimator.inekf` section. Model: the
+// installed g1_loco; ticks run on a synthetic clock so receipt gaps are exact.
 #include "integrated_bringup/controllers/locomotion/inekf_state_source.hpp"
 #include "locomotion_controller_rig.hpp"
 #include "locomotion_mpc_stub.hpp"
@@ -163,6 +161,27 @@ class InekfSourceTest : public loco_rig::LocomotionControllerTest {
     return q;
   }
 
+  static std::array<est::ContactKinematics, 2> Contacts(int nj) {
+    std::array<est::ContactKinematics, 2> k{};
+    for (auto& x : k) {
+      x.jacobian.resize(3, nj);
+    }
+    return k;
+  }
+
+  // n further ticks, each of which must give a valid state.
+  void StepOk(InekfStateSource& src, MeasuredRobotState& out, int n) {
+    for (int t = 0; t < n; ++t) {
+      ASSERT_TRUE(Step(src, out)) << t;
+    }
+  }
+
+  // The next Step() reads the same tick (clock and IMU sequence) again.
+  void RewindTick() {
+    now_ -= kT;
+    state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+  }
+
   // An independent kinematics + sequencer: what the source should have done.
   struct Oracle {
     std::unique_ptr<ImuFrameKinematics> kin;
@@ -270,9 +289,9 @@ TEST_F(InekfSourceTest, MovingJointsOrNoPlannedContactKeepItFromStarting) {
   EXPECT_TRUE(Step(*src, out));
 }
 
-// A late first sample (the IMU three ticks behind the joints, as an activation
-// can meet) still starts: with the joints still, the skew moves nothing the
-// start reads. The run after it is the coherent start's, bit for bit.
+// A late first sample (IMU three ticks behind the joints, as an activation can
+// meet) still starts: still joints mean the skew moves nothing the start reads.
+// The run after it equals the coherent start's, bit for bit.
 TEST_F(InekfSourceTest, AStillFirstSampleStartsDespiteASkewThatOnlySkipsUpdatesAfterTheStart) {
   const int64_t skew = shipped_.policy.max_joint_imu_skew_ticks * kT;
   const int64_t late = 3 * kT + 200'000;  // 6.2 ms: past the update bound, inside the invalid one
@@ -283,15 +302,10 @@ TEST_F(InekfSourceTest, AStillFirstSampleStartsDespiteASkewThatOnlySkipsUpdatesA
     auto src = MakeSource(shipped_);
     MeasuredRobotState r{};
     MeasuredRobotState out{};
-    // Both sources read the same tick: the clock and the IMU sequence go back
-    // after the reference's step.
-    auto& seq = state_.devices[loco_rig::kBody].imu_sequence[0];
+    // Both sources read the same tick.
     const auto same_tick = [&](int64_t joint_after_ns) {
-      const int64_t t0 = now_;
-      const uint64_t s0 = seq;
       const bool ok = Step(*ref, r);
-      now_ = t0;
-      seq = s0;
+      RewindTick();
       return ok && Step(*src, out, 1, joint_after_ns);
     };
     ASSERT_TRUE(same_tick(first)) << first << " " << loco::ToString(out.status);
@@ -350,9 +364,8 @@ TEST_F(InekfSourceTest, TheFirstStanceComesTheFsmDwellsAfterTheStart) {
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));  // the start: no step, every slot in swing
-  // By the FSM table: swing → candidate after the enter dwell, candidate →
-  // stance after max(confirm dwell, 2) more ticks (the first report of an
-  // insertion is read two ticks after it).
+  // FSM table: swing → candidate after the enter dwell, → stance after
+  // max(confirm dwell, 2) more (an insertion's first report is read 2 ticks on).
   const auto ticks = [&](double d) {
     return std::max(1, static_cast<int>(std::ceil(d / shipped_.fsm.period * (1.0 - 1e-12))));
   };
@@ -398,8 +411,8 @@ TEST_F(InekfSourceTest, ARepeatedSampleHoldsTheBaseBitForBitThenGoesStale) {
   EXPECT_FALSE(Step(*src, out, 0));
   EXPECT_EQ(StateSourceStatus::kImuStale, out.status);
   EXPECT_EQ(0U, out.valid_mask & loco::kBaseBit);
-  // The samples stopped for longer than the state was held: the next one does
-  // not follow the last in time — a reset, then a start on the next still sample.
+  // Stopped longer than the state was held: the next sample does not follow in
+  // time — a reset, then a start on the next still sample.
   const uint32_t epoch = out.state_epoch;
   EXPECT_FALSE(Step(*src, out, 1));
   EXPECT_EQ(epoch + 1, out.state_epoch);
@@ -410,9 +423,7 @@ TEST_F(InekfSourceTest, AHoldWithinTheBudgetThenANewSampleStepsOnWithoutAReport)
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));
-  for (int t = 0; t < 15; ++t) {
-    ASSERT_TRUE(Step(*src, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 15));
   ASSERT_TRUE(out.estimator.report_valid);
   const uint32_t epoch = out.state_epoch;
   for (int t = 1; t <= shipped_.policy.max_hold_ticks; ++t) {
@@ -545,15 +556,12 @@ TEST_F(InekfSourceTest, SkewBeyondTheBoundSkipsTheUpdateAndBeyondTheInvalidBound
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));
-  for (int t = 0; t < 15; ++t) {
-    ASSERT_TRUE(Step(*src, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 15));
   ASSERT_EQ(kBoth, out.estimator.estimated_mask) << "both soles in stance";
   const int64_t skew = shipped_.policy.max_joint_imu_skew_ticks * kT;
   const int64_t invalid = shipped_.policy.max_skew_invalid_ticks * kT;
 
-  // No slot used: the update runs on nothing (the sequencer still calls it,
-  // every slot not requested), the modes stay.
+  // No slot used: the update is still called, on nothing; the modes stay.
   const auto none_used = [&](const char* what) {
     for (int c = 0; c < 2; ++c) {
       EXPECT_FALSE(src->Sequencer().action(c).use) << what << " " << c;
@@ -600,12 +608,10 @@ TEST_F(InekfSourceTest, UpdatesThatGateEveryContactForTheLimitReset) {
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));
-  for (int t = 0; t < 15; ++t) {
-    ASSERT_TRUE(Step(*src, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 15));
   ASSERT_EQ(kBoth, out.estimator.estimated_mask);
-  // Both legs swing forward in one sample, at no joint speed: the anchors are
-  // far from where the kinematics now puts the soles, every update gates.
+  // Both legs swing forward in one sample at no joint speed: the soles are far
+  // from their anchors, every update gates.
   auto& body = state_.devices[loco_rig::kBody];
   body.positions[Channel("left_hip_pitch_joint")] -= 0.5;
   body.positions[Channel("right_hip_pitch_joint")] -= 0.5;
@@ -690,8 +696,7 @@ TEST_F(InekfSourceTest, ResetIsRequestedBumpsTheEpochAndForgetsTheSequence) {
   ASSERT_TRUE(Step(*src, out));
   const uint32_t epoch = out.state_epoch;
   src->Reset();
-  // A sequence far ahead of the last one read: the first sample after Reset()
-  // is a start, not a gap.
+  // A sequence far ahead: after Reset() it is a start, not a gap.
   ASSERT_TRUE(Step(*src, out, 1000));
   EXPECT_EQ(epoch + 1, out.state_epoch);
   EXPECT_EQ(static_cast<uint8_t>(EstimatorResetReason::kRequested), out.estimator.reset_reason);
@@ -701,9 +706,7 @@ TEST_F(InekfSourceTest, StaleJointsKeepTheirKinematicsOutOfTheUpdate) {
   auto src = MakeSource(shipped_);
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));
-  for (int t = 0; t < 15; ++t) {
-    ASSERT_TRUE(Step(*src, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 15));
   ASSERT_TRUE(out.estimator.report_valid);
   // Joints and IMU received together (no skew), both older than the body age limit.
   now_ += kT;
@@ -1023,8 +1026,7 @@ TEST_F(InekfSourceTest, BothSourcesRecordTheSameInputsByTheirDefinition) {
     int64_t skew_ns;
   };
 
-  // A tick: the IMU sequence advanced by one and stamped at the clock, the
-  // joints `joint_after_ns` later.
+  // As Step(): IMU stamped at the clock, joints `joint_after_ns` later.
   const auto stamp = [&](int64_t joint_after_ns) {
     now_ += kT;
     body.imu_sequence[0] += 1;
@@ -1225,9 +1227,9 @@ TEST_F(InekfSourceTest, TheSectionRefusesEveryMalformedValueAndPassesItsNeighbou
 
 // ── level start ─────────────────────────────────────────────────────────────
 
-// A stand whose accelerometer carries a horizontal bias: gravity alone starts
-// the filter tilted by bias / g; the level start puts the soles' normals back
-// on the vertical. One window per request.
+// With a horizontal accelerometer bias, gravity alone starts the filter tilted by
+// bias / g; the level start puts the soles' normals back on the vertical. One
+// window per request.
 TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   MakeStanding();
   const int window = LimitTicks(shipped_.level.window_s);
@@ -1269,11 +1271,9 @@ TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   ASSERT_TRUE(Step(*unasked, ref));
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), ref.estimator.level_state)
       << "enabled, and nobody asked: a standby's start opens no window";
-  now_ -= kT;
-  state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+  RewindTick();
   ASSERT_TRUE(Step(*level, out));
-  now_ -= kT;  // the same tick for the other source
-  state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+  RewindTick();  // the same tick for the other source
   ASSERT_TRUE(Step(*plain, ref));
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), ref.estimator.level_state);
@@ -1282,8 +1282,7 @@ TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   while (out.estimator.level_state == static_cast<uint8_t>(est::LevelStartState::kArmed) &&
          ticks < 2 * window) {
     ASSERT_TRUE(Step(*level, out));
-    now_ -= kT;
-    state_.devices[loco_rig::kBody].imu_sequence[0] -= 1;
+    RewindTick();
     ASSERT_TRUE(Step(*plain, ref));
     ++ticks;
   }
@@ -1297,14 +1296,12 @@ TEST_F(InekfSourceTest, TheLevelStartRunsOncePerRequestAndOnlyWhenEnabled) {
   // The bias the tilt was hiding is in the estimate now.
   EXPECT_LT((level->Sequencer().core().accel_bias() - bias).head<2>().norm(), 5e-3);
 
-  // A filter restarted by a fault is not levelled again: where it restarts is
-  // not where the operator declared the floor level.
+  // A fault restart is not levelled again: the operator declared the floor level
+  // only where the filter first started.
   EXPECT_FALSE(Step(*level, out, 11));  // a gap: reset
   ASSERT_EQ(static_cast<uint8_t>(EstimatorResetReason::kGap), out.estimator.reset_reason);
   ASSERT_TRUE(Step(*level, out));
-  for (int t = 0; t < 50; ++t) {
-    ASSERT_TRUE(Step(*level, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*level, out, 50));
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kIdle), out.estimator.level_state);
   EXPECT_EQ(0, out.estimator.level_used);
   // A request on the running filter (an activation after a standby) arms at once.
@@ -1335,17 +1332,13 @@ TEST_F(InekfSourceTest, TheLevelStartClosesWhenThePlanLiftsAFoot) {
   src->RequestLevelStart();
   MeasuredRobotState out{};
   ASSERT_TRUE(Step(*src, out));
-  for (int t = 0; t < 30; ++t) {
-    ASSERT_TRUE(Step(*src, out));
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 30));
   ASSERT_EQ(static_cast<uint8_t>(est::LevelStartState::kArmed), out.estimator.level_state);
   const int used = out.estimator.level_used;
   EXPECT_GT(used, 0);
   ASSERT_TRUE(Step(*src, out, 1, 0, 0b01U));  // one foot leaves the plan
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kEnded), out.estimator.level_state);
-  for (int t = 0; t < 30; ++t) {
-    ASSERT_TRUE(Step(*src, out));  // both planned again: it stays closed
-  }
+  ASSERT_NO_FATAL_FAILURE(StepOk(*src, out, 30));  // both planned again: it stays closed
   EXPECT_EQ(static_cast<uint8_t>(est::LevelStartState::kEnded), out.estimator.level_state);
   EXPECT_EQ(used, out.estimator.level_used);
 }
@@ -1354,12 +1347,9 @@ TEST_F(InekfSourceTest, TheContactNormalsAreTheSoleFramesZAxesInTheImuFrame) {
   const pinocchio::Model& full = ctrl_->FullModel();
   pinocchio::Data data(full);
   ImuFrameKinematics kin(reduced_, kSoles, kImuFrame);
-  std::array<est::ContactKinematics, 2> k{};
+  auto k = Contacts(kin.num_joints());
   std::array<Eigen::Vector3d, 2> rdot{};
   std::array<Eigen::Vector3d, 2> normals{};
-  for (auto& x : k) {
-    x.jacobian.resize(3, kin.num_joints());
-  }
   std::mt19937_64 rng(20261215U);
   std::uniform_real_distribution<double> u(-1.0, 1.0);
   const pinocchio::FrameIndex imu = full.getFrameId(kImuFrame);

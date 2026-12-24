@@ -1,29 +1,13 @@
-// ── DemoDualArmController: several task frames of one device group ──────────
+// DemoDualArmController — several task frames of one device group, on the
+// synthetic dual_arm_trunk_hand fixture: standstill, trunk coupling, both hands
+// against the weighted least-squares stationary point, goal frame conversion,
+// feed-forward axes, fault latch, E-STOP, unreadable devices, measured
+// transforms. Oracles are full-model FK by joint name (dualarm_test_rig.hpp)
+// and a Gauss–Newton solve written here; neither shares a cache, reorder map or
+// frame index with the controller.
 //
-// What this file pins, on a synthetic fixture this repository owns
-// (rtc_urdf_bridge/test/urdf/dual_arm_trunk_hand.urdf — a trunk with two arms
-// as one device group and a hand on the right arm):
-//   - standstill: with no goal the command does not move;
-//   - coupling: a left-hand goal taken in the TORSO frame does not move the
-//     trunk, and the same goal taken in the pelvis frame does;
-//   - both hands at once, against the stationary point of the weighted
-//     least-squares problem the QP is;
-//   - a goal expressed in another frame than its task's base frame is
-//     converted into the base frame once, on the tick it is applied;
-//   - the reference's feed-forward is in the base frame's axes;
-//   - failed solves latch a controller-local fault; an E-STOP freezes the
-//     command and re-seeds it from the measurement on release;
-//   - an unreadable device freezes or silences, never commands;
-//   - the transforms are the MEASURED poses.
-//
-// Oracles are forward kinematics on the FULL model addressed by joint name
-// (dualarm_test_rig.hpp) and, for the two-hand case, a Gauss–Newton solve of
-// the stationarity condition written out here — neither shares a cache, a
-// reorder map or a frame index with the controller.
-//
-// Every case that says "X is refused / frozen / kept" carries the same rig's
-// passing case next to it, and the cases that separate two behaviours which
-// coincide under an ideal servo (re-seeded vs. kept) offset the measurement.
+// Each "refused / frozen / kept" case carries its passing case beside it, and
+// cases that coincide under an ideal servo offset the measurement.
 
 #include "dualarm_test_rig.hpp"
 #include "integrated_bringup/support/owned_topics.hpp"
@@ -82,6 +66,35 @@ pinocchio::SE3 Shifted(const pinocchio::SE3& pose, const Eigen::Vector3d& delta)
   return {pose.rotation(), pose.translation() + delta};
 }
 
+constexpr TaskGoalReject kAccepted = TaskGoalReject::kNone;
+
+/// Task goals at the rig's pose, moved in the task's base frame.
+pinocchio::SE3 RightGoal(const Eigen::Vector3d& delta) {
+  return Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), delta);
+}
+
+pinocchio::SE3 LeftGoal(const Eigen::Vector3d& delta) {
+  return Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), delta);
+}
+
+TaskGoalReject Deliver(Harness& h, std::size_t k, const pinocchio::SE3& goal,
+                       const std::string& frame_id = "") {
+  return h.ctrl->DeliverTaskGoal(k, TaskGoalMsg(goal, frame_id));
+}
+
+auto Drops(const Harness& h, std::size_t k, GoalDrop why) {
+  return h.ctrl->LastTick().tasks[k].drop_counts[static_cast<std::size_t>(why)];
+}
+
+/// What the next tick reads as the body's positions.
+std::vector<double> Measured(const Harness& h) {
+  std::vector<double> q = h.body_q;
+  for (std::size_t i = 0; i < q.size(); ++i) {
+    q[i] += h.body_offset[i];
+  }
+  return q;
+}
+
 /// Every tick's output has to be one the controller manager would accept.
 void ExpectOutputAccepted(const Harness& h) {
   const auto verdict = rtc::ValidateControllerOutput(h.out, h.state);
@@ -105,27 +118,22 @@ void RunUntilReferencesRest(Harness& h, int settle, int limit = 20000) {
   h.Run(settle);
 }
 
-// ── The fixture can tell the cases apart ────────────────────────────────────
-
 TEST(DualArmFixture, CanTellTheCasesApart) {
   const pinocchio::Model& model = *Builder()->GetFullModel();
   EXPECT_EQ(model.nv, kBodyDof + kHandDof);
   for (const char* frame : {"world", kRoot, kLeftBase, kLeftFrame, kRightFrame, kHandMount}) {
     EXPECT_TRUE(model.existFrame(frame)) << frame;
   }
-  // world → pelvis: a rotation AND an offset, so a goal in one and the same
-  // goal in the other differ in every component.
+  // world → pelvis is a rotation AND an offset, so the two frames' goals differ.
   const pinocchio::SE3 world_from_pelvis = FramePose(kBodyQ, kHandQ, "world", kRoot);
   EXPECT_GT(world_from_pelvis.translation().norm(), 0.1);
   EXPECT_GT(Eigen::AngleAxisd(world_from_pelvis.rotation()).angle(), 0.2);
-  // Each task frame is rotated against its base frame at the rig's pose: a
-  // twist in the frame's own axes and the same twist in the base axes differ.
+  // Each task frame is rotated against its base: frame-axes and base-axes twists differ.
   EXPECT_GT(Eigen::AngleAxisd(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame).rotation()).angle(),
             0.5);
   EXPECT_GT(Eigen::AngleAxisd(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame).rotation()).angle(),
             0.5);
-  // The left arm hangs off the torso: moving a trunk joint moves the left
-  // tool in the pelvis and leaves it where it was in the torso.
+  // A trunk joint moves the left tool in the pelvis, not in the torso.
   std::vector<double> trunk_moved = kBodyQ;
   trunk_moved[0] += 0.2;
   EXPECT_GT(PositionGap(FramePose(kBodyQ, kHandQ, kRoot, kLeftFrame),
@@ -145,17 +153,18 @@ TEST(DualArmFixture, CanTellTheCasesApart) {
   }
 }
 
-// ── Task goal ingress (support/owned_topics) ────────────────────────────────
-
 TEST(TaskGoalIngressTest, ValidatesAndStamps) {
   const std::vector<std::string> frames = {"world", "pelvis"};
   TaskGoalIngress ingress;
   rtc_msgs::msg::RobotTarget msg;
   msg.goal_type = "task";
   msg.task_target = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6};
+  const auto deliver = [&](std::uint32_t generation) {
+    return integrated_bringup::DeliverTaskGoal(msg, frames, generation, ingress);
+  };
 
   // An empty frame id is the task's own base frame: slot −1.
-  EXPECT_EQ(integrated_bringup::DeliverTaskGoal(msg, frames, 7, ingress), TaskGoalReject::kNone);
+  EXPECT_EQ(deliver(7), kAccepted);
   TaskGoal goal = ingress.box.Load();
   EXPECT_EQ(goal.frame_slot, -1);
   EXPECT_EQ(goal.sequence, 1U);
@@ -164,7 +173,7 @@ TEST(TaskGoalIngressTest, ValidatesAndStamps) {
 
   // A listed frame comes out as its index, and the sequence moves.
   msg.header.frame_id = "pelvis";
-  EXPECT_EQ(integrated_bringup::DeliverTaskGoal(msg, frames, 8, ingress), TaskGoalReject::kNone);
+  EXPECT_EQ(deliver(8), kAccepted);
   goal = ingress.box.Load();
   EXPECT_EQ(goal.frame_slot, 1);
   EXPECT_EQ(goal.sequence, 2U);
@@ -172,24 +181,19 @@ TEST(TaskGoalIngressTest, ValidatesAndStamps) {
 
   // Refusals leave the box alone and are counted by reason.
   msg.header.frame_id = "torso_link";
-  EXPECT_EQ(integrated_bringup::DeliverTaskGoal(msg, frames, 8, ingress),
-            TaskGoalReject::kUnknownFrame);
+  EXPECT_EQ(deliver(8), TaskGoalReject::kUnknownFrame);
   msg.header.frame_id = "world";
   msg.task_target[2] = std::numeric_limits<double>::quiet_NaN();
-  EXPECT_EQ(integrated_bringup::DeliverTaskGoal(msg, frames, 8, ingress),
-            TaskGoalReject::kNonFinite);
+  EXPECT_EQ(deliver(8), TaskGoalReject::kNonFinite);
   msg.task_target[2] = 0.3;
   msg.goal_type = "joint";
-  EXPECT_EQ(integrated_bringup::DeliverTaskGoal(msg, frames, 8, ingress),
-            TaskGoalReject::kGoalType);
+  EXPECT_EQ(deliver(8), TaskGoalReject::kGoalType);
   EXPECT_EQ(ingress.box.Load().sequence, 2U);
   EXPECT_EQ(ingress.RejectCount(TaskGoalReject::kUnknownFrame), 1U);
   EXPECT_EQ(ingress.RejectCount(TaskGoalReject::kNonFinite), 1U);
   EXPECT_EQ(ingress.RejectCount(TaskGoalReject::kGoalType), 1U);
   EXPECT_EQ(ingress.TotalRejects(), 3U);
 }
-
-// ── Configuration ───────────────────────────────────────────────────────────
 
 TEST(DualArmConfigTest, ParsesTheRigAndRefusesWhatItCannotRun) {
   EXPECT_NO_THROW((void)integrated_bringup::ParseDualArmConfig(YAML::Load(Yaml())));
@@ -275,8 +279,6 @@ TEST(DualArmConfigTest, TheRuntimeRefusesWhatTheModelOrDevicesCannotGive) {
   EXPECT_TRUE(ctrl->ConfigError().empty()) << ctrl->ConfigError();
 }
 
-// ── Standstill ──────────────────────────────────────────────────────────────
-
 TEST(DualArmStandstill, NoGoalNoMotion) {
   Harness h;
   (void)h.Tick();
@@ -291,8 +293,7 @@ TEST(DualArmStandstill, NoGoalNoMotion) {
     const auto& pod = h.ctrl->LastTick();
     ASSERT_TRUE(pod.clik_ran) << "tick " << i;
     failures += pod.converged ? 0 : 1;
-    // The premises "at rest" stands on: no joint that cannot be held, and no
-    // torque row or braking bound doing the work.
+    // Premise of "at rest": no joint that cannot be held.
     EXPECT_EQ(pod.brake_static_infeasible, 0U);
     worst = std::max(worst, MaxAbsDiff(h.Command(), q0));
     ExpectOutputAccepted(h);
@@ -316,8 +317,8 @@ TEST(DualArmStandstill, ReactivationSeedsFromTheMeasurementAgain) {
   (void)h.Tick();
   EXPECT_TRUE(h.ctrl->LastTick().reseeded);
   EXPECT_LT(MaxAbsDiff(h.Command(), moved), 1e-9);
-  // ... and the solve accepts the new command state: a seed that left the
-  // previous anchor in place would fail its command check until the latch.
+  // The solve accepts the new command state: a stale anchor would fail its
+  // command check until the latch.
   for (int i = 0; i < 20; ++i) {
     (void)h.Tick();
     EXPECT_TRUE(h.ctrl->LastTick().converged) << "tick " << i;
@@ -327,10 +328,7 @@ TEST(DualArmStandstill, ReactivationSeedsFromTheMeasurementAgain) {
   EXPECT_LT(MaxAbsDiff(h.Command(), moved), 1e-9);
 }
 
-// ── Coupling ────────────────────────────────────────────────────────────────
-
-/// Moves the left hand 5 cm and returns the largest change of the three trunk
-/// commands seen on the way.
+/// Moves the left hand 5 cm; returns the largest change of a trunk command.
 double TrunkTravelForALeftHandGoal(const Knobs& knobs, bool expect_premises) {
   Harness h(knobs);
   (void)h.Tick();
@@ -345,8 +343,7 @@ double TrunkTravelForALeftHandGoal(const Knobs& knobs, bool expect_premises) {
     const auto& pod = h.ctrl->LastTick();
     EXPECT_TRUE(pod.converged) << "tick " << i;
     if (expect_premises) {
-      // What "the trunk has no part in this task" stands on: nothing but the
-      // task rows and the posture term decided this tick's solution.
+      // Premise: only the task rows and the posture term decided this tick.
       EXPECT_EQ(pod.accel_rows_binding, 0) << "tick " << i;
       EXPECT_EQ(pod.fb_saturated, 0U) << "tick " << i;
       EXPECT_EQ(pod.tasks[kRight].goal_sequence, 0U);
@@ -356,7 +353,7 @@ double TrunkTravelForALeftHandGoal(const Knobs& knobs, bool expect_premises) {
       trunk = std::max(trunk, std::abs(q[j] - q0[j]));
     }
   }
-  // The hand did move: an arm that stayed put would also leave the trunk alone.
+  // The hand did move: an arm that stayed put would also spare the trunk.
   EXPECT_GT(PositionGap(FramePose(h.Command(), kHandQ, base, kLeftFrame), start), 0.04);
   return trunk;
 }
@@ -366,16 +363,13 @@ TEST(DualArmCoupling, ATorsoRelativeLeftHandDoesNotMoveTheTrunk) {
   EXPECT_LE(relative, 1e-9) << "trunk command change with the left hand relative to the torso";
   RecordProperty("trunk_travel_torso_relative_rad", Sci(relative));
 
-  // The control: the same goal with the pelvis as the task's base frame. The
-  // trunk joints are then in the task's columns, and the solve uses them.
+  // Control: pelvis-based, the trunk joints are in the task's columns.
   Knobs pelvis_based;
   pelvis_based.left_base = kRoot;
   const double world_like = TrunkTravelForALeftHandGoal(pelvis_based, /*expect_premises=*/false);
   EXPECT_GE(world_like, 1e-3) << "trunk command change with the left hand relative to the pelvis";
   RecordProperty("trunk_travel_pelvis_relative_rad", Sci(world_like));
 }
-
-// ── Both hands at once ──────────────────────────────────────────────────────
 
 struct TaskSpec {
   std::string base;
@@ -384,12 +378,9 @@ struct TaskSpec {
   double weight;
 };
 
-/// The stationary point of the weighted least-squares problem the QP is, by
-/// Gauss–Newton from `body_q` (the hand stays at kHandQ). At rest the solve
-/// returns v = 0 exactly where
+/// Gauss–Newton from `body_q` (hand at kHandQ) to where the QP returns v = 0:
 ///   Σ_k w_k·J_kᵀ·(K ⊙ e_k) + W_n·K_q·(q_des − q) = 0,
-/// with J_k the task's Jacobian in its base frame's axes. Written from the
-/// formulas, on the full model by joint name.
+/// J_k the task Jacobian in its base frame's axes.
 std::vector<double> StationaryPoint(std::vector<double> body_q, const std::vector<double>& q_des,
                                     const std::vector<TaskSpec>& tasks, const Knobs& knobs) {
   const pinocchio::Model& model = *Builder()->GetFullModel();
@@ -457,12 +448,10 @@ TEST(DualArmTwoHands, BothGoalsOnOneTickReachTheWeightedLeastSquaresPoint) {
   const Knobs knobs;
   Harness h(knobs);
   (void)h.Tick();
-  const pinocchio::SE3 right_goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.04, -0.03, 0.05});
-  const pinocchio::SE3 left_goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {-0.03, 0.04, 0.03});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(right_goal)), TaskGoalReject::kNone);
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kLeft, TaskGoalMsg(left_goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 right_goal = RightGoal({0.04, -0.03, 0.05});
+  const pinocchio::SE3 left_goal = LeftGoal({-0.03, 0.04, 0.03});
+  ASSERT_EQ(Deliver(h, kRight, right_goal), kAccepted);
+  ASSERT_EQ(Deliver(h, kLeft, left_goal), kAccepted);
 
   int failures = 0;
   bool both_moved_together = false;
@@ -498,12 +487,10 @@ TEST(DualArmTwoHands, WithNoPostureGainBothGoalsAreReached) {
   knobs.posture_gain = 0.0;  // the posture term then only damps
   Harness h(knobs);
   (void)h.Tick();
-  const pinocchio::SE3 right_goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.04, -0.03, 0.05});
-  const pinocchio::SE3 left_goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {-0.03, 0.04, 0.03});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(right_goal)), TaskGoalReject::kNone);
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kLeft, TaskGoalMsg(left_goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 right_goal = RightGoal({0.04, -0.03, 0.05});
+  const pinocchio::SE3 left_goal = LeftGoal({-0.03, 0.04, 0.03});
+  ASSERT_EQ(Deliver(h, kRight, right_goal), kAccepted);
+  ASSERT_EQ(Deliver(h, kLeft, left_goal), kAccepted);
   int failures = 0;
   for (int i = 0; i < 4000; ++i) {
     (void)h.Tick();
@@ -521,13 +508,9 @@ TEST(DualArmTwoHands, WithNoPostureGainBothGoalsAreReached) {
   RecordProperty("kq0_left_err_m", Sci(PositionGap(left, left_goal)));
 }
 
-// ── Goals in another frame than the task's base frame ───────────────────────
-
 TEST(DualArmGoalFrames, TheSameGoalInWorldAndInTheBaseFrameCommandTheSameMotion) {
-  // The right hand's base frame is the pelvis. One physical goal, two ways of
-  // writing it down.
-  const pinocchio::SE3 in_pelvis =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.03, 0.02, -0.04});
+  // One physical goal for the pelvis-based right hand, written two ways.
+  const pinocchio::SE3 in_pelvis = RightGoal({0.03, 0.02, -0.04});
   const pinocchio::SE3 in_world = FramePose(kBodyQ, kHandQ, "world", kRoot).act(in_pelvis);
   ASSERT_GT(PositionGap(in_world, in_pelvis), 0.1) << "the two expressions must differ";
 
@@ -537,11 +520,9 @@ TEST(DualArmGoalFrames, TheSameGoalInWorldAndInTheBaseFrameCommandTheSameMotion)
   (void)direct.Tick();
   (void)converted.Tick();
   (void)named_base.Tick();
-  ASSERT_EQ(direct.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(in_pelvis)), TaskGoalReject::kNone);
-  ASSERT_EQ(converted.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(in_world, "world")),
-            TaskGoalReject::kNone);
-  ASSERT_EQ(named_base.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(in_pelvis, kRoot)),
-            TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(direct, kRight, in_pelvis), kAccepted);
+  ASSERT_EQ(Deliver(converted, kRight, in_world, "world"), kAccepted);
+  ASSERT_EQ(Deliver(named_base, kRight, in_pelvis, kRoot), kAccepted);
   (void)direct.Tick();
   (void)converted.Tick();
   (void)named_base.Tick();
@@ -570,12 +551,9 @@ TEST(DualArmGoalFrames, TheSameGoalInWorldAndInTheBaseFrameCommandTheSameMotion)
 TEST(DualArmGoalFrames, AnUnknownFrameIsRefusedAndCounted) {
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.03, 0.0, 0.0});
-  // `hand_base` is a frame of the model, but not one the controller was told
-  // goals may come in.
-  EXPECT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal, kHandMount)),
-            TaskGoalReject::kUnknownFrame);
+  const pinocchio::SE3 goal = RightGoal({0.03, 0.0, 0.0});
+  // `hand_base` is a model frame, but not a configured goal frame.
+  EXPECT_EQ(Deliver(h, kRight, goal, kHandMount), TaskGoalReject::kUnknownFrame);
   h.Run(50);
   const auto& pod = h.ctrl->LastTick();
   EXPECT_EQ(pod.tasks[kRight].goal_sequence, 0U);
@@ -586,23 +564,20 @@ TEST(DualArmGoalFrames, AnUnknownFrameIsRefusedAndCounted) {
 }
 
 TEST(DualArmGoalFrames, AGoalInAMovingFrameIsConvertedOnceWhenItIsApplied) {
-  // The left hand's base frame is the torso; the goal is written in `world`.
-  // The torso moves afterwards. Converted once, the goal is a pose fixed in
-  // the torso and travels with it; converted every tick, it would stay put in
-  // the world and its torso-relative pose would change instead.
+  // A `world` goal for the torso-based left hand, then the torso moves.
+  // Converted once it travels with the torso; converted every tick it would
+  // stay put in the world.
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 in_torso =
-      Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {0.02, 0.02, 0.0});
+  const pinocchio::SE3 in_torso = LeftGoal({0.02, 0.02, 0.0});
   const pinocchio::SE3 in_world = FramePose(kBodyQ, kHandQ, "world", kLeftBase).act(in_torso);
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kLeft, TaskGoalMsg(in_world, "world")), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kLeft, in_world, "world"), kAccepted);
   RunUntilReferencesRest(h, 500);
   const pinocchio::SE3 goal_before = DualArmTestAccess::Tasks(*h.ctrl)[kLeft].goal;
   EXPECT_LE(PositionGap(goal_before, in_torso), 1e-9);
   const pinocchio::SE3 world_before = FramePose(h.Command(), kHandQ, "world", kLeftFrame);
 
-  // Move the trunk through the posture target (it is in the right-hand task's
-  // null space, so the solve follows it while the right hand stays).
+  // Move the trunk through the posture target (in the right task's null space).
   std::vector<double> posture = kBodyQ;
   posture[0] += 0.5;
   h.ctrl->SetDeviceTarget(0, posture);
@@ -613,7 +588,7 @@ TEST(DualArmGoalFrames, AGoalInAMovingFrameIsConvertedOnceWhenItIsApplied) {
   const pinocchio::SE3 goal_after = DualArmTestAccess::Tasks(*h.ctrl)[kLeft].goal;
   EXPECT_EQ(PositionGap(goal_before, goal_after), 0.0) << "the goal was converted again";
   EXPECT_EQ(RotationGap(goal_before, goal_after), 0.0);
-  // The hand kept its torso-relative pose and was carried through the world.
+  // Same torso-relative pose, carried through the world.
   EXPECT_LE(PositionGap(FramePose(q, kHandQ, kLeftBase, kLeftFrame), in_torso), 2e-3);
   EXPECT_GT(PositionGap(FramePose(q, kHandQ, "world", kLeftFrame), world_before), 1e-2);
 }
@@ -625,50 +600,49 @@ TEST(DualArmGoalFrames, AGoalHalfATurnAwayIsRefused) {
   const pinocchio::SE3 flipped(
       start.rotation() * Eigen::AngleAxisd(3.1, Eigen::Vector3d::UnitX()).toRotationMatrix(),
       start.translation());
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(flipped)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kRight, flipped), kAccepted);
   h.Run(20);
   const auto& pod = h.ctrl->LastTick();
-  EXPECT_EQ(pod.tasks[kRight].drop_counts[static_cast<std::size_t>(GoalDrop::kUnusable)], 1U);
+  EXPECT_EQ(Drops(h, kRight, GoalDrop::kUnusable), 1U);
   EXPECT_EQ(pod.tasks[kRight].goal_sequence, 0U);
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9);
 
-  // The control: a quarter turn is taken.
+  // Control: a quarter turn is taken.
   const pinocchio::SE3 quarter(
       start.rotation() * Eigen::AngleAxisd(1.5, Eigen::Vector3d::UnitX()).toRotationMatrix(),
       start.translation());
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(quarter)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kRight, quarter), kAccepted);
   h.Run(20);
   EXPECT_EQ(h.ctrl->LastTick().tasks[kRight].goal_sequence, 2U);
 }
 
 TEST(DualArmGoalFrames, AFinitePoseTooFarToPlanIsRefused) {
-  // Every component is finite, so the ingress takes it — but its distance
-  // overflows, and a trajectory of infinite duration has NaN coefficients.
+  // Finite components pass the ingress, but the distance overflows and an
+  // infinite-duration trajectory has NaN coefficients.
   Harness h;
   (void)h.Tick();
   pinocchio::SE3 far = FramePose(kBodyQ, kHandQ, kRoot, kRightFrame);
   far.translation()[0] = 1e200;
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(far)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kRight, far), kAccepted);
   for (int i = 0; i < 20; ++i) {
     (void)h.Tick();
     EXPECT_TRUE(h.ctrl->LastTick().converged) << "tick " << i;
   }
   const auto& pod = h.ctrl->LastTick();
-  EXPECT_EQ(pod.tasks[kRight].drop_counts[static_cast<std::size_t>(GoalDrop::kUnusable)], 1U);
+  EXPECT_EQ(Drops(h, kRight, GoalDrop::kUnusable), 1U);
   EXPECT_EQ(pod.tasks[kRight].goal_sequence, 0U);
   EXPECT_TRUE(std::isfinite(pod.tasks[kRight].ref_pos[0]));
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9);
 }
 
 TEST(DualArmGoalFrames, AGoalFromBeforeARebuildIsNotApplied) {
-  // The ingress outlives a runtime rebuild; the goal in it names a frame slot
-  // of the runtime it was sent to. No activation here, so the generation gate
-  // does not help: the rebuild itself has to leave the old goal behind.
+  // The ingress outlives a runtime rebuild and its goal names a slot of the old
+  // runtime. No activation, so only the rebuild itself can leave it behind.
   auto ctrl = BringUp();
   const pinocchio::SE3 goal =
       FramePose(kBodyQ, kHandQ, "world", kRoot)
           .act(Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.05, 0.0, 0.0}));
-  ASSERT_EQ(ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal, "torso_link")), TaskGoalReject::kNone);
+  ASSERT_EQ(ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal, "torso_link")), kAccepted);
   Knobs fewer_frames;
   fewer_frames.target_frames = {"world"};  // slot 2 no longer exists
   ctrl->LoadConfig(YAML::Load(Yaml(fewer_frames)));
@@ -679,13 +653,9 @@ TEST(DualArmGoalFrames, AGoalFromBeforeARebuildIsNotApplied) {
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9) << "a goal from the previous runtime moved it";
 }
 
-// ── Feed-forward axes ───────────────────────────────────────────────────────
-
 TEST(DualArmFeedForward, TheReferenceTwistAloneCarriesTheFrame) {
-  // No feedback at all: task gains 0, posture gain 0. What moves the frame is
-  // the feed-forward twist, so it has to be in the axes the solve reads it in
-  // — the base frame's. In the frame's own axes (rotated > 0.5 rad against
-  // the base here) the hand would leave in another direction.
+  // All gains 0, so only the feed-forward twist moves the frame. It has to be in
+  // the base frame's axes; the frame's own are rotated > 0.5 rad against them.
   Knobs knobs;
   knobs.gain_linear = 0.0;
   knobs.gain_angular = 0.0;
@@ -696,25 +666,23 @@ TEST(DualArmFeedForward, TheReferenceTwistAloneCarriesTheFrame) {
   const pinocchio::SE3 goal(
       start.rotation() * Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitY()).toRotationMatrix(),
       start.translation() + Eigen::Vector3d(0.05, 0.0, 0.03));
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   RunUntilReferencesRest(h, 10);
   const pinocchio::SE3 reached = FramePose(h.Command(), kHandQ, kRoot, kRightFrame);
-  // Open-loop integration of a quintic over ~0.6 s: millimetres of drift are
-  // expected, centimetres are a wrong axis.
+  // Open-loop integration: millimetres of drift are expected, centimetres are a
+  // wrong axis.
   EXPECT_LE(PositionGap(reached, goal), 3e-3);
   RecordProperty("feedforward_only_err_m", Sci(PositionGap(reached, goal)));
   EXPECT_LE(RotationGap(reached, goal), 2e-2);
   EXPECT_GT(PositionGap(start, goal), 0.05);
 }
 
-// ── The device-group lanes ──────────────────────────────────────────────────
-
 TEST(DualArmGroupLanes, AJointGoalHasToNameTheWholeGroupAndATaskGoalIsRefused) {
   Harness h;
   (void)h.Tick();
   const auto goal_before = DualArmTestAccess::Tasks(*h.ctrl)[kRight].goal;
 
-  // The base forwards a task goal on a group topic as six "joint" values.
+  // A task goal on a group topic arrives as six "joint" values.
   const std::vector<double> six = {0.1, 0.2, 0.3, 0.0, 0.0, 0.0};
   h.ctrl->SetDeviceTaskTarget(0, six);
   EXPECT_EQ(h.ctrl->GroupGoalRejectCount(), 1U);
@@ -724,8 +692,7 @@ TEST(DualArmGroupLanes, AJointGoalHasToNameTheWholeGroupAndATaskGoalIsRefused) {
   h.Run(20);
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9) << "a refused goal moved the body";
 
-  // The control: all 17 joints is a posture target. It lands in the posture
-  // slot and leaves the task goals alone.
+  // Control: all 17 joints is a posture target; the task goals stay.
   std::vector<double> posture = kBodyQ;
   posture[6] += 0.3;  // left elbow
   h.ctrl->SetDeviceTarget(0, posture);
@@ -746,8 +713,7 @@ TEST(DualArmGroupLanes, TheHandFollowsItsJointGoalAndIsLockedInTheSolve) {
   h.ctrl->SetDeviceTarget(1, hand_goal);
   h.Run(600);
   EXPECT_LE(MaxAbsDiff(h.hand_q, hand_goal), 1e-9);
-  // The body did not move to follow the hand: the task frames hang off the
-  // hand mount, upstream of every hand joint.
+  // Task frames hang off the hand mount, so the body does not follow the hand.
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9);
 
   // A goal past the device limits stops at them.
@@ -766,8 +732,8 @@ TEST(DualArmGroupLanes, AHandGoalBehindTheMotionDoesNotOvershoot) {
     (void)h.Tick();
   }
   ASSERT_GE(h.hand_q[0], 1.2) << "the hand has to be on its way for this to judge";
-  // A new goal just behind where the hand is, while it is moving fast. It is
-  // applied on the next tick, after that tick's step of the old trajectory.
+  // A goal just behind a fast-moving hand, applied after the next tick's step of
+  // the old trajectory.
   const double goal = h.hand_q[0] - 0.05;
   h.ctrl->SetDeviceTarget(1, std::vector<double>{goal, 0.3, 0.1, 0.4});
   const double before = h.hand_q[0];
@@ -783,7 +749,7 @@ TEST(DualArmGroupLanes, AHandGoalBehindTheMotionDoesNotOvershoot) {
       EXPECT_LE(q, 1.5);
     }
   }
-  // It restarts from rest: it never travels on past where it was restarted.
+  // Restarts from rest: it never travels on past the restart point.
   EXPECT_LE(peak, at_restart + 1e-12);
   EXPECT_NEAR(h.hand_q[0], goal, 1e-9);
 }
@@ -808,31 +774,27 @@ TEST(DualArmGroupLanes, APostureGoalBeforeAPendingSeedIsCountedNotLost) {
 
 TEST(DualArmGroupLanes, AGoalSentWhileInactiveIsDroppedAtActivation) {
   auto ctrl = BringUp();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.05, 0.0, 0.0});
+  const pinocchio::SE3 goal = RightGoal({0.05, 0.0, 0.0});
   // Before the activation: the subscription is alive while Inactive.
-  ASSERT_EQ(ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  ASSERT_EQ(ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), kAccepted);
   ASSERT_EQ(ctrl->on_activate(rclcpp_lifecycle::State()),
             rtc::RTControllerInterface::CallbackReturn::SUCCESS);
   Harness h(std::move(ctrl));
   h.Run(200);
   const auto& pod = h.ctrl->LastTick();
-  EXPECT_EQ(pod.tasks[kRight].drop_counts[static_cast<std::size_t>(GoalDrop::kStale)], 1U);
+  EXPECT_EQ(Drops(h, kRight, GoalDrop::kStale), 1U);
   EXPECT_EQ(pod.tasks[kRight].goal_sequence, 0U);
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-9) << "a goal from before the activation moved it";
 
-  // The control: the same goal sent after the activation is taken.
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  // Control: the same goal sent after the activation is taken.
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   h.Run(200);
   EXPECT_EQ(h.ctrl->LastTick().tasks[kRight].goal_sequence, 2U);
   EXPECT_GT(MaxAbsDiff(h.Command(), kBodyQ), 1e-3);
 }
 
-// ── Failed solves and the fault latch ───────────────────────────────────────
-
-/// Makes every solve fail from the next tick on: a non-finite reference pose
-/// is not refused at the call — it reaches the solve and takes the failure
-/// branch, the one that rewrites the solve's own outputs.
+/// Every solve fails from the next tick: a non-finite reference pose is not
+/// refused at the call, so it takes the branch that rewrites the solve outputs.
 void PoisonReference(Harness& h, std::size_t k) {
   auto& task = DualArmTestAccess::Tasks(*h.ctrl)[k];
   task.traj_active = false;
@@ -859,14 +821,14 @@ TEST(DualArmFault, FiveFailedSolvesLatchAndOnlyTheResetServiceReleases) {
   EXPECT_EQ(h.ctrl->LastTick().fault_cause, DualArmDiagLogPod::FaultCause::kQpFailStreak);
   EXPECT_EQ(MaxAbsDiff(h.Command(), held), 0.0);
 
-  // Latched: no solve, the command held, goals refused — and the measurement
-  // is moved away from it, so "held" and "followed the measurement" differ.
+  // Latched: no solve, command held, goals refused. The measurement is offset so
+  // "held" and "followed the measurement" differ.
   for (auto& offset : h.body_offset) {
     offset = 0.02;
   }
   const pinocchio::SE3 goal =
       Shifted(FramePose(kBodyQ, kHandQ, kRoot, kLeftFrame), {0.05, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kLeft, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(h, kLeft, goal), kAccepted);
   for (int i = 0; i < 20; ++i) {
     (void)h.Tick();
     const auto& pod = h.ctrl->LastTick();
@@ -879,12 +841,10 @@ TEST(DualArmFault, FiveFailedSolvesLatchAndOnlyTheResetServiceReleases) {
     }
     ExpectOutputAccepted(h);
   }
-  EXPECT_EQ(h.ctrl->LastTick().tasks[kLeft].drop_counts[static_cast<std::size_t>(GoalDrop::kHeld)],
-            1U);
+  EXPECT_EQ(Drops(h, kLeft, GoalDrop::kHeld), 1U);
 
-  // The reset service: cleared on the next tick. The command starts from the
-  // MEASUREMENT (offset), not from what was held, every goal is "here", and
-  // the solve runs again.
+  // Reset: cleared on the next tick, re-seeded from the (offset) MEASUREMENT,
+  // every goal is "here", and the solve runs again.
   std::vector<double> measured = held;
   for (auto& value : measured) {
     value += 0.02;
@@ -907,8 +867,7 @@ TEST(DualArmFault, FiveFailedSolvesLatchAndOnlyTheResetServiceReleases) {
 }
 
 TEST(DualArmFault, ACallTheSolveRefusesCountsAsAFailure) {
-  // A non-finite gain passes through the tick's clamp unchanged (a clamp does
-  // not remove a NaN) and the solve refuses the call before it solves.
+  // A clamp does not remove a NaN gain, so the solve refuses the call.
   Harness h;
   h.Run(10);
   const std::vector<double> held = h.Command();
@@ -932,7 +891,7 @@ TEST(DualArmFault, AnEstopClearDoesNotReleaseItAndTheResetWorksDuringAnEstop) {
   h.Run(5);
   ASSERT_TRUE(h.ctrl->HasLatchedFault());
 
-  // A global clear is not the reset.
+  // A global E-STOP clear is not the reset.
   h.ctrl->TriggerEstop();
   (void)h.Tick();
   h.ctrl->ClearEstop();
@@ -940,8 +899,8 @@ TEST(DualArmFault, AnEstopClearDoesNotReleaseItAndTheResetWorksDuringAnEstop) {
   EXPECT_TRUE(h.ctrl->HasLatchedFault()) << "an E-STOP clear released a controller fault";
   EXPECT_FALSE(h.ctrl->LastTick().clik_ran);
 
-  // The manager's reset service works while the global latch is up and reads
-  // the latch back two ticks later: the request must not wait for the clear.
+  // The manager's reset works under the global latch and reads the latch back two
+  // ticks later: the request must not wait for the clear.
   h.ctrl->TriggerEstop();
   (void)h.Tick();
   h.ctrl->ResetFault();
@@ -970,10 +929,8 @@ TEST(DualArmFault, TheHandIsHeldUnderTheLatchToo) {
 }
 
 TEST(DualArmFault, AJointThatCannotBeHeldIsReportedByTheSolveNotFailed) {
-  // A joint whose torque limit is below its gravity load does not make the
-  // solve fail: letting the joint accelerate keeps the torque row. What says
-  // so is the solve's own flag, which the log carries per joint — a standstill
-  // that reads this flag as zero is one where no joint is in that state.
+  // A torque limit below gravity load does not fail the solve (the joint may
+  // accelerate); only the per-joint flag the standstill test reads says so.
   auto devices = Devices();
   devices["body"].joint_limits->max_torque[6] = 1e-3;  // left elbow
   Harness h(BringUp({}, &devices));
@@ -994,42 +951,36 @@ TEST(DualArmFault, ATrackingErrorOverItsThresholdLatches) {
   EXPECT_FALSE(h.ctrl->HasLatchedFault());
   // The plant stops following: the reference moves, the measurement does not.
   h.servo = false;
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.08, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
-  // With the measurement frozen the command check sees the same q each tick
-  // only because the solve is evaluated at its own command, not at the
-  // measurement — so it keeps integrating, and the gap grows.
+  const pinocchio::SE3 goal = RightGoal({0.08, 0.0, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
+  // The solve is evaluated at its own command, not the frozen measurement, so it
+  // keeps integrating and the gap grows.
   h.Run(600);
   EXPECT_TRUE(h.ctrl->HasLatchedFault());
   EXPECT_EQ(h.ctrl->LastTick().fault_cause, DualArmDiagLogPod::FaultCause::kTrackError);
 
-  // The control: the threshold at 0 (the shipped value) never latches on it.
+  // Control: threshold 0 (the shipped value) never latches.
   Harness off;
   off.Run(20);
   off.servo = false;
-  ASSERT_EQ(off.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  ASSERT_EQ(Deliver(off, kRight, goal), kAccepted);
   off.Run(600);
   EXPECT_FALSE(off.ctrl->HasLatchedFault());
   EXPECT_GT(off.ctrl->LastTick().track_err, 0.01);
 }
 
-// ── E-STOP ──────────────────────────────────────────────────────────────────
-
 TEST(DualArmEstop, TheCommandFreezesAndIsReseededFromTheMeasurementOnRelease) {
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.08, 0.02, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 goal = RightGoal({0.08, 0.02, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   h.Run(150);
   ASSERT_TRUE(h.ctrl->LastTick().tasks[kRight].traj_active) << "stop it while it is moving";
   const std::vector<double> at_stop = h.Command();
   ASSERT_GT(MaxAbsDiff(at_stop, kBodyQ), 1e-3);
 
-  // Stopped, with the reference still on its way: nothing integrates. The
-  // plant is frozen (the manager holds the wire) and the measurement is moved
-  // away from the last command.
+  // Stopped mid-reference: nothing integrates. The plant is frozen (the manager
+  // holds the wire) and the measurement is moved off the last command.
   h.ctrl->TriggerEstop();
   h.servo = false;
   for (std::size_t i = 0; i < h.body_offset.size(); ++i) {
@@ -1039,7 +990,7 @@ TEST(DualArmEstop, TheCommandFreezesAndIsReseededFromTheMeasurementOnRelease) {
   for (int i = 0; i < 100; ++i) {
     if (i == 10) {
       // A goal issued during the stop must not land when it clears.
-      ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(later)), TaskGoalReject::kNone);
+      ASSERT_EQ(Deliver(h, kRight, later), kAccepted);
     }
     (void)h.Tick();
     const auto& pod = h.ctrl->LastTick();
@@ -1058,10 +1009,7 @@ TEST(DualArmEstop, TheCommandFreezesAndIsReseededFromTheMeasurementOnRelease) {
 
   // Released: the command starts where the robot IS, and nothing resumes.
   h.ctrl->ClearEstop();
-  std::vector<double> measured = h.body_q;
-  for (std::size_t i = 0; i < measured.size(); ++i) {
-    measured[i] += h.body_offset[i];
-  }
+  const std::vector<double> measured = Measured(h);
   ASSERT_GT(MaxAbsDiff(measured, at_stop), 1e-2) << "the offset is what tells the two apart";
   (void)h.Tick();
   const auto& pod = h.ctrl->LastTick();
@@ -1083,16 +1031,14 @@ TEST(DualArmEstop, TheCommandFreezesAndIsReseededFromTheMeasurementOnRelease) {
   }
   EXPECT_FALSE(h.ctrl->HasLatchedFault());
   EXPECT_LE(MaxAbsDiff(h.Command(), measured), 1e-9) << "the motion resumed after the release";
-  EXPECT_EQ(h.ctrl->LastTick().tasks[kRight].drop_counts[static_cast<std::size_t>(GoalDrop::kHeld)],
-            1U);
+  EXPECT_EQ(Drops(h, kRight, GoalDrop::kHeld), 1U);
 }
 
 TEST(DualArmEstop, ATriggerAndClearBetweenTwoTicksStillReseeds) {
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.08, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 goal = RightGoal({0.08, 0.0, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   h.Run(100);
   ASSERT_TRUE(h.ctrl->LastTick().tasks[kRight].traj_active);
   h.ctrl->TriggerEstop();
@@ -1105,15 +1051,12 @@ TEST(DualArmEstop, ATriggerAndClearBetweenTwoTicksStillReseeds) {
 }
 
 TEST(DualArmEstop, TheFlagAloneStopsTheSolve) {
-  // TriggerEstop() raises the flag and then moves the epoch, from another
-  // thread. A tick can land between the two: it reads the flag up and an
-  // epoch that has not moved, so nothing has asked for a re-seed yet. The
-  // flag by itself has to stop the solve on that tick.
+  // TriggerEstop() (another thread) raises the flag, then moves the epoch. A tick
+  // between the two sees no re-seed request: the flag alone has to stop the solve.
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.08, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 goal = RightGoal({0.08, 0.0, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   h.Run(100);
   ASSERT_TRUE(h.ctrl->LastTick().tasks[kRight].traj_active);
   const std::vector<double> at_stop = h.Command();
@@ -1126,14 +1069,11 @@ TEST(DualArmEstop, TheFlagAloneStopsTheSolve) {
   EXPECT_EQ(MaxAbsDiff(h.Command(), at_stop), 0.0);
 }
 
-// ── Unreadable devices ──────────────────────────────────────────────────────
-
 TEST(DualArmReadability, AnUnreadableBodyFreezesTheSolveAndSilencesTheGroup) {
   Harness h;
   (void)h.Tick();
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.08, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 goal = RightGoal({0.08, 0.0, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   h.Run(100);
   const std::vector<double> before = h.Command();
   const pinocchio::SE3 ref_before = DualArmTestAccess::Tasks(*h.ctrl)[kRight].ref_pose;
@@ -1181,8 +1121,8 @@ TEST(DualArmReadability, ANonFiniteMeasurementIsNotSeededFromNorCommanded) {
     EXPECT_TRUE(h.ctrl->LastTick().reseeded);
     EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-15);
   }
-  // After a stop, with the measurement gone non-finite: the stop's own hold
-  // must not put it on the wire, and the release must not seed from it.
+  // Non-finite after a stop: the stop's hold must not put it on the wire, and the
+  // release must not seed from it.
   Harness h;
   h.Run(10);
   const std::vector<double> before = h.Command();
@@ -1240,8 +1180,6 @@ TEST(DualArmReadability, TheSeedWaitsForAReadableTick) {
   EXPECT_LE(MaxAbsDiff(h.Command(), kBodyQ), 1e-15);
 }
 
-// ── Per-task error, gains ───────────────────────────────────────────────────
-
 TEST(DualArmDiagnostics, TheErrorOfTaskZeroIsTheCoresInEitherTaskOrder) {
   for (const bool left_first : {false, true}) {
     Knobs knobs;
@@ -1250,12 +1188,10 @@ TEST(DualArmDiagnostics, TheErrorOfTaskZeroIsTheCoresInEitherTaskOrder) {
     (void)h.Tick();
     const std::size_t right = left_first ? 1 : 0;
     const std::size_t left = left_first ? 0 : 1;
-    const pinocchio::SE3 right_goal =
-        Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.05, 0.0, 0.02});
-    const pinocchio::SE3 left_goal =
-        Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {0.0, 0.04, 0.0});
-    ASSERT_EQ(h.ctrl->DeliverTaskGoal(right, TaskGoalMsg(right_goal)), TaskGoalReject::kNone);
-    ASSERT_EQ(h.ctrl->DeliverTaskGoal(left, TaskGoalMsg(left_goal)), TaskGoalReject::kNone);
+    const pinocchio::SE3 right_goal = RightGoal({0.05, 0.0, 0.02});
+    const pinocchio::SE3 left_goal = LeftGoal({0.0, 0.04, 0.0});
+    ASSERT_EQ(Deliver(h, right, right_goal), kAccepted);
+    ASSERT_EQ(Deliver(h, left, left_goal), kAccepted);
     for (int i = 0; i < 200; ++i) {
       (void)h.Tick();
       // Same formula, same inputs as the core's own report of task 0.
@@ -1289,30 +1225,24 @@ TEST(DualArmGains, AreBoundedWhereTheTickUsesThem) {
   gains.linear_speed = 0.0;
   gains.angular_speed = 0.0;
   h.ctrl->SetGains(gains);
-  const pinocchio::SE3 goal =
-      Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.01, 0.0, 0.0});
-  ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+  const pinocchio::SE3 goal = RightGoal({0.01, 0.0, 0.0});
+  ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
   (void)h.Tick();
   EXPECT_TRUE(h.ctrl->LastTick().tasks[kRight].traj_active);
   EXPECT_TRUE(std::isfinite(h.ctrl->LastTick().tasks[kRight].ref_pos[0]));
   EXPECT_TRUE(h.ctrl->LastTick().converged);
 }
 
-// ── Transforms: the measured poses ──────────────────────────────────────────
-
 TEST(DualArmTransforms, AreTheMeasuredPosesNotTheCommandedOnes) {
   Harness h;
   h.Run(5);
-  // Measurement and command apart: the tick that publishes must read the first.
+  // Measurement and command apart: publishing must read the measurement.
   for (std::size_t i = 0; i < h.body_offset.size(); ++i) {
     h.body_offset[i] = (i % 3 == 0) ? 0.03 : -0.02;
   }
   h.servo = false;
   (void)h.Tick();
-  std::vector<double> measured = h.body_q;
-  for (std::size_t i = 0; i < measured.size(); ++i) {
-    measured[i] += h.body_offset[i];
-  }
+  const std::vector<double> measured = Measured(h);
   const std::vector<double> commanded = h.Command();
   ASSERT_GT(MaxAbsDiff(measured, commanded), 1e-2);
 
@@ -1352,16 +1282,13 @@ TEST(DualArmTransforms, AreTheMeasuredPosesNotTheCommandedOnes) {
   }
 }
 
-// ── Review follow-ups: the seed, the hand's readings, the silenced rows ─────
-
 constexpr std::size_t kLeftElbow = 6;      // device range [-0.3, 2.6]
 constexpr double kLeftElbowBoxMax = 2.55;  // ... less the rig's 0.05 margin
 constexpr double kSeedSlack = 3.14 * kDt;  // one tick at the joint's speed limit
 
 TEST(DualArmSeed, AMeasurementInsideTheLimitMarginLatchesInsteadOfSolving) {
   // Another controller may park a joint between the solve's box and the device
-  // limit. Seeding the solve there starts it outside its own box: the box
-  // collapses onto a full-speed step back, from rest.
+  // limit; seeding there collapses the box onto a full-speed step back.
   for (const double past : {0.03, 2.0 * kSeedSlack}) {
     Harness h;
     h.body_q[kLeftElbow] = kLeftElbowBoxMax + past;
@@ -1377,7 +1304,7 @@ TEST(DualArmSeed, AMeasurementInsideTheLimitMarginLatchesInsteadOfSolving) {
       EXPECT_EQ(h.out.devices[0].num_channels, kBodyDof);
       ExpectOutputAccepted(h);
     }
-    // The reset with the joint still there: the cause has not gone away.
+    // Reset with the joint still there: the cause remains.
     h.ctrl->ResetFault();
     (void)h.Tick();
     EXPECT_TRUE(h.ctrl->HasLatchedFault());
@@ -1396,9 +1323,8 @@ TEST(DualArmSeed, AMeasurementInsideTheLimitMarginLatchesInsteadOfSolving) {
 }
 
 TEST(DualArmSeed, AMeasurementJustPastTheBoxStartsOnItsEdge) {
-  // A joint the solve left ON its box edge is measured a servo error past it.
-  // Within what one tick could have commanded, the seed is the edge — not a
-  // fault, and not a start outside the box.
+  // A joint left ON its box edge reads a servo error past it: within one tick's
+  // travel the seed is the edge, not a fault.
   for (const double past : {1e-4, 0.5 * kSeedSlack}) {
     Harness h;
     h.body_q[kLeftElbow] = kLeftElbowBoxMax + past;
@@ -1418,16 +1344,14 @@ TEST(DualArmSeed, AMeasurementJustPastTheBoxStartsOnItsEdge) {
 }
 
 TEST(DualArmReadability, ANonFiniteHandReadingDoesNotReachTheBodySolve) {
-  // The hand's joints are in the model the solve evaluates. A non-finite hand
-  // reading has to stop at the hand: silenced there, and the body solve keeps
-  // running on the hand's last finite configuration.
+  // Hand joints are in the solve's model: a non-finite reading silences the hand
+  // only, and the body solves on the hand's last finite configuration.
   const double nan = std::numeric_limits<double>::quiet_NaN();
   for (const bool in_velocity : {false, true}) {
     Harness h;
     (void)h.Tick();
-    const pinocchio::SE3 goal =
-        Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.05, 0.0, 0.0});
-    ASSERT_EQ(h.ctrl->DeliverTaskGoal(kRight, TaskGoalMsg(goal)), TaskGoalReject::kNone);
+    const pinocchio::SE3 goal = RightGoal({0.05, 0.0, 0.0});
+    ASSERT_EQ(Deliver(h, kRight, goal), kAccepted);
     h.Run(20);
     (in_velocity ? h.hand_qd : h.hand_q)[1] = nan;
     for (int i = 0; i < 30; ++i) {
@@ -1459,9 +1383,8 @@ TEST(DualArmReadability, ANonFiniteHandReadingDoesNotReachTheBodySolve) {
 }
 
 TEST(DualArmFault, AnEdgeUnderTheLatchKeepsTheHandCommanded) {
-  // An activation or an E-STOP edge retakes the seed. Under a latched fault
-  // the body is re-seeded and held; the hand has to be as well — not silenced
-  // until the reset.
+  // An activation or E-STOP edge retakes the seed: under a latched fault the
+  // hand, like the body, is held — not silenced until the reset.
   for (const bool by_estop : {false, true}) {
     Harness h;
     h.Run(10);
@@ -1498,8 +1421,7 @@ TEST(DualArmFault, AResetRequestedBeforeAnActivationIsNotCarriedIntoIt) {
   PoisonReference(h, kRight);
   h.Run(5);
   ASSERT_TRUE(h.ctrl->HasLatchedFault());
-  // A request no tick consumed, then a new activation: nobody asked THIS
-  // activation to release the latch.
+  // A request no tick consumed must not release the next activation's latch.
   h.ctrl->ResetFault();
   ASSERT_EQ(h.ctrl->on_activate(rclcpp_lifecycle::State()),
             rtc::RTControllerInterface::CallbackReturn::SUCCESS);
@@ -1507,7 +1429,7 @@ TEST(DualArmFault, AResetRequestedBeforeAnActivationIsNotCarriedIntoIt) {
   EXPECT_TRUE(h.ctrl->HasLatchedFault()) << "a reset from before the activation released the latch";
   EXPECT_FALSE(h.ctrl->LastTick().clik_ran);
 
-  // The control: a request made in this activation is taken on the next tick.
+  // Control: a request made in this activation is taken on the next tick.
   h.ctrl->ResetFault();
   (void)h.Tick();
   EXPECT_FALSE(h.ctrl->HasLatchedFault());
@@ -1515,8 +1437,8 @@ TEST(DualArmFault, AResetRequestedBeforeAnActivationIsNotCarriedIntoIt) {
 }
 
 TEST(DualArmReadability, TheGoalColumnsOfASilencedRowStillSayWhatWasAskedFor) {
-  // The device-state log reads the goal columns over the DEVICE's width, also
-  // on a tick whose command was withheld; left unwritten they read "goal = 0".
+  // The device-state log reads goal columns over the DEVICE's width even when the
+  // command is withheld; unwritten they read "goal = 0".
   Harness h;
   h.Run(5);
   std::vector<double> posture = kBodyQ;
@@ -1545,9 +1467,8 @@ TEST(DualArmReadability, TheGoalColumnsOfASilencedRowStillSayWhatWasAskedFor) {
 }
 
 TEST(DualArmReference, ThePeakSpeedCapHoldsOnAScrewPath) {
-  // The trajectory interpolates along the screw from the reference to the
-  // goal, and with a large rotation the origin's path is longer than the
-  // straight line between the two. The cap is on the speed along the path.
+  // A screw path with a large rotation is longer than the straight line; the cap
+  // is on the speed along the path.
   Harness h;
   (void)h.Tick();
   auto gains = h.ctrl->GetGains();
@@ -1586,8 +1507,6 @@ TEST(DualArmReference, ThePeakSpeedCapHoldsOnAScrewPath) {
   EXPECT_LE(peak_ang, 1.0 * (1.0 + 1e-3));
 }
 
-// ── Lifecycle on a real node ────────────────────────────────────────────────
-
 class DualArmLifecycle : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -1625,8 +1544,7 @@ TEST_F(DualArmLifecycle, ConfiguresItsTopicsAndRefusesAnUnresolvedFrame) {
     EXPECT_EQ(Configure(*ctrl, node, knobs), Ret::FAILURE);
   }
   {
-    // A configure that fails AFTER it created its subscriptions leaves none
-    // behind for the next attempt to duplicate.
+    // A configure failing AFTER its subscriptions leaves none to duplicate.
     auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("dualarm_half");
     auto ctrl = Make();
     Knobs knobs;
@@ -1640,8 +1558,7 @@ TEST_F(DualArmLifecycle, ConfiguresItsTopicsAndRefusesAnUnresolvedFrame) {
   ASSERT_EQ(Configure(*ctrl, node, {}), Ret::SUCCESS);
 
   const auto& topics = DualArmTestAccess::Topics(*ctrl);
-  // One goal subscription per task, on the default (non-RT) callback group,
-  // depth 1.
+  // One goal subscription per task: default (non-RT) callback group, depth 1.
   ASSERT_EQ(topics.task_goal_subs.size(), 2U);
   const auto default_group = node->get_node_base_interface()->get_default_callback_group();
   for (const auto& sub : topics.task_goal_subs) {
@@ -1655,8 +1572,7 @@ TEST_F(DualArmLifecycle, ConfiguresItsTopicsAndRefusesAnUnresolvedFrame) {
   EXPECT_NE(std::string(topics.task_goal_subs[1]->get_topic_name()).find("left_hand/task_goal"),
             std::string::npos);
 
-  // Transform slots: the hand mount, the fingertips, then the task frames —
-  // all under the body group's root link.
+  // Slots: hand mount, fingertips, task frames — all under the body root link.
   const std::vector<std::string> want = {"hand_base_actual", "finger_a_tip_actual",
                                          "finger_b_tip_actual", "catch_frame_actual",
                                          "left_tool_actual"};
@@ -1685,15 +1601,14 @@ TEST_F(DualArmLifecycle, ConfiguresItsTopicsAndRefusesAnUnresolvedFrame) {
 
   // A cleanup → configure cycle comes up again (fresh cache, fresh slots).
   EXPECT_EQ(ctrl->on_cleanup(rclcpp_lifecycle::State()), Ret::SUCCESS);
-  // While cleaned up nothing checks a set: the value is judged at the next
-  // configure, and the node must not go on showing what was refused.
+  // A set while cleaned up is judged at the next configure, and the node must
+  // not keep showing a refused value.
   EXPECT_TRUE(
       node->set_parameter(rclcpp::Parameter("tasks.right_hand.gain_linear", 9999.0)).successful);
   EXPECT_EQ(Configure(*ctrl, node, {}), Ret::SUCCESS);
   EXPECT_DOUBLE_EQ(ctrl->GetGains().task_gain_linear[kRight], 10.0);
   EXPECT_DOUBLE_EQ(node->get_parameter("tasks.right_hand.gain_linear").as_double(), 10.0);
-  // A value that passed its check stays across the cycle, as in the other
-  // controllers of this package.
+  // A value that passed its check stays across the cycle.
   EXPECT_DOUBLE_EQ(ctrl->GetGains().posture_gain[0], 0.5);
   EXPECT_EQ(DualArmTestAccess::Topics(*ctrl).task_goal_subs.size(), 2U);
   EXPECT_EQ(static_cast<std::size_t>(DualArmTestAccess::Topics(*ctrl).num_tf_slots), want.size());
@@ -1701,13 +1616,9 @@ TEST_F(DualArmLifecycle, ConfiguresItsTopicsAndRefusesAnUnresolvedFrame) {
 
 }  // namespace
 
-// ── The collision damper (#642) ──────────────────────────────────────────────
-// The left tool sent onto the torso capsule's axis: without the damper the
-// command state's smallest pair distance goes inside d_safe, with it the
-// distance never does and the rows are active. Distances are the test's own
-// CapsuleWorkspace over the full model at the command state — not the
-// controller's. The tick time with the damper on is recorded (the damper's
-// rows are 6 pairs here; the shipped G1 spec has 42).
+// The collision damper (#642): the left tool sent onto the torso capsule's axis
+// goes inside d_safe without it and never with it. Distances come from the
+// test's own CapsuleWorkspace at the command state, not the controller's.
 
 namespace {
 
@@ -1744,8 +1655,7 @@ struct DamperRun {
   double tick_max_us{0.0};
 };
 
-// The run: `ticks` ticks toward the goal, the smallest pair distance at every
-// command state.
+// `ticks` ticks toward the goal, smallest pair distance at every command state.
 DamperRun RunIntoTheTorso(Harness& h, int ticks) {
   const auto model = Builder()->GetFullModel();
   pinocchio::Data data(*model);
@@ -1754,10 +1664,8 @@ DamperRun RunIntoTheTorso(Harness& h, int ticks) {
             rtc_urdf_bridge::CapsuleBindStatus::kOk)
       << ws.BindError();
   h.Run(10);
-  // The goal: the left tool on the torso capsule's axis at its own height,
-  // its orientation kept (the torso is in reach of the arm, the other hand is
-  // not). The reference keeps pushing after the trajectory ends, which is the
-  // case the damper is for: a reference that disagrees with the clearance.
+  // Left tool onto the torso capsule's axis, height and orientation kept: the
+  // reference keeps pushing against the clearance after the trajectory ends.
   const pinocchio::SE3 start = FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame);
   const pinocchio::SE3 goal(start.rotation(), Eigen::Vector3d(0.0, 0.0, start.translation().z()));
   EXPECT_EQ(h.ctrl->DeliverTaskGoal(kLeft, TaskGoalMsg(goal)), TaskGoalReject::kNone);
@@ -1820,8 +1728,7 @@ TEST(DualArmDamper, TheBlockIsOptionalAndRefusedByName) {
     EXPECT_EQ(h.ctrl->LastTick().damper_rows, 0);
     EXPECT_TRUE(std::isnan(h.ctrl->LastTick().damper_min_dist));
   }
-  // Present with a file that does not exist: the configure names the key and
-  // the path.
+  // A file that does not exist: the configure names the key and the path.
   {
     Knobs knobs;
     knobs.damper = true;
@@ -1833,8 +1740,7 @@ TEST(DualArmDamper, TheBlockIsOptionalAndRefusedByName) {
     EXPECT_NE(ctrl->ConfigError().find("/nonexistent/capsules.yaml"), std::string::npos)
         << ctrl->ConfigError();
   }
-  // Present with d_influence not above d_safe: refused at the YAML (a range
-  // refusal throws out of LoadConfig, as the other range keys do).
+  // d_influence not above d_safe: a range refusal throws out of LoadConfig.
   {
     Knobs knobs;
     knobs.damper = true;
