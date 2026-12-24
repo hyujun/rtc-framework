@@ -91,7 +91,7 @@
 
 ### AP-PROC-6: BT coordinator 등록 누락
 
-- 규범은 invariants.md §Anti-pattern 규범 AP-PROC-6 행. 증상: 런타임 BT 노드 not found, 테스트 중복 등록, validation fail. 탐지: `grep -l registerNodeType ur5e_bt_coordinator/` 결과에 새 노드가 있는지
+- 규범은 invariants.md §Anti-pattern 규범 AP-PROC-6 행. 증상: 런타임 BT 노드 not found, 테스트 중복 등록, validation fail. 탐지: 프로덕션 코드의 `registerNodeType` 호출이 `bt_node_registration.cpp` (`rtc_bt::RegisterBtNodes`) 밖에 있는지
 
 ### AP-PROC-7: **추가** 변경에서 "회귀 0 fail" 을 커버리지로 읽기
 

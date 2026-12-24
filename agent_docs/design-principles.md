@@ -2,7 +2,7 @@
 
 `rtc_*` packages are the **robot-agnostic** backbone of this framework. Any modification must preserve this property. Robot-specific logic, hardware assumptions, and fixed-shape constants belong in the **integration packages** — every non-`rtc_*` package that `<depend>`s on an `rtc_*` one (the hook derives this set from `package.xml`, not from a name glob). When in doubt: *"Would this code still make sense on a 7-DOF arm with a 2-finger gripper?"*
 
-> **이 파일의 규칙 위반은 [invariants.md](invariants.md) ARCH-1~4 의 escalation 대상이다.** 위반이 불가피해 보이면 코드를 쓰기 **전에** `[CONCERN]` 을 보고한다 ([AGENTS.md](../AGENTS.md) §6).
+> **이 파일의 규칙 위반은 [invariants.md](invariants.md) 의 대응 ARCH 행 (없으면 Warning) 을 따른다** — 코드를 쓰기 **전에** `[CONCERN]` ([AGENTS.md](../AGENTS.md) §6).
 
 각 원칙의 근거 · 판정이 내려진 사례와 실측은 헌법 밖 [design-principles-rationale.md](../docs/reference/design-principles-rationale.md) 가 갖는다.
 
@@ -89,7 +89,7 @@
 ### 완료 상태의 검증 기준
 
 - **`rtc_controllers` 는 순수하다** — `grep -rn "public RTControllerInterface" rtc_controllers/include` 와 `grep -n rtc_controller_interface rtc_controllers/package.xml` 이 둘 다 비어야 한다.
-- **바인딩 계층에 인라인 법칙 사본이 없다** — 세는 기준은 "코어 대응물이 있는데 호출하지 않는 법칙" 이고, `grep -rn "cwiseProduct\|diagonal().array() +=\|LDLT<\|LLT<\|Jpinv\|pseudoInverse" integrated_bringup/src integrated_bringup/include` 가 0건이어야 한다. 호출자가 없는 코어는 위반이 아니다.
+- **바인딩 계층에 인라인 법칙 사본이 없다** — 세는 기준은 "코어 대응물이 있는데 호출하지 않는 법칙" 이고, `grep -rn "cwiseProduct\|diagonal().array() +=\|LDLT<\|LLT<\|Jpinv\|pseudoInverse" integrated_bringup/src integrated_bringup/include` 의 매치마다 코어 대응물이 없는지 본다. 호출자가 없는 코어는 위반이 아니다.
 - **완료형은 바인딩 계층에 한정한다.** `rtc_tsid` 의 task 들이 가속도형 법칙을 자체적으로 쓰는 것은 동급 코어 간 중복 축이고, 그 수렴은 inert 리팩터가 아니라 법칙 변경이다 (E-9). "코어 간 법칙 중복이 없다" 를 완료형으로 쓰지 않는다.
 
 이 규칙은 ARCH-7 과 별개다 — ARCH-7 은 exec 소유를, 이 규칙은 exec 가 없더라도 노드·구독을 만드는 것과 프레임워크 인터페이스를 상속하는 것을 금지한다. ARCH-7 의 standalone-node 예외는 컨트롤러에 적용되지 않는다. 위반이 필요해 보이면 `[CONCERN]` (E-1) 이다.

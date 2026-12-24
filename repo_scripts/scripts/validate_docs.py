@@ -4,8 +4,8 @@
 The agent-facing documentation in this repository carries executable claims:
 relative links, code-location citations, and the invariant *detection patterns*
 that the constitution tells an agent to run as a pre-commit self-check.  None of that
-is covered by ``colcon test``, and the CI workflow explicitly ``paths-ignore``s
-``agent_docs/**``.  When a detection pattern rots, it does not fail loudly --
+is covered by ``colcon test``, and no build-and-test CI exists (the one workflow,
+``docs-validate``, runs this script).  When a detection pattern rots, it does not fail loudly --
 ``grep`` exits 1 with no output, which reads exactly like "no violations".
 This validator turns that silence into a red build.
 

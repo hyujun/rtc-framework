@@ -108,7 +108,7 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ros2 launch integrated_bringup robot_ur5e_p1a.launch.py robot_ip:=192.168.1.10
 
 # 가상 하드웨어 (로봇 없이)
-ros2 launch integrated_bringup robot_ur5e_p1a.launch.py use_fake_hardware:=true
+ros2 launch integrated_bringup robot_ur5e_p1a.launch.py use_mock_hardware:=true
 
 # 핸드 드라이버
 ros2 launch udp_hand_driver udp_hand.launch.py target_ip:=192.168.1.2
@@ -163,7 +163,7 @@ PID=$(pidof -s integrated_rt_controller) && ps -eLo pid,tid,cls,rtprio,psr,comm 
 | [`rtc_controller_interface`](rtc_controller_interface/) | 컨트롤러 추상 인터페이스와 레지스트리 |
 | [`rtc_controllers`](rtc_controllers/) | 제어 법칙 라이브러리 (노드 없음) |
 | [`rtc_tsid`](rtc_tsid/) | TSID / CLIK QP 프레임워크 (ProxSuite) |
-| [`rtc_mpc`](rtc_mpc/) | MPC ↔ RT 인터페이스 — TripleBuffer · 보간 · Riccati feedback · MPC 스레드 |
+| [`rtc_mpc`](rtc_mpc/) | MPC — Aligator OCP · solver 핸들러 · RT 전달 (보간 · Riccati) · MPC 스레드 |
 | [`rtc_controller_manager`](rtc_controller_manager/) | RT 루프 · 컨트롤러 lifecycle · E-STOP · `DeviceBackend` |
 | [`rtc_inference`](rtc_inference/) | header-only RT-safe ONNX 추론 |
 | [`rtc_mujoco_sim`](rtc_mujoco_sim/) | MuJoCo 3.x 시뮬레이터 노드와 뷰어 |

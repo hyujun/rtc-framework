@@ -10,7 +10,7 @@ Robot-agnostic 라이브러리다. soft-RT MPC thread (일반적으로 20 Hz) �
 
 ## 빠른 시작
 
-빌드·테스트는 [루트 README](../README.md#빠른-시작) 를 따른다. 이 패키지만 빌드하려면 다음과 같다. `fmt` · `pinocchio` · `aligator` · `mimalloc` 은 `<rtc_ws>/deps/install/` 에 소스 빌드된 것을 쓴다 ([build_deps.sh](../repo_scripts/scripts/build_deps.sh)).
+빌드·테스트는 [루트 README](../README.md#빠른-시작) 를 따른다. 이 패키지만 빌드하려면 다음과 같다. `fmt` · `aligator` · `mimalloc` 은 `<rtc_ws>/deps/install/` 에 소스 빌드된 것을, `pinocchio` 는 apt 것을 쓴다 ([build_deps.sh](../repo_scripts/scripts/build_deps.sh)).
 
 ```bash
 ./build.sh --tests -p rtc_mpc
@@ -91,7 +91,7 @@ CSV 는 MPC tick 마다 한 행이고 CM RT loop 와 같은 8열 스키마다: `
 
 | 증상 | 원인 | 조치 |
 |---|---|---|
-| `contact_rich` solve 테스트가 `free(): invalid pointer` 로 죽는다 | pinocchio/aligator ABI 경계에서 mimalloc 이 할당한 것을 glibc 가 해제한다 (Pinocchio 4.0) | `CMakeLists.txt` 가 aligator solve gtest 마다 `LD_PRELOAD` 로 mimalloc 을 건다. 이 설정을 끄거나 gtest 바이너리를 직접 실행하지 않고 `colcon test` 로 돌린다 |
+| `contact_rich` solve 테스트가 `free(): invalid pointer` 로 죽는다 | pinocchio/aligator ABI 경계에서 mimalloc 이 할당한 것을 glibc 가 해제한다 (Pinocchio 4.x) | `CMakeLists.txt` 가 aligator solve gtest 마다 `LD_PRELOAD` 로 mimalloc 을 건다. 이 설정을 끄거나 gtest 바이너리를 직접 실행하지 않고 `colcon test` 로 돌린다 |
 | mimalloc 을 못 찾는다는 configure 경고 | `RTC_DEPS_PREFIX` 또는 `aligator_DIR` 상대 `lib/` 에 없다 | `repo_scripts/scripts/build_deps.sh` 로 deps 를 빌드하고 `setup_env.sh` 를 source 한다 |
 | Debug 빌드에서 proxsuite assert | all-zero C assert 가 Debug 에서 표면화 | 이 패키지의 coverage·측정은 Release 로 한다 ([testing-rationale.md](../docs/reference/testing-rationale.md) §Coverage 함정) |
 
@@ -103,4 +103,4 @@ CSV 는 MPC tick 마다 한 행이고 CM RT loop 와 같은 8열 스키마다: `
 
 ## 의존성
 
-[package.xml](package.xml) · MIT. `rtc_base` (SeqLock · threading) · `rtc_urdf_bridge` (free-flyer root 판정 `IsFreeFlyerRoot`, `rtc_tsid` 와 공유 · capsule spec 과 거리 `CapsuleWorkspace`) · Eigen3 · yaml-cpp · Pinocchio 4.0 (collision 백엔드 coal 은 pinocchio 가 끌어온다) · fmt ≥ 10 · Aligator 0.19.x (ProxDDP). `fmt` · `pinocchio` · `aligator` 는 `deps/install/` 에서 `CMAKE_PREFIX_PATH` 로 찾으므로 `*_DIR` 힌트가 필요 없다.
+[package.xml](package.xml) · MIT. `rtc_base` (SeqLock · threading) · `rtc_urdf_bridge` (free-flyer root 판정 `IsFreeFlyerRoot`, `rtc_tsid` 와 공유 · capsule spec 과 거리 `CapsuleWorkspace`) · Eigen3 · yaml-cpp · Pinocchio 4.x (apt; collision 백엔드 coal 은 pinocchio 가 끌어온다) · fmt ≥ 10 · Aligator 0.19.x (ProxDDP). `fmt` · `aligator` 는 `deps/install/` 에서 `CMAKE_PREFIX_PATH` 로 찾으므로 `*_DIR` 힌트가 필요 없다.

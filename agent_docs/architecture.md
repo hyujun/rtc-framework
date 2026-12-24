@@ -17,7 +17,7 @@
 ## Threading Model
 
 - **Thread roster · core · priority 의 SSoT 는 `repo_scripts/config/thread_layout.yaml`** 이다. C++ tier 상수 · shell 헬퍼 · Python launch 미러는 거기서 **생성**되며 손으로 고치지 않는다 — `gen_thread_layout.py --check` 가 드리프트를 차단한다. core 번호 · priority 값을 문서에 적지 않는다.
-- **RT thread** = controller ↔ hardware / sim 경계의 결정적 tick 뿐이다: `rt_control` (정기 tick + inline actuator `WriteCommand`) 과 `rt_callback` (backend state sub 처리). `mpc_main` 은 별도 RT 그룹이다 (controller 가 producer / consumer 양쪽). 그 밖 (`nrt_callback`, `nrt_logging`, `nrt_publish`, `arm_driver`, `hand_driver`, `sim_thread`, `viewer`) 은 RT 가 아니다.
+- **RT thread** = controller ↔ hardware / sim 경계의 결정적 tick 뿐이다: `rt_control` (정기 tick + inline actuator `WriteCommand`) 과 `rt_callback` (backend state sub 처리). `mpc_main` 은 별도 RT 그룹이다 (controller 가 producer / consumer 양쪽). layout 의 그 밖 role (`nrt_*`, `arm_driver`, `hand_driver`, `sim_thread`, `viewer`) 은 RT 가 아니다 — 단 `hand_driver` 프로세스 안의 `hand_comm` thread (`HandCommLoop::OnTick`) 는 package-local SCHED_FIFO 라 RT 다. 판정은 §Execution Contexts 가 한다.
 - **priority 순서는 `rt_control` > `rt_callback` > `mpc_main`** 이다 — sensor callback 이 긴 MPC solve 를 항상 선점한다.
 - **Core 0 는 OS / DDS / IRQ 전용이다.** 구체 cpu 집합은 머신 · tier · profile 종속이므로 `get_cm_shield_cpus <profile>` 출력이 SSoT 다 ([repo_scripts/README.md](../repo_scripts/README.md) "RT/MPC 코어 레이아웃 함수").
 - **actuator command 는 `rt_control` 이 tick 안에서 `DeviceBackend.WriteCommand` 를 inline 호출해 내보낸다** (RT-safe contract). 별도 outbound thread 를 두지 않는다.
@@ -51,21 +51,16 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 - **SpscQueue<T,N> / SpscPublishBuffer<N>**: wait-free push (drops on full), power-of-2
 - **try_lock only** on RT path (never block); `lock_guard` 는 lifecycle 콜백 / nrt_callback thread / 파라미터 콜백 등 non-RT 경로에서만
 - **jthread + stop_token** for cooperative cancellation
-- **Separate mutexes**: `state_mutex_`, `target_mutex_`, `hand_mutex_` -- never hold more than one
 
 ## RtControllerNode
-
-`RtControllerNode` inherits from `rclcpp_lifecycle::LifecycleNode`. The constructor is empty; all initialization happens in lifecycle callbacks.
 
 | Callback | Tier | Resources |
 |----------|------|-----------|
 | `on_configure` | 1 | Callback groups, parameters, controllers, publishers/subscribers, timers, eventfd |
 | `on_activate` | 2 | `SelectThreadConfigs()` -> `StartRtLoop()` + `StartNrtPublishLoop()` |
 | `on_deactivate` | -- | Stop RT / nrt_publish threads, clear E-STOP, reset init state |
-| `on_cleanup` | -- | Reverse of `on_configure`; each backend's state lane is closed and drained before the backend goes (#941), and the eventfds those lanes write close after them (#224) |
+| `on_cleanup` | -- | Reverse of `on_configure`; backend state lanes drain before the backend goes, their eventfds close after |
 | `on_error` | -- | `TriggerGlobalEstop("lifecycle_error")`, stop threads, full cleanup -> SUCCESS |
-
-**Safety publishers** (`estop_pub_`, `active_ctrl_name_pub_`) use standalone `rclcpp::create_publisher` -- active regardless of lifecycle state.
 
 **callback_group → executor binding**:
 
@@ -84,7 +79,7 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 | Execution context | Scheduler | RT? | 허용 연산 |
 |---|---|---|---|
 | `rt_control` loop (`ControlLoop`, `Compute`, `ObserveStandby`, mailbox drain, inline `WriteCommand`) | SCHED_FIFO | **RT** | RT-1~10 전면 구속. alloc/throw/log/lock 금지. 예외 하나: sim lock-step (`cm_sim_time_sync` CM 만) 의 `Compute` 는 eventfd `poll` 로 MPC solve 를 `wait_timeout_s` 까지 기다린다 (E-7 승인, #1168) |
-| MPC thread (`MPCThread::OnTick` → `HandlerMPCThread::Solve`), 포구 계획기 (`CatchingPlannerThread::OnTick` → `PlannerCycle::Run`, 같은 `mpc` role), `HandCommLoop::OnTick` 이하 | SCHED_FIFO, dedicated core | **RT** | 동일. MPC thread 의 trigger (`SolveTriggerChannel`; loco 는 lock-step 만) 대기는 eventfd `poll`, 계획기는 자기 timer |
+| MPC thread (`MPCThread::OnTick` → `HandlerMPCThread::Solve`), 포구 계획기 (`CatchingPlannerThread::OnTick` → `PlannerCycle::Run`, 같은 `mpc` role), `HandCommLoop::OnTick` 이하 | SCHED_FIFO, dedicated core (`mpc_main` 은 4-core fallback tier 에서 SCHED_OTHER 로 강등 — 구속은 같다) | **RT** | 동일. MPC thread 의 trigger (`SolveTriggerChannel`; loco 는 lock-step 만) 대기는 eventfd `poll`, 계획기는 자기 timer |
 | MPC OpenMP worker (`mpc_worker_<i>`, worker profile) | mpc_main 상속 | **RT** | MPC thread 와 동일. 병렬 영역 안 throw 는 terminate |
 | DeviceBackend state/motor/sensor 구독 콜백 (`cb_group_rt_callback_`) | SCHED_FIFO | **RT** | **mailbox-only** — SeqLock/atomic store, memcpy, steady_clock 캡처까지 |
 | `nrt_publish_thread` (`NrtPublishLoopEntry` → `PublishNonRtSnapshot`) | SCHED_OTHER | 비-RT | ROS publish 포함 자유. executor 콜백이 **아님** (std::jthread + eventfd) |
@@ -99,7 +94,7 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 
 - **E-STOP latch 가 서면 controller output 은 `BuildHoldOutput()` 으로 치환돼 backend 에 도달하지 않는다** — actuator 안전이 controller 의 E-STOP hook 구현에 의존하지 않게 하는 manager 측 방어선이다. 치환은 validation 을 우회하지 않고 그 뒤에 합성된다.
 - **CheckTimeouts** (50 Hz): per-group device timeout → `TriggerGlobalEstop("{group}_timeout")`
-- **E-STOP triggers**: group timeout, init timeout, >= 10 consecutive RT overruns, sim sync timeout, operator service `/rtc_cm/trigger_estop`, a failed post-clear switch (`estop_on_clear: initial_controller`)
+- **E-STOP triggers**: group timeout, init timeout, >= 10 consecutive RT overruns, sim sync timeout, invalid controller output 이 `invalid_output_estop_ticks` 연속이거나 hold 를 못 채울 때, lifecycle `on_error` (`lifecycle_error`), operator service `/rtc_cm/trigger_estop`, a failed post-clear switch (`estop_on_clear: initial_controller`)
 - **TriggerGlobalEstop**: idempotent (`compare_exchange_strong`, PROC-4), propagates to all controllers
 
 ## Data Flow
@@ -152,13 +147,13 @@ rtc_msgs, rtc_base (independent)
   +-- rtc_tsid <-- rtc_math, rtc_urdf_bridge, Pinocchio, ProxSuite, Eigen3, yaml-cpp
   +-- rtc_mpc  <-- rtc_base, rtc_urdf_bridge, Eigen3, yaml-cpp, Pinocchio (+ CMake-only: fmt, aligator)
   |         (rtc_urdf_bridge also serves the capsule self-collision barrier)
-  +-- rtc_mujoco_sim <-- rtc_base, rtc_msgs, MuJoCo 3.x (optional) (+ test-only: rtc_controllers)
+  +-- rtc_mujoco_sim <-- rtc_base, rtc_msgs, MuJoCo 3.x (optional) (+ exec: rtc_tools; test-only: rtc_controllers)
 rtc_math (independent) <-- Eigen3 (Pinocchio adapter optional, test-only rtc_base)
 rtc_urdf_bridge <-- Pinocchio, coal, tinyxml2, yaml-cpp
 udp_hand_driver <-- rtc_communication, rtc_inference, rtc_base, rtc_msgs
 robot_descriptions (data-only, no code deps)
 integrated_bringup <-- rtc_controller_manager, rtc_controller_interface, rtc_controllers,
-                 rtc_tsid, rtc_mpc, rtc_base, rtc_msgs, rtc_math, rtc_urdf_bridge
+                 rtc_tsid, rtc_mpc, rtc_inference, rtc_base, rtc_msgs, rtc_math, rtc_urdf_bridge
                  + <exec_depend> udp_hand_driver, robot_descriptions, rtc_tools, repo_scripts,
                    rtc_teleop_input
 rtc_tools (analysis tools, top of stack) <-- <exec_depend> rtc_msgs, pinocchio, xacro,

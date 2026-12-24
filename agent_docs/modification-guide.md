@@ -17,9 +17,9 @@
 6. Verify   → 본 문서 Completion Checklist 통과
 ```
 
-- **4·5·6 은 반드시 수행한다.** `--tests` 없이 빌드한 패키지의 `colcon test` 는 테스트 0개를 통과로 보고한다. 무엇을 돌릴지는 [AGENTS.md](../AGENTS.md) §4 "커밋 전에 직접 돌려야 하는 것" 이 SSoT 다.
+- **4·5·6 을 생략할 수 있는 것은 [AGENTS.md](../AGENTS.md) §4 가 든 경우 (오타·포매팅·자명한 단일 라인) 뿐이고, 생략은 보고에 적는다.** `--tests` 없이 빌드한 패키지의 `colcon test` 는 테스트 0개를 통과로 보고한다. 무엇을 돌릴지는 [AGENTS.md](../AGENTS.md) §4 "커밋 전에 직접 돌려야 하는 것" 이 SSoT 다.
 - Claude Code 에서는 Stop hook 이 그중 기계 판정 가능한 부분을 차단하고 빌드·테스트는 verdict 만 확인한다 — 4·5 의 최종 실행은 `.claude/hooks/verify-changes.sh --run` 으로 한다. hook 이 무엇을 검사하는지는 그 헤더가 SSoT 이고, 다른 도구에서는 4·5·6 을 직접 실행한다.
-- **차단 탈출은 리포트 대응뿐이다.** Claude Code 는 8회 연속 차단 뒤 hook 을 override 하고 turn 을 끝내지만, 그것은 탈출구가 아니라 미검증 종료다.
+- **차단은 리포트 대응으로만 푼다.** 대응 없이 다시 끝낸 turn 은 통과돼도 미검증이며 보고에 적는다.
 
 ### Workflow Fail-Safe
 
@@ -47,7 +47,7 @@ Out of scope: <명시적으로 하지 않을 것 — drift 방지>
 ```
 
 - 기준은 **객관 검증 가능** 해야 한다 ("test_X 통과", "grep 0건"). "깔끔하다" · "잘 작동한다" 는 기준이 아니다. task 종료 보고 ([AGENTS.md](../AGENTS.md) §11) 에서 항목별 충족 여부를 체크한다.
-- **Spec-driven** (신규 abstract interface · controller · 메시지 · 디바이스 추가): Sprint Contract = spec. 구현 전 private plan 파일에 *왜 필요한가 · API surface · 검토한 alternatives* 를 적는다. 같은 파일이 progress 와 handoff 도 누적하므로 `## Spec` / `## Progress` / `## Handoff` 로 구분한다 (저장 위치는 각 도구의 문서, [handoff.md](handoff.md) §5).
+- **Spec-driven** (AGENTS.md §6.5 가 정한 신규 구성요소 추가): Sprint Contract = spec. 구현 전 private plan 파일에 *왜 필요한가 · API surface · 검토한 alternatives* 를 적는다. 같은 파일이 progress 와 handoff 도 누적하므로 `## Spec` / `## Progress` / `## Handoff` 로 구분한다 (저장 위치는 각 도구의 문서, [handoff.md](handoff.md) §5).
 
 ## Adding a New Controller
 
@@ -125,7 +125,7 @@ computational sensor (build / test / grep) 는 의미 회귀 — 설계 일관�
 - Abstract interface 신설 / 두 번째 구현 추가 (ARCH-3) → `/code-review`
 - `rtc_*` 에 robot-specific 코드 추가 의심 (ARCH-1) → `/code-review`
 - E-STOP 경로 / safety publisher / lifecycle 콜백 수정 → `/security-review` (E-8)
-- PR 준비 (다파일 / 다패키지) → `/code-review ultra`
+- PR 준비 (브랜치 전체) → `/code-review ultra`
 - 100+ 줄 변경 또는 신규 패키지 디렉토리 → `/code-review`
 - 다파일 리팩터 / 유사 기능 중복 의심 (P5) / 변경 후 정리 → `/simplify` (버그 탐지가 아니다)
 
@@ -136,7 +136,7 @@ computational sensor (build / test / grep) 는 의미 회귀 — 설계 일관�
 [AGENTS.md](../AGENTS.md) §11 각 항목의 실행 기준이다. 항목 목록·요구 수준은 §11 이 SSoT 다.
 
 1. **완료 보고** — 실행한 검증은 명령과 결과로 적고, 돌리지 않은 검증은 "통과" 가 아니라 "생략 + 이유" 로 적는다.
-2. **Issue 동기화** — 구현된 것, 미충족 acceptance criteria, 후속 작업을 갱신한다. 갱신 없이 닫지 않는다. 전부 충족했으면 close, 아니면 남은 범위를 코멘트로 남기고 open 유지.
-3. **Stale artifact · 캐시 정리** — 완료된 private plan 은 내용이 git log / issue 로 복원 가능하면 삭제한다 (복원 불가한 결정 기록은 issue 코멘트로 옮긴 뒤 삭제 — [handoff.md](handoff.md) §5). 임시 파일은 scratchpad 에 만들고 task 종료 시 삭제한다. repo 안에 잘못된 cwd 로 생긴 `build/` · `install/` · `log/` 와 python 캐시 (`__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) 는 확인 없이 삭제한다. **colcon 정규 트리 `<rtc_ws>/{build,install,log}` 는 절대 건드리지 않는다.**
+2. **Issue 동기화 · 현황 브리핑** — 구현된 것, 미충족 acceptance criteria, 후속 작업을 본문 · 코멘트에 갱신한다. **에이전트는 이슈를 닫지 않는다** (`gh issue close` · closing keyword · project Status 를 Done 으로 바꾸기 모두). 대신 조건별 충족 여부와 근거를 브리핑한다 — 전부 충족이면 close 를 권고하고, 아니면 남은 것을 열거한다. 실기처럼 확인할 수 없는 조건은 "남음" 이다.
+3. **Stale artifact · 캐시 정리** — 완료된 private plan 의 삭제 조건은 [handoff.md](handoff.md) §5 가 갖는다. 임시 파일은 scratchpad 에 만들고 task 종료 시 삭제한다. repo 안에 잘못된 cwd 로 생긴 `build/` · `install/` · `log/` 와 python 캐시 (`__pycache__`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) 는 확인 없이 삭제한다. **colcon 정규 트리 `<rtc_ws>/{build,install,log}` 는 절대 건드리지 않는다.**
 4. **Branch prune** — `main` 에 merge 된 로컬 branch 만 삭제하고 `git fetch --prune` 한다. 현재 checkout 된 branch · 미merge branch · `main` 은 건드리지 않는다.
 5. **도구별 memory · harness 정리** — 그 도구의 문서가 소유한다.

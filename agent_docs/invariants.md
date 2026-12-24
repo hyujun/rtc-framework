@@ -3,8 +3,8 @@
 이 파일의 규칙은 **위반 시 아키텍처가 깨진다**. 건드려야 할 것 같으면 코드를 수정하기 **전에** `[CONCERN]` 을 보고하고 사용자 컨펌을 받는다 (§Escalation Triggers).
 
 - **Severity 는 파일이 아니라 규칙 단위다** — §Escalation Triggers 표와 Architecture 표의 Severity 열이 정한다.
-- **invariant ↔ E 번호는 1:1 이 아니다** — 이름으로 지목된 invariant 만 전용 E 번호를 갖고 (ARCH-1→E-2, ARCH-3→E-4, ARCH-5→E-10), 나머지 위반은 **E-1 (Critical)** 로 수렴한다.
-- **탐지 sensor 의 blocking 여부와 escalation severity 는 다른 축이다** — non-blocking sensor 가 경고만 내는 규칙 (ARCH-6) 도 규칙 자체를 바꾸려면 E-1 컨펌이 필요하다.
+- **invariant ↔ E 번호는 1:1 이 아니다** — §Escalation Triggers 표의 "관련 규칙" 열이 전용 E 번호를 가진 규칙을 정하고, 나머지 위반은 **E-1** 로 수렴한다.
+- **탐지 sensor 의 blocking 여부와 위반의 severity 는 다른 축이다** — sensor 가 경고만 내거나 (ARCH-6) 차단해도 (ARCH-7) 위반·예외의 severity 는 규칙 행이 정하고, 규칙 자체를 바꾸려면 E-1 컨펌이 필요하다. [design-principles.md](design-principles.md) 의 원칙 위반은 대응 ARCH 행을, 행이 없으면 Warning 을 따른다.
 - **ID 는 재사용하지 않는다** — 은퇴한 번호 (RT-7, AP 결번) 는 비워 둔다.
 
 이유·실측·이력·구현 위치는 헌법 밖 [invariants-rationale.md](../docs/reference/invariants-rationale.md), 재발 사례는 헌법 밖 [anti-patterns.md](../docs/reference/anti-patterns.md), ARCH 의 설계 근거는 [design-principles.md](design-principles.md) 가 갖는다.
@@ -173,10 +173,10 @@ RT controller 가 운영·배포 모드로 실행될 때 host 가 만족시켜�
 | # | 규칙 | 검증 |
 |---|------|------|
 | RT-HOST-1 | RT 프로세스는 main 진입 또는 `on_configure` 종료 시점에 `mlockall(MCL_CURRENT \| MCL_FUTURE)` 를 1회 호출한다 | `repo_scripts/scripts/verify_rt_runtime.sh` (`VmLck>0`) |
-| RT-HOST-2 | RT thread 는 SCHED_FIFO priority ∈ [50, 95] 로 `on_activate` 시점에 설정한다. **99 금지** (kernel watchdog 영역). 값은 `rtc_base/threading/thread_config.hpp` 의 `SystemThreadConfigs` 가 SSoT | `verify_rt_runtime.sh` |
-| RT-HOST-3 | RT thread 는 `thread_config.hpp` + `cpu_shield.sh` 가 정의한 CPU core 에 affinity 를 고정한다 | `verify_rt_runtime.sh` — 필수 스레드를 못 찾으면 FAIL 이다 (통과가 "검사 대상 없음" 이면 안 된다) |
+| RT-HOST-2 | RT thread 는 SCHED_FIFO priority ∈ [50, 95] 로 `on_activate` 시점에 설정한다. **99 금지** (kernel watchdog 영역). 값의 원본은 `repo_scripts/config/thread_layout.yaml` 이다 (C++ 상수는 생성물 — [architecture.md](architecture.md) §Threading Model) | `verify_rt_runtime.sh` |
+| RT-HOST-3 | RT thread 는 `thread_layout.yaml` 이 정한 slot 의 CPU core 에 affinity 를 고정한다 | `verify_rt_runtime.sh` — 필수 스레드를 못 찾으면 FAIL 이다 (통과가 "검사 대상 없음" 이면 안 된다) |
 
-- **외부 라이브러리가 만드는 thread** (`realtime_tools`, DDS 등) 도 같은 layout 에 맞춘다 — 라이브러리는 priority/affinity 를 설정하지 않으므로 호출자가 native handle 로 명시한다 (RT-HOST-2/3, AP-RTT-2).
+- **외부 라이브러리가 만드는 thread** (`realtime_tools`, DDS 등) 도 같은 layout 에 맞춘다 — 라이브러리는 priority/affinity 를 설정하지 않으므로 호출자가 native handle 로 명시한다 (RT-HOST-2/3).
 - **System-level 조건** (PREEMPT_RT 또는 lowlatency 커널, `@realtime` 그룹의 `rtprio`·`memlock`, isolated RT core 에 non-RT 작업 미공유) 은 배포 환경 책임이다. 수치·명령은 여기 박제하지 않고 [check_rt_setup.sh](../repo_scripts/scripts/check_rt_setup.sh) · [verify_rt_runtime.sh](../repo_scripts/scripts/verify_rt_runtime.sh) 에 위임한다.
 
 ## Architecture Invariants
@@ -188,8 +188,8 @@ RT controller 가 운영·배포 모드로 실행될 때 host 가 만족시켜�
 | ARCH-3 | Abstract interface 없이 두 번째 구체 구현 추가 금지 | Warning (E-4) | 수동 리뷰 — 신호: 새 `.cpp` 에 대응하는 pure-virtual base 가 없다 |
 | ARCH-4 | integration 패키지가 `rtc_*` private 헤더 (`rtc_*/src/`) include 금지 | **Critical** (E-1) | 자동 — hook Phase 0 |
 | ARCH-5 | `robot_descriptions` 는 data-only — build-time 의존 금지 | Warning (E-10) | 자동 — hook Phase 0a |
-| ARCH-6 | 모든 ROS 2 topic 은 QoS history `KEEP_LAST`, depth **1** (reliability/durability 는 lane 별 유지 — depth 필드만 강제) | Warning (sensor) / E-1 (규칙 변경) | 자동 (non-blocking) — hook Phase 0b |
-| ARCH-7 | `rtc_*` 는 control-framework runtime identity (RT 제어 루프를 구동하는 exec) 를 소유하지 않는다 | Warning (sensor) / E-1 (규칙 변경) | 자동 — hook Phase 0a |
+| ARCH-6 | 모든 ROS 2 topic 은 QoS history `KEEP_LAST`, depth **1** (reliability/durability 는 lane 별 유지 — depth 필드만 강제) | Warning — 규칙 변경은 E-1 | 자동 (non-blocking) — hook Phase 0b |
+| ARCH-7 | `rtc_*` 는 control-framework runtime identity (RT 제어 루프를 구동하는 exec) 를 소유하지 않는다 | Warning — 규칙 변경은 E-1 | 자동 (blocking) — hook Phase 0a |
 
 **탐지의 SSoT 는 [.claude/hooks/verify-changes.sh](../.claude/hooks/verify-changes.sh) 다** — ARCH 계열 패턴·스코프·면제 규칙을 문서에 복제하지 않는다. RT 계열은 반대다: hook 은 RT 검사를 구현하지 않고 (파일 단위로는 RT 경로를 가릴 수 없다) §위반 탐지 패턴 의 detect 블록이 갖는다. 편집 시점의 판정 기준은 [.claude/rules/](../.claude/rules/) 의 `arch-source.md` · `arch-build-meta.md` 가 갖는다.
 
@@ -237,14 +237,14 @@ RT controller 가 운영·배포 모드로 실행될 때 host 가 만족시켜�
 
 | # | 규칙 |
 |---|------|
-| NUM-1 | 특이점 근처는 damped pseudoinverse 필수 (`max_damping` / `singularity_threshold` YAML 주입). 램프의 **양 끝단이 모두** 하한을 받는다 — λ_max 는 `compliance::FloorMaxDamping`, σ₀ 는 `compliance::FloorSigma0` 을 **로더와 값을 쓰는 지점 양쪽**에서 (§NUM floor 규약). 두 하한 상수의 정의는 한 곳 (지키는 법칙 옆) 이고 λ 규약은 compliance §6.5 하나뿐이다 |
+| NUM-1 | 특이점 근처는 damped pseudoinverse 필수 (`max_damping` / `singularity_threshold` YAML 주입). 램프의 **양 끝단이 모두** 하한을 받는다 — λ_max 는 `compliance::FloorMaxDamping`, σ₀ 는 `compliance::FloorSigma0` 을 **로더와 값을 쓰는 지점 양쪽**에서 (§NUM floor 규약). 두 하한 상수의 정의는 한 곳 (지키는 법칙 옆) 이고 λ 규약은 σ_min-적응형 하나뿐이다 ([명세](../rtc_controllers/docs/compliance-conventions.md#38-65-λ-규약-수렴--oscclik-이관의-지점별-차이-236-s2bs3b)) |
 | NUM-2 | `dt` near-zero guard (모든 trajectory generator) |
 | NUM-3 | Quaternion 은 매 곱 뒤 정규화한다 |
-| NUM-4 | `trajectory_speed` / `trajectory_angular_speed` 는 `std::max(1e-6, val)` 로 클램프한다 — YAML 과 `ros2 param` **양쪽 진입점** 모두 |
+| NUM-4 | `trajectory_speed` / `trajectory_angular_speed` 는 비유한 값이면 거부하고 유한 값만 `1e-6` 으로 하한한다 — YAML 과 `ros2 param` **양쪽 진입점** 모두. 현재 코드는 `std::max(1e-6, val)` 이라 비유한 값을 하한값으로 바꿔 통과시킨다 (알려진 차이 — 새 진입점은 이 문구를 따른다) |
 | NUM-5 | 폐쇄 체인 사영은 seed 증분 제한이 필수다. residual 로 조립 분기를 판정하지 않는다 (§NUM-5 세부 스펙) |
 | NUM-6 | 영공간 자세 게인은 `rtc::FloorNonNegativeGain` 하한을 **로더와 사용 지점 양쪽**에서 받고, 사용 지점 하한은 활성 게이트 **판정 앞**에 둔다. 로더 쪽은 키 유무와 무관하게 무조건이며 `if (!cfg)` 경로를 포함한다 |
-| NUM-6a | NUM-6 의 파생 규칙 둘 (compliance §6.4 임계감쇠 보정 `K_dⁿ ≥ 2√K_pⁿ`, compliance §6.1 `TRANSLATION_ONLY` 가드) 은 floor **뒤**에 두되 **configure 에만** 둔다 — 순서는 floor → compliance §6.4 → compliance §6.1 이고 YAML 경로와 `if (!cfg)` 경로가 같다. compliance §6.1 의 런타임 등가물은 바인딩 요구사항이다: `set_gains()` 상당 경로로 `TRANSLATION_ONLY` + `K_pⁿ ≤ 0` 에 도달하면 `ComplianceFaults::posture_authority_lost` (DEGRADED) 를 세운다. 이 한 필드에만 setter 를 달지 않는다 — 상태 머신을 배선하는 바인딩이 전체를 함께 세운다 |
-| NUM-6b | compliance §5.3 안전층 게인도 같은 하한을 받는다 — `joint_limit_stiffness` · `joint_limit_damping` 은 `rtc::FloorNonNegativeGain`, `joint_limit_margin` (δ) 은 floor 가 아니라 **configure 거부** (`>= 0` 이고 유한). 세 검사 모두 키 유무와 무관하게 무조건이며 `if (!cfg)` 조기 반환 경로도 포함한다. 파서는 밴드를 못 보므로, δ 가 밴드를 뒤집는 경우는 바인딩의 `on_configure` 가 device 한계와 대조해 거부한다 (AP-PROC-9) |
+| NUM-6a | NUM-6 의 파생 규칙 둘 (영공간 임계감쇠 보정 `K_dⁿ ≥ 2√K_pⁿ`, `TRANSLATION_ONLY` 에서 `K_pⁿ > 0` 을 요구하는 가드) 은 floor **뒤**에 두되 **configure 에만** 둔다 — 순서는 floor → 임계감쇠 보정 → `TRANSLATION_ONLY` 가드이고 YAML 경로와 `if (!cfg)` 경로가 같다 ([명세](../rtc_controllers/docs/compliance-conventions.md#3-규범-매트릭스)). 가드의 런타임 등가물은 바인딩 요구사항이다: `set_gains()` 상당 경로로 `TRANSLATION_ONLY` + `K_pⁿ ≤ 0` 에 도달하면 `ComplianceFaults::posture_authority_lost` (DEGRADED) 를 세운다. 이 한 필드에만 setter 를 달지 않는다 — 상태 머신을 배선하는 바인딩이 전체를 함께 세운다 |
+| NUM-6b | 관절 한계 안전층 게인도 같은 하한을 받는다 ([명세](../rtc_controllers/docs/compliance-conventions.md#310-53-안전층-게인-수렴--params-의-마지막-비대칭-280)) — `joint_limit_stiffness` · `joint_limit_damping` 은 `rtc::FloorNonNegativeGain`, `joint_limit_margin` (δ) 은 floor 가 아니라 **configure 거부** (`>= 0` 이고 유한). 세 검사 모두 키 유무와 무관하게 무조건이며 `if (!cfg)` 조기 반환 경로도 포함한다. 파서는 밴드를 못 보므로, δ 가 밴드를 뒤집는 경우는 바인딩의 `on_configure` 가 device 한계와 대조해 거부한다 (AP-PROC-9) |
 | NUM-7 | **크기 비교로 만든 가드는 유한성 게이트가 아니다.** NaN 은 모든 비교에서 false 이므로 `x <= 0` · `count == 0` · `n < min` 류 검사를 통과한다. 비유한 값이 들어올 수 있는 경로는 **발행 직전 값**에 `allFinite()` / `std::isfinite` 판정을 따로 두고, 실패는 그 경로가 **이미 가진** invalid / hold-last 의미론으로 되돌린다 (새 실패 모드를 만들지 않는다) |
 
 **NUM-7 판정**:
@@ -290,7 +290,7 @@ RT controller 가 운영·배포 모드로 실행될 때 host 가 만족시켜�
 | AP-CTRL-5 | joint reorder map 은 config 로드 시 1회 계산하고 **identity fallback 을 두지 않는다**. 인덱싱이 device 순서인지 config 순서인지 명시하고, position limit 과 velocity limit 은 따로 적용한다 |
 | AP-PROC-1 | 완료를 주장하기 전에 대상 파일 목록을 명시하고 **전수** grep 한다 (예상치 vs 실측) |
 | AP-PROC-5 | ROS 2 parameter 는 타입과 `ParameterDescriptor` 를 명시해 선언하고 (`declare_parameter<T>(name, default, descriptor)`), launch 의 LifecycleNode 는 `namespace=''` (빈 문자열) 로 둔다 |
-| AP-PROC-6 | BT 노드를 신설하면 `registerNodeType<>` 등록과 `validate_tree()` 양쪽에 추가한다 |
+| AP-PROC-6 | BT 노드의 등록 경로는 `rtc_bt::RegisterBtNodes` 하나다 — coordinator 와 `validate_tree` 가 같은 함수를 부르므로 신설 노드는 거기 한 곳에 추가한다 (노드 단위 테스트의 개별 등록은 대상이 아니다) |
 | AP-PROC-7 | **추가** 변경에서 "회귀 0 fail" 은 커버리지가 아니다. 추가한 이름으로 grep 해 테스트가 그 이름을 아는지 본다 (하드카운트 단언은 추가만으로 안 깨진다). 모르면 목록을 늘리거나 기존 형제와의 등가성 테스트로 합성하고 (갈라지는 시점을 테스트에 적는다), 신규 쪽에만 건 mutation 이 red 를 내는지 확인한다 |
 | AP-PROC-8 | 컨트롤러 픽스처는 `on_activate` 뒤에 target 을 넣는다 (Inactive 중의 target 은 버려진다). target 경로를 검사하는 테스트는 **이동량 단언** 을 비교·판정 앞에 둔다. 기존 테스트에 `on_activate` 를 넣는 것은 PROC-6 이 아니다 |
 | AP-PROC-9 | configure-time 검증은 **그 값이 채워져 있고 거부 채널이 있는 pass** 에 둔다 — 축은 pass 번호가 아니라 값의 출처다 (3-pass 계약: [rtc_controller_interface/README.md](../rtc_controller_interface/README.md#lifecycle-훅-ros2_control-정렬-기본-구현-제공)). 모델 파생 값은 Pass 1 `LoadConfig` 에서 유효하고, device 파생 값 (한계 밴드) 의 검증은 Pass 3 `on_configure` 에 둔다. Pass 2 (`OnDeviceConfigsSet`) 는 파생·캐시 전용이며 거부하지 않는다. 검사는 RT 경로와 같은 fallback 으로 밴드를 해석하고, 테스트는 코드의 존재가 아니라 **거부 동작** 을 잘못된 config 와 정상 config 를 쌍으로 단언하며, 임계값은 device config 에서 유도한다 |
@@ -315,13 +315,13 @@ grep -rnE 'CPU_(SET|ISSET)\((cfg\.)?cpu_core' rtc_base/include/rtc_base/threadin
 | E-2 | **Critical** | `rtc_*` 패키지에 robot-specific 값을 넣어야 함 | ARCH-1 |
 | E-3 | **Critical** | `rtc_msgs` / `shape_estimation_msgs` public ABI 변경 필요 — 기존 필드의 변경·삭제·재정렬**과** 새 `.msg`/`.srv`/`.action` **추가**를 모두 포함한다 (추가는 wire 호환이어도 PROC-3 전체 빌드와 소비자 동기화가 따른다) | PROC-3 |
 | E-4 | **Warning** | Abstract interface 없이 두 번째 구현 추가 필요 | ARCH-3 |
-| E-5 | **Warning** | Optional dep (MuJoCo, aligator) fallback 제거 필요 | — |
+| E-5 | **Warning** | Optional dep (MuJoCo) 의 fallback 제거 필요 — aligator 는 `rtc_mpc` 의 REQUIRED 의존이라 대상이 아니다 | — |
 | E-6 | **Critical** | 기존 test assertion 을 약화·수정해야 할 것 같음 — 회귀 은폐 vs 정당한 spec 변경/test-bug 를 구분하고, 후자는 별도 commit + 근거 | PROC-6 |
 | E-7 | **Critical** | Thread model (core 배치, priority) 변경 | RT-HOST-1~3 |
 | E-8 | **Critical** | E-STOP 경로 수정 | PROC-4, PROC-7 |
 | E-9 | **Warning** | 문서-코드 불일치를 어느 쪽에 맞출지 결정 필요 | PROC-1 |
 | E-10 | **Warning** | `robot_descriptions` 를 build-time 으로 의존하려는 변경 (`find_package` / `<depend>` / `ament_target_dependencies`) | ARCH-5 |
-| E-11 | **Warning** | `PublishRole` enum 에 controller-owned non-RT 토픽을 추가하려는 변경 — 새 controller-owned 토픽은 `SeqLock<T>` + `Setup*Publisher` 패턴 | ARCH-6 |
+| E-11 | **Warning** | `PublishRole` enum 에 controller-owned non-RT 토픽을 추가하려는 변경 — 새 controller-owned 토픽은 `SeqLock<T>` + `Setup*Publisher` 패턴 | [design-principles.md](design-principles.md) §Controller-YAML Topics Are Controller-Owned |
 
 **Severity 의미**:
 
@@ -342,7 +342,7 @@ Alternative: <우회 안 1개 이상 — interface 추가 / SPSC defer / aux thr
 
 1. 수정 **전** `[CONCERN]` 보고 — 트리거 표·severity·포맷은 위 §Escalation Triggers 가 SSoT.
 2. 사용자 컨펌 후 진행.
-3. "임시로 위반 → 나중에 정리" 는 허용되지 않는다. Warning 이상은 별도 리팩터 task 로 분리한다.
+3. "임시로 위반 → 나중에 정리" 는 허용되지 않는다 — 컨펌받은 예외는 결정 로그와 함께 남기고, 해소는 별도 task 로 분리한다.
 
 ## False-positive 처리
 

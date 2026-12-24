@@ -46,12 +46,12 @@
 
 ### 커밋 전에 직접 돌려야 하는 것
 
-단계 4·5·6 의 최소 집합이며 **다른 도구에서는 전부 직접 수행한다.** Claude Code 의 Stop hook 은 이 중 기계 판정 가능한 부분만 대신한다 (범위: hook 헤더).
+Edit·Build·Test 단계의 최소 집합이며 **다른 도구에서는 전부 직접 수행한다.** Claude Code 의 Stop hook 은 이 중 기계 판정 가능한 부분만 대신한다 (범위: hook 헤더).
 
 - **포매팅** — C/C++ 는 `clang-format` (루트 `.clang-format`), Python 은 `ruff format` + `ruff check` (루트 `pyproject.toml`). 변경한 파일에 적용
 - **빌드·테스트** — 변경한 패키지를 빌드 (`--tests` 필수)·테스트한다 (§9 hard rule 준수). `rtc_base`/`rtc_msgs` 를 건드렸으면 전체 downstream (PROC-3), 다른 패키지의 헤더를 바꿨으면 그것으로 컴파일하는 패키지도 (PROC-2)
 - **문서·메타데이터** — `.md` 를 고쳤으면 `python3 repo_scripts/scripts/validate_docs.py --files <파일들>`; 고친 YAML 의 parse·default·범위·단위; public header 의 Doxygen; public surface (header/launch/config/디렉토리 add·del/dep) 변경 시 README 의 사용자 표면; `CMakeLists.txt`·`package.xml` 동기화는 필수
-- CI 는 `docs-validate` (문서·생성물·셸 검사) 뿐이다 — **빌드·테스트·포매팅의 게이트는 위 로컬 검증뿐이다**
+- CI 는 `docs-validate` 하나이고 ROS 없이 도는 검사 (문서·thread layout 생성물·hook 라우팅·셸·`repo_scripts` 테스트) 만 한다 — **패키지 빌드·테스트·포매팅의 게이트는 위 로컬 검증뿐이다**
 
 게이트·Completion Checklist: [modification-guide.md](agent_docs/modification-guide.md) · 절차: [docs/modification-procedures.md](docs/modification-procedures.md).
 
@@ -112,11 +112,11 @@ grep 이 정당한 코드를 잘못 잡았다고 판단되면 **보고 없이 �
 
 ## 8. Where Things Live
 
-패키지 역할·dependency graph·data flow·threading model: [agent_docs/architecture.md](agent_docs/architecture.md) 가 단일 출처 (위치 박제 금지).
+Dependency graph·data flow·threading model: [agent_docs/architecture.md](agent_docs/architecture.md) 가 단일 출처 (위치 박제 금지). 패키지 역할은 [README.md](README.md#패키지-구성).
 
 ## 9. Build & Run Hard Rules
 
-명령 detail: [README.md](README.md#빠른-시작) · [repo_scripts/README.md](repo_scripts/README.md). 헌법은 두 가지 절대 규칙만 박는다. 위반의 재발 경로·증상·감별은 repo_scripts/README.md §흔한 실패와 감별 이 소유한다.
+명령 detail: [README.md](README.md#빠른-시작) · [repo_scripts/README.md](repo_scripts/README.md). 헌법은 세 가지 절대 규칙만 박는다. 위반의 재발 경로·증상·감별은 repo_scripts/README.md §흔한 실패와 감별 이 소유한다.
 
 ### 9.1 colcon CWD (Hard rule)
 
@@ -130,13 +130,16 @@ grep 이 정당한 코드를 잘못 잡았다고 판단되면 **보고 없이 �
 
 - 에이전트 shell 의 **cwd 는 호출 간에 유지**된다 — 패키지 dir 로 `cd` 한 뒤 *다음* 호출의 colcon 도 위반이다
 - **`source` 를 파이프라인에 넣지 않는다** (env 가 남지 않는다) — 출력은 리다이렉션으로 줄인다
-- post-incident 검증: `ls src/rtc-framework/{build,install,log}` — 존재하면 잘못된 cwd 에서 실행된 것이므로 삭제
 
 ### 9.2 `.venv` 격리 (Hard rule)
 
 > **`.venv` 는 runtime PC 가 본 workspace 외에 다른 control project 들과 공존하는 환경에서 dependency 를 격리하기 위한 의도된 설계다.** venv 활성 상태에서 `colcon test` / `colcon build` / `ros2 run` / `ros2 launch` 가 실패하면 **반드시 근본 원인을 해결** (sys.path / shebang / wrapper / dep resolution 디버그). gtest binary 직접 실행, venv deactivate 후 colcon 호출, `PYTHONPATH` 강제 우회 등 **격리 무력화 우회 금지**.
 
 **단 하나의 carve-out — `colcon build` 의 configure 단계**: CMake 가 venv 의 python 을 잡아 configure 가 깨지는 경우에 한해 `deactivate` 가 허용된다. 다만 **인터프리터 고정 (`-DPython3_EXECUTABLE=/usr/bin/python3`) 을 우선**하고 (명령 형태는 repo_scripts/README.md "Plain `colcon build` 호환성"), `build.sh` 를 쓰면 둘 다 불필요하다. `colcon test` / `ros2 run` / `ros2 launch` 실패를 덮는 deactivate 는 **여전히 금지**.
+
+### 9.3 손 CAN FD 의 flash 명령 (Hard rule)
+
+손 CAN FD 버스에 broadcast CMD (`003FC00x`) 를 보내는 코드·도구·수동 명령을 만들거나 실행하지 않는다 — hand side · gain 저장 프레임은 손 설정을 flash 에 쓰고 **되돌릴 수 없다** (프레임 표: `udp_hand_driver` 의 `hand_canfd_packets.hpp` `CmdFrame`).
 
 ## 10. Style Cheatsheet
 
@@ -148,7 +151,7 @@ grep 이 정당한 코드를 잘못 잡았다고 판단되면 **보고 없이 �
 - **Rotation**: quaternion (`Eigen::Quaterniond`, Hamilton) internal, ZYX Euler at boundary
 - **Variable naming**: paper notation — `J_b`, `q_d`, `K_d`
 - **RAII**, `noexcept` on RT, `[[nodiscard]]` on status returns
-- **Lifecycle**: 핵심 C++ 노드는 `rclcpp_lifecycle::LifecycleNode` — empty constructor, `on_configure` (Tier 1) + `on_activate` (Tier 2)
+- **Lifecycle**: 핵심 C++ 노드는 `rclcpp_lifecycle::LifecycleNode` — empty constructor (Tier 0 예외: conventions.md), `on_configure` (Tier 1) + `on_activate` (Tier 2)
 - **Logger naming** (3-tier): node-owned = `<exec_name>` / library-level = `<full_package_name>` / controller-level = `<package>.<controller_key>`. 점 `.` 1개만 허용
 - **Commits**: Conventional Commits `type(scope): subject`
 
@@ -157,7 +160,7 @@ grep 이 정당한 코드를 잘못 잡았다고 판단되면 **보고 없이 �
 Commit 완료 또는 사용자가 task 종료를 알린 후 (상세: [modification-guide.md](agent_docs/modification-guide.md) §Post-task housekeeping):
 
 1. **완료 보고** — 변경 내용·영향 범위 · 실행한 build/test/format/review 와 결과 · 생략한 검증과 이유 · 남은 위험·후속·사용자 판단 사항. 실제 수행한 것만
-2. **Issue 동기화** — 대응 issue 가 있으면 구현 내용·미충족 criteria·후속을 갱신하고, 전부 충족했을 때만 close (갱신 없이 닫지 않는다)
+2. **Issue 동기화·현황 브리핑** — 대응 issue 의 본문·코멘트에 구현 내용·미충족 criteria·후속을 갱신한다. **에이전트는 이슈를 닫지 않는다** (`gh issue close`·closing keyword·project Status Done 모두) — 조건별 충족 여부와 근거를 브리핑하고, 전부 충족이면 close 를 권고한다 (확인할 수 없는 조건은 "남음")
 3. **Stale artifact·캐시 정리** — 완료된 private plan, scratch 파일, repo 안에 잘못 생긴 `build/`·`install/`·`log/` (§9.1), python 캐시는 삭제 (재생성 가능). **ws-root colcon 트리는 절대 건드리지 않는다**
 4. **Branch prune** — `main` 에 merge 된 branch 만 로컬 삭제 + `git fetch --prune`; 미merge branch·`main` 은 건드리지 않는다
 5. 도구별 memory·harness 정리는 그 도구의 문서가 소유한다 (Claude Code: CLAUDE.md)

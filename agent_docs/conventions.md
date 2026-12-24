@@ -12,14 +12,14 @@
 - **Jacobian**: Body Jacobian 기본. Spatial 은 `_spatial` suffix
 - **Dynamics**: $M(q)\ddot{q} + C(q,\dot{q})\dot{q} + g(q) = \tau$. Pinocchio RNEA 기반
 - **Variable naming**: Paper notation — `J_b` (body Jacobian), `q_d` (desired joint), `x_e` (EE pose), `K_d` (stiffness)
-- **Singularity**: compliance §6.5 σ_min-적응형 damped pseudoinverse (`max_damping` = λ_max, `singularity_threshold` = σ₀ via YAML), near-zero division guard (NUM-1)
+- **Singularity**: σ_min-적응형 damped pseudoinverse (`max_damping` = λ_max, `singularity_threshold` = σ₀ via YAML), near-zero division guard (NUM-1; 명세: [compliance-conventions.md](../rtc_controllers/docs/compliance-conventions.md))
 <!-- validate-docs: allow D10 -->
-- **`§N.M` 표기**: 숫자 절번호는 헌법 (`AGENTS.md §6`), compliance 명세 (`compliance §6.5`), 파일 내부 명명 섹션 (`§RT Path Invariants`) 세 네임스페이스에 쓴다. 맨 번호는 쓰지 않는다.
+- **`§N.M` 표기**: 숫자 절번호는 헌법 (`AGENTS.md §6`) 에만, 그 밖은 파일 내부 명명 섹션 (`§RT Path Invariants`) 으로 쓴다. 맨 번호와 추적되지 않는 명세의 절 번호는 쓰지 않는다 — 규칙을 자기완결로 쓰고 추적되는 문서의 절을 링크한다.
 
 ## Code Conventions
 
 - **Namespace**: `rtc_*` 패키지는 `rtc` 와 그 하위 (`rtc::tsid` · `rtc::mpc` 처럼 패키지별). 예외 하나: `rtc_urdf_bridge` 는 top-level `rtc_urdf_bridge` — 다른 패키지가 널리 쓰는 공개 API 라 개명하지 않는다. 그 밖의 패키지 (integration · 드라이버 · 도구) 는 자기 top-level namespace 를 갖는다. 어느 쪽이든 새 코드는 그 패키지에 이미 있는 namespace 를 따른다
-- **Naming**: Google C++ — `PascalCase` methods/types/free functions, `snake_case_` private members, `snake_case` local variables/parameters, `kConstant` for constants. 기계 SSoT 는 `.clang-tidy`
+- **Naming**: Google C++ — `PascalCase` methods/types/free functions, `snake_case_` private members, `snake_case` local variables/parameters, `kConstant` for constants. `.clang-tidy` 가 같은 규칙을 적지만 hook · CI 가 돌리지 않는다 — 강제 수단은 리뷰다
 - **C++20**: `jthread` / `stop_token`, `std::span`, `string_view`, concepts, `[[likely]]/[[unlikely]]`, `constexpr`, structured bindings, `optional` / `expected`
 - **RAII**: 모든 리소스 획득은 RAII. Raw `new` / `delete` 금지
 - **`noexcept`** on all RT paths. **`[[nodiscard]]`** on status-returning functions. **`static_assert`** on template params
@@ -30,7 +30,7 @@
 - **ROS 2 API**: 명시 `rclcpp::QoS` (`KEEP_LAST` depth 1 — ARCH-6; reliability · durability 는 lane 마다 정해진 값을 유지), `MutuallyExclusiveCallbackGroup`, 범위 지정 `ParameterDescriptor`
 - **Formatting SSoT**: C++ 는 [`.clang-format`](../.clang-format), Python 은 [`pyproject.toml`](../pyproject.toml) (ruff). **`ament_uncrustify` / `ament_lint_common` 사용 금지** (clang-format 과 영구 충돌한다; meta 패키지를 쓰면 skip 할 수 없다). 새 패키지는 개별 lint depend 만: `ament_cmake_cppcheck` / `ament_cmake_lint_cmake` / `ament_cmake_xmllint`
 - **Test-only 헤더는 install 하지 않는다**: gtest · Eigen 등 테스트 의존을 끌어오는 공유 헤더는 `<pkg>/test/include/<pkg>/testing/` 에 두고 (`include/` 아래는 ament symlink install 이 전부 싣는다), 형제 패키지의 테스트는 그 패키지가 `CONFIG_EXTRAS` 로 내보내는 `<pkg>_add_test_includes(<target>)` 로만 소비한다 (경로 박제 금지, 원형은 `rtc_base/cmake/`)
-- **Include grouping**: `.clang-format` 의 `IncludeCategories` 가 SSoT 다 (프로젝트 → ROS 2 → third-party → stdlib). 같은 Priority 안의 blank line 은 clang-format 이 지우며 의도된 동작이다 (own header 와 `<rtc_base/...>` 도 같은 P1 — grouping 지적은 거절해도 된다). 분리가 필요하면 `.clang-format` 패턴을 추가한다 — manual blank line 이 아니다
+- **Include grouping**: `.clang-format` 의 `IncludeCategories` 가 정한다. 손으로 blank line 을 넣어 나누지 않는다 — 분리가 필요하면 `.clang-format` 패턴을 추가한다
 
 ## Logging
 
@@ -52,10 +52,9 @@
 | `INFO` | 사용자가 알아야 할 1 Hz 미만 상태 전환 |
 | `DEBUG` | 개발자 진단용 (기본 꺼짐) — 고빈도 경로는 전용 서브-로거로 격리 |
 
-- 주기 경로 (RT tick · 고빈도 폴링 · 센서 콜백) 에서 반복될 수 있는 로그는 `*_THROTTLE` 로만 찍고, 주기는 그 패키지 logging 헤더의 표준 상수를 쓴다. RT path 의 금지 규칙은 RT-3.
+- 비-RT 주기 경로 (고빈도 폴링 · 센서 콜백) 에서 반복될 수 있는 로그는 `*_THROTTLE` 로만 찍고, 주기는 그 패키지 logging 헤더의 표준 상수를 쓴다. RT path 의 로그는 이 절이 아니라 [invariants.md](invariants.md) RT-3 이 정한다.
 - 핫패스 로그는 포맷 인자 수를 최소화하고 상세 데이터는 상태 구조체 · CSV 로 넘긴다. non-RT 경로의 `INFO` 는 grep 한 줄로 진단 가능하도록 풍부하게 쓴다.
-- 서브-로거 계층은 런타임 필터링 단위다 (`/<node>/set_logger_levels`).
-- 패키지 README 는 레벨 표를 복제하지 않는다.
+- 서브-로거 계층은 런타임 필터링 단위다.
 
 ## Controller-owned CSV logging (`logs:` schema)
 
@@ -99,5 +98,5 @@ Follow **Conventional Commits**: `type(scope): subject` + optional body + option
 - **Types**: `feat` | `fix` | `docs` | `style` | `refactor` | `perf` | `test` | `chore`
 - **Scope**: package name or broad tag (`multi-pkg`, `launch`) when the change spans packages. One scope per commit — split unrelated changes.
 - **Subject**: English, imperative mood, capitalized first letter, no trailing period, <= 50 chars counted after `type(scope): `.
-- **Body / footer** (optional, blank line before each, wrap at 72): explain *what* and *why*, not *how*. Reference issues as `Refs: #N` (PR body: `For #N`), never with a closing keyword (`close`/`fix`/`resolve` + `#N`, even across a line break) — GitHub closes the issue on merge, and an issue closes only when the user says so. PR merge commits keep GitHub's default subject.
+- **Body / footer** (optional, blank line before each, wrap at 72): explain *what* and *why*, not *how*. Reference issues as `Refs: #N` (PR body: `For #N`), never with a closing keyword (`close`/`fix`/`resolve` + `#N`, even across a line break) — GitHub closes the issue on merge, and the agent never closes an issue ([AGENTS.md](../AGENTS.md) §11). PR merge commits keep GitHub's default subject.
 - **Merge method**: 기본은 **no-ff merge commit** (`gh pr merge --merge`) 이다 — 커밋 본문 (PROC-6 근거 등) 이 `main` 에 남는다. squash · rebase 는 사용자 지시 때만. 머지할 때 `--delete-branch` 로 로컬·원격 브랜치를 함께 정리한다.
