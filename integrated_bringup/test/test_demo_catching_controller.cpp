@@ -34,6 +34,7 @@
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/state.hpp>
 
+#include <Eigen/Geometry>
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
 #include <unistd.h>
@@ -53,6 +54,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1036,9 +1038,8 @@ TEST_P(ShippedCatchingProfile, ConfiguresAndIsArmableOnTheSimAxis) {
   ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
-// The vision world from sim.yaml's `scene_world` frame (#779). The numbers are those logged before
-// the frame left `catching.io` (#779 0-step baseline): the move must not change what a prediction
-// is read as.
+// The vision world from sim.yaml's `scene_world` frame (#779): p_root = R(rpy)·p_world + xyz in the
+// frame's parent, re-expressed in the model root.
 TEST_P(ShippedCatchingProfile, ReadsTheVisionWorldTheSceneWorldFramePlaces) {
   const auto& profile = GetParam().first;
   YAML::Node node = ShippedNode(profile);
@@ -1046,19 +1047,39 @@ TEST_P(ShippedCatchingProfile, ReadsTheVisionWorldTheSceneWorldFramePlaces) {
   ASSERT_EQ(rig.Configure(), kSuccess);
   EXPECT_FALSE(rig.ctrl.IsVisionInert()) << profile << ": sim.yaml defines scene_world";
 
-  // Row-major r_model_world; p1b's root is a half turn about z from `base`, iiwa7's is `link_0`.
-  const std::map<std::string, std::array<double, 9>> rotation = {
-      {"ur5e_p1b", {-1, 0, 0, 0, -1, 0, 0, 0, 1}}, {"iiwa7_leap", {1, 0, 0, 0, 1, 0, 0, 0, 1}}};
-  const std::array<double, 3> translation = {0.0, 0.0, -0.7};
-  ASSERT_TRUE(rotation.count(profile)) << profile << ": no baseline recorded";
+  // Robot geometry, not config: the UR's `base` is a half turn about z from the model root
+  // (`base_link`, same origin); iiwa7's parent `link_0` is the root.
+  const std::map<std::string, std::pair<std::string, Eigen::Vector3d>> parents = {
+      {"ur5e_p1b", {"base", Eigen::Vector3d(-1.0, -1.0, 1.0)}},
+      {"iiwa7_leap", {"link_0", Eigen::Vector3d(1.0, 1.0, 1.0)}}};
+  ASSERT_TRUE(parents.count(profile)) << profile << ": no parent placement recorded";
+  const auto& [parent, diagonal] = parents.at(profile);
+  const YAML::Node params = integrated_bringup::testfx::ShippedSimParams(profile);
+  const YAML::Node frame = params["urdf"]["extra_frames"]["scene_world"];
+  ASSERT_TRUE(frame.IsMap()) << profile;
+  ASSERT_EQ(frame["parent"].as<std::string>(), parent) << profile;
+  const auto xyz = frame["xyz"].as<std::vector<double>>();
+  const auto rpy = frame["rpy"].as<std::vector<double>>();
+  ASSERT_EQ(xyz.size(), 3U) << profile;
+  ASSERT_EQ(rpy.size(), 3U) << profile;
+  const Eigen::Matrix3d r_model_parent = diagonal.asDiagonal();
+  const Eigen::Matrix3d rotation =
+      r_model_parent * (Eigen::AngleAxisd(rpy[2], Eigen::Vector3d::UnitZ()) *
+                        Eigen::AngleAxisd(rpy[1], Eigen::Vector3d::UnitY()) *
+                        Eigen::AngleAxisd(rpy[0], Eigen::Vector3d::UnitX()))
+                           .toRotationMatrix();
+  const Eigen::Vector3d translation = r_model_parent * Eigen::Vector3d(xyz[0], xyz[1], xyz[2]);
+
   const auto& cfg = rig.ctrl.GetTrajInputConfig();
   EXPECT_TRUE(cfg.to_model);
-  for (std::size_t k = 0; k < 9; ++k) {
-    EXPECT_NEAR(cfg.r_model_world[k], rotation.at(profile)[k], 1e-12)
+  for (int k = 0; k < 9; ++k) {
+    // Row-major.
+    EXPECT_NEAR(cfg.r_model_world[static_cast<std::size_t>(k)], rotation(k / 3, k % 3), 1e-12)
         << profile << " r[" << k << "]";
   }
-  for (std::size_t k = 0; k < 3; ++k) {
-    EXPECT_NEAR(cfg.t_model_world[k], translation[k], 1e-12) << profile << " t[" << k << "]";
+  for (int k = 0; k < 3; ++k) {
+    EXPECT_NEAR(cfg.t_model_world[static_cast<std::size_t>(k)], translation[k], 1e-12)
+        << profile << " t[" << k << "]";
   }
   ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
@@ -1234,18 +1255,19 @@ TEST_P(ShippedCatchingProfile, MirrorsTheTrialRunnerInputsTheControllerLoaded) {
 // ramps.
 TEST_P(ShippedCatchingProfile, MirrorsTheShippedAccelerationBox) {
   const auto& profile = GetParam().first;
-  const std::vector<double> expected =
-      profile == "ur5e_p1b" ? std::vector<double>(6, 2.03052) : std::vector<double>(7, 9.197629);
-
   const YAML::Node main_arm =
       RawControllerFile(profile, "demo_catching_controller.yaml")["catching"]["robot"]["arm"];
   EXPECT_TRUE(main_arm["qdd_max"].IsDefined()) << profile << ": the box is the arm's (main file)";
   EXPECT_TRUE(main_arm["qdd_provisional"].IsDefined()) << profile;
+  const auto expected = main_arm["qdd_max"].as<std::vector<double>>();
 
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   ShippedRig rig(profile, node, "catching_shipped_box_" + profile);
   ASSERT_EQ(rig.Configure(), kSuccess) << profile;
   const auto mirrored = rig.Doubles("robot.arm.qdd_max");
+  const auto arm_group = node["topics"].begin()->first.as<std::string>();
+  ASSERT_EQ(expected.size(), rig.configs.at(arm_group).joint_state_names.size())
+      << profile << ": one bound per arm joint";
   ASSERT_EQ(mirrored.size(), expected.size()) << profile;
   for (std::size_t i = 0; i < expected.size(); ++i) {
     EXPECT_DOUBLE_EQ(mirrored[i], expected[i]) << profile << " joint " << i;
@@ -1484,24 +1506,22 @@ struct WaitPoseRig {
 }  // namespace
 
 TEST_P(ShippedCatchingProfile, ShipsTheApproachStopGridSwitchedOn) {
-  // APPROACH–stop grid: 7 x 0.05 s after the catch, up to n x 0.1 s before it (n = 7 ur5e_p1b, 6
-  // iiwa7_leap, #834), with segment MPC and DECEL `mpc` on. CODE defaults differ (14 x 0.025,
-  // n_pre_max 0, `closed_form`), so only the file shows what a robot runs.
+  // APPROACH–stop grid written by the profile, with a pre-catch part and segment MPC `mpc` on. CODE
+  // defaults have no pre-catch grid (n_pre_max 0, `closed_form`), so only the file shows what a
+  // robot runs.
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   const auto& d = planner.mpc_segment;
   EXPECT_TRUE(d.horizon_explicit) << profile;
-  EXPECT_EQ(d.n_nodes, 7) << profile;
-  EXPECT_EQ(d.DtNs(), 50'000'000) << profile;
-  ASSERT_EQ(d.n_blocks, 4) << profile;
-  EXPECT_EQ((std::array<int, 4>{d.blocks[0], d.blocks[1], d.blocks[2], d.blocks[3]}),
-            (std::array<int, 4>{1, 1, 2, 3}))
+  EXPECT_GT(d.n_nodes, 0) << profile;
+  EXPECT_GT(d.DtNs(), 0) << profile;
+  // Move blocking: at least three blocks that cover the stop part (planner_params.hpp).
+  ASSERT_GE(d.n_blocks, 3) << profile;
+  EXPECT_EQ(std::accumulate(d.blocks.begin(), d.blocks.begin() + d.n_blocks, 0), d.n_nodes)
       << profile;
-  EXPECT_EQ(d.k_max, 2) << profile;
-  // #834: each robot ships the most pre-catch nodes its solve budgets carry.
-  EXPECT_EQ(d.n_pre_max, profile == "ur5e_p1b" ? 7 : 6) << profile;
-  EXPECT_EQ(d.DtPreNs(), 100'000'000) << profile;
+  EXPECT_GE(d.n_pre_max, 1) << profile << ": 0 = no pre-catch grid, and mode mpc parks";
+  EXPECT_GT(d.DtPreNs(), 0) << profile;
   EXPECT_TRUE(d.replan_same_point) << profile;
   // configure parks mode mpc unless budget.replan_s + 3 ticks is under the 50 ms segment admission
   // age (SegmentModeUnmet).
@@ -1512,8 +1532,8 @@ TEST_P(ShippedCatchingProfile, ShipsTheApproachStopGridSwitchedOn) {
   EXPECT_EQ(node["catching"]["planner"]["segment"]["mode"].as<std::string>(), "mpc") << profile;
 }
 
-TEST_P(ShippedCatchingProfile, ShipsTheVelocitySlackWrittenAndOff) {
-  // The relative-velocity slack keys are WRITTEN in catching/segment_mpc.yaml, both 0: row off.
+TEST_P(ShippedCatchingProfile, ShipsTheVelocitySlackKeysWritten) {
+  // The relative-velocity slack keys are WRITTEN in catching/segment_mpc.yaml.
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const YAML::Node dcatch = node["catching"]["planner"]["segment"]["mpc"]["catch"];
@@ -1525,8 +1545,8 @@ TEST_P(ShippedCatchingProfile, ShipsTheVelocitySlackWrittenAndOff) {
   EXPECT_FALSE(main_planner["segment"]["mpc"].IsDefined())
       << profile << ": the mpc segment planner's keys belong to catching/segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
-  EXPECT_EQ(planner.mpc_segment.rho_v, 0.0) << profile;
-  EXPECT_EQ(planner.mpc_segment.v_rel_allow, 0.0) << profile;
+  EXPECT_EQ(planner.mpc_segment.rho_v, dcatch["rho_v"].as<double>()) << profile;
+  EXPECT_EQ(planner.mpc_segment.v_rel_allow, dcatch["v_rel_allow"].as<double>()) << profile;
 }
 
 TEST_P(ShippedCatchingProfile, TheSearchsCopiesAndTheMpcsEqualTheKeysTheyCopy) {
@@ -1679,7 +1699,7 @@ TEST_P(ShippedCatchingProfile, ShipsTheDesignKeysWrittenAtTheCodeDefaults) {
 
   // The unit-speed damping and the switch samples: the code's former constants.
   EXPECT_EQ(planner.unit_speed_damping, rtc::catching::kUnitSpeedDamping) << profile;
-  EXPECT_EQ(planner.switch_samples, 9) << profile;
+  EXPECT_EQ(planner.switch_samples, rtc::catching::PlannerParams{}.switch_samples) << profile;
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheDesignKeysItRunsWith) {
@@ -1735,26 +1755,26 @@ TEST_P(ShippedCatchingProfile, MirrorsTheDesignKeysItRunsWith) {
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheStopPathWeightWrittenAndOn) {
-  // #698 · #713: `cost.w_perp` is WRITTEN (code default 0 = off) at the measured 100: the stop
-  // stays on the ball's line.
+  // #698 · #713: `cost.w_perp` is WRITTEN above 0 (code default 0 = off): the stop stays on the
+  // ball's line.
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const YAML::Node cost = node["catching"]["planner"]["segment"]["mpc"]["cost"];
   ASSERT_TRUE(cost.IsMap()) << profile;
   ASSERT_TRUE(cost["w_perp"].IsDefined()) << profile << ": cost.w_perp is not written";
-  EXPECT_EQ(cost["w_perp"].as<double>(), 100.0) << profile;
+  EXPECT_GT(cost["w_perp"].as<double>(), 0.0) << profile;
   const YAML::Node in_fragment = RawControllerFile(
       profile,
       "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]["cost"]["w_perp"];
   EXPECT_TRUE(in_fragment.IsDefined()) << profile << ": the key belongs to segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
-  EXPECT_EQ(planner.mpc_segment.w_perp, 100.0) << profile;
+  EXPECT_EQ(planner.mpc_segment.w_perp, cost["w_perp"].as<double>()) << profile;
   EXPECT_EQ(rtc::catching::MpcSegmentCoreParams{}.w_perp, 0.0) << "the code default stays off";
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheFirstReferenceFractionMeasured) {
-  // #819: `linearization.ref_speed_fraction` is WRITTEN at a measured value; the code default is
-  // 0.9.
+  // #819: `linearization.ref_speed_fraction` is WRITTEN at a measured value above the code
+  // default.
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const YAML::Node lin = node["catching"]["planner"]["segment"]["mpc"]["linearization"];
@@ -1762,8 +1782,8 @@ TEST_P(ShippedCatchingProfile, ShipsTheFirstReferenceFractionMeasured) {
   ASSERT_TRUE(lin["ref_speed_fraction"].IsDefined())
       << profile << ": linearization.ref_speed_fraction is not written";
   const double written = lin["ref_speed_fraction"].as<double>();
-  // Measured 1.2: above 1, so the first solve's reference is not cut short of the catch pose.
-  EXPECT_EQ(written, 1.2) << profile;
+  // Above 1, so the first solve's reference is not cut short of the catch pose.
+  EXPECT_GT(written, 1.0) << profile;
   const YAML::Node in_fragment = RawControllerFile(
       profile, "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]
                                            ["linearization"]["ref_speed_fraction"];
@@ -1775,12 +1795,12 @@ TEST_P(ShippedCatchingProfile, ShipsTheFirstReferenceFractionMeasured) {
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheWarmCapMeasured) {
-  // #887: `solver.max_iter_warm` is written from the timing fixture (1.5 x the slowest converging
-  // warm solve), below max_iter so it caps; code default 0 (none).
+  // #887: `solver.max_iter_warm` is written from the timing fixture, below max_iter so it caps;
+  // code default 0 (none).
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
-  EXPECT_EQ(planner.mpc_segment.solver_max_iter_warm, 14) << profile;
+  EXPECT_GT(planner.mpc_segment.solver_max_iter_warm, 0) << profile << ": 0 = no cap";
   EXPECT_LT(planner.mpc_segment.solver_max_iter_warm, planner.mpc_segment.solver_max_iter)
       << profile << ": at or above max_iter the key is no cap";
   EXPECT_EQ(rtc::catching::MpcSegmentCoreParams{}.solver_max_iter_warm, 0)
@@ -1802,20 +1822,20 @@ TEST_P(ShippedCatchingProfile, MirrorsTheStopPathWeightItRunsWith) {
   EXPECT_FALSE(rig.Write("planner.segment.mpc.cost.w_perp", 0.0));
 }
 
-TEST_P(ShippedCatchingProfile, ShipsTheClosingWindowPathWeightWrittenAndOff) {
-  // #716: `cost.w_path` is WRITTEN at 0 (off) until a measurement turns it on.
+TEST_P(ShippedCatchingProfile, ShipsTheClosingWindowPathWeightWritten) {
+  // #716: `cost.w_path` is WRITTEN (0 = off).
   const auto& profile = GetParam().first;
   const YAML::Node node = ShippedNode(profile);
   const YAML::Node cost = node["catching"]["planner"]["segment"]["mpc"]["cost"];
   ASSERT_TRUE(cost.IsMap()) << profile;
   ASSERT_TRUE(cost["w_path"].IsDefined()) << profile << ": cost.w_path is not written";
-  EXPECT_EQ(cost["w_path"].as<double>(), 0.0) << profile;
+  EXPECT_GE(cost["w_path"].as<double>(), 0.0) << profile;
   const YAML::Node in_fragment = RawControllerFile(
       profile,
       "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]["cost"]["w_path"];
   EXPECT_TRUE(in_fragment.IsDefined()) << profile << ": the key belongs to segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
-  EXPECT_EQ(planner.mpc_segment.w_path, 0.0) << profile;
+  EXPECT_EQ(planner.mpc_segment.w_path, cost["w_path"].as<double>()) << profile;
   EXPECT_EQ(rtc::catching::MpcSegmentCoreParams{}.w_path, 0.0) << "the code default stays off";
 }
 

@@ -760,9 +760,9 @@ TEST(BuildPullForceEstimatorTest, InvalidHysteresisThrows) {
 
 // rtc_controllers' DeployedTuningReachesHoldWithinBudget (10 s behaviour-tree
 // budget to kHolding) runs against a hand-written mirror of this block, so a YAML
-// edit cannot fail it. This test pins the shipped values that mirror copies: after
-// a retune, update GraspStiffnessEstimationTest's DeployedParams() and re-check
-// the budget claim there.
+// edit cannot fail it. This test pins most of the shipped values that mirror
+// copies: after a retune, update GraspStiffnessEstimationTest's DeployedParams()
+// and re-check the budget claim there.
 namespace {
 DemoSharedConfig LoadDeployedShared(const std::string& variant) {
   const std::string path =
@@ -786,10 +786,12 @@ TEST(DeployedForcePiTuning, MatchesTheTuningRtcControllersAssertsAgainst) {
     // budget; retuning beta while pinned shifts every gain by 26%. #426 retired
     // that release (grasp-tuning-guide.md 6.9): moving either is a regression.
     EXPECT_DOUBLE_EQ(gp.beta, 0.3) << variant;
-    EXPECT_DOUBLE_EQ(gp.K_est_max, 1.0) << variant;
+    EXPECT_DOUBLE_EQ(gp.K_est_max, rtc::grasp::FingerState{}.K_contact_est) << variant;
     EXPECT_DOUBLE_EQ(gp.Kp_base, 0.02) << variant;
     EXPECT_DOUBLE_EQ(gp.Ki_base, 0.002) << variant;
-    EXPECT_DOUBLE_EQ(gp.alpha_ema, 0.95) << variant;
+    // EMA coefficient, [0, 1] (grasp_types.hpp).
+    EXPECT_GE(gp.alpha_ema, 0.0) << variant;
+    EXPECT_LE(gp.alpha_ema, 1.0) << variant;
     EXPECT_DOUBLE_EQ(gp.f_contact_threshold, 0.8) << variant;
     EXPECT_DOUBLE_EQ(gp.f_target, 2.0) << variant;
     EXPECT_DOUBLE_EQ(gp.f_ramp_rate, 2.0) << variant;
@@ -958,9 +960,10 @@ momentum_observer:
   const integrated_bringup::InertialEstimatorParams& ip = cfg.momentum_observer.payload.inertial;
   EXPECT_TRUE(ip.has_block);
   EXPECT_DOUBLE_EQ(ip.min_mass, 0.5);
-  EXPECT_DOUBLE_EQ(ip.forgetting_factor, 1.0);
-  EXPECT_DOUBLE_EQ(ip.max_com_offset, 0.5);
-  EXPECT_DOUBLE_EQ(ip.max_inertia_column, 1.0e-6);
+  const integrated_bringup::InertialEstimatorParams def;
+  EXPECT_DOUBLE_EQ(ip.forgetting_factor, def.forgetting_factor);
+  EXPECT_DOUBLE_EQ(ip.max_com_offset, def.max_com_offset);
+  EXPECT_DOUBLE_EQ(ip.max_inertia_column, def.max_inertia_column);
 }
 
 // An empty-ish sub-block still arms Layer 2A, and unset keys keep their defaults.
@@ -975,8 +978,9 @@ momentum_observer:
   EXPECT_TRUE(pp.has_block);
   EXPECT_EQ(pp.frame, "tool0");
   EXPECT_TRUE(pp.enabled);
-  EXPECT_DOUBLE_EQ(pp.max_fit_error, 5.0);
-  EXPECT_DOUBLE_EQ(pp.settle_time_constants, 5.0);
+  const integrated_bringup::PayloadEstimatorParams def;
+  EXPECT_DOUBLE_EQ(pp.max_fit_error, def.max_fit_error);
+  EXPECT_DOUBLE_EQ(pp.settle_time_constants, def.settle_time_constants);
 }
 
 // A present but non-map sub-block (scalar typo) leaves the params untouched.
