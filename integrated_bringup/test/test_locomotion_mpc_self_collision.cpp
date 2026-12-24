@@ -7,8 +7,9 @@
 // reference posture (reference.q_default) no pair is in contact (each is 5 mm beyond its margin)
 // and arm_leg and leg_leg are clear of their bands, so each alone costs exactly zero there;
 // arm_torso's shipped delta reaches into the reference posture (#1312 decision), so the shipped
-// cost there is finite, not negative, and its gradient pushes the pairs apart. Skips without the
-// g1_loco test model. No ROS node.
+// cost there is finite, not negative, and its gradient pushes the pairs apart. With the hip rolls
+// turned in until a leg_leg pair is inside its band, leg_leg alone costs and its gradient pushes
+// the legs apart. Skips without the g1_loco test model. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
@@ -289,6 +290,62 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
     EXPECT_EQ(dl->grad_.cwiseAbs().maxCoeff(), 0.0) << only;
     EXPECT_EQ(dl->hess_.cwiseAbs().maxCoeff(), 0.0) << only;
   }
+}
+
+TEST_F(LocomotionMpcSelfCollision, LegLegCostsAndPushesApartWhereTheLegsCloseIn) {
+  // The reference posture with both hip rolls turned the same amount towards the other leg, as
+  // far as it takes to bring a leg_leg pair inside the band but not into contact.
+  const mpc::KinodynamicOCPConfig cfg =
+      Load(WithGroups([](const std::string& name) { return name == "leg_leg"; }));
+  const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
+  const auto legs = std::find_if(sc.groups.begin(), sc.groups.end(),
+                                 [](const auto& g) { return g.name == "leg_leg"; });
+  ASSERT_NE(legs, sc.groups.end());
+  const double band = legs->margin + legs->barrier.delta;
+  ASSERT_TRUE(model_->existJointName("left_hip_roll_joint"));
+  ASSERT_TRUE(model_->existJointName("right_hip_roll_joint"));
+  const auto left = model_->idx_qs[model_->getJointId("left_hip_roll_joint")];
+  const auto right = model_->idx_qs[model_->getJointId("right_hip_roll_joint")];
+  Eigen::VectorXd q = WalkingReference();
+  bool found = false;
+  for (const double sign : {1.0, -1.0}) {
+    for (double a = 0.01; a <= 0.6 && !found; a += 0.01) {
+      Eigen::VectorXd trial = WalkingReference();
+      trial[left] -= sign * a;
+      trial[right] += sign * a;
+      const double d = MinGroupDistance(sc, trial, {"leg_leg"});
+      if (d < legs->margin) {
+        break;  // stepped over the band
+      }
+      if (d < band - 0.005) {
+        q = trial;
+        found = true;
+      }
+    }
+    if (found) {
+      break;
+    }
+  }
+  ASSERT_TRUE(found) << "no hip roll brings a leg_leg pair inside its band";
+
+  const auto ocp = BuildOcp(cfg, handler_);
+  ASSERT_NE(ocp, nullptr);
+  auto* stack = ocp->problem().stages_.front()->getCost<aligator::CostStackTpl<double>>();
+  ASSERT_NE(stack, nullptr);
+  const auto* cost = stack->getComponent<mpc::CapsuleBarrierCost>(
+      std::string(mpc::KinodynamicOCP::kSelfCollisionCostKey));
+  ASSERT_NE(cost, nullptr);
+  Eigen::VectorXd x = Eigen::VectorXd::Zero(model_->nq + model_->nv);
+  x.head(model_->nq) = q;
+  const Eigen::VectorXd u = Eigen::VectorXd::Zero(handler_.nu());
+  auto d = cost->createData();
+  cost->evaluate(x, u, *d);
+  cost->computeGradients(x, u, *d);
+  EXPECT_GT(d->value_, 0.0);
+  const Eigen::VectorXd g_q = d->grad_.head(model_->nv);
+  ASSERT_GT(g_q.norm(), 0.0);
+  const Eigen::VectorXd q_step = pinocchio::integrate(*model_, q, (-1e-3 / g_q.norm()) * g_q);
+  EXPECT_GT(MinGroupDistance(sc, q_step, {"leg_leg"}), MinGroupDistance(sc, q, {"leg_leg"}));
 }
 
 }  // namespace
