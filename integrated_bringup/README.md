@@ -11,7 +11,7 @@
 - **launch**: 로봇마다 실로봇용 `robot_<robot>.launch.py` 와 MuJoCo 용 `sim_<robot>.launch.py` (아래 매트릭스). CPU 격리, DDS 스레드 핀닝, 세션 디렉토리 생성도 launch 가 합니다.
 - **설정**: `config/<robot>/` 에 로봇별 `_base.yaml` (mode 공통) 과 `robot.yaml` / `sim.yaml` (mode 차이), 컨트롤러별 `controllers/*.yaml`. 손 설정만 있는 `config/b7_p2/` 는 `udp_hand.launch.py` 의 `params_file` 로 띄웁니다.
 - **데모 컨트롤러**: `DemoJointController` · `DemoTaskController` · `DemoComplianceController` · `DemoWbcController` (CLIK-QP + MPC) · `DemoDualArmController` · `DemoCatchingController` · `DemoInferenceController` (ONNX 정책). 등록 목록은 `src/controllers/controller_registration.cpp`.
-- **GUI**: `demo_controller_gui` (컨트롤러 전환 · 게인 튜닝 · 상태 모니터링) 와 `motion_editor_gui`. 손 sequence 를 GUI 없이 도는 CLI: [`demo_controller_sequence`](docs/demo-controller-sequence.md).
+- **GUI**: `demo_controller_gui` (컨트롤러 전환 · 게인 튜닝 · 상태 모니터링). 손 sequence 를 GUI 없이 도는 CLI: [`demo_controller_sequence`](docs/demo-controller-sequence.md).
 - **세션 로그**: `logging_data/YYMMDD_HHMMSS/` (`timing/`, `device/`, `controllers/<config_key>/`) 에 자동 저장되고 보관 수는 `max_log_sessions` (기본 10).
 
 ### 로봇 × launch 매트릭스
@@ -346,18 +346,6 @@ ros2 run integrated_bringup demo_controller_gui --robot p2_left      # proto2 �
 | `demo_dualarm_controller` | Trajectory speed | `trajectory.linear_speed`, `trajectory.angular_speed`, `trajectory.hand_speed` | `trajectory.linear_speed_max`, `trajectory.angular_speed_max`, `trajectory.hand_speed_max` |
 
 `demo_inference_controller` 는 선택과 전환만 되고 입력 패널은 모두 꺼집니다 (외부 명령 경로 없음). 목록에 뜨는 컨트롤러 집합, Virtual TCP · Target · Pull Force 패널, Preset 단축키, Sequence 탭, 다중 frame (`g1_p1b`) 동작은 [docs/demo-controller-gui.md](docs/demo-controller-gui.md) 에 있습니다.
-
-#### motion_editor_gui
-
-모션 시퀀스 편집기입니다 (PyQt5 · x86_64 전용 — aarch64 venv 는 PyQt5 를 설치하지 않는다).
-
-```bash
-ros2 run integrated_bringup motion_editor_gui
-```
-
-- 다중 탭으로 모션 파일을 동시에 편집하고, 포즈 테이블 (이름, 팔 / 핸드 프리뷰, 궤적 시간, 대기 시간) 을 JSON 으로 로드 · 저장합니다.
-- 포즈 삽입 · 삭제 · 복사 · 붙여넣기와 선택 모션 재생을 지원합니다.
-- 팔 자세는 joint 목표입니다. Task · Compliance 가 활성이면 보내지 않고 이유를 로그에 남깁니다 ([Task 목표의 기준 frame](#task-목표의-기준-frame-779)).
 
 ## 설정
 

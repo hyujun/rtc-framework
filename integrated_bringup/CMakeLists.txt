@@ -272,12 +272,6 @@ install(
 )
 
 install(
-  PROGRAMS scripts/motion_editor_gui.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME motion_editor_gui
-)
-
-install(
   PROGRAMS scripts/catching_sim_trials.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME catching_sim_trials
