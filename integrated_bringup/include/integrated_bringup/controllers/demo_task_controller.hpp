@@ -264,16 +264,6 @@ class DemoTaskController final : public RTControllerInterface {
   void PublishNonRtSnapshot(const rtc::PublishSnapshot& snap) noexcept override;
 
   // ── Controller registry hooks ────────────────────────────────────────────
-  // gains layout: [kp_translation×3, kp_rotation×3, singularity_threshold,
-  //                max_damping, null_kp,
-  //                enable_null_space(0/1), control_6dof(0/1),
-  //                trajectory_speed, trajectory_angular_speed,
-  //                hand_trajectory_speed, max_traj_velocity,
-  //                max_traj_angular_velocity, hand_max_traj_velocity,
-  //                grasp_contact_threshold, grasp_force_threshold,
-  //                grasp_min_fingertips,
-  //                grasp_command, grasp_target_force] = 22 values
-  // (21 before #282 retired the single `damping` λ for the §6.5 pair.)
   void LoadConfig(const YAML::Node& cfg) override;
   void OnDeviceConfigsSet() override;
 

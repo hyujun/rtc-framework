@@ -183,11 +183,6 @@ class DemoJointController final : public RTControllerInterface {
   void PublishNonRtSnapshot(const rtc::PublishSnapshot& snap) noexcept override;
 
   // ── Controller registry hooks ────────────────────────────────────────────
-  // gains layout: [robot_trajectory_speed, hand_trajectory_speed,
-  //                robot_max_traj_velocity, hand_max_traj_velocity,
-  //                grasp_contact_threshold, grasp_force_threshold,
-  //                grasp_min_fingertips,
-  //                grasp_command, grasp_target_force] = 9 values
   void LoadConfig(const YAML::Node& cfg) override;
   void OnDeviceConfigsSet() override;
 

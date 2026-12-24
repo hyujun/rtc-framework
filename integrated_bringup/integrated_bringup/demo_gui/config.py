@@ -513,15 +513,15 @@ HAND_TAUFF_SOURCES = ["gravity_comp", "tsid_tau"]
 # displayed in functional clusters.
 #   DemoJoint wire order: [robot_traj_speed, hand_traj_speed,
 #       robot_max_traj_vel, hand_max_traj_vel,
-#       grasp_contact_thresh, grasp_force_thresh, grasp_min_fingertips,
-#       grasp_cmd, grasp_target_force]
+#       grasp_contact_thresh, grasp_force_thresh, grasp_min_fingertips]
 #   DemoTask wire order:  [kp_translation x3, kp_rotation x3,
 #       singularity_threshold, max_damping, null_kp,
 #       enable_null_space(0/1), control_6dof(0/1),
 #       traj_speed, traj_angular_speed, hand_traj_speed,
 #       max_traj_vel, max_traj_angular_vel, hand_max_traj_vel,
-#       grasp_contact_thresh, grasp_force_thresh, grasp_min_fingertips,
-#       grasp_cmd, grasp_target_force]
+#       grasp_contact_thresh, grasp_force_thresh, grasp_min_fingertips]
+# The grasp command and its target force are not gains: they go through the
+# controller's ~/grasp_command service.
 GAIN_DEFS = {
     "demo_joint_controller": [
         ("robot_traj_speed", 1, [1.0], False, "Arm Trajectory"),
@@ -700,15 +700,6 @@ for _table in (
     GAIN_GROUP_LAYOUT,
 ):
     _table["demo_compliance_controller"] = copy.deepcopy(_table[_COMPLIANCE_MIRRORS])
-
-# The renames, stated once so a test can assert that the tables below differ
-# from the task controller's in EXACTLY these places and nowhere else — the
-# check a hand-transcribed copy otherwise loses.
-COMPLIANCE_GAIN_RENAMES = {
-    "kp_translation": "ik_kp_pos",
-    "kp_rotation": "ik_kp_rot",
-    "null_kp": "nullspace_kp",
-}
 
 GAIN_DEFS["demo_compliance_controller"] = [
     # §7 spelling (D-A13) — same quantity and same default as the sibling's
