@@ -850,6 +850,85 @@ void ExpectWbcFingertipsAreTheFullModels(WbcBringUp order, const char* node_name
   }
 }
 
+// ── MPC binding (header Contract) ───────────────────────────────────────────
+// No MPC thread: the test is the producer, so the plan is known in closed form.
+class WbcMpcBindingTest : public WbcTsidPathTest {
+ protected:
+  std::string ControllerYaml() const override {
+    std::string yaml = kWbcYaml;
+    const std::string off = "mpc:\n  enabled: false\n";
+    const auto at = yaml.rfind(off);
+    EXPECT_NE(at, std::string::npos);
+    yaml.replace(at, off.size(), "mpc:\n  enabled: true\n  engine: mock\n");
+    return yaml;
+  }
+
+  // The measured state stays put, unlike RunTicks, so the hold has one value.
+  void Tick(int n = 1) {
+    for (int i = 0; i < n; ++i) {
+      state_.iteration += 1;
+      (void)ctrl_->Compute(state_);
+    }
+  }
+
+  // A plan that sits at `q` over its whole horizon, solved from the state the
+  // last tick wrote.
+  void PublishPlanHolding(const Eigen::VectorXd& q) {
+    auto& mgr = ctrl_->MpcManagerForTesting();
+    const auto seen = mgr.ReadState();
+    ASSERT_TRUE(seen.valid) << "no tick has written its state to the MPC";
+    const auto plan = std::make_unique<rtc::mpc::MPCSolution>();
+    plan->timestamp_ns = seen.timestamp_ns;
+    plan->observation_stamp_ns = seen.timestamp_ns;
+    plan->observation_sequence = seen.sequence;
+    plan->model_epoch = seen.model_epoch;
+    plan->state_epoch = seen.state_epoch;
+    plan->horizon_length = 10;
+    plan->dt_node = 0.01;
+    plan->converged = true;
+    plan->nq = mgr.Layout().nq;
+    plan->nv = mgr.Layout().nv;
+    plan->nu = mgr.Layout().nu;
+    plan->nx = plan->nq + plan->nv;
+    plan->ndx = mgr.Layout().ndx;
+    plan->n_contact_vars = mgr.Layout().n_contact_vars;
+    for (auto& node : plan->q_traj) {
+      std::copy(q.data(), q.data() + q.size(), node.begin());
+    }
+    (void)mgr.PublishSolution(*plan);
+  }
+
+  Eigen::VectorXd MeasuredQ() {
+    const auto seen = ctrl_->MpcManagerForTesting().ReadState();
+    return Eigen::Map<const Eigen::VectorXd>(seen.q.data(), seen.nq);
+  }
+};
+
+TEST_F(WbcMpcBindingTest, WithoutAPlanThePostureReferenceIsTheMeasuredHold) {
+  ASSERT_TRUE(configured_);
+  Tick(3);
+  const Eigen::VectorXd q = MeasuredQ();
+  ASSERT_GT(q.size(), 0);
+  EXPECT_LT((ctrl_->ControlReferenceForTesting().q_des - q).cwiseAbs().maxCoeff(), 1e-12);
+}
+
+TEST_F(WbcMpcBindingTest, AnAcceptedPlanIsThePostureReferenceUntilItGoesStale) {
+  ASSERT_TRUE(configured_);
+  Tick(3);
+  const Eigen::VectorXd hold = ctrl_->ControlReferenceForTesting().q_des;
+  const Eigen::VectorXd planned = hold + Eigen::VectorXd::Constant(hold.size(), 0.05);
+
+  ASSERT_NO_FATAL_FAILURE(PublishPlanHolding(planned));
+  Tick();
+  const auto& ref = ctrl_->ControlReferenceForTesting();
+  EXPECT_LT((ref.q_des - planned).cwiseAbs().maxCoeff(), 1e-9) << "the plan was not consumed";
+  EXPECT_LT(ref.v_des.cwiseAbs().maxCoeff(), 1e-9) << "a plan at rest has no velocity";
+
+  Tick(ctrl_->MpcManagerForTesting().MaxStaleSolutions() + 1);
+  EXPECT_LT((ctrl_->ControlReferenceForTesting().q_des - hold).cwiseAbs().maxCoeff(), 1e-9)
+      << "a stale plan is still the posture reference";
+}
+
 TEST(WbcHandFkWiring, FixtureCanTellTheCasesApart) {
   integrated_bringup::testfx::ExpectIiwa7LeapRigTellsTheCasesApart();
 }

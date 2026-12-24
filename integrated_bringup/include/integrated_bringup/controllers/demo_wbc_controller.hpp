@@ -130,6 +130,18 @@ enum class HandTauffSource : uint8_t {
 //   MPC thread is a no-op). Force-PI grasp transitions: ~/grasp_command
 //   srv (rtc_msgs/GraspCommand) — handler updates grasp_cmd_ atomic +
 //   gains.grasp_target_force, which the FSM consumes.
+
+/// @note Contract — MPC binding on the RT tick (TSID-routing phases).
+///   - `mpc.enabled: false`: the tick neither writes its state to the MPC nor
+///     samples it; the posture reference is the phase's self-hold.
+///   - `mpc.enabled: true`: every such tick writes the measured (q, v) and
+///     samples the solution manager. A plan the manager accepts and still
+///     counts as fresh is the posture reference — `q_des`, `v_des` from the
+///     plan, `a_des` its feedforward plus the Riccati feedback.
+///   - No plan yet, or one the manager reports stale (`max_stale_solutions`):
+///     the posture reference is the same self-hold as with the MPC disabled,
+///     never the last plan.
+///   - A kFallback tick does not touch the MPC.
 class DemoWbcController final : public RTControllerInterface {
  public:
   // Fixed-size POD capacity (conservative for humanoid-class robots).
@@ -388,6 +400,17 @@ class DemoWbcController final : public RTControllerInterface {
   /// that fills wbc_state_ without storing it is detectable.
   [[nodiscard]] ::integrated_bringup::WbcStateData GetPublishedWbcStateForTesting() const noexcept {
     return wbc_state_lock_.Load();
+  }
+
+  /// Test-only: the producer side of the MPC binding, to publish a plan
+  /// without an MPC thread.
+  [[nodiscard]] rtc::mpc::MPCSolutionManager& MpcManagerForTesting() noexcept {
+    return mpc_manager_;
+  }
+
+  /// Test-only: the posture reference the last TSID-routing tick handed down.
+  [[nodiscard]] const rtc::tsid::ControlReference& ControlReferenceForTesting() const noexcept {
+    return control_ref_;
   }
 
   void ForcePhaseForTesting(WbcPhase p) noexcept {
