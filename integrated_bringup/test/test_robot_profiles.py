@@ -6,6 +6,7 @@ default_ur5e_p1b and the RobotProfile.for_robot registry that backs the GUI's
 """
 
 import os
+import types
 
 import pytest
 import yaml
@@ -69,22 +70,34 @@ def test_iiwa7_leap_name_to_idx_complete():
         assert shape.hand_motor_names[idx] == name
 
 
-def test_hand_reorder_is_name_based_not_order_based():
-    """The GUI reorders hand positions by name. Feed a wire order that
-    differs from the profile order (ascending 0..15 vs the profile's
-    thumb-first 12,13,14,15,0,...) and confirm each value still lands at the
-    profile slot for its name — proving correctness is order-independent."""
-    shape = RobotShape.default_iiwa7_leap()
-    idx = shape.hand_name_to_idx
-    # ascending wire order, deliberately != profile order; value == motor id
-    wire_names = [str(i) for i in range(16)]
-    wire_pos = [float(n) for n in wire_names]
-    reordered = [0.0] * shape.hand_dof
-    for mi, name in enumerate(wire_names):
-        if name in idx:
-            reordered[idx[name]] = wire_pos[mi]
-    # slot k must hold the value of the motor named hand_motor_names[k]
-    assert reordered == [float(name) for name in shape.hand_motor_names]
+def _hand_state_after(names, positions):
+    """``DemoControllerGUI._hand_joint_cb`` on a bare object: what the GUI stores."""
+    from integrated_bringup.demo_gui.app import DemoControllerGUI
+
+    gui = types.SimpleNamespace(
+        _shape=RobotShape.default_iiwa7_leap(),
+        _warn_shape_mismatch_once=lambda *_: None,
+        current_hand_positions=None,
+        _hand_state_stamp=None,
+    )
+    DemoControllerGUI._hand_joint_cb(gui, types.SimpleNamespace(name=names, position=positions))
+    return gui
+
+
+def test_hand_feedback_is_stored_by_name_not_by_wire_order():
+    """A wire order unlike the profile's (ascending ids against thumb-first):
+    each value still lands in the profile slot of its name."""
+    wire_names = [str(i) for i in range(16)]  # value == motor id
+    gui = _hand_state_after(wire_names, [float(n) for n in wire_names])
+    assert gui.current_hand_positions == [float(n) for n in gui._shape.hand_motor_names]
+    assert gui._hand_state_stamp is not None
+
+
+def test_hand_feedback_without_names_is_stored_in_wire_order():
+    positions = [0.1 * i for i in range(16)]
+    gui = _hand_state_after([], positions)
+    assert gui.current_hand_positions == positions
+    assert gui._hand_state_stamp is not None
 
 
 # p1b hand roster the controller republishes on /rtc_cm/p1b/joint_states,
