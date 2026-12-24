@@ -1,10 +1,8 @@
-// #469 S1: the pull → compliance-wrench adapter, driven from a known external
-// load through the SHIPPED iiwa7_leap profile. Beyond the S0 tests (which pin
-// `PullEstimate` itself) it pins what the adapter decides: which components
-// become the force half (torque is zero, not synthesised), when a tick is
-// WITHHELD, and when `ComplianceFaults::quality_low` is raised
-// (compliance-conventions.md §5).
-// The load, pinch axis and fingertip rotations: pull_known_load_fixture.hpp.
+// #469 S1: the pull → compliance-wrench adapter under a known external load through the
+// SHIPPED iiwa7_leap profile. S0 tests pin `PullEstimate`; this pins the adapter's choices:
+// which components become the force half (torque is zero, not synthesised), when a tick is
+// WITHHELD, and when `ComplianceFaults::quality_low` is raised (compliance-conventions.md
+// §5). Load, pinch axis and fingertip rotations: pull_known_load_fixture.hpp.
 #include "integrated_bringup/support/compliance_wrench_source.hpp"
 #include "pull_known_load_fixture.hpp"
 
@@ -67,7 +65,7 @@ class PullWrenchSource : public ::testing::Test {
   PullEstimatorWiring w_;
 };
 
-// ── 1. The load reaches the pipeline as a wrench, unrotated and un-negated ──
+// The load reaches the pipeline as a wrench, unrotated and un-negated
 // Three distinct magnitudes, so a swapped or duplicated component cannot
 // reproduce the hand-derived P∥L.
 TEST_F(PullWrenchSource, KnownLoadBecomesTheWrenchHandedToThePipeline) {
@@ -96,7 +94,7 @@ TEST_F(PullWrenchSource, KnownLoadBecomesTheWrenchHandedToThePipeline) {
   EXPECT_NEAR((v.p_apply - kApplyPoint).norm(), 0.0, 1e-12);
 }
 
-// ── 2. An invalid estimate is WITHHELD, and says why ────────────────────────
+// An invalid estimate is WITHHELD, and says why
 // D-A7: withholding is the staleness mechanism. A zero wrench would be a fresh
 // sample: no age growth, no §10.6 fade, no `wrench_timeout`.
 TEST_F(PullWrenchSource, InvalidEstimateIsWithheldFromThePipeline) {
@@ -117,7 +115,7 @@ TEST_F(PullWrenchSource, InvalidEstimateIsWithheldFromThePipeline) {
   EXPECT_FALSE(v.quality_low);
 }
 
-// ── 3. A usable estimate with nowhere to put it degrades NOW ────────────────
+// A usable estimate with nowhere to put it degrades NOW
 // An invalid virtual TCP resolves to the identity (finite, wrong origin):
 // withhold, and say so without waiting `wrench_timeout`.
 TEST_F(PullWrenchSource, InvalidApplicationPointWithholdsAndDegradesImmediately) {
@@ -131,7 +129,7 @@ TEST_F(PullWrenchSource, InvalidApplicationPointWithholdsAndDegradesImmediately)
   EXPECT_EQ(v.reason, 0);
 }
 
-// ── 4. A non-finite application point is caught here, not downstream ────────
+// A non-finite application point is caught here, not downstream
 // NUM-7: every magnitude comparison is false for NaN, so nothing else on this
 // path stops it. A boundary defence: since #316 `ComputeVirtualTcp` fails to
 // identity, so the verdict input is constructed directly.
@@ -146,7 +144,7 @@ TEST_F(PullWrenchSource, NonFiniteApplicationPointWithholdsAndDegradesImmediatel
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 5. A controller configured without this source is silent, not faulted ───
+// A controller configured without this source is silent, not faulted
 TEST(PullWrenchSourceDisabled, DisabledWiringPublishesNothingAndFaultsNothing) {
   PullEstimatorWiring w;  // never configured → no estimator
   ASSERT_FALSE(w.enabled());
@@ -161,7 +159,7 @@ TEST(PullWrenchSourceDisabled, DisabledWiringPublishesNothingAndFaultsNothing) {
   }
 }
 
-// ── 6. Slip risk degrades the estimate without silencing it ─────────────────
+// Slip risk degrades the estimate without silencing it
 // Grip at 2 N against the same load puts friction utilisation past 1.0; the
 // wrench keeps flowing.
 TEST_F(PullWrenchSource, SlipRiskRaisesQualityLowButStillPublishes) {
@@ -175,7 +173,7 @@ TEST_F(PullWrenchSource, SlipRiskRaisesQualityLowButStillPublishes) {
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 7. A saturated tip degrades the estimate too ────────────────────────────
+// A saturated tip degrades the estimate too
 TEST_F(PullWrenchSource, SaturatedTipRaisesQualityLow) {
   Settle();
 
@@ -192,7 +190,7 @@ TEST_F(PullWrenchSource, SaturatedTipRaisesQualityLow) {
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 8. Leakage that could account for the whole signal degrades it ──────────
+// Leakage that could account for the whole signal degrades it
 // `leakage_bound` = Σ|f_n,i|·sin(δθ). Above the estimate the reading could be
 // all leakage: 10 N grip, 0.3 N in-plane load, bound ~0.7 N.
 TEST_F(PullWrenchSource, LeakageBoundThatSwallowsTheEstimateRaisesQualityLow) {

@@ -1,18 +1,14 @@
-// ── HandJointController: allocation on the RT tick (RT-1) ───────────────────
+// HandJointController: allocation on the RT tick (RT-1)
 //
-// Compute() is the control tick. Two gates, in this one translation unit:
+// Compute() is the control tick. Two gates in this one TU:
 //   - the operator-new gate sees every C++ allocation of the process;
-//   - the C-level gate (rtc_base's malloc_gate) also sees what an operator-new
-//     counter cannot: Eigen's aligned allocator and allocations made inside
-//     libpinocchio, which is compiled elsewhere.
+//   - the C-level gate (rtc_base's malloc_gate) also sees Eigen's aligned allocator and
+//     allocations inside the separately compiled libpinocchio.
 //
-// Claimed: after the first tick (the seed and the walk-in), every tick of the
-// closed-chain path — fresh projection, held projection, unreadable device,
-// E-STOP, a goal being applied, the lane switched off — makes NO allocation
-// under either gate. The closed-chain handle, the borrowed fingertip FK and
-// the law are all preallocated at configure; this is where that is measured.
-// The positive control proves both gates fire on an allocation made inside a
-// library, which is the kind the claim is about.
+// Claimed: after the first tick (seed and walk-in), every closed-chain tick — fresh or held
+// projection, unreadable device, E-STOP, a goal being applied, lane off — allocates nothing
+// under either gate (all preallocated at configure). The positive control proves both gates
+// fire on an allocation made inside a library.
 #include "hand_joint_test_rig.hpp"
 #include "rtc_base/testing/malloc_gate.hpp"
 #include "rtc_controllers/testing/alloc_gate.hpp"

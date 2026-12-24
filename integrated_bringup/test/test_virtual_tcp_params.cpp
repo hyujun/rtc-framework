@@ -1,10 +1,6 @@
-// virtual_tcp_* runtime parameters (#847): the node-free half of the helper.
-//
-// ApplyVirtualTcpParameter is the whole validation the three controllers' set
-// callbacks run for these keys, so its refusals are asserted here once rather
-// than per controller. The controller suites pin the wiring around it (the
-// inactive gate, the hand flag); the compliance suite pins the node half,
-// DeclareVirtualTcpParameters, on a real LifecycleNode.
+// virtual_tcp_* runtime parameters (#847): the node-free half. The refusals of
+// ApplyVirtualTcpParameter are asserted here once; controller suites pin the
+// wiring, the compliance suite DeclareVirtualTcpParameters.
 
 #include "integrated_bringup/support/virtual_tcp_params.hpp"
 
@@ -82,11 +78,9 @@ TEST(VirtualTcpParams, EveryModeIsAcceptedWithAHand) {
   }
 }
 
-// Without a hand the controller skips the virtual TCP in every mode, so a set
-// that SWITCHES into a non-disabled mode would report a frame that never takes
-// effect. Re-sending the current mode is not a switch: a client that sends all
-// three keys together (the GUI does) must still be able to change only the
-// offset on a hand-less controller whose YAML names a non-disabled mode.
+// Without a hand the virtual TCP is skipped in every mode, so SWITCHING into a
+// non-disabled mode is refused. Re-sending the current mode is not a switch: the
+// GUI sends all three keys and must still be able to change the offset.
 TEST(VirtualTcpParams, WithoutAHandOnlyDisabledOrTheCurrentModeIsAccepted) {
   for (const auto& [mode, name] : kVirtualTcpModeNames) {
     auto c = Sentinel();  // current mode: kCentroid
@@ -113,8 +107,8 @@ TEST(VirtualTcpParams, WithoutAHandAnOffsetEditBesideTheCurrentModeIsAccepted) {
   EXPECT_EQ(c.offset, (std::array<double, 3>{0.0, 0.0, 0.2}));
 }
 
-// The refusal is the operator's only list of what to type, so it must name every
-// mode the table accepts — the text is a literal and would otherwise drift.
+// The refusal is the operator's only list of modes and is a literal: it must
+// not drift from the table.
 TEST(VirtualTcpParams, TheUnknownModeReasonNamesEveryMode) {
   auto c = Sentinel();
   const std::string why =
@@ -124,9 +118,8 @@ TEST(VirtualTcpParams, TheUnknownModeReasonNamesEveryMode) {
   }
 }
 
-// The callbacks' one call. The gate comes first, so an active controller answers
-// with the activity reason even for a value it would refuse anyway — the
-// operator learns the thing to fix first.
+// The activity gate comes first: an active controller answers with that reason
+// even for a value it would refuse anyway.
 TEST(VirtualTcpParams, TheSetPathRefusesWhileActiveBeforeLookingAtTheValue) {
   for (const auto& p :
        {rclcpp::Parameter(kVirtualTcpOffsetParam, std::vector<double>{0.0, 0.0, 0.05}),
@@ -191,9 +184,8 @@ TEST_P(VirtualTcpTripleParams, NonFiniteIsRefused) {
   }
 }
 
-// `ros2 param set … "[0, 0, 1]"` arrives as an integer array. The declared
-// parameter's static type refuses it before the callback in production; the
-// helper refuses it too rather than reading it as doubles.
+// `ros2 param set … "[0, 0, 1]"` is an integer array; the helper refuses it
+// too, like the declared type does in production.
 TEST_P(VirtualTcpTripleParams, IntegerArrayAndScalarAreRefused) {
   auto c = Sentinel();
   EXPECT_NE(ApplyVirtualTcpParameter(rclcpp::Parameter(GetParam(), std::vector<int64_t>{0, 0, 1}),

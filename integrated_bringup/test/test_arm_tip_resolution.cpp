@@ -1,35 +1,20 @@
-// ── A controller with an arm model and no arm tip refuses the configure ──────
+// A controller with an arm model and no arm tip refuses the configure.
 //
-// The arm tip frame is looked up once, in OnDeviceConfigsSet, from the tip link
-// the controller manager resolved for the primary device group. When the lookup
-// finds nothing the frame id stays 0 — pinocchio's universe frame. joint, task
-// and compliance then publish a pose that is not the arm tip's as the arm tip,
-// flagged valid, on both tick lanes; wbc seeds its Cartesian hold through that
-// frame (support/arm_tip_resolution.hpp has the lane-by-lane account). Nothing
-// on the tick can tell, so the configure is where it is stopped.
+// The arm tip frame is looked up once, in OnDeviceConfigsSet. A failed lookup leaves frame
+// id 0 (pinocchio's universe frame), which joint/task/compliance then publish as a valid
+// arm tip pose and wbc seeds its Cartesian hold through (support/arm_tip_resolution.hpp).
+// Nothing on the tick can tell, so configure is where it is stopped.
 //
-// What this file pins, for the four controllers that report an arm tip pose
-// (joint, task, compliance, wbc), on a real arm + hand:
+// Pinned on a real arm + hand: unknown tip link and no tip link → FAILURE; the right tip
+// link → SUCCESS; no arm model (no URDF) → SUCCESS without a crash. Since on_configure can
+// fail for something else, each refusal also needs the same rig to configure with the right
+// tip, the verdict to name the cause, and the other readable configure errors to be empty.
 //
-//   - a tip link the arm model does not carry            → FAILURE
-//   - a device config that carries no tip link at all    → FAILURE
-//   - the same rig with the tip link it should have      → SUCCESS
-//   - a controller with no arm model (no URDF)           → SUCCESS, and no crash
-//     when its device config names a tip link
+// Both bring-up orders run (iiwa7_leap_controller_yamls.hpp): a verdict latched early, or a
+// frame id cleared on a second config load, would hold on one order only.
 //
-// A bare FAILURE proves little: on_configure can fail for something else. Each
-// refusal is therefore pinned three ways — the same rig with the right tip
-// configures, the controller's own verdict names the expected cause, and the
-// other configure-time errors a test can read are empty.
-//
-// Both bring-up orders run (iiwa7_leap_controller_yamls.hpp). The verdict is
-// read off the controller's state at on_configure; a verdict latched earlier,
-// or a frame id cleared when the config is loaded again, would hold on one
-// order and not on the other.
-//
-// The wbc controller runs on a YAML with no `tsid:` block: with TSID up it
-// already refuses a configure that could not enable its CLIK backbone, and that
-// refusal would answer these cases whether or not this one existed.
+// The wbc YAML has no `tsid:` block: with TSID up it already refuses a configure that could
+// not enable its CLIK backbone, which would answer these cases by itself.
 
 #include "iiwa7_leap_controller_yamls.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
@@ -52,8 +37,6 @@ using integrated_bringup::DemoComplianceController;
 using integrated_bringup::DemoJointController;
 using integrated_bringup::DemoTaskController;
 using integrated_bringup::DemoWbcController;
-
-// ── The verdict and its wording ─────────────────────────────────────────────
 
 rtc::DeviceNameConfig DeviceWithTip(const std::string& tip_link) {
   rtc::DeviceNameConfig device;
@@ -97,8 +80,6 @@ TEST(ArmTipUnresolvedReason, SaysWhenNoTipLinkWasGiven) {
     EXPECT_NE(reason.find("urdf.sub_models.arm"), std::string::npos) << reason;
   }
 }
-
-// ── The four controllers ────────────────────────────────────────────────────
 
 std::map<std::string, rtc::DeviceNameConfig> WithArmTip(const std::string& tip_link) {
   auto devices = fx::MakeIiwa7LeapDeviceConfigs();
@@ -158,9 +139,8 @@ class ArmTipResolution : public ::testing::Test {
     ExpectRefused<Ctrl>(WithNoArmLinks(), "tip_missing", "no arm tip link");
   }
 
-  // A controller brought up with no URDF has no arm model, so there is no arm
-  // tip to resolve — whatever links its device config names. It configures, and
-  // getting that far means OnDeviceConfigsSet did not go through a null handle.
+  // No URDF means no arm tip to resolve, whatever the device config names; configuring
+  // means OnDeviceConfigsSet did not go through a null handle.
   template <class Ctrl>
   static void ExpectModelLessControllerConfigures() {
     for (const BringUp order : {BringUp::kControllerManager, BringUp::kConfigLoadedTwice}) {

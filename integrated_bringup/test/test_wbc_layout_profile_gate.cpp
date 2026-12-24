@@ -1,26 +1,12 @@
-// ── DemoWbcController launch-profile activation gate (issue #350) ───────────
+// DemoWbcController launch-profile activation gate (#350).
 //
-// The MPC cores are reserved by the layout manifest on every tier, but the MPC
-// thread itself is conditional: `mpc.enabled` lives in the controller YAML and
-// SpawnMpcThreadIfNeeded runs in on_activate. #350 lets a launch opt out of the
-// reservation, which shrinks the cset shield and hands those cores back to the
-// system cpuset.
-//
-// That creates one dangerous combination — the shield was built for MPC-off but
-// the controller's config still says mpc.enabled: true — and it is reachable in
-// normal use: the robot launches pass `enable_mpc` to the shield without also
-// overriding the controller parameter, and a controller switch can bring in an
-// MPC-enabled config mid-session. Activating there would put SCHED_FIFO 60 on a
-// core arbitrary user work now shares.
-//
-// Two properties are pinned here:
-//   * the unknown-profile default reserves rather than refuses, so a typo
-//     cannot take out activation on a box whose shield still holds the cores;
-//   * the refusal happens before on_activate's first side effect. The
-//     controller manager leaves the previous controller active on a failed
-//     on_activate and never calls on_deactivate for the failed target, so
-//     anything ordered before the FAILURE stays half-activated for good.
-
+// A launch may drop the MPC core reservation, shrinking the cset shield, while
+// the controller YAML (or a mid-session switch) still says mpc.enabled: true.
+// Activating then puts SCHED_FIFO 60 on a core shared with user work. Pinned:
+//   * an unknown profile reserves rather than refuses (a typo cannot block
+//     activation on a box whose shield holds the cores);
+//   * the refusal precedes on_activate's first side effect: the CM never calls
+//     on_deactivate for a failed target, so anything earlier stays half-active.
 #include "integrated_bringup/controllers/demo_wbc_controller.hpp"
 #include "rtc_base/testing/rlimit_nproc_guard.hpp"
 
@@ -37,31 +23,19 @@ namespace {
 using integrated_bringup::DemoWbcController;
 using rtc::RTControllerInterface;
 
-// on_activate only reads `prev` to forward it; the transition it names does not
-// matter to the gate.
+// The gate does not care which transition `prev` names.
 rclcpp_lifecycle::State InactiveState() {
   return rclcpp_lifecycle::State(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "inactive");
 }
 
-// Drive the real config path so `mpc_enabled_` is set the way a deployment sets
-// it — from YAML, through ConfigureMpc. That call sits *after* LoadConfig's
-// model-availability guard, so a controller built without a URDF returns early
-// and never reads `mpc.enabled` at all; the UR5e fixture exists to get past that
-// guard (its base_link -> tool0 chain is what LoadConfig's fallback branch asks
-// for), not because anything here is robot-specific.
-//
-// The shipped config is used verbatim with one key flipped. Hand-building a
-// minimal YAML does not work: LoadConfig rejects a config missing any of
-// arm_dof / integration / estop / ... long before it reads `mpc.enabled`, so a
-// synthetic node would have to carry a copy of the real schema and would then
-// rot against it.
-//
+// `mpc_enabled_` is set as deployment does, from YAML through ConfigureMpc. That
+// runs after LoadConfig's model guard, hence the UR5e URDF. The shipped config
+// with one key flipped: a hand-built node would copy the schema and rot.
 // The controller is neither copyable nor movable, so it is configured in place.
 void Configure(DemoWbcController& ctrl, bool mpc_enabled, std::string_view profile) {
   YAML::Node cfg = YAML::LoadFile(RTC_WBC_CONFIG_PATH)["demo_wbc_controller"];
-  // The tsid block names hand contact frames (thumb_tip_link, ...) that only
-  // exist in the combined arm+hand model. Dropping it keeps the fixture on the
-  // arm-only URDF; TSID has no bearing on which threads this run may spawn.
+  // tsid names hand contact frames absent from the arm-only URDF, and has no
+  // bearing on which threads may spawn.
   cfg.remove("tsid");
   cfg["mpc"]["enabled"] = mpc_enabled;
   ctrl.LoadConfig(cfg);
@@ -76,8 +50,7 @@ std::unique_ptr<DemoWbcController> MakeController() {
 TEST(WbcLayoutProfileGate, OnlyTheDeclaredOptOutDropsMpc) {
   EXPECT_TRUE(DemoWbcController::LayoutProfileDropsMpc(DemoWbcController::kMpcOffLayoutProfile));
 
-  // Everything else reserves. The empty string is the realistic one — it is
-  // what a node reports when no launch set the parameter at all.
+  // Everything else reserves; "" is what a node reports with no parameter set.
   EXPECT_FALSE(DemoWbcController::LayoutProfileDropsMpc(DemoWbcController::kDefaultLayoutProfile));
   EXPECT_FALSE(DemoWbcController::LayoutProfileDropsMpc(""));
   EXPECT_FALSE(DemoWbcController::LayoutProfileDropsMpc("mpc_offf"));
@@ -94,9 +67,8 @@ TEST(WbcLayoutProfileGate, RefusesMpcEnabledConfigUnderTheOptOutProfile) {
 }
 
 TEST(WbcLayoutProfileGate, TsidOnlyConfigActivatesUnderTheOptOutProfile) {
-  // The profile refuses a *configuration*, not a controller type (decision
-  // D13). DemoWbcController is a WBC with optional MPC, and its TSID-only form
-  // is the one an MPC-off launch is meant to run.
+  // The profile refuses a *configuration*, not a controller type (D13): the
+  // TSID-only WBC is what an MPC-off launch runs.
   auto owned = MakeController();
   auto& ctrl = *owned;
   Configure(ctrl, /*mpc_enabled=*/false, DemoWbcController::kMpcOffLayoutProfile);
@@ -105,9 +77,7 @@ TEST(WbcLayoutProfileGate, TsidOnlyConfigActivatesUnderTheOptOutProfile) {
 }
 
 TEST(WbcLayoutProfileGate, MpcEnabledConfigActivatesUnderTheDefaultProfile) {
-  // The bit-invariance half: with the reservation in place nothing about
-  // activation changed, so a launch that never mentions enable_mpc behaves
-  // exactly as it did before #350.
+  // Bit invariance: a launch that never mentions enable_mpc is unchanged (#350).
   auto owned = MakeController();
   auto& ctrl = *owned;
   Configure(ctrl, /*mpc_enabled=*/true, DemoWbcController::kDefaultLayoutProfile);
@@ -116,9 +86,7 @@ TEST(WbcLayoutProfileGate, MpcEnabledConfigActivatesUnderTheDefaultProfile) {
 }
 
 TEST(WbcLayoutProfileGate, ProfileIsNotLatchedByARefusal) {
-  // A refused activation must leave the controller reusable: the operator's fix
-  // is to relaunch, and if the refusal stuck the second launch would fail too
-  // for a reason that no longer exists.
+  // The operator's fix is to relaunch: a refusal must not stick.
   auto owned = MakeController();
   auto& ctrl = *owned;
   Configure(ctrl, /*mpc_enabled=*/true, DemoWbcController::kMpcOffLayoutProfile);
@@ -128,14 +96,11 @@ TEST(WbcLayoutProfileGate, ProfileIsNotLatchedByARefusal) {
   EXPECT_NE(ctrl.on_activate(InactiveState()), RTControllerInterface::CallbackReturn::FAILURE);
 }
 
-// ── A multi-threaded solver (the OpenMP worker pool) ───────────────────────
-//
-// `mpc.solver.num_threads` > 1 needs a worker slot per extra thread from the
-// launch profile. A factory refusal of such a solver fails the activation and
-// is never handed to the mock engine, which would make the controller look
-// active with no solver behind it; every other failure keeps the mock
-// fallback. (The arm-only fixture above never reaches the handler engine — its
-// RobotModelHandler cannot initialise — so the rule is pinned on its own.)
+// A multi-threaded solver (`mpc.solver.num_threads` > 1) needs worker slots from
+// the launch profile. A factory refusal of one fails activation instead of
+// falling back to the mock engine (which would look active with no solver);
+// other failures keep the fallback. The arm-only fixture never reaches the
+// handler engine, so the rule is pinned on its own.
 TEST(WbcLayoutProfileGate, OnlyARefusedThreadedSolverSkipsTheMockFallback) {
   rtc::mpc::MPCFactoryStatus refused{};
   refused.error = rtc::mpc::MPCFactoryError::kHandlerInitFailed;
@@ -158,15 +123,10 @@ TEST(WbcLayoutProfileGate, OnlyARefusedThreadedSolverSkipsTheMockFallback) {
   EXPECT_FALSE(DemoWbcController::MpcFactoryFailureRefusesActivation(ok, true));
 }
 
-// ── The MPC thread cannot be created ───────────────────────────────────────
-//
-// pthread_create is refused (RLIMIT_NPROC lowered) while on_activate spawns the
-// MPC thread — the mock engine's here, since the arm-only fixture never
-// reaches the handler engine. SpawnMpcThreadIfNeeded is noexcept, so a thread
-// error that escaped it would terminate the process; a death test keeps that
-// from taking the whole suite down. The child must exit 0: the activation was
-// refused, the refusal stays latched for the next activation, and a
-// reconfigure clears it.
+// The MPC thread cannot be created (RLIMIT_NPROC lowered) during on_activate.
+// SpawnMpcThreadIfNeeded is noexcept, so an escaping thread error terminates:
+// a death test contains it. The child exits 0 when activation was refused, the
+// refusal stays latched, and a reconfigure clears it.
 TEST(WbcMpcSpawn, ThreadSpawnFailureRefusesActivation) {
   if (!rtc::testing::NprocLimitBites()) {
     RecordProperty("thread_create_failure_path",

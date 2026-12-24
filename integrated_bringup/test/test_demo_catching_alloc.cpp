@@ -1,13 +1,11 @@
-// ── DemoCatchingController RT-1 zero-allocation gate ─────────────────────────
+// DemoCatchingController RT-1 zero-allocation gate
 //
-// Its own binary because alloc_gate.hpp installs a replacement global
-// `operator new` — one TU per binary (alloc_gate.hpp contract item 1).
+// Its own binary: alloc_gate.hpp replaces global `operator new`, one TU per binary
+// (alloc_gate.hpp contract item 1).
 //
-// WHAT THIS GATE SEES. Global `operator new`, across translation units, so it
-// does cover the real Compute() compiled into the integrated_bringup library.
-// It does NOT see Eigen's aligned_malloc — irrelevant here, since this
-// controller's tick touches no Eigen at all: it copies fixed arrays and clamps.
-// The positive control below is what makes the zero mean anything.
+// The gate sees operator new across TUs, so it covers the library's real Compute(), but not
+// Eigen's aligned_malloc — irrelevant, this tick touches no Eigen. The positive control
+// below is what makes the zero mean anything.
 
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 #include "rtc_controllers/testing/alloc_gate.hpp"
@@ -115,9 +113,8 @@ TEST(DemoCatchingAlloc, ComputeAllocatesNothingOnTheHoldPath) {
 }
 
 TEST(DemoCatchingAlloc, ComputeAllocatesNothingOnTheStepPath) {
-  // The drain path: the mailbox pop, ApplyPendingTarget and the clamp all run
-  // on the RT tick, so they are inside the gate. SetDeviceTarget is off-RT and
-  // is called OUTSIDE it.
+  // Drain path: mailbox pop, ApplyPendingTarget and clamp run on the RT tick, inside the
+  // gate. SetDeviceTarget is off-RT and called OUTSIDE it.
   DemoCatchingController ctrl{""};
   ctrl.LoadConfig(YAML::Load(MinimalYaml()));
   ctrl.SetDeviceNameConfigs(MakeConfigs());
@@ -136,11 +133,8 @@ TEST(DemoCatchingAlloc, ComputeAllocatesNothingOnTheStepPath) {
 }
 
 TEST(DemoCatchingAlloc, ComputeAllocatesNothingWhileServicingResets) {
-  // The reset path is inside the tick, so it is inside the
-  // gate: the epoch reads, ResetTrialState, DiscardPendingTargets' mailbox
-  // drain and the FSM lookup all run here. The hooks themselves are called
-  // OUTSIDE the gate — they run off the RT thread on the real system, and
-  // measuring them here would be measuring the wrong thread's budget.
+  // Reset path: epoch reads, ResetTrialState, the mailbox drain and the FSM lookup run in
+  // the gated tick. The hooks run off the RT thread, so they are called OUTSIDE the gate.
   DemoCatchingController ctrl{""};
   ctrl.LoadConfig(YAML::Load(MinimalYaml()));
   ctrl.SetDeviceNameConfigs(MakeConfigs());

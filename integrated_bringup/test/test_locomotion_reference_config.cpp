@@ -1,9 +1,7 @@
-// locomotion_controller.command.* · gait.* · swing.* · reference.* of every profile
-// that ships the planner (g1_loco, b7_loco): the installed files, composed by the CM's own loader
-// (rtc::LoadControllerConfig — the `include:` merge included), load through rtc_mpc's reference/
-// loaders and initialise the stage they configure. The schema and every refusal are rtc_mpc's own
-// tests; this one is the wiring between the shipped fragment and that loader. No ROS node and no
-// robot model: a profile whose model is outside this repository is held here.
+// command.* · gait.* · swing.* · reference.* of the profiles that ship the
+// planner: the installed files, composed by the CM's loader, load through
+// rtc_mpc's reference/ loaders. Schema and refusals are rtc_mpc's tests; this is
+// the wiring. No ROS node or robot model, so out-of-repo models are covered.
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
 #include "rtc_mpc/reference/gait_scheduler.hpp"
@@ -101,11 +99,9 @@ TEST_P(LocomotionReferenceConfig, TheInstalledSwingSectionLoadsAndBuildsASwing) 
   EXPECT_GT(s.Evaluate(0.3).z, lift_off_z);
 }
 
-// reference.* names exactly the actuated joints of the shipped rosters (the body
-// group in model order, then every hand group) — the joints the CM's actuated
-// model moves; arm swing ships on, the shoulder rolls opened (left +, right −,
-// equal magnitude) so the swinging hand clears the hip. The groups are the
-// profile's own (model.body_group, model.hand_groups).
+// reference.* names exactly the actuated joints of the profile's rosters (body
+// group, then hand groups); arm swing ships on with the shoulder rolls opened
+// (left +, right −, equal) so the swinging hand clears the hip.
 TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRosters) {
   const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["reference"].IsMap()) << "the include: merge did not bring reference.* in";
@@ -143,8 +139,7 @@ TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRo
                                  [&](const auto& e) { return e.first == name; });
     return it == cfg.q_default.end() ? std::nan("") : it->second;
   };
-  // The shoulder rolls open the arms outward (left +, right −) by the same
-  // finite amount, well inside any shoulder range — the value is tuning.
+  // Equal and opposite, well inside a shoulder range — the value is tuning.
   const double left_roll = q("left_shoulder_roll_joint");
   const double right_roll = q("right_shoulder_roll_joint");
   ASSERT_TRUE(std::isfinite(left_roll));
@@ -153,15 +148,12 @@ TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRo
   EXPECT_LT(right_roll, 0.0);
   EXPECT_DOUBLE_EQ(left_roll, -right_roll);
   EXPECT_LT(std::abs(left_roll), M_PI / 2.0);
-  // The hands are held at 0 under the MPC: the controller refuses any value
-  // but the joint's neutral one (the hands are locked there in its dynamics
-  // model), and a revolute joint's neutral value is 0.
+  // Hands are locked at neutral (0) in the MPC dynamics model; the controller
+  // refuses any other value.
   for (const std::string& j : hand_joints) {
     EXPECT_EQ(q(j), 0.0) << j;
   }
-  // Every arm-swing joint has room to swing both ways from q_default: the
-  // builder clamps the swung value to the joint's limits, so a default on a
-  // limit would cut half of the swing off. The limits are the roster's.
+  // Room to swing both ways: the builder clamps to the joint limits.
   const YAML::Node body = devices[groups.front()];
   const auto names = body["joint_state_names"].as<std::vector<std::string>>();
   const auto lower = body["joint_limits"]["position_lower"].as<std::vector<double>>();

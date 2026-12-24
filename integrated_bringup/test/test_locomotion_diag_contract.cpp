@@ -1,15 +1,8 @@
-// locomotion_diag.csv as a contract for the tools that read it: a fixed run on
-// the installed g1_loco profile (nominal, degraded, a source fault and its
-// damping ticks, the body contact lane live) read back from the file. Held:
-//   - the column set and order — the columns below keep their names and
-//     places (downstream tools read them by name); columns appended after them
-//     are not listed and are ignored;
-//   - one row per tick run, the tick counters running 1..N;
-//   - no infinities, and NaN only in the columns that mean "no value this
-//     tick" (a residual before any solve, a reference velocity with no plan);
-//   - ranges that hold on any tuning: flags are 0 / 1, the base is above the
-//     ground with a unit quaternion, the latched fault shows at the end.
-// The values themselves are tuning and are not compared.
+// locomotion_diag.csv as a contract for its readers: a fixed run on installed
+// g1_loco (nominal, degraded, source fault, damping) read back. Held: the
+// column names and order (appended columns are ignored); one row per tick, tick
+// counters 1..N; no infinities, NaN only where it means "no value"; ranges that
+// hold on any tuning. Values are not compared.
 #include "csv_log_fixture.hpp"
 #include "integrated_bringup/logging/locomotion_diag_log_pod.hpp"
 #include "locomotion_controller_rig.hpp"
@@ -31,8 +24,7 @@ using namespace loco_rig;  // NOLINT(google-build-using-namespace) — the share
 using integrated_bringup::LocomotionControllerTestAccess;
 namespace fs = std::filesystem;
 
-// The columns of the first release of the file, in order. The writer appends
-// new columns after these; a rename, a move or a removal here breaks the tools.
+// First-release columns, in order. New columns append after these.
 constexpr const char* kContractColumns =
     "t_relative_s,tick,tick_count,mode,estop,fault_cause,fault_latched,fault_count,"
     "pose_guard_mask,source_status,source_fresh_mask,source_valid_mask,source_bad_ticks,"

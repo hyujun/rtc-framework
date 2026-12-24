@@ -1,9 +1,9 @@
-// Unit tests for the fingertip force delta-spike guard (FingertipForceGuard),
-// which decides what the contact_stop force LPF is fed (the raw force is never
-// touched). The controller tests pin the wiring; these pin the laws.
+// Fingertip force delta-spike guard (FingertipForceGuard), which decides what the
+// contact_stop force LPF is fed (the raw force is never touched). Controller tests pin the
+// wiring; these pin the laws.
 //
-// The allocation counter is TU-global: the guard is header-only, so its every
-// heap touch is visible here (rtc_base ScopedNoMalloc sees Eigen only).
+// The allocation counter is TU-global: the guard is header-only, so every heap touch is
+// visible here (rtc_base ScopedNoMalloc sees Eigen only).
 
 #include "integrated_bringup/controllers/fingertip_force_guard.hpp"
 

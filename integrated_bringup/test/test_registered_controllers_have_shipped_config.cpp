@@ -1,42 +1,16 @@
-// ── The registry ⟷ shipped-config contract ───────────────────────────────────
+// The registry ⟷ shipped-config contract.
 //
-// One binary serves every robot and registration happens at static-init, so
-// every registered controller is instantiated on every profile. A profile that
-// ships no YAML for a controller therefore has to mean something, and there are
-// exactly two defensible meanings:
+// Every registered controller is instantiated on every profile, so a profile
+// shipping no YAML for one must mean either built-in defaults (#196 D2) or
+// ControllerEntry::config_required (the CM skips it). A controller that refuses
+// an absent config yet is registered plain takes the whole bring-up down.
+// Profiles come from the config tree and controllers from the live registry, so
+// new ones are covered. Config adequacy is test_demo_wbc_config_lint.cpp's job.
 //
-//   * the controller runs on built-in defaults (issue #196 decision D2), or
-//   * the controller is not used on this robot — ControllerEntry::config_required,
-//     and the CM skips it.
-//
-// A controller that can do neither — one whose LoadConfig refuses an absent
-// config — registered plain takes the WHOLE bring-up down on that robot,
-// including the controllers whose configs are fine. That is not hypothetical:
-// demo_inference_controller was registered plain while refusing an empty node,
-// and ur5e_p1a and iiwa7_leap — two of three profiles — could not bring up at
-// all, from the day it landed. This file is the gate for that class of defect.
-//
-// Nothing here is a hand-maintained list. Profiles are discovered from the
-// config tree and controllers from the live registry, so a profile added
-// tomorrow, or a controller added tomorrow, is covered without editing this
-// file. What it does NOT check is whether a shipped config is adequate for its
-// robot — see test_demo_wbc_config_lint.cpp for that question.
-//
-// ── Why there is no "does LoadConfig refuse an empty node?" probe ────────────
-//
-// The obvious stronger gate is to construct each controller and call
-// LoadConfig({}), classifying the throwers. It was written, and it misclassified
-// three of the five controllers, because with no URDF they throw out of arm-model
-// construction rather than out of config validation. Giving the probe a real URDF
-// would make the test build a pinocchio model per controller and pick a robot,
-// which is a different (and robot-specific) test. The filesystem check below
-// needs no probe: it fails on exactly the situation that breaks a bring-up.
-//
-// Note for anyone tempted to reinstate the probe with `if (!cfg)` reasoning:
-// in yaml-cpp a DEFAULT-CONSTRUCTED node (what the CM passes when the file is
-// absent) is truthy and Null, while a MISSING KEY node (file present, key
-// misspelled) is falsy. `if (!cfg) return;` guards therefore fire on the typo
-// case, not the absent-file case — the opposite of what they read like.
+// No "LoadConfig({}) throws" probe: without a URDF it throws from arm-model
+// construction and misclassifies. Also, in yaml-cpp an absent file gives a
+// truthy Null node while a missing key is falsy, so `if (!cfg)` guards fire on
+// the typo case, not the absent-file case.
 
 #include "rtc_controller_interface/controller_registry.hpp"
 
@@ -70,12 +44,8 @@ bool ProfileShips(const std::string& profile, const rtc::ControllerEntry& entry)
   return std::filesystem::exists(path);
 }
 
-// ── Canaries ────────────────────────────────────────────────────────────────
-//
-// Every assertion below quantifies over the registry and over the discovered
-// profiles. Either being empty satisfies all of them vacuously, and an empty
-// registry is exactly what a --whole-archive regression on this target
-// produces. These run first.
+// Canaries: an empty registry (a --whole-archive regression) or profile set
+// satisfies every assertion below vacuously.
 
 TEST(RegisteredControllerConfig, TheRegistryIsActuallyPopulated) {
   const auto& entries = rtc::ControllerRegistry::Instance().GetEntries();
@@ -105,9 +75,8 @@ TEST(RegisteredControllerConfig, ProfilesAreDiscoverable) {
 }
 
 TEST(RegisteredControllerConfig, ThePathCheckTellsShippedFromUnshipped) {
-  // The contract below is only as good as the path ProfileShips builds: one that
-  // matched nothing, or everything, would leave it vacuous. Planted keys, so the
-  // control does not depend on which YAMLs happen to ship.
+  // ProfileShips matching nothing or everything would leave the contract
+  // vacuous. Planted keys, independent of which YAMLs ship.
   const auto& entries = rtc::ControllerRegistry::Instance().GetEntries();
   ASSERT_FALSE(entries.empty());
   rtc::ControllerEntry probe = entries.front();
@@ -120,7 +89,7 @@ TEST(RegisteredControllerConfig, ThePathCheckTellsShippedFromUnshipped) {
   }
 }
 
-// ── The contract ────────────────────────────────────────────────────────────
+// The contract.
 
 TEST(RegisteredControllerConfig, AnUnshippedControllerMustBeRegisteredAsRequiringConfig) {
   const auto profiles = DiscoverProfiles();
@@ -143,9 +112,8 @@ TEST(RegisteredControllerConfig, AnUnshippedControllerMustBeRegisteredAsRequirin
 }
 
 TEST(RegisteredControllerConfig, EveryRequiredConfigControllerIsShippedSomewhere) {
-  // The other direction. A config_required controller that no profile
-  // configures is now skipped on every robot — silently, since skipping is not
-  // an error. Deleting the last profile's YAML must not be a no-op.
+  // The other direction: a config_required controller no profile configures is
+  // silently skipped on every robot.
   const auto profiles = DiscoverProfiles();
   for (const auto& entry : rtc::ControllerRegistry::Instance().GetEntries()) {
     if (!entry.config_required) {

@@ -3,10 +3,9 @@
 //
 //   controller_config_dump <controller.yaml> <config_key>
 //
-// test_shipped_catching_config.py runs it on the shipped catching configs and
-// compares the lines with the Python loader's. The two loaders are separate
-// implementations of one rule, so a Python tool reading a shipped profile only
-// reads what the controller runs with while those lines agree.
+// test_shipped_catching_config.py compares these lines with the Python loader's on the
+// shipped catching configs: two implementations of one rule, so a Python tool reads what
+// the controller runs with only while they agree.
 #include "rtc_controller_manager/controller_config_loader.hpp"
 
 #include <exception>

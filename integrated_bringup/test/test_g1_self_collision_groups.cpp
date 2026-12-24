@@ -1,16 +1,15 @@
 // The pair groups of the shipped G1 capsule spec (config/g1_p1b/collision_capsules.yaml,
-// `pair_groups:`) on the two models that read it: the walking stack's dynamics model
-// (loco::BuildBodyModel — the hands locked, a free-flyer root; the WBC and the MPC both
-// run on it) and the manipulation profile's segment model (fixed base). Every group binds
-// on the walking model. On the manipulation model a group binds, alone and with the base
-// pairs, unless one of its pairs has both links fixed to the base (the legs are fixed there:
-// such a pair has no distance to plan and the workspace refuses it, kBothOnUniverse — #1329);
-// on the walking model the groups bind without
-// the base pairs (the walking consumers' option), the group ranges tile the self pairs,
-// every group pair is apart at the shipped walking reference posture (reference.q_default),
-// and ∇_v d passes the floating-base central-difference gate. Both models are the
-// profiles' TEST models (robot_descriptions' G1 body, the synthetic p1b_surrogate hand),
-// so the hand shapes sit on links the surrogate has too. Skips without the test models.
+// `pair_groups:`) on its two models: the walking stack's dynamics model (loco::BuildBodyModel,
+// hands locked, free-flyer; WBC and MPC run on it) and the manipulation profile's segment
+// model (fixed base).
+//   - walking: every group binds without the base pairs, group ranges tile the self pairs,
+//     every group pair is apart at reference.q_default, and ∇_v d passes the floating-base
+//     central-difference gate;
+//   - manipulation: a group binds, alone and with the base pairs, unless one of its pairs has
+//     both links fixed to the base (the legs): the workspace refuses it, kBothOnUniverse
+//     (#1329).
+// Both are the profiles' TEST models (real G1 body, synthetic p1b_surrogate hand), so hand
+// shapes sit on links the surrogate has too. Skips without them.
 #include "capsule_fd_gate.hpp"
 #include "g1_p1b_test_fixture.hpp"
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"

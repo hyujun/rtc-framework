@@ -1,28 +1,20 @@
 // Activation vs. a standing hand gap (#504).
 //
 // On a position-commanded hand with no grasp servo (p1b, iiwa7_leap ship
-// `grasp_controller_type: "none"`) the grip force is the gap between commanded
-// and measured finger pose. ResetTargetInitialization() re-seeds the hand target
-// from the measurement on every activation, so that gap collapses: the object is
-// silently released across a controller switch.
+// `grasp_controller_type: "none"`) the grip force is the commanded − measured finger pose
+// gap. ResetTargetInitialization() re-seeds the target from the measurement on every
+// activation, so the gap collapses and the object is silently released across a switch.
 //
-// #504 decided (a): the contract stays, and the supported procedure is "activate
-// compliance first, then send the closing hand target". This pins the property
-// that procedure rests on, in both orders:
+// #504 decided (a): the contract stays, and the supported procedure is "activate compliance
+// first, then send the closing hand target". Both orders are pinned in one test
+// (activate → target: the gap stands; target → activate: it collapses): the second is the
+// positive control for the first, since a controller that never re-seeds passes "stands".
 //
-//     activate -> target   the gap stands
-//     target -> activate   the gap collapses
+// Unlike test_activation_generation_gate.cpp (#196 §3, a target arriving while inactive is
+// dropped), this target was consumed and is erased by the re-seed.
 //
-// Both in one test: the second is the positive control for the first (a
-// controller that never re-seeds would pass "stands"), and they share target,
-// measured pose and helpers.
-//
-// Unlike test_activation_generation_gate.cpp (#196 §3), which pins that a target
-// that arrived while inactive is dropped, this target was consumed and is erased
-// by the re-seed.
-//
-// iiwa7_leap because the URDF fixture models it and DemoComplianceController
-// will not run its non-E-STOP path model-less; the re-seed is robot-agnostic.
+// iiwa7_leap because the URDF fixture models it and DemoComplianceController will not run
+// its non-E-STOP path model-less; the re-seed is robot-agnostic.
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
 #include "max_abs.hpp"
@@ -146,8 +138,8 @@ void SendCloseTarget(DemoComplianceController& ctrl) {
 
 }  // namespace
 
-// The whole of #504's acceptance in one place: the same close command, applied
-// on either side of the activation boundary, is a grasp or is nothing.
+// #504's acceptance: the same close command on either side of the activation boundary is a
+// grasp or is nothing.
 TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
   // Supported order: activate, then close.
   HandGap supported{};

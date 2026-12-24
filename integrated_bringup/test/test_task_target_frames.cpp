@@ -1,10 +1,6 @@
-// ── TaskTargetFrames: the frames a task goal may name (#779) ─────────────────
-//
-// The model is synthetic: one revolute joint, a root_link frame and a
-// scene_world frame on the universe, both away from the origin and turned
-// about two axes, so a conversion that uses R where it needs Rᵀ (or forgets
-// the offset) lands somewhere else. The oracle is the SE(3) composition
-// root_T_goal = root_T_world · world_T_goal, computed independently here.
+// TaskTargetFrames: the frames a task goal may name (#779). Synthetic model:
+// root_link and scene_world off the origin and turned about two axes, so R for
+// Rᵀ or a dropped offset shows. Oracle: root_T_world · world_T_goal.
 
 #include "integrated_bringup/support/task_target_frames.hpp"
 #include <rtc_math/se3/so3.hpp>

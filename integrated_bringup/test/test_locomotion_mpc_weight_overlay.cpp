@@ -1,11 +1,9 @@
-// locomotion_controller.mpc.kinodynamic weights through a sim overlay (g1_loco). The fixtures in
-// test/data/weight_overlay/ are what tools weight_overlay (rtc_tools) writes (kept equal by
-// test_weight_overlay.py); they are loaded as a ROS params file, written over the controller's
-// YAML tree by rtc::ApplyControllerParamOverrides (the CM's own typing, path judgement and
-// write), and loaded by rtc_mpc's kinodynamic OCP config loader. Two claims:
-//   - EVERY weight leaf at its theta = 0 value (the shipped number, as a float) yields a config
-//     bit-equal to the shipped YAML's;
-//   - one group at theta != 0 yields shipped × 10^theta on exactly that group's entries.
+// mpc.kinodynamic weights through a sim overlay (g1_loco). The fixtures in
+// test/data/weight_overlay/ are what rtc_tools weight_overlay writes (kept equal
+// by test_weight_overlay.py), applied by rtc::ApplyControllerParamOverrides and
+// loaded by rtc_mpc:
+//   - every weight leaf at theta = 0 loads bit-equal to the shipped YAML;
+//   - one group at theta != 0 scales exactly that group by 10^theta.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
@@ -158,9 +156,8 @@ TEST_F(LocomotionMpcWeightOverlay, AnOverlayOfEveryKeyAtThetaZeroLoadsTheShipped
   YAML::Node tree = YAML::Clone(root_);
   const std::size_t written =
       ApplyOverlay(tree, std::string(kFixtureDir) + "/all_keys_theta0.yaml");
-  // state and terminal: 4 lists each (base position, orientation, linear and angular velocity)
-  // and 2 × 23 joint leaves each; input: 2 lists + 23 joint leaves; contact_tracking: 6 lists
-  // in each of its two phases
+  // state and terminal: 4 base lists + 2 × 23 joint leaves each; input: 2 lists
+  // + 23 joint leaves; contact_tracking: 6 lists in each of 2 phases
   EXPECT_EQ(written, 2U * (4U + 2U * 23U) + 2U + 23U + 2U * 6U);
   ExpectSameWeights(Load(tree), shipped);
 }
@@ -172,8 +169,8 @@ struct ScaledGroup {
   std::vector<std::vector<std::string>> paths;
 };
 
-// One group at theta != 0. Python's 10.0 ** theta and std::pow are not promised to agree to the
-// last bit, so scaled entries compare to a relative 1e-15, the others bit for bit.
+// Python's 10.0 ** theta and std::pow may differ in the last bit: scaled entries
+// compare to a relative 1e-15, the others bit for bit.
 TEST_F(LocomotionMpcWeightOverlay, OneGroupAtThetaScalesExactlyThatGroup) {
   const std::vector<ScaledGroup> cases = {
       {"joint_position_m0p5.yaml",

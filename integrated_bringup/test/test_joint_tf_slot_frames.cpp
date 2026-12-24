@@ -1,21 +1,10 @@
-// ── DemoJointController: the frame NAMES on_configure registers ──────────────
+// DemoJointController: the frame NAMES on_configure registers.
 //
-// The TF slot table and the vector-payload frame id are the only places this
-// controller spells the arm root and the arm tip as names. The poses that fill
-// those slots are resolved by frame id on a different path (OnDeviceConfigsSet),
-// so the two can disagree without any pose assertion noticing: a slot labelled
-// after the wrong link carries a correct pose under the wrong frame.
-//
-// This file pins the names for the two robots whose model this repository can
-// load in a test (iiwa7_leap, and the ur5e_p1b fixture). It was written against
-// the code that read them off `urdf.sub_models[0]`, before the controller
-// learned to drive a robot whose first device group is a kinematic tree — so a
-// change in where the names come from has to leave these exactly as they are.
-//
-// on_configure runs on a real LifecycleNode: the slot table is only built when
-// the TF publisher exists, and the fixtures that stop at SetDeviceNameConfigs
-// never get that far.
-
+// The TF slot table and vector-payload frame id are the only places the arm root
+// and tip are spelled as names; the poses in those slots are resolved by frame
+// id on another path (OnDeviceConfigsSet), so a mislabelled slot passes every
+// pose assertion. Covers iiwa7_leap and the ur5e_p1b fixture. A real
+// LifecycleNode runs on_configure: the slot table needs the TF publisher.
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "ur5e_p1b_test_fixture.hpp"
@@ -37,8 +26,8 @@ namespace {
 using integrated_bringup::DemoJointController;
 using FramePairs = std::vector<std::pair<std::string, std::string>>;
 
-// The publish entry is what makes on_configure build the TF publisher; without
-// it the slot table stays empty and every assertion below would be vacuous.
+// The publish entry makes on_configure build the TF publisher; without it the
+// slot table stays empty and every assertion would be vacuous.
 const char* const kIiwa7LeapYaml = R"(
 arm_dof: 7
 robot_trajectory_speed: 2.0
@@ -105,10 +94,9 @@ class JointTfSlotFrames : public ::testing::Test {
     }
   }
 
-  /// The production bring-up order (rt_controller_node_params.cpp): model
-  /// config + shared builder, PreConfigure (node + LoadConfig), device configs,
-  /// then on_configure — which, after a PreConfigure, does not load the config
-  /// a second time and so keeps what the device configs wired.
+  /// Production bring-up order: model config + shared builder, PreConfigure,
+  /// device configs, on_configure (which then does not reload the config and so
+  /// keeps what the device configs wired).
   std::unique_ptr<DemoJointController> Configure(
       const char* yaml, const char* node_name, const rtc_urdf_bridge::ModelConfig& model_cfg,
       std::shared_ptr<rtc_urdf_bridge::PinocchioModelBuilder> builder,
@@ -149,11 +137,9 @@ TEST_F(JointTfSlotFrames, Iiwa7LeapSlotsAreNamedAfterTheArmRootAndTip) {
   EXPECT_EQ(ctrl->OwnedStateFrameIdForTesting(), "link_0");
 }
 
-// This fixture declares TWO chains from the same root (`ur5e`: base → tool0,
-// `ur5e_catch`: base → l_palm_link) and its hand tree hangs off `base_adapter`,
-// not off the arm root. So it tells apart three things iiwa7_leap cannot: the
-// arm tip from the other chain's tip, and the fingertip parent (the ARM root)
-// from the hand tree's own root.
+// Two chains from one root (`ur5e`: base → tool0, `ur5e_catch`: base →
+// l_palm_link) and a hand tree off `base_adapter`: this tells the arm tip from
+// the other chain's, and the fingertip parent (ARM root) from the hand's root.
 TEST_F(JointTfSlotFrames, Ur5eP1bSlotsAreNamedAfterTheArmRootAndTip) {
   namespace fx = integrated_bringup::testfx;
   const auto ctrl = Configure(kUr5eP1bYaml, "tf_slots_ur5e_p1b", fx::SharedUr5eP1bModelConfig(),

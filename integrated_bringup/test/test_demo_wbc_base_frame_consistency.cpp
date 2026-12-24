@@ -1,10 +1,8 @@
-// ── DemoWbcController base_frame consistency tests (F-2) ────────────────────
+// DemoWbcController base_frame consistency tests (F-2)
 //
-// Exercises the lifecycle gate that compares every captured SE3/MPC
-// `base_frame` YAML value against the primary device's `urdf.root_link`.
-// The check fires inside OnDeviceConfigsSet and surfaces via
-// `IsBaseFrameMismatchForTesting()`; on_configure consumes the same flag
-// to fail the lifecycle transition.
+// F-2: every captured SE3/MPC `base_frame` YAML value is compared with the primary device's
+// `urdf.root_link` in OnDeviceConfigsSet; on_configure fails on the same flag that
+// `IsBaseFrameMismatchForTesting()` reports.
 
 #include "integrated_bringup/controllers/demo_wbc_controller.hpp"
 #include <rtc_base/types/types.hpp>
@@ -70,11 +68,8 @@ TEST(DemoWbcBaseFrameConsistency, MismatchFlagsLifecycleFailure) {
 }
 
 TEST(DemoWbcBaseFrameConsistency, EmptyEntriesSkipsCheck) {
-  // No base_frame entries captured (e.g. tsid_disabled + mpc_disabled). The
-  // F-2 mismatch gate only fires when entries exist; absent strict-mode
-  // enforcement on the consumer side is the responsibility of TSID/MPC
-  // (F-4: SE3Task throws and RobotModelHandler returns kInvalidYamlSchema
-  // when their YAML lacks `base_frame`).
+  // No entries captured (e.g. tsid and mpc disabled): the gate fires only when entries
+  // exist; a missing `base_frame` is refused by TSID/MPC themselves (F-4).
   DemoWbcController ctrl{""};
   ctrl.SetBaseFrameEntriesForTesting({});
 
@@ -86,9 +81,7 @@ TEST(DemoWbcBaseFrameConsistency, EmptyEntriesSkipsCheck) {
 }
 
 TEST(DemoWbcBaseFrameConsistency, MissingPrimaryDeviceUrdfSkipsCheck) {
-  // When the primary device config has no urdf block (or root_link is
-  // empty), there is no ground truth to compare against — leave validation
-  // to whoever configured the device name configs upstream.
+  // No urdf block (or empty root_link) means no ground truth to compare against.
   DemoWbcController ctrl{""};
   ctrl.SetBaseFrameEntriesForTesting({
       {"tsid.tasks.se3_tcp.base_frame", "world"},

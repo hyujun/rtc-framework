@@ -1,22 +1,14 @@
-// Invariant test for controller-owned RobotTarget subscription callback-group
-// binding (spec §0d, thread-layout-v3, follow-up to Issue #100).
+// Controller-owned RobotTarget subscription callback-group binding (spec §0d,
+// thread-layout-v3, follow-up to Issue #100).
 //
-// Spec §0d, as amended by issue #138 (ground truth):
-//   - The CM owns no RobotTarget subscription. The manager-target lane was
-//     retired; RtControllerNode::CreatePublishers documents the split.
-//   - Controller-owned RobotTarget subs live on the LifecycleNode's default
-//     callback group — which the CM later attaches to nrt_callback_executor
-//     (see agent_docs/architecture.md cb_group→executor matrix).
+// Spec §0d as amended by issue #138: the CM owns no RobotTarget subscription; the
+// controller-owned ones live on the LifecycleNode's default callback group, which the CM
+// attaches to nrt_callback_executor (agent_docs/architecture.md matrix).
 //
-// What this test locks: CreateOwnedTopics() in
-// integrated_bringup/src/support/owned_topics.cpp creates RobotTarget subs
-// with `node->create_subscription(topic, qos, cb)` and NO SubscriptionOptions
-// argument — so rclcpp routes the sub onto the node's default callback group.
-// A future change adding `SubscriptionOptions{.callback_group = ...}` would
-// silently route the sub elsewhere; this test catches that regression.
-//
-// Reverse-lookup uses CallbackGroup::find_subscription_ptrs_if (jazzy ABI
-// does not expose the group from SubscriptionBase) — same pattern as
+// Locked here: CreateOwnedTopics() (src/support/owned_topics.cpp) passes NO
+// SubscriptionOptions; adding a `.callback_group` would silently route the sub elsewhere.
+// Reverse lookup via CallbackGroup::find_subscription_ptrs_if (jazzy's SubscriptionBase
+// does not expose its group), as in
 // rtc_controller_manager/test/test_device_backend_cb_group_injection.cpp.
 
 #include "integrated_bringup/support/owned_topics.hpp"
@@ -35,9 +27,8 @@
 
 namespace integrated_bringup {
 
-// Minimal RTControllerInterface stub. The base's `node_` and `topic_config_`
-// are protected; re-expose via public setters so the test fixture can seed
-// them without driving the full PreConfigure/LoadConfig pipeline.
+// Minimal stub: re-exposes the base's protected `node_` / `topic_config_` so the fixture can
+// seed them without the PreConfigure/LoadConfig pipeline.
 class TargetSubMockController : public rtc::RTControllerInterface {
  public:
   TargetSubMockController() = default;
@@ -113,8 +104,6 @@ class ControllerTargetCbGroupInvariantTest : public ::testing::Test {
 
 }  // namespace
 
-// The controller-owned RobotTarget sub lands on the LifecycleNode's
-// default callback group. CM later attaches that group to nrt_callback_executor.
 TEST_F(ControllerTargetCbGroupInvariantTest, TargetSubAttachesToNodeDefaultGroup) {
   ASSERT_NE(handles_.target_subs[0], nullptr) << "CreateOwnedTopics did not create a target sub";
   auto default_group = node_->get_node_base_interface()->get_default_callback_group();

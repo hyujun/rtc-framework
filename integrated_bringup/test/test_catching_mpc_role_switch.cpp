@@ -1,26 +1,16 @@
-// ── The catching planner shares the `mpc` layout role ──────────────────────
+// The catching planner shares the `mpc` layout role
 //
-// The planner takes DemoWbc's MPC slot and its thread name instead of a layout
-// role of its own. That is only safe if a controller switch leaves exactly ONE
-// of the two solver threads running on that core — the controller manager
-// keeps one controller active and deactivates the previous one, and each
-// controller pauses its solver on deactivate. This suite drives that switch
-// the way CM does (deactivate the old, then activate the new) in one process
-// and reads the answer from the kernel, not from the controllers' own claims:
+// The planner takes DemoWbc's MPC slot and thread name, which is safe only if a controller
+// switch leaves exactly ONE of the two solver threads running on that core. The switch is
+// driven the way CM does it (deactivate, then activate) and read from the kernel: threads
+// named `mpc_main` (/proc/self/task/*/comm), affinity against the role's slot, each thread
+// object's paused state, and the scheduling policy when this host lets us set it.
 //
-//   * how many threads are named `mpc_main` (/proc/self/task/*/comm),
-//   * where each may run (sched_getaffinity) against the role's slot,
-//   * which of them is paused, from each thread object,
-//   * the scheduling policy, when this host lets the process set it.
+// `verify_rt_runtime.sh` is NOT a substitute: it keeps one TID per thread name.
 //
-// `verify_rt_runtime.sh` is NOT a substitute: it keys threads by name and keeps
-// one TID per name, so with two `mpc_main` threads it checks only one of them.
-//
-// Policy on a development host. Setting SCHED_FIFO needs CAP_SYS_NICE /
-// RLIMIT_RTPRIO; without it ApplyThreadConfig leaves the thread on SCHED_OTHER
-// and carries on (its documented behaviour). The case then RECORDS
-// `NOT_EVALUATED(EPERM)` instead of passing silently or skipping — the policy
-// half is judged on the control PC.
+// SCHED_FIFO needs CAP_SYS_NICE / RLIMIT_RTPRIO; without it ApplyThreadConfig leaves the
+// thread on SCHED_OTHER, and the case RECORDS `NOT_EVALUATED(EPERM)` rather than passing
+// silently or skipping — the policy half is judged on the control PC.
 
 #include "catching_planner_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
@@ -103,10 +93,8 @@ int RoleLogicalCpu() {
   return slot < 0 ? -1 : rtc::SlotToLogicalCpu(slot);
 }
 
-/// Affinity verdict for one thread: pinned to exactly the role's CPU. When the
-/// role's CPU is not in this process's own mask (a cset shield or a test
-/// runner's cpuset), ApplyThreadConfig CANNOT pin there — that is a property
-/// of the host, recorded rather than failed.
+/// Pinned to exactly the role's CPU. A role CPU outside this process's own mask (cset
+/// shield, runner cpuset) cannot be pinned to; that is recorded, not failed.
 void ExpectPinnedToRole(pid_t tid, const char* who) {
   const int cpu = RoleLogicalCpu();
   if (cpu < 0) {
@@ -146,7 +134,7 @@ TEST(CatchingMpcRoleSwitch, TheTwoSolverThreadsShareTheRoleAndOnlyOneRunsAcrossA
   ASSERT_EQ(name, "mpc_main") << "precondition: the role this suite is about";
   ASSERT_TRUE(ThreadsNamed(name).empty()) << "precondition: no mpc_main before the first spawn";
 
-  // ── wbc active: one mpc_main, running ────────────────────────────────────
+  // wbc active: one mpc_main, running
   auto wbc = MakeWbc(DemoWbcController::kDefaultLayoutProfile);
   ASSERT_NE(wbc->on_activate(Inactive()), RTControllerInterface::CallbackReturn::FAILURE);
   ASSERT_NE(wbc->GetMpcThread(), nullptr);
@@ -157,7 +145,7 @@ TEST(CatchingMpcRoleSwitch, TheTwoSolverThreadsShareTheRoleAndOnlyOneRunsAcrossA
   ExpectPinnedToRole(wbc_tid, "wbc_mpc");
   ExpectRolePolicy(wbc_tid, "wbc_mpc");
 
-  // ── switch wbc → catching, in CM's order: deactivate, then activate ──────
+  // switch wbc → catching, in CM's order: deactivate, then activate
   ASSERT_EQ(wbc->on_deactivate(Inactive()), RTControllerInterface::CallbackReturn::SUCCESS);
   auto catching = MakeCatching("r1_switch_catching", DemoWbcController::kDefaultLayoutProfile);
   ASSERT_EQ(catching.ctrl->on_activate(Inactive()), RTControllerInterface::CallbackReturn::SUCCESS);
@@ -173,14 +161,13 @@ TEST(CatchingMpcRoleSwitch, TheTwoSolverThreadsShareTheRoleAndOnlyOneRunsAcrossA
   EXPECT_FALSE(catching.ctrl->GetPlannerThread()->Paused());
   ExpectPinnedToRole(planner_tid, "planner");
   ExpectRolePolicy(planner_tid, "planner");
-  // Same core for both — the premise of reusing the role rather than adding
-  // one. Only meaningful when the role is pinned: two unpinned threads share
-  // the process mask and would compare equal for no reason.
+  // Same core for both, the premise of reusing the role. Only meaningful when pinned: two
+  // unpinned threads share the process mask.
   if (RoleLogicalCpu() >= 0) {
     EXPECT_EQ(AllowedCpus(planner_tid), AllowedCpus(wbc_tid));
   }
 
-  // ── and back: catching → wbc ──────────────────────────────────────────────
+  // and back: catching → wbc
   ASSERT_EQ(catching.ctrl->on_deactivate(Inactive()),
             RTControllerInterface::CallbackReturn::SUCCESS);
   ASSERT_NE(wbc->on_activate(Inactive()), RTControllerInterface::CallbackReturn::FAILURE);
@@ -188,9 +175,8 @@ TEST(CatchingMpcRoleSwitch, TheTwoSolverThreadsShareTheRoleAndOnlyOneRunsAcrossA
   EXPECT_FALSE(wbc->GetMpcThread()->Paused());
   EXPECT_EQ(ThreadsNamed(name).size(), 2U) << "a switch spawned or lost a solver thread";
 
-  // Teardown order mirrors a process exit: the planner joins in its
-  // controller's destructor, then the MPC thread in its own. Both are waited
-  // out of /proc so the next case starts with none listed.
+  // Teardown mirrors a process exit; both threads are waited out of /proc so the next case
+  // starts with none listed.
   ASSERT_EQ(wbc->on_deactivate(Inactive()), RTControllerInterface::CallbackReturn::SUCCESS);
   catching.ctrl.reset();
   EXPECT_EQ(WaitForThreadsNamed(name, 1).size(), 1U) << "the planner thread outlived its owner";
@@ -199,10 +185,9 @@ TEST(CatchingMpcRoleSwitch, TheTwoSolverThreadsShareTheRoleAndOnlyOneRunsAcrossA
 }
 
 TEST(CatchingMpcRoleSwitch, UnderTheMpcOffProfileThePlannerNeverSpawns) {
-  // Mirrors WbcLayoutProfileGate.RefusesMpcEnabledConfigUnderTheOptOutProfile
-  // for the second tenant of the role. The count is taken before and after so
-  // a thread left by another case cannot mask a spawn here; the baseline waits
-  // for a thread another case just joined to leave /proc (ThreadsNamed).
+  // WbcLayoutProfileGate.RefusesMpcEnabledConfigUnderTheOptOutProfile for the role's second
+  // tenant. Counted before and after; the baseline waits for a thread another case just
+  // joined to leave /proc.
   const std::string name = rtc::SelectThreadConfigs().mpc.main.name;
   const auto before = WaitForThreadsNamed(name, 0).size();
   auto catching = MakeCatching("r1_mpc_off_catching", DemoWbcController::kMpcOffLayoutProfile);

@@ -1,14 +1,12 @@
 // Stage A-3 — ForceReferenceUpdater unit tests.
 //
-// Covers the three behaviours the handoff Sprint Contract calls out:
-//   StepResponseConverges        — error monotonically drops to 0 and the
-//                                  output stays inside [lambda_min, lambda_max].
-//   AntiWindupSaturatesIntegrator — integrator bounded by ±i_max even under
-//                                   prolonged saturation; reverses without
-//                                   waiting for the integrator to bleed off.
-//   InvalidSensorFallback        — measured_valid=false zeroes the
-//                                  integrator and the output; valid-again
-//                                  ticks do not see a stale-I spike.
+// The three behaviours of the handoff Sprint Contract:
+//   StepResponseConverges           — error drops to 0, output stays in [lambda_min,
+//                                     lambda_max].
+//   AntiWindupSaturatesIntegrator   — integrator bounded by ±i_max under prolonged
+//                                     saturation; reverses without waiting to bleed off.
+//   InvalidSensorFallback           — measured_valid=false zeroes integrator and output;
+//                                     no stale-I spike once valid again.
 
 #include "integrated_bringup/controllers/wbc/force_reference_updater.hpp"
 
@@ -30,8 +28,7 @@ ForceReferenceUpdaterConfig MakeConfig() {
   return cfg;
 }
 
-// Simple first-order plant: f_meas[k+1] = f_meas[k] + (lambda - f_meas[k])
-// * (dt / tau). The PI driving this plant should converge.
+// First-order plant the PI should converge on: f += (lambda - f) * (dt / tau).
 double StepPlant(double f_prev, double lambda, double tau) {
   return f_prev + (lambda - f_prev) * (kDt / tau);
 }
@@ -82,16 +79,13 @@ TEST(ForceReferenceUpdaterTest, AntiWindupSaturatesIntegrator) {
     EXPECT_GE(updater.GetIntegratorForTesting(0), -cfg.i_max - 1e-9);
     EXPECT_LE(updater.GetIntegratorForTesting(0), cfg.i_max + 1e-9);
   }
-  // The integrator should have charged up. Conditional integration may
-  // pin it below i_max if kp*err + i + f_des hits lambda_max before
-  // reaching i_max — both outcomes are valid anti-windup behaviour. The
-  // hard property we test is the upper-bound + meaningful contribution.
+  // Conditional integration may pin it below i_max (output hits lambda_max first); both are
+  // valid anti-windup. Pinned: the upper bound and a meaningful contribution.
   EXPECT_GT(updater.GetIntegratorForTesting(0), 1.0);
   EXPECT_LE(updater.GetIntegratorForTesting(0), cfg.i_max + 1e-9);
 
-  // Now reverse: f_meas overshoots f_des. The integrator must bleed off,
-  // not stay pinned. Across a short window of reverse ticks the integrator
-  // must move meaningfully toward 0 (and may go negative).
+  // Reverse (f_meas overshoots f_des): the integrator must bleed off toward 0, not stay
+  // pinned.
   const double i_before_reverse = updater.GetIntegratorForTesting(0);
   for (int k = 0; k < 1000; ++k) {
     const double lambda = updater.Update(0, /*valid=*/true, /*f_des=*/2.0,

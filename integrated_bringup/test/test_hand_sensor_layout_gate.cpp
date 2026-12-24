@@ -1,29 +1,15 @@
-// ── A hand sensor_layout the fingertip parser cannot read refuses configure ──
+// A hand sensor_layout the fingertip parser cannot read refuses configure (#885).
 //
-// The joint, task and compliance controllers read the hand's raw sensor lane
-// at the fixed stride kHandSensorValuesPerFingertipCapacity (8 barometer + 3
-// ToF), and all four demo controllers read its inference lane at
-// kHandInferenceValuesPerFingertipCapacity (7). The device's sensor_layout
-// sets the stride the backend WRITES at. When the two differ, every fingertip
-// after the first is read from its neighbour's slots — finite values under the
-// right names, on the RT tick, with nothing to flag them (#885). The
-// controller manager only bounds the strides by the buffers' capacity, so the
-// configure of each controller is where a stride it does not match is stopped.
+// The joint, task and compliance controllers read the hand's raw sensor lane at
+// the fixed stride kHandSensorValuesPerFingertipCapacity (8 barometer + 3 ToF),
+// all four demo controllers read its inference lane at
+// kHandInferenceValuesPerFingertipCapacity (7), and the backend WRITES at the
+// device's sensor_layout stride. A mismatch reads every fingertip after the
+// first from its neighbour's slots, silently, on the RT tick.
 //
-// What this file pins, for joint, task, compliance and wbc on a real arm + hand:
-//
-//   - raw stride 12 (8 + 3 + 1 spare)                      → FAILURE
-//   - 4 + 3 values in an 11-wide stride                   → FAILURE
-//   - 8 + 3 values in a 7-wide stride                     → FAILURE
-//   - inference stride 8                                  → FAILURE
-//   - the shipped iiwa7_leap layout (inference-only, 7)   → SUCCESS
-//   - the shipped fingertip hand layout (8 / 3 / 11 / 7)  → SUCCESS
-//
-// Each refusal is pinned the way test_arm_tip_resolution.cpp pins its own: the
-// controller's verdict names the layout, and the other configure-time errors a
-// test can read are empty. Both bring-up orders run — the verdict is read off
-// the device config at on_configure, and a value latched by an earlier load
-// would hold on one order and not on the other.
+// Each refusal is pinned like test_arm_tip_resolution.cpp's: the verdict names
+// the layout and the other readable configure errors are empty. Both bring-up
+// orders run, so a value latched by an earlier load cannot pass.
 
 #include "iiwa7_leap_controller_yamls.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
@@ -61,12 +47,9 @@ rtc::DeviceSensorLayout Layout(int primary, int secondary, int values_per_group,
   return layout;
 }
 
-// ── The verdict and its wording ─────────────────────────────────────────────
-
 TEST(HandSensorLayoutError, AcceptsNoLayoutAndEveryLayoutTheParserReads) {
   EXPECT_EQ(HandSensorLayoutError(std::nullopt, "hand"), "");
-  // Shipped: the fingertip hand, the force-only hands, and an inference-only
-  // block with every count left out.
+  // Shipped: fingertip hand, force-only hands, inference-only block.
   EXPECT_EQ(HandSensorLayoutError(Layout(8, 3, 11, 7), "hand"), "");
   EXPECT_EQ(HandSensorLayoutError(Layout(0, 0, 0, 7), "hand"), "");
   // Either lane may be absent on its own.
@@ -96,8 +79,6 @@ TEST(HandSensorLayoutError, NamesTheValuesItRefusedAndTheOnesItReads) {
   EXPECT_NE(reason.find("0/0/0 or 8/3/11"), std::string::npos) << reason;
   EXPECT_NE(reason.find("inference_values_per_group 0 or 7"), std::string::npos) << reason;
 }
-
-// ── The four controllers ────────────────────────────────────────────────────
 
 std::map<std::string, rtc::DeviceNameConfig> WithHandLayout(const rtc::DeviceSensorLayout& layout) {
   auto devices = fx::MakeIiwa7LeapDeviceConfigs();

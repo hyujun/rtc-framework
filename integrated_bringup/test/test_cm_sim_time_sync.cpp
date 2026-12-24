@@ -1,10 +1,8 @@
-// ── CmSimTimeSync — the fail-closed read of the CM's sim-sync fact ──────────
+// CmSimTimeSync — the fail-closed read of the CM's sim-sync fact
 //
-// The CM declares `cm_sim_time_sync` on every controller node it builds
-// (rtc_controller_manager test_cm_config_pipeline pins that side). This pins
-// the controller side: only a bool true reads as sim-synced; a node without
-// the parameter, one with false and one with a value of another type all read
-// as "not sim-synced" — and the reader declares nothing itself.
+// The CM declares `cm_sim_time_sync` on every controller node (pinned by
+// test_cm_config_pipeline). The controller side: only a bool true reads as sim-synced —
+// absent, false or another type do not — and the reader declares nothing.
 
 #include "integrated_bringup/support/sim_time_sync.hpp"
 
