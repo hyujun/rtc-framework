@@ -274,8 +274,12 @@ inline constexpr std::size_t kRespFrame2ReservedLen = 20;
 
 /// Command frame index (CmdId's `frame_idx`) — the firmware's frame-index
 /// table (file header). Only kPosition / kFeedforward payloads are built by
-/// this header and sent by the host (D27); the rest are named so that nothing
+/// this header and sent by the host; the rest are named so that nothing
 /// spells their numbers.
+///
+/// kHandSide and kGainSaveFlash make the firmware write its flash, and a
+/// broadcast CMD (id 0x003FC00x) reaches every hand on the bus: the write
+/// cannot be undone from the host. No code, tool or manual command sends them.
 enum class CmdFrame : uint8_t {
   kPosition = 0,             ///< target position, rad (position and cascade modes)
   kVelocity = 1,             ///< target velocity, rad/s; cascade speed limit (unused)

@@ -15,7 +15,7 @@
 //   ∇_q d = normalᵀ (J_p2 − J_p1),  J_p = J_v − [r]× J_ω  (관절 Jacobian, LOCAL_WORLD_ALIGNED)
 // — ocs2 SelfCollision · pink SelfCollisionBarrier 와 같은 식. 호출자가 그 Data 에
 // computeJointJacobians (FK + data.J) 를 돌려 둔다. 두 축이 평행한 capsule 쌍에서는
-// 최근접점이 유일하지 않아 기울기가 연속이 아니다 — formulation §1.3 의 알려진 한계.
+// 최근접점이 유일하지 않아 기울기가 연속이 아니다 (알려진 한계).
 #pragma once
 
 #include "rtc_urdf_bridge/collision/capsule_model.hpp"
@@ -72,7 +72,7 @@ struct CapsulePairInfo {
   int group{-1};
   pinocchio::JointIndex joint_a{0};
   pinocchio::JointIndex joint_b{0};
-  /// 노드 사이 여유의 lever arm 상한 [m/rad] — formulation §1.3 (#642 D5). 두 capsule 사이
+  /// 노드 사이 여유의 lever arm 상한 [m/rad] (#642). 두 capsule 사이
   /// 경로 위의 관절 i 마다 (그 관절에서 capsule 끝점까지의 placement 평행이동 노름 합 + capsule
   /// 끝점 노름 + 반지름) 이고 (prismatic 은 1), 경로 밖의 관절은 0. 관절 i 가 Δq_i 돌 때 쌍의
   /// 거리가 변하는 양의 상한이 lever_arm[i]·|Δq_i| 다 — 보수적이다 (lever arm 이 전부 최대로

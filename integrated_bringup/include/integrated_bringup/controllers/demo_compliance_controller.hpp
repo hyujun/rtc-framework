@@ -206,6 +206,23 @@ inline constexpr std::uint32_t kComplianceVtcpFrameWaitTicks = 1000;
 ///   `max_traj_velocity` / `max_traj_angular_velocity` /
 ///   `hand_max_traj_velocity`. Force-PI grasp transitions: `~/grasp_command`
 ///   srv (rtc_msgs/GraspCommand).
+///
+/// ### Contract (구속 규범 — 깨면 조용히 틀린다)
+///   - SAFE_STOP 은 래치 이고 유일한 탈출구는 `/rtc_cm/reset_fault` 다. 재활성화는 래치를 풀지
+///   않으며 활성화 경계에서 미소비 요청을 버린다 (자동 복구 금지). 요청은 atomic flag 로 받아 tick
+///   머리에서 E-STOP 분기보다 앞서 소비한다.
+///   - 홀드 tick 의 진단 행은 FSM 의 실제 상태 를 싣는다 — HOLDING 을 강제로 쓰면 래치가 로그에서
+///   사라진다.
+///   - E-STOP · device-invalid · cold-cache 리셋은 하강 에지 에서 한다 (매 tick 리셋은 bias 평균을
+///   끝내지 못한다). 하강 에지는 ComputeControl 중간에서 반환하는 홀드 (제어 프레임 대기 · 비유한
+///   Jacobian) 에서도 돌아야 한다 — 그렇지 않으면 렌치 age 가 홀드 내내 멈춘다.
+///   - X_d 를 측정에서 재시드하는 경로는 편차 x̃ 도 함께 붕괴시킨다. 프레임 종류가 바뀐 재시드는
+///   wrench 샘플까지 버린다.
+///   - 램프 재무장은 쓸 수 있는 wrench 가 생긴 rising edge (`valid && !stale`) 에서 한다 — bias
+///   재진입 edge 가 아니다.
+///   - arm 명령은 관절 tail (`compliance/joint_command_tail.hpp`) 로 바운드한다: clamp 다음에 적분
+///   base 기준 rate 재바운드. 밴드를 뒤집는 margin 은 `on_configure` 가 거부한다 (AP-PROC-9).
+///   `command_divergence` 는 이 바인딩에 배선하지 않는다 (근거는 fault 블록 옆 주석이 소유).
 class DemoComplianceController final : public RTControllerInterface {
  public:
   // ── Gain / feature configuration ─────────────────────────────────────────

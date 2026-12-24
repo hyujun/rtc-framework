@@ -1,12 +1,12 @@
-// Floating CM model with a closed-chain hand (W1-F04, WD-37 / WD-38).
+// Floating CM model with a closed-chain hand.
 //
 // The shipped g1_loco CM model (robot_descriptions g1 floating URDF + the p1b surrogate hand,
 // five contact_3d loops = 15 rows, 33 actuated + 10 loop-passive joints) is built twice, with a
 // fixed and with a free-flyer root, through the builder the controllers use. The fixed build is
 // the reference: every closed-chain quantity of the floating build must equal it —
-//   - the free-flyer is never a loop-passive lock, and sub / tree models lock it (WD-37),
+//   - the free-flyer is never a loop-passive lock, and sub / tree models lock it,
 //   - both closed-chain handles hold it: neither independent nor dependent, its 7 q slots stay
-//     at the seed bit for bit, its G rows are 0 (WD-38),
+//     at the seed bit for bit, its G rows are 0,
 //   - at the identity base the RT handle is bit-identical to the fixed one; at a rotated and
 //     translated base the base-invariant quantities agree to roundoff.
 // The tree definitions mirror the g1_loco profile's `urdf.tree_models` (integrated_bringup is not
@@ -197,7 +197,7 @@ bool IntegrateMovesTheRoot(const pinocchio::Model& m, const Eigen::VectorXd& q) 
 
 }  // namespace
 
-// ── Gate 1: model counts (WD-37) ────────────────────────────────────────────
+// ── Gate 1: model counts ────────────────────────────────────────────
 
 TEST(FloatingClosedChain, ShippedModelKeepsTheFreeFlyerOutOfTheLoopLocks) {
   const auto& fx = Fixed();
@@ -286,7 +286,7 @@ TEST(FloatingClosedChain, ClosureReferenceKeepsTheRootNeutralAndTheFixedJoints) 
   EXPECT_EQ(Floating().IsClosureReferenceSingular(), Fixed().IsClosureReferenceSingular());
 }
 
-// ── Gate 2: handle structure (WD-38) ───────────────────────────────────────
+// ── Gate 2: handle structure ───────────────────────────────────────
 
 TEST(FloatingClosedChain, BothHandlesBuildOnTheShippedFloatingModel) {
   const auto& fl = Floating();

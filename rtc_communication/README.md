@@ -4,7 +4,7 @@ RT-safe 네트워크 전송 추상화 (UDP · CAN · CAN FD · RS485) 와 패킷
 
 ## 개요
 
-외부 디바이스와 통신하는 전송 계층을 헤더 전용 C++20 라이브러리로 제공한다. `TransportInterface` 아래에 UDP·classic CAN·CAN FD·RS485 구현이 있고, `PacketCodec` concept 과 `Transceiver<Codec>` 가 수신 스레드·디코딩·송신을 묶는다. 설계 원칙: 생성 이후 동적 할당 없음, 모든 I/O 메서드 `noexcept`, RAII 소켓 수명 (RT 규칙 자체는 [invariants.md](../agent_docs/invariants.md) §RT Path Invariants).
+외부 디바이스와 통신하는 전송 계층을 헤더 전용 C++20 라이브러리로 제공한다. `TransportInterface` 아래에 UDP·classic CAN·CAN FD·RS485 구현이 있고, `PacketCodec` concept 과 `Transceiver<Codec>` 가 수신 스레드·디코딩·송신을 묶는다. 설계 원칙: 생성 이후 동적 할당 없음, 모든 I/O 메서드 `noexcept`, RAII 소켓 수명.
 
 소비자: [rtc_controller_manager](../rtc_controller_manager/README.md) · [udp_hand_driver](../udp_hand_driver/README.md). 스레드 설정 (`ThreadConfig`) 은 `rtc_base` 에서 가져온다.
 
@@ -224,6 +224,8 @@ sudo ../repo_scripts/scripts/setup_vcan.sh   # vcan0, MTU 72
 ```
 
 수동 smoke test 는 [can-utils](https://github.com/linux-can/can-utils) (`sudo apt install can-utils`) 의 `candump vcan0` · `cansend vcan0 123#11223344` · `cangen vcan0` · `canfdtest vcan0` 를 쓴다. RS485 테스트는 PTY 페어를 시리얼 링크 대용으로 쓰므로 root·모듈 없이 항상 실행되며, `TIOCSRS485` 는 PTY 에서 미지원이라 프레이밍·타임아웃·바이트 투명성만 검증한다 (실기 검증은 USB-RS485 어댑터로 별도).
+
+RT 경로 규칙: [agent_docs/invariants.md](../agent_docs/invariants.md)
 
 ## 의존성
 

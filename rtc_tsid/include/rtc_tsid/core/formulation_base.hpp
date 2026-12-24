@@ -46,7 +46,7 @@ class FormulationBase {
                                                  const RobotModelInfo& robot_info) noexcept = 0;
 
   // Reset every constraint's latched state (ConstraintBase::Reset) and the
-  // solver warm start — the owner's Reset (WD-65). RT-safe.
+  // solver warm start — the owner's Reset. RT-safe.
   virtual void Reset() noexcept = 0;
 
   // Forward the applied torque to every constraint (ConstraintBase::

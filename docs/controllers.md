@@ -1,9 +1,8 @@
 # Controllers — 카탈로그 · 게인 · 토픽 · 설정
 
-> 컨트롤러가 지켜야 하는 **계약**은 [agent_docs/controllers.md](../agent_docs/controllers.md) 가 갖는다. 여기는 어떤 컨트롤러가 있는지, 어떻게 켜고 조정하는지를 다룬다. 설계 근거와 실측은 [controllers-rationale.md](reference/controllers-rationale.md). 이름·키·수치의 SSoT 는 코드와 YAML 이다.
+> 여기는 어떤 컨트롤러가 있는지, 어떻게 켜고 조정하는지를 다룬다. 설계 근거와 실측은 [controllers-rationale.md](reference/controllers-rationale.md). 이름·키·수치의 SSoT 는 코드와 YAML 이다.
 
-RTC 의 컨트롤러는 두 층이다. `rtc_controllers` 는 프레임워크에 의존하지 않는 **제어 법칙 라이브러리**이고, 실제로 도는 `RTControllerInterface` 구현(바인딩)은 `integrated_bringup` 이 소유한다. 층 경계 규칙은 [design-principles.md](../agent_docs/design-principles.md) 를 본다.
-
+RTC 의 컨트롤러는 두 층이다. `rtc_controllers` 는 프레임워크에 의존하지 않는 **제어 법칙 라이브러리**이고, 실제로 도는 `RTControllerInterface` 구현(바인딩)은 `integrated_bringup` 이 소유한다.
 ## Controller Table
 
 ### 배선된 컨트롤러
@@ -121,7 +120,7 @@ ros2 param set /demo_task_controller/demo_task_controller grasp_controller_type 
 - `GraspState` · `WbcState` · `PayloadEstimate` · `ToFSnapshot` 은 각 컨트롤러가 직접 만들어 발행한다. `GraspState` 와 `WbcState` 는 배타적이다 (joint · task · compliance = grasp, wbc = wbc).
 - `demo_dualarm_controller` 는 과제마다 `<task>/task_goal` (`rtc_msgs/RobotTarget`, `goal_type: task`) 을 구독한다. `header.frame_id` 가 목표의 frame 이다.
 
-**E-STOP 중에도 매 tick 갱신된다.** CM 은 tick 마다 새 stamp 로 snapshot 을 발행하므로 컨트롤러가 갱신을 건너뛰면 직전 값이 새 stamp 로 다시 나간다. 그래서 E-STOP tick 도 상태를 쓰되 계산하지 않은 필드는 무효화한다 (규범: [invariants.md](../agent_docs/invariants.md) PROC-7).
+**E-STOP 중에도 매 tick 갱신된다.** CM 은 tick 마다 새 stamp 로 snapshot 을 발행하므로 컨트롤러가 갱신을 건너뛰면 직전 값이 새 stamp 로 다시 나간다. 그래서 E-STOP tick 도 상태를 쓰되 계산하지 않은 필드는 무효화한다.
 
 **자기기술 메시지** — `PullEstimate` 는 좌표 기저(`plane_normal` · `basis_x` · `basis_source`)를, `PayloadEstimate` 는 `joint_names` 와 두 프레임(`header.frame_id` = 축 정렬, `payload_frame` = 작용점)을 함께 싣는다. 이 필드 없이는 값을 해석할 수 없으니 구독자는 반드시 읽는다. 신선도는 stamp 가 아니라 `tick` 으로 판단한다.
 
@@ -134,3 +133,9 @@ ros2 param set /demo_task_controller/demo_task_controller grasp_controller_type 
 - 로봇 무관 default — `rtc_mujoco_sim/config/solver_param.yaml` (MuJoCo solver), `rtc_digital_twin/config/digital_twin.yaml`, `udp_hand_driver/config/udp_hand_node.yaml`.
 - 컨트롤러 YAML 경로는 `RTC_REGISTER_CONTROLLER(config_key, config_subdir, config_package, ...)` 의 인자로 정해진다. 저장소의 등록은 모두 `config_subdir` 이 빈 문자열이라 `config/<robot>/controllers/<config_key>.yaml` 이다. `rtc_controllers/examples/controllers/` 는 참고용 레이아웃일 뿐 어느 등록도 lookup 하지 않는다. 새 컨트롤러를 추가하면 이 인자를 먼저 확인한다.
 - 키의 의미·기본값은 YAML 인라인 주석과 `declare_parameter` 가 SSoT 다.
+
+## 더 읽기
+
+- [agent_docs/controllers.md](../agent_docs/controllers.md) — 컨트롤러가 지켜야 하는 계약
+- [design-principles.md](../agent_docs/design-principles.md) — 층 경계 규칙
+- [invariants.md](../agent_docs/invariants.md) — 상태 발행·E-STOP 규범

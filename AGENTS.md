@@ -3,18 +3,23 @@
 이 파일은 본 저장소의 **헌법** 이다 — tool-neutral 단일본이고, Claude Code 는 [CLAUDE.md](CLAUDE.md) 가 import 한 뒤 Claude 전용 절만 덧붙인다. **`agent_docs/` 와 `.claude/rules/` 도 헌법의 일부이며 같은 규율로 쓴다** — 규범 (무엇이 성립해야 하는가 · 구속 범위 · 판정 기준 · severity) 만 둔다.
 
 - **사실·현황** (패키지 수·robot 목록·의존성 버전·명령 detail) 은 YAML·헤더·사용자용 README 가 갖는다 (AP-DOC-1)
-- **절차·레시피** 는 skill 과 [docs/modification-procedures.md](docs/modification-procedures.md) 가 갖는다
+- **절차·레시피** 는 skill 과 [agent_docs/procedures/](agent_docs/procedures/) 가 갖는다
 - **규칙의 근거·실측·사례** 는 `docs/reference/`·issue·커밋·hook 헤더·코드 주석이 갖는다 (AP-DOC-2) — 헌법이 아니며 따를 의무가 없다
 - **public 헤더의 계약 절 (Doxygen `@note`·"Contract") 은 구속 규범이다** — 컨트롤러별 계약은 [controllers.md](agent_docs/controllers.md) 가 헤더로 안내한다
-- 문서별 크기 예산: `repo_scripts/config/docs_budget.yaml`
+
+**문서의 독자는 경로가 정한다** — 섞인 문서는 나눈다 ([conventions.md](agent_docs/conventions.md) §README).
+
+| 독자 | 경로 |
+|---|---|
+| 사용자 (실행 · 설정 · 진단) | `**/README.md` · `docs/*.md` · `<pkg>/docs/*.md` |
+| 에이전트 (규범 · 절차) | 이 파일 · `CLAUDE.md` · `agent_docs/**` · `.claude/**` · `.github/**` |
+| 설계·명세 | `docs/reference/**` · `docs_audience.yaml` 등록 파일 |
 
 ## 1. Snapshot
 
 **RTC (Real-Time Control) Framework** — URDF 기반 매니퓰레이터를 위한 robot-agnostic real-time control framework. 변수 DOF, 설정 가능한 RT 루프 주기 (`control_rate` YAML — 범위·default 는 [invariants.md](agent_docs/invariants.md) §RT Path), transport 추상화, lock-free SPSC, E-STOP.
 
 패키지 구성·버전: [README.md](README.md#패키지-구성) · 구조: [architecture.md](agent_docs/architecture.md) · 로봇 데이터: [robot_descriptions/README.md](robot_descriptions/README.md).
-
-**첫 방문**: §3 → §4 → §6 순으로 읽는다. **수정 중**: §5 검증 + §6 escalation 확인. Invariant 위반이 의심되면 즉시 §6.
 
 ## 3. Invariants
 
@@ -47,7 +52,7 @@ Edit·Build·Test 단계의 최소 집합이다. **Stop hook 이 없는 도구�
 
 ## 5. Sensors
 
-판정 기준은 [testing-debug.md](agent_docs/testing-debug.md), sensor matrix·명령은 [docs/testing.md](docs/testing.md) 가 갖는다.
+판정 기준은 [testing-debug.md](agent_docs/testing-debug.md), sensor 표는 [sensor-matrix.md](agent_docs/sensor-matrix.md), 명령은 [docs/testing.md](docs/testing.md) 가 갖는다.
 
 - 변경 패키지의 sensor 행을 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다
 - 테스트는 깨지면 안 되는 계약·불변식만 단언으로 고정한다 (testing-debug.md §테스트 작성 정책)
@@ -55,7 +60,7 @@ Edit·Build·Test 단계의 최소 집합이다. **Stop hook 이 없는 도구�
 
 ## 5.5 Inferential Sensors (LLM-as-judge, 수동 trigger)
 
-§5 의 sensor 는 의미 회귀 (설계 일관성, robot-agnostic, interface 누락, 재사용성) 를 잡지 못하고, 자기 평가는 그 대체가 아니다. 어떤 변경에 어느 review 를 사용자에게 권하는지는 [modification-guide.md](agent_docs/modification-guide.md) §Inferential review 트리거 가 갖는다. E-STOP 경로 · safety publisher · lifecycle 콜백 수정에는 security review 를 권한다 (E-8).
+§5 의 sensor 는 의미 회귀 (설계 일관성, robot-agnostic, interface 누락, 재사용성) 를 잡지 못하고, 자기 평가는 그 대체가 아니다. 어떤 변경에 어느 review 를 사용자에게 권하는지는 [modification-guide.md](agent_docs/modification-guide.md) §Inferential review 트리거 가 갖는다.
 
 ## 6. Escalation Triggers
 
@@ -89,7 +94,7 @@ grep 이 정당한 코드를 잘못 잡았다고 판단돼도 **보고 없이 �
 
 ## 7. Anti-patterns
 
-재발한 실수의 **규범**은 [invariants.md](agent_docs/invariants.md) §Anti-pattern 규범 이 AP ID 로 갖는다 (사례: 헌법 밖 [anti-patterns.md](docs/reference/anti-patterns.md)). 완료를 주장하기 전에 남은 항목을 전수 확인한다 (AP-PROC-1).
+재발한 실수의 **규범**은 [invariants.md](agent_docs/invariants.md) §Anti-pattern 규범 이 AP ID 로 갖는다. 완료를 주장하기 전에 남은 항목을 전수 확인한다 (AP-PROC-1).
 
 ## 9. Build & Run Hard Rules
 

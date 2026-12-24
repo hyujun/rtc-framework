@@ -417,7 +417,7 @@ TEST(HumanoidModelConfig, TheHandlerYamlInitsRobotModelHandlerWithTheContactOrde
 // The shipped reference.* q_default names every 1-DoF joint of the CM's actuated
 // model (the loop-passive joints are locked there), and the stage reference
 // builder inits on the floating body model — the actuated model with the hand
-// group's joints locked at their hold pose (WD-12): the actuated model itself
+// group's joints locked at their hold pose: the actuated model itself
 // (nv 39) is over rtc_mpc's kMaxNv, so which floating model the locomotion MPC
 // runs on is the MPC feature's call; this pins the config, not that choice.
 TEST(HumanoidModelConfig, TheShippedReferenceCoversTheActuatedJointsAndInitsTheBuilder) {
@@ -463,7 +463,7 @@ TEST(HumanoidModelConfig, TheShippedReferenceCoversTheActuatedJointsAndInitsTheB
 
 // The shipped whole_body_qp.* with model.*'s contact set and torso frame
 // builds the humanoid QP (rtc_tsid LocomotionFormulationBuilder) on the CM's
-// actuated model and on the body model (hand joints held, WD-12) — which one
+// actuated model and on the body model (hand joints held) — which one
 // the controller runs on is the controller feature's call — and standing on
 // both soles at half the weight each it solves on the first tick with every
 // row in its budget. The contact order is model.contacts'.

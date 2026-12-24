@@ -1,6 +1,6 @@
 # 실시간 최적화 가이드
 
-RT 제어 루프 (기본 500 Hz) 가 지터 없이 돌도록 **호스트 PC 를 설정하고 확인하는 방법**이다. 스레드·코어 배치의 설계 근거는 [architecture.md](../agent_docs/architecture.md), 이 문서가 권하는 설정의 근거·사건은 [rt-setup-rationale.md](reference/rt-setup-rationale.md) 에 있다.
+RT 제어 루프 (기본 500 Hz) 가 지터 없이 돌도록 **호스트 PC 를 설정하고 확인하는 방법**이다. 이 문서가 권하는 설정의 근거·사건은 [rt-setup-rationale.md](reference/rt-setup-rationale.md) 에 있다.
 
 ## 목차
 
@@ -285,6 +285,9 @@ hybrid 감지 확인:
 - UDP 버퍼·NIC: `sudo ./repo_scripts/scripts/setup_udp_optimization.sh [NIC]` (`install.sh --rt` 가 이미 호출)
 - 사용자 정의 지터 추적: `trace-cmd` (ftrace), LTTng 는 [tracing.md](tracing.md)
 - 이 설정의 근거 (cset adopt fail-closed, degraded 격리 예외, RT 코어 집합이 전 tier 에서 같은 이유): [rt-setup-rationale.md](reference/rt-setup-rationale.md)
-- 대응 규범 (RT-HOST-1~3): [invariants.md](../agent_docs/invariants.md#rt-host--runtime-preconditions)
-- 스레드 모델·실행 컨텍스트: [architecture.md](../agent_docs/architecture.md)
 - 외부: [PREEMPT_RT Wiki](https://wiki.linuxfoundation.org/realtime/documentation/start) · [Red Hat RT Tuning Guide](https://access.redhat.com/documentation/en-us/red_hat_enterprise_linux_for_real_time/8/html/tuning_guide/index)
+
+## 더 읽기
+
+- 대응 규범 (RT-HOST-1~3): [invariants.md](../agent_docs/invariants.md#rt-host--runtime-preconditions)
+- 스레드·코어 배치의 설계 근거, 스레드 모델·실행 컨텍스트: [architecture.md](../agent_docs/architecture.md)

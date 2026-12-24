@@ -1,7 +1,7 @@
 """Vendored-asset byte-identity gate — ``robots/**/MANIFEST.sha256``.
 
 An upstream robot description copied into ``robot_descriptions/robots/<name>/``
-in whole (WD-13 of the humanoid plan, #974) carries a ``MANIFEST.sha256`` in
+in whole (#974) carries a ``MANIFEST.sha256`` in
 ``sha256sum`` format, written at the copy. The README of the robot says which
 upstream and which revision. This test re-hashes every listed file and fails
 on any drift, and on any file in that directory the manifest does not name —

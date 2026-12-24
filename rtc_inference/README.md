@@ -4,7 +4,7 @@ ONNX Runtime 으로 신경망 모델을 실행하는 header-only 추론 엔진. 
 
 ## 개요
 
-신경망 모델을 제어 루프에서 실행하기 위한 INTERFACE 라이브러리다. 세션·텐서 버퍼·워밍업은 `Init()` 에서 끝나고, 추론 호출은 `noexcept` 이며 래퍼 자신은 할당하지 않는다. **단 ONNX Runtime 의 `Run()` 은 내부에서 매 호출 heap 을 할당한다** — RT 경로에서 호출하려면 [invariants.md](../agent_docs/invariants.md) RT 절의 조건부 수용 조건 (RT-1 알려진 위반 2건째, 조건에 RT 프로세스의 `rtc::ConfigureRtHeap()` 포함) 을 만족해야 한다. 실측 도구는 `integrated_bringup` 의 `test_demo_inference_real_model` 이다.
+신경망 모델을 제어 루프에서 실행하기 위한 INTERFACE 라이브러리다. 세션·텐서 버퍼·워밍업은 `Init()` 에서 끝나고, 추론 호출은 `noexcept` 이며 래퍼 자신은 할당하지 않는다. **단 ONNX Runtime 의 `Run()` 은 내부에서 매 호출 heap 을 할당한다** — RT 경로에서 호출하려면 조건부 수용 조건 (RT 프로세스의 `rtc::ConfigureRtHeap()` 포함) 을 만족해야 한다. 실측 도구는 `integrated_bringup` 의 `test_demo_inference_real_model` 이다.
 
 소비자: [integrated_bringup](../integrated_bringup/README.md) 의 `demo_inference_controller` (`.onnx` 경로는 그 패키지의 컨트롤러 YAML 이 정한다). RT 최적화 배경: [rt-optimization.md](../docs/rt-optimization.md).
 
@@ -123,7 +123,7 @@ ros2 run rtc_inference rtc_inference_check policy.onnx --input obs:1x34
 ## 더 읽기
 
 - 테스트: `colcon test --packages-select rtc_inference` — `test/` 의 파일 헤더·CMakeLists 주석이 설계를 설명한다. 이름 바인딩 픽스처 재생성: [test/data/generate_fixtures.py](test/data/generate_fixtures.py)
-- RT-1 조건부 수용: [invariants.md](../agent_docs/invariants.md)
+- `Run()` heap 할당의 RT-1 조건부 수용 조건: [invariants.md](../agent_docs/invariants.md)
 
 ## 의존성
 

@@ -108,7 +108,7 @@ void PinocchioModelBuilder::Build() {
 // full model 의 movable 관절 집합에서 actuated_joints 를 뺀 나머지가 loop-passive 다
 // (fixed 관절은 이미 Pinocchio 모델에서 흡수되어 names 에 없으므로 자동 제외).
 // free-flyer root 는 URDF 관절이 아니고 loop 구속 밖이라 loop-passive 가 아니다 — 잠그면 actuated
-// 모델이 고정 root 가 된다 (WD-37: 부동은 full · actuated 모델, sub · tree 는 별도로 잠근다).
+// 모델이 고정 root 가 된다 (부동은 full · actuated 모델, sub · tree 는 별도로 잠근다).
 void PinocchioModelBuilder::LoadClosureSpecAndComputePassiveLocks() {
   if (config_.closure_yaml_path.empty()) {
     return;
@@ -236,7 +236,7 @@ std::vector<std::string> PinocchioModelBuilder::CollectPassiveLockNames() const 
   return names;
 }
 
-// ── sub · tree 모델의 free-flyer 잠금 (WD-37) ─────────────────────────────────
+// ── sub · tree 모델의 free-flyer 잠금 ─────────────────────────────────
 // root_joint 는 pinocchio 가 붙인 관절이라 URDF 기반 ComputeJointsToLock 에 없다. sub · tree 는
 // 직렬 체인 · 가지 모델이라 base 를 갖지 않는다 — neutral (단위 자세) 로 잠가 fixed root 빌드와
 // 같은 모델을 만든다. 부동 base 는 full · actuated 모델만 갖는다.

@@ -114,6 +114,9 @@ ros2 launch integrated_bringup robot_ur5e_p1a.launch.py use_mock_hardware:=true
 ros2 launch udp_hand_driver udp_hand.launch.py target_ip:=192.168.1.2
 ```
 
+- `sim_b7_loco` · `sim_p2` 는 로봇 모델이 비공개 패키지에 있어 그 패키지 없이는 뜨지 않는다
+- 멈출 때는 `Ctrl-C` 다 — `kill -9` 는 세션 CSV 의 끝을 날리고 노드를 남긴다 ([docs/testing.md](docs/testing.md#debugging))
+
 launch 인자와 컨트롤러 전환은 [integrated_bringup/README.md](integrated_bringup/README.md) 와 [docs/controllers.md](docs/controllers.md) 에 있다.
 
 ### 상태 확인
@@ -149,8 +152,7 @@ PID=$(pidof -s integrated_rt_controller) && ps -eLo pid,tid,cls,rtprio,psr,comm 
 
 ## 패키지 구성
 
-각 패키지 디렉토리의 `README.md` 가 사용법을, `package.xml` 이 의존성을 갖는다. 층위와 의존 방향: [architecture.md](agent_docs/architecture.md#dependency-graph).
-
+각 패키지 디렉토리의 `README.md` 가 사용법을, `package.xml` 이 의존성을 갖는다.
 ### 로봇 비의존 프레임워크 (rtc_*)
 
 | 패키지 | 역할 |
@@ -205,13 +207,20 @@ PID=$(pidof -s integrated_rt_controller) && ps -eLo pid,tid,cls,rtprio,psr,comm 
 | 문서 | 내용 |
 |---|---|
 | [docs/controllers.md](docs/controllers.md) | 컨트롤러 카탈로그 — 전환 · 게인 · 토픽 · 설정 |
-| [docs/testing.md](docs/testing.md) | 테스트 명령, 바꾼 곳별 테스트, 런타임 디버그 토픽 |
+| [docs/testing.md](docs/testing.md) | 테스트 명령, 런타임 디버그 토픽, 증상별 처방, 실기 RT 점검 |
 | [docs/rt-optimization.md](docs/rt-optimization.md) | 실기 PC 의 RT 설정 — 커널 · GRUB · CPU shield · IRQ · NVIDIA |
 | [docs/tracing.md](docs/tracing.md) | LTTng trace 와 Perfetto 로 스레드 × 코어 보기 |
 | [docs/vscode-debugging.md](docs/vscode-debugging.md) | VS Code + GDB 디버깅 |
-| [docs/modification-procedures.md](docs/modification-procedures.md) | 컨트롤러 · 메시지 · 장치 · 스레드 · 패키지를 추가하는 절차 |
 | [repo_scripts/README.md](repo_scripts/README.md) | 설치 · 빌드 · RT 스크립트 |
-| [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [agent_docs/](agent_docs/) · [docs/reference/](docs/reference/README.md) | 기여자 · AI coding assistant 용 규약 · 규범 · 근거 |
+| [architecture.md](agent_docs/architecture.md#dependency-graph) | 의존 방향 |
+
+문서는 독자별로 나뉜다.
+
+| 독자 | 경로 |
+|---|---|
+| 사용자 — 실행 · 설정 · 진단 | 이 파일, 각 패키지의 `README.md` 와 `docs/`, [docs/](docs/) |
+| 기여자 · AI coding assistant — 규범 · 절차 | [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [agent_docs/](agent_docs/) |
+| 설계 근거 | [docs/reference/](docs/reference/README.md) |
 
 ## 의존성
 

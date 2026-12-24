@@ -76,7 +76,7 @@
 /// variables. The summary records the scheduling the MPC thread actually runs with (read back on
 /// it), not the requested one. An armed run exceeds the verification hook's test bound: run it by
 /// hand through `repo_scripts/scripts/with_verify_hold.sh` — the command and the control-PC recipe
-/// are in docs/testing.md.
+/// are in rtc_mpc/docs/kinodynamic-mpc-soak.md.
 ///
 /// Not in the mimalloc LD_PRELOAD list: this binary defines the C allocator
 /// (rtc_base/testing/malloc_gate.hpp) to count allocations — on the thread

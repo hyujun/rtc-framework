@@ -249,7 +249,7 @@ struct CommandOutput {
   // the one in use.
   bool qp_non_finite{false};
   // The torque of this tick is usable: the solve converged and τ came out
-  // finite (WD-60). On any other tick tau / a_opt / lambda_opt keep the last
+  // finite. On any other tick tau / a_opt / lambda_opt keep the last
   // valid values (zero after Init / Reset) — the consumer decides what to do
   // with them; the diagnostics above describe the attempt.
   bool tau_valid{false};

@@ -61,7 +61,7 @@ const CommandOutput& TSIDController::Compute(const ControlState& /*state*/,
   output_.qp_dua_res = result.dua_res;
   output_.eom_residual_inf = result.eom_residual_inf;
   // Until the torque below is known to be finite, this tick's outputs are the
-  // last valid ones (WD-60). An HQP's solution is that of the last level it
+  // last valid ones. An HQP's solution is that of the last level it
   // solved, so a lower level failing still leaves a usable torque.
   output_.tau_valid = false;
 

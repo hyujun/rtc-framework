@@ -199,6 +199,12 @@ inline constexpr std::string_view kHandJointFfBlockKey = "dynamics_feedforward";
 /// torque it computes.
 [[nodiscard]] HandJointConfig ParseHandJointConfig(const YAML::Node& cfg);
 
+/// ### Contract (구속 규범 — 깨면 조용히 틀린다)
+///   - feedforward hold: 첫 유효 모델항 전 0, held · singular · unreadable tick 은 모델항 (g · M)
+///   을 직전 유효값으로 (walk-in 마다 0 으로 떨어뜨리면 활성화마다 손이 처진다), q̈_ref 는 reference
+///   의 것 (동결된 unreadable 이면 0), 비유한이면 전 관절 0, E-STOP 0.
+///   - 폐쇄 체인의 독립 관절은 전부 이 군의 관절이어야 한다 (이름 브릿지) — 팔까지 닫는 sidecar 의
+///   손만 떼면 거부. 핑거팁 FK 는 같은 사영을 빌린다 (tick 당 1 회).
 class HandJointController final : public rtc::RTControllerInterface {
  public:
   /// Runtime-tunable values, as the tick reads them (trivially copyable).

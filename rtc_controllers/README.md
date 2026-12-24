@@ -4,7 +4,7 @@ URDF 기반 매니퓰레이터용 제어 법칙·궤적·estimator 라이브러�
 
 ## 개요
 
-관절/태스크 공간 제어 법칙, compliance 계열 법칙과 공용 커널, 적응형 PI 힘 제어 `GraspController`, 5차 다항식 궤적 생성기, in-thread estimator, 공 포구(`catching/`) 수치 코어를 **헤더 단위 함수·클래스**로 제공합니다. 노드·publisher·subscription 을 만들지 않고 `RTControllerInterface` 도 상속하지 않습니다. 법칙을 tick 마다 부르는 바인딩은 [integrated_bringup](../integrated_bringup/README.md) 같은 integration 패키지가 소유합니다 (경계 규범: [design-principles.md](../agent_docs/design-principles.md) §`rtc_controllers` Controllers Are Pure Control Algorithms).
+관절/태스크 공간 제어 법칙, compliance 계열 법칙과 공용 커널, 적응형 PI 힘 제어 `GraspController`, 5차 다항식 궤적 생성기, in-thread estimator, 공 포구(`catching/`) 수치 코어를 **헤더 단위 함수·클래스**로 제공합니다. 노드·publisher·subscription 을 만들지 않고 `RTControllerInterface` 도 상속하지 않습니다. 법칙을 tick 마다 부르는 바인딩은 [integrated_bringup](../integrated_bringup/README.md) 같은 integration 패키지가 소유합니다.
 
 ### 사용 모델
 
@@ -35,7 +35,7 @@ URDF 기반 매니퓰레이터용 제어 법칙·궤적·estimator 라이브러�
 | estimation | `estimation/momentum_observer.hpp` · `payload_estimator.hpp` · `inertial_estimator.hpp` · `contact_inekf.hpp` · `contact_fsm.hpp` | 모멘텀 observer 잔차 · payload 질량/COM · 관성 회귀 · 접촉 InEKF · 접촉점별 상태기계와 InEKF 순서기 |
 | trajectory | `trajectory/*.hpp` | 5차 다항식 궤적 ([아래](#궤적-생성기)) |
 | inference | `inference/policy_io.hpp` · `reach_gate.hpp` · `params/policy_io_params.hpp` · `params/reach_gate_params.hpp` | 학습 정책 tensor marshalling · reach gate |
-| 공용 | `gain_floor.hpp` | 비음수 게인 floor `FloorNonNegativeGain` (NUM-6) |
+| 공용 | `gain_floor.hpp` | 비음수 게인 floor `FloorNonNegativeGain` |
 | 공용 | `params/yaml_read.hpp` | YAML 노드 읽기 — section · unknown/missing key · 고정 길이 벡터 · 이름 집합. 분류만 돌려주고 throw 하지 않는다 (문구는 각 `ParseXxxParams`) |
 
 `catching/` 은 공 포구 플래너·감독자의 수치 코어입니다 (수식은 각 헤더).
@@ -151,7 +151,7 @@ ros2 run rtc_controllers catch_pose_ik_batch --help
 
 - 단일 `kp:` 배열이 아니라 CLIK 은 `kp_translation`/`kp_rotation`, OSC 는 `kp_pos`/`kd_pos`/`kp_rot`/`kd_rot` 입니다.
 - 중력/코리올리 보상은 `command_type: torque` 에서만 허용됩니다 (비-torque 에서 켜면 거부).
-- `max_damping`(λ_max) · `singularity_threshold`(σ₀) 는 σ_min 적응형 DLS 램프의 파라미터이고 로더가 floor 를 적용합니다 (NUM-1·2). 은퇴한 `damping` 키는 경고 후 무시됩니다.
+- `max_damping`(λ_max) · `singularity_threshold`(σ₀) 는 σ_min 적응형 DLS 램프의 파라미터이고 로더가 floor 를 적용합니다. 은퇴한 `damping` 키는 경고 후 무시됩니다.
 
 ## 디렉토리
 

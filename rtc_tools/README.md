@@ -7,7 +7,7 @@ RTC 로그 시각화, 포구 sim 평가 도구, MJCF/URDF 변환·비교, launch
 - 제어 로그 CSV 를 그리고 (`plot_rtc_log`), 동적 포구 sim 의 시행을 오프라인으로 평가하며 (`catching_*` · `catch_*`), MJCF/URDF 를 변환·비교하고, 손 관절을 슬라이더로 명령한다 (`joint_command_gui`).
 - 실행 파일은 `setup.py` 의 `console_scripts` 41 개이고 `ros2 run rtc_tools <명령>` 으로 부른다. 여기 없는 모듈은 `python3 -m` 으로 부른다.
 - `launch/` 와 `utils/` 의 모듈은 다른 패키지의 launch 파일과 도구가 import 한다 (아래 [launch 헬퍼](#launch-헬퍼와-utils-모듈)).
-- 분석 CLI 의 판정 규칙은 [catching-analysis-rules.md](../docs/catching-analysis-rules.md), 열의 뜻은 각 도구의 머리 docstring 이 갖는다. 이 README 는 실행 방법만 둔다.
+- 분석 CLI 의 판정 규칙은 [catching-analysis-rules.md](docs/catching-analysis-rules.md), 열의 뜻은 각 도구의 머리 docstring 이 갖는다. 이 README 는 실행 방법만 둔다.
 - 컨트롤러 데모 GUI 는 이 패키지에 없다 (손 관절 명령 GUI `joint_command_gui` 만 있다): [integrated_bringup/scripts/demo_controller_gui.py](../integrated_bringup/scripts/demo_controller_gui.py).
 
 ## 빠른 시작
@@ -130,7 +130,7 @@ ros2 run rtc_tools plot_rtc_log <device>_state_log.csv --all      # 모든 figur
 | `locomotion_diag.csv` | locomotion_diag (보행 컨트롤러 tick 진단 — 지문 열 `wbc_tick_us` + `fault_cause`; 그림은 `plot_locomotion_diag` 와 같은 함수) |
 | `locomotion_truth.csv` | locomotion_truth (sim 참값 — 지문 열 `truth_mask` + `truth_base_*`; base 자세 · twist, 접촉별 반력 · CoP, lane 나이, mask; 접촉 이름은 헤더에서) |
 
-진단 CSV 를 읽는 규칙은 [catching-analysis-rules.md](../docs/catching-analysis-rules.md#plot_rtc_log) 에 있다.
+진단 CSV 를 읽는 규칙은 [catching-analysis-rules.md](docs/catching-analysis-rules.md#plot_rtc_log) 에 있다.
 
 state/sensor/timing 로그의 figure 는 플래그로 고른다:
 
@@ -263,7 +263,7 @@ ros2 run rtc_tools derive_accel_limits \
   --eta-tau 0.8 --samples 20000 --check rnea --out /tmp/ur5e_p1b_accel_limits.yaml
 ```
 
-`--eta-tau` 는 기본값이 없다. 종료 코드: 퇴화 (`adopted: false`) 면 `2`, 교차 검증 실패면 `3`. `--check mujoco --mjcf <xml>` 은 venv 의 `mujoco` 가 필요하므로 `.venv/bin/python -m rtc_tools.analysis.derive_accel_limits` 로 부른다. 판정식과 해석: [규칙](../docs/catching-analysis-rules.md#derive_accel_limits).
+`--eta-tau` 는 기본값이 없다. 종료 코드: 퇴화 (`adopted: false`) 면 `2`, 교차 검증 실패면 `3`. `--check mujoco --mjcf <xml>` 은 venv 의 `mujoco` 가 필요하므로 `.venv/bin/python -m rtc_tools.analysis.derive_accel_limits` 로 부른다. 판정식과 해석: [규칙](docs/catching-analysis-rules.md#derive_accel_limits).
 
 ### clock_phase · hand_close · vision_lane
 
@@ -283,7 +283,7 @@ ros2 run rtc_tools camera_relay --drop-after-s 0.4              # 또는 --drop-
 ros2 run rtc_tools analyze_vision_lane <prefix>
 ```
 
-`sim_estimator_node` 는 `debug.enabled_topics` 에 `prediction/trajectory` 만 있으면 발행이 0 건이다. 다른 debug 토픽을 하나 더 켠다. [판정 규칙](../docs/catching-analysis-rules.md#clock_phase).
+`sim_estimator_node` 는 `debug.enabled_topics` 에 `prediction/trajectory` 만 있으면 발행이 0 건이다. 다른 debug 토픽을 하나 더 켠다. [판정 규칙](docs/catching-analysis-rules.md#clock_phase).
 
 ### stance_metrics
 
@@ -332,7 +332,7 @@ ros2 run rtc_tools analyze_hand_canfd_gate <session> g3.log --node-log node.log 
 
 - (a) 기간 ≥ 300 s · run_id 1 · tick 누락 0 — (b) link down 0: JSON `link_ok`, 노드 로그 "Hand link DOWN" 0, 완전한 RESP 세트 없는 연속 REQ < `--link-fail-timeout-ms` × 주기 수 (500 Hz 50 · 250 Hz 25), `link_status` false 0 — (c) `t_total_us` p99 < 주기 / 1.1, 제외 없음 — (d) RESP 세트 타임아웃 / 사이클 과 echo 타임아웃 / write 시도 가 **각각** < 0.1 % (집계 `recv_timeout` 은 상한만) — (e) candump 의 CMD FF (idx 2) zeros → CMD 위치 (idx 0) zeros (정상 write 와 반대 순서) → echo 2 개 가 2 ms 안, 그 뒤 명령 없음.
 - `cmd_ack` (JSON `canfd.cmd_ack`, 없으면 `echo`): `none` 이면 echo 타임아웃은 `NOT_EVALUATED`, (e) 는 두 zeros 의 순서 · 간격 < 2 ms · 이후 명령 0 으로 판정한다.
-- 두 손 (G-5): 버스에 두 손이 보이면 (x) `x.no_overlap` 이 붙는다 — 한 손의 트랜잭션 (첫 호스트 프레임 … RESP F2) 안에 다른 손의 echo · RESP 가 0. 첫 E-Stop 프레임부터는 보지 않고, 두 손 zero-write 간격은 보고만 한다. 손마다 `--hand-side <side> --explicit-side --timing-suffix ""` 로 한 번씩 돌린다. run 전체는 `repo_scripts/scripts/run_hand_canfd_gate.sh` ([testing.md](../docs/testing.md)). candump 없는 PC 는 `python3 -m rtc_tools.analysis.candump_log <iface> <out.log>`.
+- 두 손: 버스에 두 손이 보이면 (x) `x.no_overlap` 이 붙는다 — 한 손의 트랜잭션 (첫 호스트 프레임 … RESP F2) 안에 다른 손의 echo · RESP 가 0. 첫 E-Stop 프레임부터는 보지 않고, 두 손 zero-write 간격은 보고만 한다. 손마다 `--hand-side <side> --explicit-side --timing-suffix ""` 로 한 번씩 돌린다. run 전체는 `repo_scripts/scripts/run_hand_canfd_gate.sh` ([런북](../udp_hand_driver/docs/canfd-hand-gate.md)). candump 없는 PC 는 `python3 -m rtc_tools.analysis.candump_log <iface> <out.log>`.
 - `--req-mode auto|per_hand|broadcast` (`auto` = `canfd.req_mode`, 없으면 `per_hand`): `broadcast` 면 0xFF REQ 가 두 손의 REQ 이고 (x) 는 `x.broadcast_sets` (RESP 중복 · 버스트 중 CMD · 한 손만 빠진 창 비율).
 - (d) 는 문턱 건수 ±1.65 σ 안이면 UNDECIDED (한 번 재측정). 못 본 항목은 `NOT_EVALUATED(<사유>)` 이고 통과 아님. 종료 코드 0 / 1 (FAIL) / 2 (UNDECIDED) / 3 (입력 불가 · `req_mode` 불일치).
 
@@ -379,7 +379,7 @@ ros2 run rtc_tools catching_trials <session> <trials_dir> --config-dir $CFG \
 ```
 
 - 필수는 `session` · `trials_dir` · `--config-dir` 이고 나머지는 선택이다. `--v-max` 는 기본값이 없다 (없으면 clock 위상 공변량이 `NOT_EVALUATED`).
-- 무효 시행 (rig 실패) · truth 성공 · $t_c$ 분해의 규칙: [catching_trials](../docs/catching-analysis-rules.md#catching_trials).
+- 무효 시행 (rig 실패) · truth 성공 · $t_c$ 분해의 규칙: [catching_trials](docs/catching-analysis-rules.md#catching_trials).
 
 ### catching_pool
 
@@ -393,7 +393,7 @@ ros2 run rtc_tools catching_pool \
 # → pool/{pool_summary.json, pool_trials.csv} + stdout 보고
 ```
 
-CT_DIR 은 **준 순서대로** (사전 선언 seed 순, 보충 unit 은 마지막) 읽는다. [규칙](../docs/catching-analysis-rules.md#catching_pool).
+CT_DIR 은 **준 순서대로** (사전 선언 seed 순, 보충 unit 은 마지막) 읽는다. [규칙](docs/catching-analysis-rules.md#catching_pool).
 
 ### catching_hand_near
 
@@ -406,7 +406,7 @@ ros2 run rtc_tools catching_hand_near \
 # → hn/{hand_near_summary.json, hand_near_trials.csv, v50_map.csv, wilson_cells.csv}; rc 1 이면 조준 오차 초과
 ```
 
-`--ab` 의 두 이름은 unit 의 `run_meta.json` 에 남은 arm 라벨이다. [규칙](../docs/catching-analysis-rules.md#catching_hand_near).
+`--ab` 의 두 이름은 unit 의 `run_meta.json` 에 남은 arm 라벨이다. [규칙](docs/catching-analysis-rules.md#catching_hand_near).
 
 ### catching_arm_budget
 
@@ -418,7 +418,7 @@ ros2 run rtc_tools catching_arm_budget units/w10_a21 units/w15_a30 --config-dir 
 # → ab/{arm_budget_summary.json, arm_budget_trials.csv}; 리포트는 stdout
 ```
 
-`--write-envelope-box` 는 실행된 가속 envelope 를 sim override 조각 (`robot.arm.qdd_max`) 으로 쓴다 (sim 전용). [규칙](../docs/catching-analysis-rules.md#catching_arm_budget).
+`--write-envelope-box` 는 실행된 가속 envelope 를 sim override 조각 (`robot.arm.qdd_max`) 으로 쓴다 (sim 전용). [규칙](docs/catching-analysis-rules.md#catching_arm_budget).
 
 ### catching_decel
 
@@ -431,7 +431,7 @@ ros2 run rtc_tools catching_decel --a units/*_a --b units/*_b --same-arm --confi
 # → decel/{decel_summary.json, decel_trials.csv}; 리포트는 stdout
 ```
 
-규칙 (창의 정의 · `--success hold` · Tango 검정): [catching_decel](../docs/catching-analysis-rules.md#catching_decel).
+규칙 (창의 정의 · `--success hold` · Tango 검정): [catching_decel](docs/catching-analysis-rules.md#catching_decel).
 
 ### catching_grid_sweep
 
@@ -443,7 +443,7 @@ ros2 run rtc_tools catching_grid_sweep --arm L-50 units/L-50_* --arm L-25 units/
 # → sweep/{grid_sweep_summary.json, grid_sweep_trials.csv}; 리포트는 stdout
 ```
 
-[규칙](../docs/catching-analysis-rules.md#catching_grid_sweep).
+[규칙](docs/catching-analysis-rules.md#catching_grid_sweep).
 
 ### catching_wait_pose_search
 
@@ -457,7 +457,7 @@ ros2 run rtc_tools catching_wait_pose_search --config-dir $CFG --box '-1.1 -1.1 
 ros2 run rtc_tools catching_wait_pose_search --config-dir $CFG --evaluate-pose '0.212 -1.376 1.107 -1.978 -3.296 0.121'
 ```
 
-`--objective` 는 `dls` (기본) · `lp` · `robust` 다. 출력은 `wait_pose_candidates.csv` 와 `wait_pose_search_summary.yaml` (`overlay_snippet` 포함). 검증이 하나라도 실패하면 아무것도 쓰지 않는다. [규칙](../docs/catching-analysis-rules.md#catching_wait_pose_search).
+`--objective` 는 `dls` (기본) · `lp` · `robust` 다. 출력은 `wait_pose_candidates.csv` 와 `wait_pose_search_summary.yaml` (`overlay_snippet` 포함). 검증이 하나라도 실패하면 아무것도 쓰지 않는다. [규칙](docs/catching-analysis-rules.md#catching_wait_pose_search).
 
 ### catchability_map · catch_speed_budget · catch_gate_map · catch_search_map
 
@@ -506,7 +506,7 @@ ros2 run rtc_tools catch_search_map --config-dir $CFG --search grid nlp --out-di
 
 - 항력계수 · 공기밀도 · 반지름 · 질량은 기본값이 없다. 값과 출처 라벨 (`file:line`) 을 함께 준다 (C++ preset 에만 있고 YAML 로 노출되지 않아, python 에 박으면 preset 이 바뀌어도 아무것도 실패하지 않는다).
 - 같은 투척 목록으로 세 도구를 잇는 법: `catchability_map … --throws-file <list.json> --out-dir <map>` → `catch_gate_map --map-dir <map> …` → `catch_search_map --throws-file <list.json> --gate-map <gate> …`.
-- `catchability_map` 출력: `candidates.csv` · `throw_summary.csv` · `reason_histogram.csv` · `throw_region.yaml` · `provenance.yaml` · `azimuth_coverage.png` · `manipulability.png`. `catch_search_map` 출력: `verdicts_<search>.csv` · `search_map_summary.json` 외. headline 규약 (seed 하나의 수치, 분모는 전체 격자): [규칙](../docs/catching-analysis-rules.md#catchability_map).
+- `catchability_map` 출력: `candidates.csv` · `throw_summary.csv` · `reason_histogram.csv` · `throw_region.yaml` · `provenance.yaml` · `azimuth_coverage.png` · `manipulability.png`. `catch_search_map` 출력: `verdicts_<search>.csv` · `search_map_summary.json` 외. headline 규약 (seed 하나의 수치, 분모는 전체 격자): [규칙](docs/catching-analysis-rules.md#catchability_map).
 - `catchability_map` 은 python 에서 import 해서도 쓸 수 있다 (`rtc_tools.analysis.catchability_map`: `integrate_flight` · `generate_throw_grid` · `run_judge_batch` · `summarize_throws` 등).
 
 ### catch_throw_design · catch_population
@@ -536,7 +536,7 @@ ros2 run rtc_tools catch_population_report <result> [--show] [--max-flights 400]
 - 모집단 파이프라인: 설계 → 제한 → 모집단 → 탐색 → search 집단 → 구간 → segment 집단 → 뽑기 → 던질 묶음 → (2 단계: `catching_sim_trials` 로 sim) → 쌍 게시 → 포구.
 - 결과 폴더는 설정 하나의 것이다. 이어 돌리면 끝난 단계를 건너뛰고, 설정·입력 YAML 이 바뀌었으면 바뀐 파일을 대며 거부한다 (새 `--out` 을 쓴다). 설정 파일의 형식은 `rtc_tools/utils/catch_population.py` 의 docstring 이다.
 - 던질 묶음 (`<조합>/throws/chunk_NNN.json`) 은 `catching_sim_trials --throws-file` 이 읽는다 ([integrated_bringup](../integrated_bringup/README.md)).
-- 설계 열 · 사전 판정 · 집단 규칙: [catch_throw_design](../docs/catching-analysis-rules.md#catch_throw_design) · [catch_population](../docs/catching-analysis-rules.md#catch_population).
+- 설계 열 · 사전 판정 · 집단 규칙: [catch_throw_design](docs/catching-analysis-rules.md#catch_throw_design) · [catch_population](docs/catching-analysis-rules.md#catch_population).
 
 ### launch 헬퍼와 utils 모듈
 
@@ -563,7 +563,7 @@ arm_core = layout.arm_driver_core        # -1 = pinning 생략
 actions = make_trace_action(context, session_dir=session_dir)   # [] 가능
 ```
 
-**`controller_config`**: 컨트롤러 YAML 은 `include:` 로 여러 파일에 나뉠 수 있다 (규칙: [rtc_controller_manager](../rtc_controller_manager/README.md#컨트롤러-yaml-을-여러-파일로-나누기--include)). 경로로 컨트롤러 YAML 을 읽는 도구와 테스트는 `yaml.safe_load` 대신 `load_controller_config(path, *, config_key=None)` 를 쓴다. 주 파일만 읽으면 조각의 키가 조용히 빠진 트리를 본다. C++ 로더의 mirror 이므로 규칙을 바꾸면 `rtc_controller_manager/src/controller_config_loader.cpp` 와 함께 바꾼다 (PROC-5). `controller_config_leaf_lines` · `unread_leaves` 등 보조 함수는 모듈 docstring 을 본다.
+**`controller_config`**: 컨트롤러 YAML 은 `include:` 로 여러 파일에 나뉠 수 있다 (규칙: [rtc_controller_manager](../rtc_controller_manager/README.md#컨트롤러-yaml-을-여러-파일로-나누기--include)). 경로로 컨트롤러 YAML 을 읽는 도구와 테스트는 `yaml.safe_load` 대신 `load_controller_config(path, *, config_key=None)` 를 쓴다. 주 파일만 읽으면 조각의 키가 조용히 빠진 트리를 본다. C++ 로더의 mirror 이므로 규칙을 바꾸면 `rtc_controller_manager/src/controller_config_loader.cpp` 와 함께 바꾼다. `controller_config_leaf_lines` · `unread_leaves` 등 보조 함수는 모듈 docstring 을 본다.
 
 **`session_dir`**: C++ `rtc_base/logging/session_dir.hpp` 와 같은 결정 로직이다. 로깅 루트 (`resolve_logging_root`) 는 3 단 체인이다.
 
@@ -591,12 +591,12 @@ plots = get_session_subdir("plots")        # 환경변수만 읽는다, 없으�
 
 ## 더 읽기
 
-- 분석 CLI 의 판정 규칙: [catching-analysis-rules.md](../docs/catching-analysis-rules.md) · 시나리오: [catching-sim-trials.md](../docs/catching-sim-trials.md)
+- 분석 CLI 의 판정 규칙: [catching-analysis-rules.md](docs/catching-analysis-rules.md) · 시나리오: [catching-sim-trials.md](../integrated_bringup/docs/catching-sim-trials.md)
 - MJCF/URDF 비교 레퍼런스: [docs/mjcf-urdf-compare.md](docs/mjcf-urdf-compare.md)
-- trace 수집: [docs/tracing.md](../docs/tracing.md) · 테스트: [docs/testing.md](../docs/testing.md)
+- trace 수집: [docs/tracing.md](../docs/tracing.md) · 테스트: [docs/testing.md](../docs/testing.md) · [testing-debug.md](../agent_docs/testing-debug.md) "패키지 안 병렬"
 
 ## 의존성
 
 [package.xml](package.xml) 이 ROS 쪽 (`rclpy` · `rtc_msgs` · `ament_index_python` · `python_qt_binding` 외) 을 갖는다. numpy · scipy · matplotlib · pandas · PyQt5 · `mujoco` 는 cross-workspace 격리 정책상 `package.xml` 이 아니라 venv ([requirements.in](../requirements.in) → [requirements.lock](../requirements.lock)) 책임이다. `rclpy` 만 ROS Jazzy 가 제공한다. MIT.
 
-테스트는 `./build.sh --tests -p rtc_tools` 로 빌드한 뒤 `colcon test --packages-select rtc_tools` 다. `colcon.pkg` 가 pytest 에 `-n 4` 를 넘긴다 ([testing-debug.md](../agent_docs/testing-debug.md) "패키지 안 병렬").
+테스트는 `./build.sh --tests -p rtc_tools` 로 빌드한 뒤 `colcon test --packages-select rtc_tools` 다. `colcon.pkg` 가 pytest 에 `-n 4` 를 넘긴다.

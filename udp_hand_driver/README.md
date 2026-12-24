@@ -144,7 +144,7 @@ ros2 topic echo /hand/calibration/status
 - 손별 키: `<side>.joint_state_names` · `motor_state_names` · `hand_fingertip_names` · `joint_position_offsets_deg` · `joint_direction_signs` · `feedforward_kt`. 없거나 비면 flat 키를 쓴다
 - 파일: `hand_stats_<side>.json` 이 손마다, `hand_timing_log.csv` 는 하나다. CSV 의 `t_total_us` 는 두 트랜잭션을 담은 tick 이고 `t_state_us` 는 마지막 손의 read 끝까지다. `broadcast` 의 손별 `total_us` 는 앞 손의 수신 창을 포함한다
 - link down 은 그 손의 detector 만 판정하고 다른 손을 멈추지 않는다
-- `broadcast` rate 는 write tick (CMD 4 → REQ → RESP 6) 의 `t_total` p99 × 1.1 로 호스트마다 잡는다: IXXAT USB 400, 네이티브 CAN (Thor) 500 (D89, [docs/testing.md](../docs/testing.md) G-5)
+- `broadcast` rate 는 write tick (CMD 4 → REQ → RESP 6) 의 `t_total` p99 × 1.1 로 호스트마다 잡는다: IXXAT USB 400, 네이티브 CAN (Thor) 500 ([런북](docs/canfd-hand-gate.md))
 - activate 중 한 손의 시작이 실패하면 앞 손도 닫고 FAILURE 다 (loop 는 시작하지 않는다)
 
 ### 통신 decimation (`comm_decimation`)
@@ -157,7 +157,7 @@ UDP 부하를 강제로 줄여 보는 테스트용 knob 이다 (기본 `1`). `se
 
 ### ONNX F/T 추론
 
-`1a` 센서 cycle 에서 `FingertipFTInferencer` 가 핑거팁별 접촉 / 힘 추론을 한다: 시작 시 N 샘플로 barometer baseline 보정 → 정규화 + delta + FIFO history → per-fingertip ONNX (`rtc::OnnxEngine`) → contact probability, force(3), direction(3). 설정은 [config/fingertip_ft_inferencer.yaml](config/fingertip_ft_inferencer.yaml) (`ft_inferencer.*`). ORT `Run()` 의 heap 할당은 RT-1 조건부 수용이다 ([invariants-rationale.md](../docs/reference/invariants-rationale.md)).
+`1a` 센서 cycle 에서 `FingertipFTInferencer` 가 핑거팁별 접촉 / 힘 추론을 한다: 시작 시 N 샘플로 barometer baseline 보정 → 정규화 + delta + FIFO history → per-fingertip ONNX (`rtc::OnnxEngine`) → contact probability, force(3), direction(3). 설정은 [config/fingertip_ft_inferencer.yaml](config/fingertip_ft_inferencer.yaml) (`ft_inferencer.*`). ORT `Run()` 은 매 호출 heap 을 할당하며 RT 경로 사용은 조건부 수용이다 ([invariants-rationale.md](../docs/reference/invariants-rationale.md)).
 
 > ⚠️ **capability lockstep.** 컨슈머의 device YAML `devices.<hand_group>.sensor_layout.has_native_contact` · `has_native_displacement` 는 `ft_inferencer.enabled` 와 함께 켜고 꺼야 한다. 추론이 꺼진 채 capability=true 이면 컨트롤러가 항상 0 인 contact probability 를 native signal 로 오인해 grasp detection 이 조용히 무력화된다.
 
@@ -265,7 +265,7 @@ include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `p
 
 ### 로깅 (Logging)
 
-레벨 분류 · 공통 규칙은 [conventions.md §Logging](../agent_docs/conventions.md#logging). 패키지 규칙은 hot path (`RunCommCycle` · `*SharedReq*` · `UdpHandTransport::Send/Recv` · `PreFilter/ApplyFilters` · `FingertipFTInferencer::Infer`, 모두 `loop_rate_hz` 폴링) 에서 정상 경로의 직접 `INFO`/`WARN` 과 `RCLCPP_*_ONCE` 를 금지하고 `*_THROTTLE` 만 쓰는 것이다. THROTTLE 상수는 `udp_hand_logging.hpp` 가 SSoT.
+패키지 규칙은 hot path (`RunCommCycle` · `*SharedReq*` · `UdpHandTransport::Send/Recv` · `PreFilter/ApplyFilters` · `FingertipFTInferencer::Infer`, 모두 `loop_rate_hz` 폴링) 에서 정상 경로의 직접 `INFO`/`WARN` 과 `RCLCPP_*_ONCE` 를 금지하고 `*_THROTTLE` 만 쓰는 것이다. THROTTLE 상수는 `udp_hand_logging.hpp` 가 SSoT.
 
 | 서브-로거 | 사용처 |
 |---|---|
@@ -288,6 +288,7 @@ export RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message}"
 - CAN FD 링크 (수신 창 · deadline 체인 · E-Stop 순서): [canfd_hand_comm.hpp](include/udp_hand_driver/canfd_hand_comm.hpp) 주석
 - mailbox · write gate · E-Stop self-exit: [udp_hand_controller.hpp](include/udp_hand_driver/udp_hand_controller.hpp) · [udp_hand_node.hpp](include/udp_hand_driver/udp_hand_node.hpp) 주석
 - RT 튜닝: [rt-optimization.md](../docs/rt-optimization.md)
+- 로깅: [conventions.md](../agent_docs/conventions.md#logging)
 
 ## 의존성
 

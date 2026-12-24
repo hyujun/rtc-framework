@@ -1,6 +1,6 @@
 # Modification Guide
 
-수정·추가 작업의 **게이트** 다 — 어떤 게이트를 지나고 무엇이 성립해야 완료인가. 단계별 절차는 [docs/modification-procedures.md](../docs/modification-procedures.md) 가 같은 절 이름으로 갖는다.
+수정·추가 작업의 **게이트** 다 — 어떤 게이트를 지나고 무엇이 성립해야 완료인가. 단계별 절차는 [agent_docs/procedures/modification.md](procedures/modification.md) 가 같은 절 이름으로 갖는다.
 
 ## 검증과 실패 대응
 
@@ -53,11 +53,11 @@ Out of scope: <명시적으로 하지 않을 것 — drift 방지>
 - 기존 backend 에 설정 키만 필요하면 backend 를 추가하지 않는다 (ARCH-3 의 "두 번째 구현" 이 아니다). **단일 backend 전용 신규 key 는 `rtc_base` 타입 확장이 아니라 그 backend 의 `Configure()` 에서 nested ROS 2 param 으로 읽는다** (`rtc_base` 타입 변경은 PROC-3 전체 빌드를 부른다). 같은 key 가 두 번째 backend 에 필요해지는 순간이 `rtc_base` 승격 트리거다.
 - 새 backend type 은 `DeviceBackend` interface 를 구현하고 `RTC_REGISTER_DEVICE_BACKEND` 로 등록한다. `ReadState()` / `WriteCommand()` 는 RT-safe 다. 무엇을 채우는지는 design-principles.md §Backend / Controller Layering.
 
-- **group 이름을 바꾸면** config YAML 밖에 박힌 이름까지 전수 grep 한다 (대상 목록: [절차](../docs/modification-procedures.md#renaming-a-device-group)) — `devices:` 만 고치면 조용히 dead topic 이 남는다.
+- **group 이름을 바꾸면** config YAML 밖에 박힌 이름까지 전수 grep 한다 (대상 목록: [절차](procedures/modification.md#renaming-a-device-group)) — `devices:` 만 고치면 조용히 dead topic 이 남는다.
 
 ## Adding a New Thread
 
-- **[thread_layout.yaml](../repo_scripts/config/thread_layout.yaml) manifest 가 원본이다** — tier 상수를 손으로 쓰지 않고, 생성 파일은 **직접 편집하지 않는다** (`gen_thread_layout.py --check` 가 차단). 단계: [절차](../docs/modification-procedures.md#adding-a-new-thread).
+- **[thread_layout.yaml](../repo_scripts/config/thread_layout.yaml) manifest 가 원본이다** — tier 상수를 손으로 쓰지 않고, 생성 파일은 **직접 편집하지 않는다** (`gen_thread_layout.py --check` 가 차단). 단계: [절차](procedures/modification.md#adding-a-new-thread).
 - **각 언어의 리터럴 oracle (손으로 쓴 기대값) 을 함께 갱신한다** — 잘못된 manifest 는 세 언어에서 일치하므로 `--check` 로는 잡히지 않는다.
 - layout **값** 변경 (기존 role 의 코어 이동) 은 리팩터가 아니라 thread model 변경이다 — **E-7**.
 

@@ -116,7 +116,7 @@ void ClosedChainHandle::Initialize() {
     }
   }
 
-  // free-flyer root 는 held (WD-38): 독립 · 종속 어느 쪽도 아니다. 구속 없는 항등 축약은 모든
+  // free-flyer root 는 held: 독립 · 종속 어느 쪽도 아니다. 구속 없는 항등 축약은 모든
   // movable 이 독립이라 free-flyer 가 아래 단일-DoF 검사에서 거부된다 (G = I 가 n_a == nv 전제).
   held_root_ = !identity_ && IsFreeFlyerRoot(model);
   if (held_root_ && HasWorldAnchoredConstraint(constraints_)) {

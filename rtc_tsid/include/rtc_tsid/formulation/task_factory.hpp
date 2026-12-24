@@ -18,7 +18,7 @@ namespace rtc::tsid {
 
 // ────────────────────────────────────────────────
 // YAML task / constraint dispatch — the one place a `type:` string becomes a
-// rtc_tsid task or constraint (WD-58). Init time only: allocates and throws.
+// rtc_tsid task or constraint. Init time only: allocates and throws.
 //
 //   tasks:        {<key>: {type: posture | se3 | force | com | contact_consistency |
 //                                object_wrench | internal_force | object_se3, …}}

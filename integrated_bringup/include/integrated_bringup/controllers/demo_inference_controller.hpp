@@ -149,6 +149,15 @@ struct ObjectPoseSample {
   std::uint32_t sequence{0};
 };
 
+/// ### Contract (구속 규범 — 깨면 조용히 틀린다)
+///   - 실패 (입력 unreadable · `Run()` false · 비유한 출력 · closed-chain held · 물체 stale) 는 전
+///   device 를 래치된 자세로 hold 한다 (부분 적용 없음). recurrent state 와 reach trigger 는 액션
+///   전체가 수락됐을 때만 전진한다.
+///   - 활성화 경계에서는 나이가 아니라 새 샘플 이 기준이다 — 재활성 후 새 입력이 도착할 때까지
+///   hold.
+///   - 명령 tail 의 rate bound 는 직전 명령 기준이다 (측정 q 기준이면 서보 지연이 명령을 묶는다).
+///   activation · hold 직후에는 측정 q 에서 재시작한다.
+///   - 엔진은 생성자 주입이고 `is_initialized()` 게이트가 configure 를 막는다.
 class DemoInferenceController final : public RTControllerInterface {
  public:
   /// Fixed capacities. The tick path indexes these, so they bound every buffer

@@ -71,7 +71,11 @@ ros2 param set /demo_joint_controller/demo_joint_controller grasp_controller_typ
 ```
 
 - **손이 quiet 할 때만 수락한다.** contact_stop latch 가 걸려 있지 않고 force_pi FSM 이 `kIdle` 이어야 한다. 아니면 사유와 함께 거부된다 (`GraspModeChangeRejectReason`). 이미 활성인 모드를 다시 요청하면 항상 수락한다.
-- `force_pi` 는 `force_pi_grasp` 블록이 있는 config 에서만 가능하다. 블록 유무가 capability 이고 모드가 지금 어느 법칙이 도는가다 ([agent_docs/controllers.md](../../agent_docs/controllers.md#graspcontroller-force-pi-internal-only)).
+- `force_pi` 는 `force_pi_grasp` 블록이 있는 config 에서만 가능하다. 블록 유무가 capability 이고 모드가 지금 어느 법칙이 도는가다.
 - Force-PI grasp / release 는 `/<config_key>/grasp_command` 서비스 (`rtc_msgs/srv/GraspCommand`) 로 한다. 활성 모드가 `force_pi` 가 아니면 `ok=false` 와 사유 (`GraspCommandRejectReason`) 로 명시적으로 거부한다.
 - GUI Grasp 탭의 `▶ Grasp` / `■ Release` 도 같은 서비스를 쓴다. 선택한 컨트롤러의 실제 모드를 읽어 `mode: force_pi` 일 때만 버튼을 활성화하고, `Grasp mode:` 콤보박스와 `Set Mode` 로 위 파라미터를 바꾼다. 거부 사유는 그대로 표시한다 ([demo-controller-gui.md](demo-controller-gui.md)).
 - force_pi 모드에서는 phase 전이가 `[grasp:force_pi] phase X -> Y target_force=...N` 로, 상태 스냅샷이 2 초 간격 `[grasp] type=... active=.../... max_force=...N` 로 로그에 나온다.
+
+## 더 읽기
+
+- [agent_docs/controllers.md](../../agent_docs/controllers.md#graspcontroller-force-pi-internal-only) — GraspController (Force-PI) 계약

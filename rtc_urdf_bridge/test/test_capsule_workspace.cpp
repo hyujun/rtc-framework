@@ -438,7 +438,7 @@ TEST(CapsuleWorkspace, DegenerateCapsuleBothOrders) {
 // ── lever arm 상한 ──────────────────────────────────────────────────────────
 
 TEST(CapsuleWorkspace, LeverArmBoundBoundsDistanceChange) {
-  // |d(q + Δ) − d(q)| ≤ c_j ‖Δ‖∞ — c_j 가 정말 상한인지 (formulation §1.3 노드 사이 여유의 전제).
+  // |d(q + Δ) − d(q)| ≤ c_j ‖Δ‖∞ — c_j 가 정말 상한인지 (노드 사이 여유의 전제).
   Fixture fx;
   fx.Bind(SpecYaml(1.0, false, kPairs, {"l_upper", "l_fore", "l_hand"}), true);
   std::mt19937 rng(5);

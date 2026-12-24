@@ -4,7 +4,7 @@
 
 ## 개요
 
-`RtControllerNode` (`rclcpp_lifecycle::LifecycleNode`) 가 `control_rate` YAML 주기로 `clock_nanosleep` 제어 루프를 돌리고, 등록된 컨트롤러를 수명 관리하며, 디바이스 워치독과 글로벌 E-STOP 을 맡는다. 범위·default 는 [invariants.md](../agent_docs/invariants.md) §RT Path Invariants 가 SSoT 다. 퍼블리시·CSV 로깅은 락-프리 SPSC 로 non-RT 스레드에 넘긴다.
+`RtControllerNode` (`rclcpp_lifecycle::LifecycleNode`) 가 `control_rate` YAML 주기로 `clock_nanosleep` 제어 루프를 돌리고, 등록된 컨트롤러를 수명 관리하며, 디바이스 워치독과 글로벌 E-STOP 을 맡는다. 퍼블리시·CSV 로깅은 락-프리 SPSC 로 non-RT 스레드에 넘긴다.
 
 **이 패키지에는 실행 파일이 없다.** 정적 라이브러리 `librtc_controller_manager_lib.a` 를 export 하고, 로봇별 bringup 패키지가 `rtc::RtControllerMain(argc, argv, node_name)` 을 호출해 자기 실행 파일을 만든다. 실행 파일은 `integrated_bringup` 의 `integrated_rt_controller` 이며 ROS 노드 이름도 같다. 로봇 데이터 (`control_rate` · `devices` · `urdf`) 와 launch 는 [integrated_bringup](../integrated_bringup/README.md) 소유다.
 
@@ -96,7 +96,7 @@ CM 은 device-wire 토픽을 직접 만들지 않는다. `DeviceBackend` 구현�
 | CM 고정 | `RtControllerNode` (YAML 무관) | 위 표의 `/system/estop_status` · `/rtc_cm/*` |
 | controller-owned | 컨트롤러별 `LifecycleNode` (YAML `topics:` 전부) | `target` · `grasp_state` · `wbc_state` · `tof_snapshot` · `<config_key>/transforms` |
 
-controller YAML 에는 `ownership:` 필드가 없고 `topics:` entry 는 전부 controller-owned 다. CM 은 controller sub/pub 을 만들지 않고 SPSC snapshot 만 운반한다 (유효한 role 문자열은 [rtc_controller_interface/README.md](../rtc_controller_interface/README.md) §퍼블리시 역할). 각 컨트롤러는 `/<config_key>` 네임스페이스의 자기 노드에서 gain 파라미터를 노출한다 ([agent_docs/controllers.md](../agent_docs/controllers.md) §Gains).
+controller YAML 에는 `ownership:` 필드가 없고 `topics:` entry 는 전부 controller-owned 다. CM 은 controller sub/pub 을 만들지 않고 SPSC snapshot 만 운반한다 (유효한 role 문자열은 [rtc_controller_interface/README.md](../rtc_controller_interface/README.md) §퍼블리시 역할). 각 컨트롤러는 `/<config_key>` 네임스페이스의 자기 노드에서 gain 파라미터를 노출한다.
 
 **명령 순서 규약**: `WriteCommand` 의 `slot.commands` 와 발행 메시지는 항상 `joint_command_names` 순서이며 backend 는 command-side reorder 를 하지 않는다. wire 순서가 다른 디바이스는 수신자가 메시지의 `joint_names` 로 재정렬한다. state-side 는 반대로 backend 가 첫 named 메시지에서 reorder map 을 만든다.
 
@@ -225,12 +225,12 @@ deactivate 만 담은 요청은 거부된다 (single-active) — 내리려면 �
 
 - `TriggerGlobalEstop()` 은 멱등이다. 모든 컨트롤러에 `TriggerEstop()` + `SetHandEstop(true)` 를 전파한다
 - RT 루프는 E-STOP 후에도 계속 돌고 (타이밍 · 로깅 유지) **actuator 로 나가는 command 는 CM 이 차단**한다 (아래 §E-STOP 시 actuator command 차단)
-- `/system/estop_status` 는 `true` 를 non-RT `DrainLog()` (100 Hz) 에서 늦게 발행한다 — `TriggerGlobalEstop` 이 RT 에서 도달 가능해 plain publisher 호출은 RT-10 위반이기 때문이다
+- `/system/estop_status` 는 `true` 를 non-RT `DrainLog()` (100 Hz) 에서 늦게 발행한다 — `TriggerGlobalEstop` 이 RT 에서 도달 가능해 plain publisher 호출은 RT 경로에서 허용되지 않기 때문이다
 - 늦게 뜬 구독자가 현재 값을 받으려면 구독자도 **transient_local** 이어야 한다 (volatile 구독자는 매칭되지만 이력을 못 받는다). in-tree 구독자는 모두 그렇다. 발행자는 만들어질 때 현재 값을 한 번 발행한다
 
 #### 글로벌 E-STOP 해제 (`/rtc_cm/clear_estop` 서비스)
 
-걸린 래치를 밖에서 내리는 유일한 경로다. `reset_fault` 의 글로벌 판 대응물이며 **양방향으로 분리돼 있다 (E-8)**: 둘 중 하나를 풀어도 다른 쪽은 그대로다. `message` 가 다른 쪽이 아직 걸려 있음을 알려 준다.
+걸린 래치를 밖에서 내리는 유일한 경로다. `reset_fault` 의 글로벌 판 대응물이며 **양방향으로 분리돼 있다**: 둘 중 하나를 풀어도 다른 쪽은 그대로다. `message` 가 다른 쪽이 아직 걸려 있음을 알려 준다.
 
 > **wire 계약** — `reason_ack` 의미, `ok` 판정 기준, 거부 4종의 구분은 [`rtc_msgs/srv/ClearEstop.srv`](../rtc_msgs/srv/ClearEstop.srv) 주석이 SSoT 다. 아래는 CM 쪽 메커니즘만 다룬다.
 
@@ -335,7 +335,7 @@ latch 가 서면 (또는 해제 검증 창 동안) 컨트롤러 output 은 `Devi
 
 ### 설정 파일
 
-이 패키지는 **default YAML 을 동봉하지 않는다.** 모든 파라미터는 robot-agnostic 코드 기본값으로 declare 되고 (`devices` · `urdf` 는 미선언), production 값은 `<robot>_bringup` 의 YAML 이 단독 소유한다 (ARCH-1). 예: `integrated_bringup/config/{ur5e_p1a,iiwa7_leap}/sim.yaml`. 새 robot 은 자체 YAML 을 만들어 launch 에서 주입한다.
+이 패키지는 **default YAML 을 동봉하지 않는다.** 모든 파라미터는 robot-agnostic 코드 기본값으로 declare 되고 (`devices` · `urdf` 는 미선언), production 값은 `<robot>_bringup` 의 YAML 이 단독 소유한다. 예: `integrated_bringup/config/{ur5e_p1a,iiwa7_leap}/sim.yaml`. 새 robot 은 자체 YAML 을 만들어 launch 에서 주입한다.
 
 `config_variant` 파라미터가 컨트롤러 YAML 경로 `<pkg_share>/config/<config_variant>/controllers/<config_key>.yaml` 을 정한다 (빈 값이면 `config/controllers/`). 구성은 세 갈래다:
 
@@ -474,7 +474,7 @@ rtc_controller_manager/
 ## 더 읽기
 
 - E-STOP · command type · 3-pass 생성의 근거: [architecture-rationale.md](../docs/reference/architecture-rationale.md#controller-manager--e-stop--command-type-근거)
-- 스레드·데이터 흐름 규범: [architecture.md](../agent_docs/architecture.md) · RT 불변식: [invariants.md](../agent_docs/invariants.md)
+- 스레드·데이터 흐름 규범: [architecture.md](../agent_docs/architecture.md) · RT 불변식·`control_rate` 범위: [invariants.md](../agent_docs/invariants.md) · gain: [controllers.md](../agent_docs/controllers.md)
 - RT 환경 설정: [rt-optimization.md](../docs/rt-optimization.md)
 - 컨트롤러 인터페이스·lifecycle 훅: [rtc_controller_interface/README.md](../rtc_controller_interface/README.md)
 - srv 계약: [rtc_msgs/README.md](../rtc_msgs/README.md) · 로봇별 YAML·launch: [integrated_bringup/README.md](../integrated_bringup/README.md)

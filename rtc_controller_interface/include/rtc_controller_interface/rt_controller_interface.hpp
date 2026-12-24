@@ -202,8 +202,11 @@ class RTControllerInterface {
   //   on_shutdown:   delegate to on_cleanup
   //   on_error:      no-op SUCCESS  (subclass may TriggerEstop() here)
   //
-  // Overrides that add work MUST call the base implementation first (or
-  // handle LoadConfig / node_ themselves).
+  // An on_configure override that adds work MUST call the base implementation
+  // first (or handle LoadConfig / node_ itself). An on_activate override MUST
+  // call the base too, after resetting its own state: the base is what
+  // invalidates targets queued while Inactive, and an override that skips it
+  // applies a stale target on the first tick after re-activation.
   //
   // Hold-target initialisation is owned by the controller (not CM): on the
   // first Compute() tick after activation each controller seeds its target

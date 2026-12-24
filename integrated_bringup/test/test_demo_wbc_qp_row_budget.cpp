@@ -145,7 +145,7 @@ TEST(DemoWbcQpRowBudget, Ur5eP1bHoldsEveryRowWithAllContactsActive) {
                        fx::kUr5eArmDof + fx::kP1bHandDof});
 }
 
-// ── The YAML dispatch fingerprint (WD-58) ────────────────────────────────────
+// ── The YAML dispatch fingerprint ────────────────────────────────────
 //
 // What the tsid.tasks / tsid.constraints dispatch builds on a shipped config,
 // in YAML order — each entry's key, type, resolved Name, priority, weight,

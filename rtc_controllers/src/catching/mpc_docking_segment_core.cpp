@@ -2926,7 +2926,7 @@ bool MpcDockingSegmentCore::Solve(const MpcDockingSegmentCoreInput& in,
     }
     out.start_us = MicrosSince(t0) - out.qp_us;
   }
-  // The angular term's coefficients, held from the start point on (D12).
+  // The angular term's coefficients, held from the start point on.
   if (ang_on_) {
     StageBegin(MpcDockingStage::kLinearize);
     TrajectoryFromZ(z_);

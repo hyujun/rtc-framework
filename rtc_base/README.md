@@ -6,7 +6,7 @@ RTC 프레임워크의 헤더 전용 실시간 인프라 라이브러리. **유�
 
 ## 개요
 
-정기 tick 제어 루프 (rate-agnostic; `control_rate` YAML — default·설계 범위는 [invariants.md](../agent_docs/invariants.md) §RT Path Invariants) 에서 쓸 수 있는 공유 데이터 타입, 락-프리 동기화 프리미티브, 신호 처리 필터, 스레드 구성, 타이밍 프로파일링, 로깅 인프라를 제공합니다. 거의 모든 `rtc_*` 패키지가 의존하므로 이 패키지의 변경은 전체 빌드·테스트 대상입니다 (PROC-3).
+정기 tick 제어 루프 (rate-agnostic; `control_rate` YAML — default 500 Hz, 설계 범위 100 – 5000 Hz) 에서 쓸 수 있는 공유 데이터 타입, 락-프리 동기화 프리미티브, 신호 처리 필터, 스레드 구성, 타이밍 프로파일링, 로깅 인프라를 제공합니다. 거의 모든 `rtc_*` 패키지가 의존하므로 이 패키지의 변경은 전체 빌드·테스트 대상입니다.
 
 - 헤더 전용 -- 링크 타임 의존성 없음 (예외: 트레이싱 opt-in 시 `rtc_tracing` 공유 라이브러리)
 - RT 경로에서 힙 할당·시스템 콜 금지, RT-safe 함수는 `noexcept`
@@ -60,7 +60,7 @@ auto snapshot = state_lock.Load();            // 다른 스레드, lock-free
 | `tracing/` | `trace_scope.hpp`, `rtc_tracepoints.hpp` | `RTC_TRACE_SCOPE` (opt-in) |
 | `utils/` | `clamp_commands.hpp`, `device_passthrough.hpp` | `ClampSymmetric`, `ClampRange`, `PassthroughSecondaryDevices` |
 
-`test/include/rtc_base/testing/` 의 헤더는 **test 전용**이라 install 되지 않습니다 (형제 패키지는 `rtc_base_add_test_includes()` 로 소비). 사용 계약은 각 헤더 상단 주석이 SSoT 이고 ASan 과의 제약은 [docs/testing.md](../docs/testing.md) 에 있습니다.
+`test/include/rtc_base/testing/` 의 헤더는 **test 전용**이라 install 되지 않습니다 (형제 패키지는 `rtc_base_add_test_includes()` 로 소비). 사용 계약은 각 헤더 상단 주석이 SSoT 이고 ASan 과의 제약도 그 주석에 있습니다.
 
 ### 타입 (`types/types.hpp`)
 
@@ -89,7 +89,7 @@ auto snapshot = state_lock.Load();            // 다른 스레드, lock-free
 | `PublishRole` | `kRobotTransforms` (`tf2_msgs/TFMessage`). 구독 역할은 `target` 하나뿐이라 enum 이 없다 |
 | `DeviceCapability` | `kNone`, `kJointState`, `kMotorState`, `kSensorData`, `kInference`, `kFloatingBase`, `kImuState` (비트마스크) |
 | `StateLane` · `IsLaneReadable` · `IsDeviceReadable` | lane 별 hole_mask 로 슬롯 freshness 판정 |
-| `SteadyNowNs` · `SensorGroupAgeNs` · `IsSensorGroupFresh` · `BaseAgeNs` · `IsBaseFresh` · `ImuSiteAgeNs` · `IsImuSiteFresh` · `JointAgeNs` | 수신축 (`steady_clock`) 나이·freshness. 판정 규범은 [invariants.md](../agent_docs/invariants.md) |
+| `SteadyNowNs` · `SensorGroupAgeNs` · `IsSensorGroupFresh` · `BaseAgeNs` · `IsBaseFresh` · `ImuSiteAgeNs` · `IsImuSiteFresh` · `JointAgeNs` | 수신축 (`steady_clock`) 나이·freshness |
 
 `GoalTypeToString()` / `CommandTypeToString()` / `PublishRoleToString()` 는 `constexpr` 이고, `CommandTypeToString()` 은 `JointCommand.command_type` 와 같은 와이어 문자열 (`"position"` / `"torque"` / `"pd_feedforward"`) 을 반환합니다.
 
@@ -202,7 +202,7 @@ CM (`CmTimingBuffer`), MPC (`MpcTimingBuffer`), hand (`HandTimingBuffer`) 가 `R
 | `SelectMpcWorkerSlots()` / `MpcWorkerThreadConfig()` | profile 의 MPC worker slot / worker `i` 설정 (`main` 상속, 이름 `mpc_worker_<i>`) |
 | `GetThreadStats()` / `GetThreadMetrics()` | 레이턴시 통계 (min/max/avg) / 포괄 통계 (jitter, p95, p99 포함) |
 
-`ConfigureRtHeap()` (`rt_heap.hpp`) 는 glibc `mallopt(M_TRIM_THRESHOLD, -1)` + `mallopt(M_MMAP_MAX, 0)` 로 warmup 이후의 할당·해제가 syscall 이 되지 않게 합니다. `mlockall` (RT-HOST-1) 과 함께 RT 프로세스 main 진입 직후 1회 부르며 (프로세스 전역), 실패는 `false` 이고 호출자가 경고하고 계속 돕니다. 대가는 RSS 가 최대치에 머무는 것입니다 ([invariants.md](../agent_docs/invariants.md) RT 절의 ONNX Runtime 수용 조건 1).
+`ConfigureRtHeap()` (`rt_heap.hpp`) 는 glibc `mallopt(M_TRIM_THRESHOLD, -1)` + `mallopt(M_MMAP_MAX, 0)` 로 warmup 이후의 할당·해제가 syscall 이 되지 않게 합니다. `mlockall` (RT-HOST-1) 과 함께 RT 프로세스 main 진입 직후 1회 부르며 (프로세스 전역), 실패는 `false` 이고 호출자가 경고하고 계속 돕니다. 대가는 RSS 가 최대치에 머무는 것입니다. 이 호출은 ONNX Runtime 을 RT 경로에서 쓰는 수용 조건 중 하나입니다.
 
 #### SeqLock (`seqlock.hpp`)
 
@@ -298,7 +298,7 @@ RT hot-path 를 Perfetto 로 관찰하는 LTTng UST scoped span 입니다. **컴
 ## 더 읽기
 
 - [architecture.md](../agent_docs/architecture.md) -- threading, data flow, Execution Contexts 판정표
-- [invariants.md](../agent_docs/invariants.md) -- RT / ARCH 규범 (이 패키지의 헤더가 따르는 RT-1 ~ RT-10)
+- [invariants.md](../agent_docs/invariants.md) -- RT / ARCH 규범 (RT-1 ~ RT-10), `control_rate` 범위, freshness 판정, ONNX 수용 조건
 - [rt-optimization.md](../docs/rt-optimization.md) · [tracing.md](../docs/tracing.md) · [testing.md](../docs/testing.md)
 - [thread_layout.yaml](../repo_scripts/config/thread_layout.yaml) -- 스레드 레이아웃 SSoT
 

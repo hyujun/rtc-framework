@@ -1,6 +1,6 @@
 # 포구 sim 시행 실행 안내
 
-`demo_catching_controller` 를 MuJoCo sim 에서 시험하는 방법이다. 투척 하나는 포구 순환 하나 (ARMED → 포구 → RETREAT → ARMED) 이고, 이 문서는 그 투척을 던지는 명령, 입력 파일 형식, 결과 파일과 읽는 법을 정리한다. 컨트롤러 진단 CSV 의 열은 [catching_diag_log_pod.hpp](../integrated_bringup/include/integrated_bringup/logging/catching_diag_log_pod.hpp), launch 인자는 [README](../integrated_bringup/README.md#launch-파일) 가 갖는다.
+`demo_catching_controller` 를 MuJoCo sim 에서 시험하는 방법이다. 투척 하나는 포구 순환 하나 (ARMED → 포구 → RETREAT → ARMED) 이고, 이 문서는 그 투척을 던지는 명령, 입력 파일 형식, 결과 파일과 읽는 법을 정리한다. 컨트롤러 진단 CSV 의 열은 [catching_diag_log_pod.hpp](../include/integrated_bringup/logging/catching_diag_log_pod.hpp), launch 인자는 [README](../README.md#launch-파일) 가 갖는다.
 
 ## 1. 한 번 던지기
 
@@ -115,8 +115,8 @@ ros2 run integrated_bringup catching_sim_trials <out> --dist hand_lhs --n 150 --
 - `outcome` — 시행 판정 (RETREAT 진입 때 발행된 값). `cycle_closed` — 순환이 닫혔는가.
 - `err_q_at_throw` — 투척 순간의 대기 자세 정렬 오차. `armed_at_throw` — 투척 직전 컨트롤러가 발행한 무장 상태.
 - `truth_csv` — `<out>` 기준 파일 이름. `wall_t_relative_offset` — 이 기록을 `catching_diag.csv` 의 시간축에 잇는 오프셋 (sim 이 벽시계보다 느리면 흐른다).
-- 같은 시행의 컨트롤러 쪽 기록은 세션 폴더 (`logging_data/<세션>/controllers/demo_catching_controller/`) 에 있고, 두 기록을 잇고 성공률을 내는 것은 `rtc_tools` 의 `catching_trials` 다 ([rtc_tools README](../rtc_tools/README.md)). `sim_lanes:=true` 로 띄웠다면 `<세션>/sim/{clock_lane,ball_contact_lane}.csv` 도 같은 세션에 남아 `catching_trials` 가 시행에 잇는다.
-- 성공의 기준은 `final_outcome` 이 아니라 `catching_trials` 의 `truth_success` 다 ([catching_trials.py](../rtc_tools/rtc_tools/analysis/catching_trials.py)). `final_outcome` 은 마지막으로 발행된 label 이라 새 순환이 시작되지 않은 투척에는 앞 투척의 값이 남는다.
+- 같은 시행의 컨트롤러 쪽 기록은 세션 폴더 (`logging_data/<세션>/controllers/demo_catching_controller/`) 에 있고, 두 기록을 잇고 성공률을 내는 것은 `rtc_tools` 의 `catching_trials` 다 ([rtc_tools README](../../rtc_tools/README.md)). `sim_lanes:=true` 로 띄웠다면 `<세션>/sim/{clock_lane,ball_contact_lane}.csv` 도 같은 세션에 남아 `catching_trials` 가 시행에 잇는다.
+- 성공의 기준은 `final_outcome` 이 아니라 `catching_trials` 의 `truth_success` 다 ([catching_trials.py](../../rtc_tools/rtc_tools/analysis/catching_trials.py)). `final_outcome` 은 마지막으로 발행된 label 이라 새 순환이 시작되지 않은 투척에는 앞 투척의 값이 남는다.
 
 ## 5. 포구 모집단의 sim 단계 (`catch_population_trials`)
 
@@ -172,7 +172,7 @@ ros2 run integrated_bringup catch_population_trials --config <파일> --out <결
 | `run_all.sh` | `DATA=… PLAN=<plan 파일> run_all.sh`. plan 의 unit 을 차례로 돌린다. 다시 띄우면 `DONE` 은 건너뛴다. rig 실패만 `<dir>.fail<N>` 으로 치우고 같은 seed 로 `MAX_TRY` (기본 3) 번까지 다시 돌린다. `$DATA/STOP` 이 있으면 그 unit 뒤에 멈춘다. `with_verify_hold.sh` 로 띄운다 |
 | `analyse_unit.sh` | `analyse_unit.sh <ur5e_p1b\|iiwa7_leap> <unit>...`. 끝난 unit 에 `catching_trials` 와 `tc_vector.py` 를 돌려 `<unit>/ct/` 에 쓴다. unit 을 모으는 중에는 돌리지 않는다 |
 | `mk_overlay.py` | `mk_overlay.py <out.yaml> <p1b\|leap> <closed_form\|mpc\|mpc_docking> [grid\|nlp [tennis\|beanbag\|hard]] [--set <key>=<value>]…`. 한 arm 의 overlay (구간 mode, 선택적으로 탐색 mode · sim 의 공) 를 쓴다. `--set` 은 컨트롤러 값 하나를 더 적고 (key 는 `catching` 아래의 미러 이름), 출하 트리에 없는 key · 다른 타입의 값은 거부한다. `catch_population_trials` 는 overlay 대신 launch 인자를 쓰므로 이 도구는 `run_unit.sh` 용이다 |
-| `summarize.py` | G-1 판정: `--cfg <config dir> --overlay-cf … --overlay-mpc … --cf <unit>… --mpc <unit>…`. N arm 의 기록: `--cfg <config dir> --unit <unit>… [--vary <미러>]… [--all-pairs] [--allow-mixed-build] [--json out.json]` (아무것도 판정하지 않는다) |
+| `summarize.py` | 두 arm 의 짝 판정: `--cfg <config dir> --overlay-cf … --overlay-mpc … --cf <unit>… --mpc <unit>…`. N arm 의 기록: `--cfg <config dir> --unit <unit>… [--vary <미러>]… [--all-pairs] [--allow-mixed-build] [--json out.json]` (아무것도 판정하지 않는다) |
 | `unit_report.py` | `unit_report.py <unit>... [--json out.json]`. unit 하나가 기록한 것을 그대로 낸다 (투척 수 · HOLD · ABORT_SAFE · `final_outcome` 별 수, 계획기 wake, 구간 풀이 표, RT 구간 lane). 판정하지 않는다 |
 | `tc_vector.py` | `analyse_unit.sh` 가 부르는 shim (분석은 설치되는 `integrated_bringup.catching_tc_vector`) |
 | `check_startup.py` · `check_segment_mode.py` · `expect_kv.py` | `run_unit.sh` 가 부르는 보조 (기동 판정 · mode 줄 대조 · 기대값 대조) |
@@ -235,7 +235,7 @@ python3 integrated_bringup/tools/catch_frame/show_catch_frame.py <ur5e_p1b|iiwa7
 - `report.py <profile>` — 저장된 판정에서 값을 계산해 보고서를 낸다. simulator 를 쓰지 않아 원자료에서 언제든 다시 계산된다.
 - `rig_config.py` · `rig.py` — 위 두 스크립트가 쓰는 입력 읽기와 MuJoCo rig 이다 (직접 실행하지 않는다).
 - `DATA` 가 없으면 거부하고, `OMP_NUM_THREADS=1` 이 아니어도 거부한다. **측정하는 동안 빌드를 돌리지 않는다.** store 의 결과가 이번 실행이 묻는 조건과 다르면 거부한다 — 상자나 규칙을 바꿨으면 그 단계부터의 store 를 치우고 다시 날린다.
-- 테스트: `test/test_docking_ident_config.py` 는 colcon 에서 돈다. `test/test_docking_ident_rig.py` 는 mujoco 가 필요해 colcon 에서는 skip 이므로, rig 를 고쳤으면 venv 로 직접 돌린다 ([testing.md](testing.md#test-commands)).
+- 테스트: `test/test_docking_ident_config.py` 는 colcon 에서 돈다. `test/test_docking_ident_rig.py` 는 mujoco 가 필요해 colcon 에서는 skip 이므로, rig 를 고쳤으면 venv 로 직접 돌린다 ([testing.md](../../docs/testing.md#test-commands)).
 
 ## 7. 추정기 profile 과 맞춰야 하는 값
 
@@ -247,5 +247,5 @@ python3 integrated_bringup/tools/catch_frame/show_catch_frame.py <ur5e_p1b|iiwa7
 | `time.max_future_skew_s` (0.1) | 컨트롤러 YAML (`catching:` 아래) `sim.io.future_tol` | 같은 자릿수 — 공 토픽의 stamp 축이 sim 축이라 wall 을 위상 오차만큼 앞설 수 있다 |
 | `measurement.position_covariance_m2` ((5 mm)² 대각) | `mujoco_simulator.yaml` `projectile_ball.publish.position_noise_stddev_m` | 짝 |
 
-예측 지평 · stamp 의 수신 계약은 [traj_input.hpp](../integrated_bringup/include/integrated_bringup/controllers/catching/traj_input.hpp) 가,
-공 토픽의 stamp 규약은 [rtc_mujoco_sim/README.md](../rtc_mujoco_sim/README.md) §Projectile Ball 의 stamp 항목이다.
+예측 지평 · stamp 의 수신 계약은 [traj_input.hpp](../include/integrated_bringup/controllers/catching/traj_input.hpp) 가,
+공 토픽의 stamp 규약은 [rtc_mujoco_sim/README.md](../../rtc_mujoco_sim/README.md) §Projectile Ball 의 stamp 항목이다.

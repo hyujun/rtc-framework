@@ -113,7 +113,7 @@ void RtClosedChainHandle::Initialize() {
     }
   }
 
-  // free-flyer root 는 held (WD-38, ClosedChainHandle 과 같은 계약): 독립 · 종속 어느 쪽도 아니다.
+  // free-flyer root 는 held (ClosedChainHandle 과 같은 계약): 독립 · 종속 어느 쪽도 아니다.
   // 항등 경로는 free-flyer 가 독립으로 들어가 아래 단일-DoF 검사에서 거부된다.
   held_root_ = !identity_ && IsFreeFlyerRoot(model);
   if (held_root_ && HasWorldAnchoredConstraint(constraints_)) {

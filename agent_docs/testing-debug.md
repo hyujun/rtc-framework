@@ -4,7 +4,7 @@
 
 ## Sensor Matrix
 
-- 변경한 위치의 행을 [Sensor Matrix](../docs/testing.md#sensor-matrix) 에서 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다 ([AGENTS.md](../AGENTS.md) §5). 패키지나 테스트 구성을 바꾸면 그 행을 같은 변경에서 갱신한다 (PROC-1).
+- 변경한 위치의 행을 [Sensor Matrix](sensor-matrix.md) 에서 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다 ([AGENTS.md](../AGENTS.md) §5). 패키지나 테스트 구성을 바꾸면 그 행을 같은 변경에서 갱신한다 (PROC-1).
 - 테스트는 기본으로 빌드되지 않는다 — `./build.sh --tests [-p <pkg>]` 가 먼저다. 테스트 없이 빌드한 패키지는 실패가 아니라 "0 tests" 를 보고한다.
 - `rtc_base` / `rtc_msgs` 변경은 전체 downstream 이다 (PROC-3).
 - **skip 은 통과가 아니라 미검증이다.** 정책 파일 · optional dep · HW 가 있어야 도는 테스트가 skip 됐으면 그 사실을 보고한다.
@@ -81,7 +81,7 @@
 - **관측 채널이 fallback 에 가려진다** — assert 하는 값이 다른 경로로도 같은 값을 낸다. 관측을 fallback 이 건드리지 않는 채널로 옮긴다.
 - **게이트가 닫힌 쪽에서 수치적으로 inert 하다** — 곱셈으로 꺼지는 게인·플래그 (`k = 0`, `α = 0`) 는 게이트를 지워도 같은 출력을 낸다. 출력이 아니라 게이트 자체를 드러내는 진단 플래그로 pin 하고, 양성 케이스를 함께 둔다.
 
-원복 절차 (mutation 스크립트를 쓰기 **전에** [Mutation 루프](../docs/testing.md#mutation-루프) 를 연다 — 무변형 대조 1회와 첫 mutant 의 red 를 본 뒤에 루프를 믿는다):
+원복 절차 (mutation 스크립트를 쓰기 **전에** [Mutation 루프](procedures/verification.md#mutation-루프) 를 연다 — 무변형 대조 1회와 첫 mutant 의 red 를 본 뒤에 루프를 믿는다):
 
 - 원복은 **파일 단위 restore** 로 되돌린다 — `git checkout -- .` 은 미커밋 작업까지 날린다. 검증 대상 파일 자체가 미커밋이면 명시적 백업 사본에서 복구한다.
 - mtime 을 보존하는 복사 (`cp -p`, `shutil.copy2`) 로 복구하지 않는다 — make 가 재컴파일을 건너뛰어 원복된 바이너리가 남는다. 복구 뒤 반드시 `touch <파일>` 하고 재빌드하며, 빌드가 실제로 돌았는지 소요 시간으로 확인한다.
@@ -126,7 +126,7 @@ RT tick 이 heap 을 안 만진다는 주장을 재는 sensor 는 셋이고, 선
 
 ## Test 측정
 
-테스트 카운트·suite 목록은 박제하지 않는다 (AP-DOC-1) — 직접 측정한다. 명령은 [절차](../docs/modification-procedures.md#빌드테스트) 가 갖고, 여기에는 **무엇을 믿지 않는가** 만 둔다.
+테스트 카운트·suite 목록은 박제하지 않는다 (AP-DOC-1) — 직접 측정한다. 명령은 [절차](procedures/modification.md#빌드테스트) 가 갖고, 여기에는 **무엇을 믿지 않는가** 만 둔다.
 
 - 판정은 "실패 0건" 이 아니라 **이번 호출이 만든 산출물** 로 한다 — 읽기 전에 지우고, 없으면 실패다. `colcon test-result` 는 남아 있는 XML 을 전부 합산하고 `colcon test` 가 돌지 않았어도 이전 결과로 답한다.
 - **`colcon test` 의 종료 코드는 테스트 실패를 말하지 않는다** — 종료 코드로 판정하려면 `--return-code-on-test-failure` 를 붙인다.

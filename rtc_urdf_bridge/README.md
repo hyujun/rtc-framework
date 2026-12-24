@@ -106,8 +106,7 @@ full 모델을 세운 직후 fixed joint 를 흡수한 **composite body 의 관�
 
 ### RtModelHandle
 
-모든 compute 함수는 `noexcept` 이고 생성자에서 사전 할당한 버퍼만 쓴다 (힙 할당 · 뮤텍스 · I/O 없음, thread-per-handle). 초기화는 non-RT, compute 만 RT 루프에서 호출한다. 규칙 전문은 [invariants.md](../agent_docs/invariants.md) RT-1~RT-10.
-
+모든 compute 함수는 `noexcept` 이고 생성자에서 사전 할당한 버퍼만 쓴다 (힙 할당 · 뮤텍스 · I/O 없음, thread-per-handle). 초기화는 non-RT, compute 만 RT 루프에서 호출한다.
 ```cpp
 handle.ComputeJacobians(q);
 Eigen::MatrixXd J = Eigen::MatrixXd::Zero(6, handle.nv());
@@ -210,8 +209,7 @@ bringup 에서는 system YAML `urdf:` 블록의 `extended: true` 가 이 경로�
 
 > **passive-lock 계약 (필독).** `closure_yaml_path` 가 설정되면 builder 는 full 모델의 movable 관절 중 `actuated_joints` 에 없는 **모든 관절을 loop-passive 로 간주해 모든 reduced / tree 서브모델에서 잠근다** (spanning-tree URDF 에는 loop 이 없어 sidecar 가 유일한 출처다). `actuated_joints` 는 그 URDF 의 **완전한 active 집합** 이어야 한다. arm + closed-chain hand 를 병합했다면 arm 관절도 넣는다. 빠진 관절은 조용히 잠겨 컨트롤러 DOF 가 바뀐다. 빌드 로그 `Extended-URDF closure passive-lock: N joint 잠금 (movable M − actuated K)` 의 N 이 예상 passive 수와 맞는지 확인한다.
 
-**조립 분기.** 점 구속으로 닫은 loop 은 조립 분기가 둘 이상이고 residual 로는 틀린 분기를 못 가린다. 스트리밍 소비자는 `ProjectPassiveWithContinuation` 을 쓰고, RT 경로는 tick 당 seed 증분을 클램프한다. 규범은 [invariants.md](../agent_docs/invariants.md#num-5-세부-스펙) NUM-5.
-
+**조립 분기.** 점 구속으로 닫은 loop 은 조립 분기가 둘 이상이고 residual 로는 틀린 분기를 못 가린다. 스트리밍 소비자는 `ProjectPassiveWithContinuation` 을 쓰고, RT 경로는 tick 당 seed 증분을 클램프한다.
 ### 전체 키 참조
 
 ```yaml
@@ -280,8 +278,7 @@ rtc_urdf_bridge/
 
 ### 로깅
 
-init-time 진단용 sub-logger 를 쓴다 (`RtModelHandle` 의 RT 메서드는 로깅하지 않는다). 명명 규칙은 [conventions.md](../agent_docs/conventions.md#logging) 를 따른다.
-
+init-time 진단용 sub-logger 를 쓴다 (`RtModelHandle` 의 RT 메서드는 로깅하지 않는다).
 | Sub-logger | 모듈 |
 |---|---|
 | `urdf.analyzer` | `UrdfAnalyzer` — 파싱 · 그래프 · 관절 분류 |
@@ -303,6 +300,7 @@ export RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message}"   # 콘�
 - 관성 허용오차 근거: [inertial_validation.hpp](include/rtc_urdf_bridge/inertial_validation.hpp) `kInertialRelTol`
 - Jacobian · payload regressor 규약: `rt_model_handle.hpp` Doxygen
 - 폐쇄 체인 수치 규범: [invariants.md](../agent_docs/invariants.md#num-5-세부-스펙)
+- RT 경로 규칙: [invariants.md](../agent_docs/invariants.md) · 로거 명명: [conventions.md](../agent_docs/conventions.md#logging)
 
 ## 의존성
 

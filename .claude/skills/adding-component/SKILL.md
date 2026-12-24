@@ -5,7 +5,7 @@ description: Pre-flight and gate map for ADDING a new controller, message type /
 
 # 새 구성요소를 추가할 때
 
-이 skill 은 절차를 **복제하지 않는다**. 추가할 때 성립해야 하는 것 (게이트·제약) 의 SSoT 는 [agent_docs/modification-guide.md](../../../agent_docs/modification-guide.md) 의 "Adding a New ..." 절이고, 단계별 절차는 [docs/modification-procedures.md](../../../docs/modification-procedures.md) 의 같은 이름 절이다. 둘 다 tool-neutral 이라 Claude 밖 도구도 읽는다. 여기 있는 것은 **그 문서를 열기 전에 결정해야 하는 것**과 **이 추가에서 자동으로 발화하는 게이트**다.
+이 skill 은 절차를 **복제하지 않는다**. 추가할 때 성립해야 하는 것 (게이트·제약) 의 SSoT 는 [agent_docs/modification-guide.md](../../../agent_docs/modification-guide.md) 의 "Adding a New ..." 절이고, 단계별 절차는 [agent_docs/procedures/modification.md](../../../agent_docs/procedures/modification.md) 의 같은 이름 절이다. 둘 다 tool-neutral 이라 Claude 밖 도구도 읽는다. 여기 있는 것은 **그 문서를 열기 전에 결정해야 하는 것**과 **이 추가에서 자동으로 발화하는 게이트**다.
 
 ## 0. 먼저: 정말 추가인가
 
@@ -21,7 +21,7 @@ description: Pre-flight and gate map for ADDING a new controller, message type /
 
 ## 2. 무엇을 추가하는가 → SSoT 절과 그때 발화하는 게이트
 
-| 추가 대상 | 절 이름 (게이트: modification-guide.md · 단계: docs/modification-procedures.md) | 착수 전 걸리는 것 |
+| 추가 대상 | 절 이름 (게이트: modification-guide.md · 단계: agent_docs/procedures/modification.md) | 착수 전 걸리는 것 |
 |---|---|---|
 | Controller | §Adding a New Controller | 코어/바인딩 2계층 분리가 전제. `Name()` 과 `config_key` 는 **한 네임스페이스**라 전역 유일 — 클래스를 복사하고 문자열을 안 고치면 bring-up 전체가 거부된다 |
 | Message / `PublishRole` | §Adding a New Message Type | **기본 답은 "추가하지 않는 것"** (controller-owned SeqLock + `owned_topics` 헬퍼). 그래도 필요하면 **E-11 → 착수 전 `[CONCERN]`**, 그리고 네 곳을 같은 변경 안에서 고친다 |

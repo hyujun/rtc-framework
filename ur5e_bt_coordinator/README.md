@@ -206,7 +206,7 @@ ros2 service call /bt_coordinator/step std_srvs/srv/Trigger    # 한 tick 진행
 
 ### 로깅 (Logging)
 
-레벨 분류 · 로거 네이밍 공통 규칙은 [conventions.md](../agent_docs/conventions.md#logging) 를 따른다. 이 패키지 고유 규칙:
+이 패키지 고유 규칙:
 
 - tick 핫패스에서 `INFO`/`WARN`/`ERROR` 를 직접 부르지 않는다. 폴링 안에서 반복될 수 있는 메시지는 `*_THROTTLE` 을 쓰고, 주기 상수는 [bt_logging.hpp](include/ur5e_bt_coordinator/bt_logging.hpp) 의 `kThrottle*Ms` 만 쓴다.
 - 노드의 실패 로그에 `"FAILURE:"` 접두사를 붙이지 않는다. 실패 사실은 `FailureLogger` 가 `[BT FAIL]` 로 찍으므로 노드는 원인 진단 값만 남긴다.

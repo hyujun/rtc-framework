@@ -36,8 +36,7 @@ contact names, gravity). This module reads the pair and computes, per run:
 * **resets and slip cycling**: the resets after the first started row (its
   own reset, the activation's, is not one) and, per foot, the entries into slip
   within a trailing :data:`SLIP_WINDOW_S` window — a *cycle* is that count at
-  :data:`SLIP_CYCLE_ENTRIES` or more for :data:`SLIP_CYCLE_S` or longer
-  (WD-359). On an inekf-driven run the same counts of the logged online
+  :data:`SLIP_CYCLE_ENTRIES` or more for :data:`SLIP_CYCLE_S` or longer. On an inekf-driven run the same counts of the logged online
   estimate (``online_source``) are what the controller ran on.
 * **online comparison** (an inekf-driven run): the replay against the logged
   online estimate — the first tick a discrete field differs, the continuous
@@ -105,7 +104,7 @@ EDGE_MATCH_S = 0.5
 LATENCY_WINDOW_S = 0.3
 SLIP_SPEED_MPS = 0.02
 
-# Slip cycling (WD-359): the entries into slip of one foot on the rows of a
+# Slip cycling: the entries into slip of one foot on the rows of a
 # trailing window; a cycle holds the count at ≥ SLIP_CYCLE_ENTRIES for
 # ≥ SLIP_CYCLE_S. The stretch at ≥ SLIP_REPORT_ENTRIES is reported beside it.
 SLIP_WINDOW_S = 0.5
@@ -115,7 +114,7 @@ SLIP_REPORT_ENTRIES = 8
 # The online estimate's velocity error is also reported over the last second before the cut.
 PRE_CUT_S = 1.0
 
-# Online comparison bounds before the first discrete divergence (WD-305 (ii)).
+# Online comparison bounds before the first discrete divergence.
 ONLINE_ROT_RAD = 1e-4
 ONLINE_VEL_MPS = 1e-4
 ONLINE_POS_M = 1e-3
@@ -398,7 +397,7 @@ FALL_HEIGHT_FRACTION = 0.6
 
 
 def cut_row(cols: Table) -> tuple[int, str]:
-    """The first row not scored: a latched fault, a fall, or the end (WD-306)."""
+    """The first row not scored: a latched fault, a fall, or the end."""
     n = len(cols["tick"])
     cut, why = n, "end"
     if "online_fault_latched" in cols:

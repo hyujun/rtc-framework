@@ -46,7 +46,7 @@ xacro $SHARE/robots/ur5e_assm_v1/urdf/ur5e_with_hand.urdf.xacro > /tmp/robot.urd
 
 ## 인터페이스
 
-이 패키지는 노드·토픽을 갖지 않고 **파일 경로**가 인터페이스다. 소비자는 `package.xml` 에 `<exec_depend>robot_descriptions</exec_depend>` 만 선언하고 (`<depend>` · `find_package` · `ament_target_dependencies` 금지 — ARCH-5, [invariants.md](../agent_docs/invariants.md)), 실행 시점에 ament index 로 경로를 푼다.
+이 패키지는 노드·토픽을 갖지 않고 **파일 경로**가 인터페이스다. 소비자는 `package.xml` 에 `<exec_depend>robot_descriptions</exec_depend>` 만 선언하고 (`<depend>` · `find_package` · `ament_target_dependencies` 금지), 실행 시점에 ament index 로 경로를 푼다.
 
 | 소비 방식 | 형태 |
 |---|---|
@@ -76,7 +76,7 @@ robot_descriptions/
 
 ### MJCF 와 URDF 일관성
 
-sim(MJCF) 과 컨트롤러 모델(URDF) 이 어긋나면 튜닝한 게인이 모델 오차를 보상하게 되므로 URDF 를 SSoT 로 맞춘다. 비교 도구는 `ros2 run rtc_tools compare_mjcf_urdf` 이고 사용법은 [rtc_tools README](../rtc_tools/README.md) 에 있다. `robots/model_pairs.yaml` 의 모든 쌍을 [test_real_model_pairs.py](../rtc_tools/test/test_real_model_pairs.py) 가 자동 검사하므로, 이 패키지의 MJCF/URDF 를 고쳤다면 그 테스트가 sensor 다 (모델별 추가 sensor 는 [docs/testing.md](../docs/testing.md) 의 `robot_descriptions/` 행). 로봇을 새로 들이면 `model_pairs.yaml` 에 한 줄을 추가한다.
+sim(MJCF) 과 컨트롤러 모델(URDF) 이 어긋나면 튜닝한 게인이 모델 오차를 보상하게 되므로 URDF 를 SSoT 로 맞춘다. 비교 도구는 `ros2 run rtc_tools compare_mjcf_urdf` 이고 사용법은 [rtc_tools README](../rtc_tools/README.md) 에 있다. `robots/model_pairs.yaml` 의 모든 쌍을 [test_real_model_pairs.py](../rtc_tools/test/test_real_model_pairs.py) 가 자동 검사하므로, 이 패키지의 MJCF/URDF 를 고쳤다면 그 테스트를 돌린다 (venv 로 직접 — [docs/testing.md](../docs/testing.md#test-commands)). 로봇을 새로 들이면 `model_pairs.yaml` 에 한 줄을 추가한다.
 
 ## 문제 해결
 
@@ -84,7 +84,7 @@ sim(MJCF) 과 컨트롤러 모델(URDF) 이 어긋나면 튜닝한 게인이 모
 |---|---|---|
 | 로컬 `colcon test` 에서 `test_real_model_pairs` 가 skip | colcon 이 `/usr/bin/python3` 로 pytest 를 돌리는데 mujoco 는 `.venv` 에 있다 | [docs/testing.md](../docs/testing.md#test-commands) 의 venv 직접 실행 (`PYTHONPATH` 는 덮어쓰지 말고 이어붙인다 — xacro 쌍이 `import xacro` 를 한다) |
 | MuJoCo scene 의 mesh 로드 실패 | `object_sim` submodule 이 비어 있다 | `git submodule update --init --recursive` |
-| 새 소비자 패키지에서 colcon 이 불필요한 build 의존 edge 를 만든다 | `<depend>` 또는 `find_package(robot_descriptions)` 를 썼다 | `<exec_depend>` 로 바꾼다 (ARCH-5) |
+| 새 소비자 패키지에서 colcon 이 불필요한 build 의존 edge 를 만든다 | `<depend>` 또는 `find_package(robot_descriptions)` 를 썼다 | `<exec_depend>` 로 바꾼다 |
 
 ## 더 읽기
 

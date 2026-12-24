@@ -20,7 +20,7 @@
 //              AT, no torque row active and NO TORQUE COST, the chain's joints
 //              of the 17-joint solution are the 10-joint solution's: 1e-4 rad
 //              at every node and 0.1 mm of the catch frame at the catch node
-//              (decision D10 — the two numbers were fixed before this was run
+//              (the two numbers were fixed before this was run
 //              and are not tuned to it), and the mpc_docking solve that starts
 //              from the widened chain solution ends in one SQP iteration. Two
 //              tests:

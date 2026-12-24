@@ -21,6 +21,8 @@ __pycache__/
 
 # Logs and data
 *.log
+# A test fixture CSV is hidden by the next line: add it with `git add -f`, or
+# un-ignore its directory below.
 *.csv
 # Recorded test oracles are fixtures, not logs (rtc_urdf_bridge capsule distances, #642).
 !rtc_urdf_bridge/test/data/*.csv

@@ -48,7 +48,7 @@ class PinocchioModelBuilder;
 ///   가속(종속 성분 `= −Jc_D⁻¹·γ`, `γ = J̇c·v_full` 은 동일 Jc 함수의 유한차분으로 산출해
 ///   규약 정합을 보장). `h_a = C_a·v_a + g_a` (비선형 bias) 이며 v=0 이면 `h_a = g_a`.
 ///
-/// ### free-flyer root (WD-38)
+/// ### free-flyer root
 /// full 모델의 root 가 free-flyer (@ref IsFreeFlyerRoot) 면 root 는 **held** 다 — 독립도 종속도
 /// 아니고 (`n_a` · 종속 수에 들지 않는다), 사영이 움직이지 않으며 (@ref ProjectToConstraint 의
 /// "free-flyer root" 절), q 의 root 7 칸은 seed (`q_ref`) 값 그대로다. G 의 root 6 행은 0 이다.

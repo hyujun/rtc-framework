@@ -130,7 +130,7 @@ inline constexpr double kJacobianRankRelTol = 1e-9;
 /// @brief frame @p frame_id 가 loop-passive(movable & non-actuated) 관절의 하류인가.
 ///   frame → 부모 joint → universe 의 support(조상) 경로에 movable non-actuated 관절이 하나라도
 ///   있으면 true. free-flyer root (@ref IsFreeFlyerRoot) 는 모든 frame 의 조상이지만 loop 멤버가
-///   아니고 handle 이 held 로 두므로 세지 않는다 (WD-38). world 에 걸린 loop 가 있으면 free-flyer
+///   아니고 handle 이 held 로 두므로 세지 않는다. world 에 걸린 loop 가 있으면 free-flyer
 ///   가 loop 멤버가 되지만, floating 모델에서 그런 구속은 handle · 사영이 거부하므로 고려하지
 ///   않는다.
 ///   @p frame_id 가 model.frames 범위 밖이면 false. **RT/non-RT 공용 pure 함수**

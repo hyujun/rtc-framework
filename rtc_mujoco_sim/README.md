@@ -4,7 +4,7 @@ MuJoCo 3.x 기반 robot-agnostic 물리 시뮬레이터 lifecycle 노드와 GLFW
 
 ## 개요
 
-실제 로봇 드라이버를 대체해 알고리즘을 개발 PC 에서 검증한다. YAML 로 정한 임의 개수의 **그룹** (robot arm, hand 등) 을 독립된 command / state 토픽으로 구동한다. 로봇별 모델 · 조인트 · 토픽 설정과 컨트롤러 통합 launch 는 bringup 패키지 (예: [integrated_bringup](../integrated_bringup/README.md)) 가 소유하고, 이 패키지는 `model_path` 를 외부 입력으로 받는다 ([design-principles.md](../agent_docs/design-principles.md)).
+실제 로봇 드라이버를 대체해 알고리즘을 개발 PC 에서 검증한다. YAML 로 정한 임의 개수의 **그룹** (robot arm, hand 등) 을 독립된 command / state 토픽으로 구동한다. 로봇별 모델 · 조인트 · 토픽 설정과 컨트롤러 통합 launch 는 bringup 패키지 (예: [integrated_bringup](../integrated_bringup/README.md)) 가 소유하고, 이 패키지는 `model_path` 를 외부 입력으로 받는다.
 
 - **`robot_response` 그룹**: MuJoCo 물리로 구동한다. YAML 의 `command_joint_names` 와 XML 의 hinge + actuator 조인트가 **양방향으로 완전히 일치**해야 한다 (한쪽에만 있으면 Initialize 실패). 이름 기반 qpos / qvel / actuator 매핑이라 비연속 인덱스도 된다.
 - **`fake_response` 그룹**: 물리 없이 1차 LPF 로 command 를 되돌려 주는 100 Hz 에코백. XML 에 없는 디바이스 (예: 손) 용이다. 토픽 이름만 검증한다.
@@ -605,9 +605,10 @@ rtc_mujoco_sim/
 - [docs/reference/sim-rationale.md](../docs/reference/sim-rationale.md) — 동기 루프 · tick, effort 정의, 외력 CoM 보정, contact wrench 부호, 공 preset 근거, lane 설계
 - [rtc_msgs/srv/SetExternalWrench.srv](../rtc_msgs/srv/SetExternalWrench.srv) · [LaunchBall.srv](../rtc_msgs/srv/LaunchBall.srv) — 서비스 계약
 - [include/rtc_mujoco_sim/mujoco_simulator.hpp](include/rtc_mujoco_sim/mujoco_simulator.hpp) — C++ API Doxygen
-- [docs/testing.md](../docs/testing.md) — 테스트 명령 · sensor matrix. 이 패키지는 `colcon test --packages-select rtc_mujoco_sim` (GLFW 렌더링 자체는 헤드리스 제약으로 테스트하지 않는다)
+- [docs/testing.md](../docs/testing.md) — 테스트 명령. 이 패키지는 `colcon test --packages-select rtc_mujoco_sim` (GLFW 렌더링 자체는 헤드리스 제약으로 테스트하지 않는다)
 - [integrated_bringup](../integrated_bringup/README.md) — 이 시뮬레이터를 쓰는 robot 별 launch / YAML
 - [rt-optimization.md](../docs/rt-optimization.md)
+- [design-principles.md](../agent_docs/design-principles.md) — 패키지 층 경계
 
 ## 의존성
 

@@ -644,7 +644,7 @@ TEST_F(EstimatorReplayTest, TheReplayOfTheRecordedInputsIsTheOnlineSourceBitForB
     }
   }
 
-  // Joint noise (WD-333) reaches the source's input only: the truth contact
+  // Joint noise reaches the source's input only: the truth contact
   // velocity is the recorded joints', bit for bit; the estimate moves; the
   // same seed replays the same estimate.
   ReplayTruth truth;

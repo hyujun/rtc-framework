@@ -674,7 +674,7 @@ TEST(MpcSegmentParams, RejectsTheClosingWindowPathWeightByName) {
   EXPECT_TRUE(has(message("cost: {w_path: [1.0]}"), key + " must be a number"));
 }
 
-// ── The collision rows' keys (#642) and the whole-map key check (D12) ─────────
+// ── The collision rows' keys (#642) and the whole-map key check ─────────
 
 TEST(MpcSegmentParams, CollisionKeysDefaultOffAndParse) {
   const auto absent = ParsePlannerParams(YAML::Load("planner: {segment: {mpc: {}}}"));

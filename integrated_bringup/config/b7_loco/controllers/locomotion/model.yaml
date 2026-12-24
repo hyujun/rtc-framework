@@ -7,7 +7,7 @@
 #
 # Frames are of the CM model (_base.yaml urdf: — the hand_description package,
 # not in this repository, so no in-repo test opens this file against its model;
-# the configure-time checks do). Three roles, kept apart (WD-35):
+# the configure-time checks do). Three roles, kept apart:
 #   contacts       carry the load — the soles: each frame is the centre of a
 #                  sole's bottom face, x forward, z up (the frame the CoP
 #                  patch and the MPC's contact rectangle are centred on, and
@@ -20,7 +20,7 @@ locomotion_controller:
     # Device group of the body: its tree model and its joint_state_names (which
     # must be the model's joint order — checked at configure).
     body_group: "b7"
-    # universe: the only base a floating model accepts (WD-19). The CM model's root
+    # universe: the only base a floating model accepts. The CM model's root
     # floats (W1-F04); universe is valid on a fixed root too.
     base_frame: "universe"
     torso_frame: "torso_link"
@@ -32,7 +32,7 @@ locomotion_controller:
     contacts:
       - {name: "left_foot", frame: "left_sole", dim: 6}
       - {name: "right_foot", frame: "right_sole", dim: 6}
-    # Hand device groups held at their hold pose while walking (WD-12); [] = no hand.
+    # Hand device groups held at their hold pose while walking; [] = no hand.
     hand_groups: ["p2_right", "p2_left"]
     # IMU sites of the body group, as labels in the order of its backend's
     # imu_state.site_names (sim.yaml — a test compares the two, and configure

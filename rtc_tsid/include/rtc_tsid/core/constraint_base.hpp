@@ -52,7 +52,7 @@ class ConstraintBase {
                                  Eigen::Ref<Eigen::VectorXd> l_block,
                                  Eigen::Ref<Eigen::VectorXd> u_block) noexcept = 0;
 
-  // Lifecycle hooks (WD-65), both no-ops by default and RT-safe.
+  // Lifecycle hooks, both no-ops by default and RT-safe.
   // Reset: drop whatever an earlier tick latched (a contact anchor, the
   // previous torque) so the next Compute starts as after Init. The
   // formulation forwards its owner's Reset here.

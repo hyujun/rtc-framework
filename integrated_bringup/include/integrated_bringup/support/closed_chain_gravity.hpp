@@ -12,7 +12,7 @@
 // the MEASURED root pose and the measured joints outside the loops written in.
 //
 // Why not RtClosedChainHandle::UpdateDynamics: its reduced gravity holds a
-// free-flyer root at the seed pose (WD-38 in that header), i.e. an upright
+// free-flyer root at the seed pose (see that header), i.e. an upright
 // base, and pays a CRBA nobody here reads. Only Update() is used: it commits
 // the projection and G (rt_closed_chain_handle.hpp).
 //
