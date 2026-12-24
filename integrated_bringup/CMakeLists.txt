@@ -3054,7 +3054,9 @@ if(BUILD_TESTING)
   #     (planner_timing), a QP solve-time p99 / maximum (clik_sweep, tracking), a
   #     join that must return within 200 ms (planner_lane), a phase that must
   #     end within 10-20 ms of its deadline on the real clock
-  #     (supervisor_scenarios, the *RealClock fixtures). It must not share the
+  #     (supervisor_scenarios, the *RealClock fixtures), a deactivation or
+  #     a shutdown that must return within a wall-clock bound
+  #     (locomotion_mpc_lockstep, sim_recover_ros). It must not share the
   #     cores with its siblings; RUN_SERIAL gives it the box it had while ctest
   #     ran one test at a time. The lock above does not do that: it keeps the
   #     other domain claimants away, not the tests that claim nothing.
@@ -3069,7 +3071,9 @@ if(BUILD_TESTING)
     test_catching_tracking
     test_catching_supervisor_scenarios
     test_locomotion_mpc
+    test_locomotion_mpc_lockstep
     test_loco_estop_on_clear
+    test_sim_recover_ros
     PROPERTIES RUN_SERIAL TRUE)
 
   # Every gtest binary logs into its own throwaway session directory
