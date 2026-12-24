@@ -701,6 +701,30 @@ TEST(ComplianceAdmittanceCoupling, AHoldClearsTheSourceVerdictItCanNoLongerRefre
   EXPECT_FALSE(halted.quality_low);
 }
 
+// PROC-7: an E-STOP tick stores this tick's GraspState. Read through the
+// SeqLock: a tick that stored nothing republishes the pre-E-STOP body.
+TEST(ComplianceAdmittanceCoupling, AnEstopTickPublishesThisTicksGraspState) {
+  auto ctrl = BringUp(ComplianceConfig());
+  Driver d{ctrl.get()};
+  d.state.devices[1].num_inference_groups = 4;
+  for (int f = 0; f < 3; ++f) {
+    integrated_bringup::testfx::SetFingertipForce(d.state, f, 5.0F);
+  }
+  d.Run(1, Wrench6{});
+  ASSERT_TRUE(ctrl->GetPublishedGraspStateForTesting().grasp_detected);
+
+  // Released during the E-STOP: the published body must follow the sensors.
+  ctrl->TriggerEstop();
+  for (int f = 0; f < 3; ++f) {
+    integrated_bringup::testfx::SetFingertipForce(d.state, f, 0.0F);
+  }
+  d.Run(1, Wrench6{});
+  const auto published = ctrl->GetPublishedGraspStateForTesting();
+  EXPECT_EQ(published.num_active_contacts, 0);
+  EXPECT_FALSE(published.grasp_detected);
+  EXPECT_FALSE(published.pull.valid);
+}
+
 // ── §10.7 ramp vs §10.6 lattice ─────────────────────────────────────────────
 
 TEST(ComplianceAdmittanceCoupling, ABiasReEntryReArmsTheActivationRamp) {

@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -587,6 +588,25 @@ TEST_F(WbcTsidPathTest, FallbackTickPublishesTheMeasuredArmTipPose) {
   for (std::size_t i = 0; i < 3; ++i) {
     EXPECT_NEAR(fallback.arm_tip_pose.position[i], at_home.arm_tip_pose.position[i], 1e-9)
         << "axis " << i << ": kFallback published a pose other than the measured one";
+  }
+}
+
+// NUM-7: a non-finite measured joint must not reach a command. Magnitude
+// clamps pass NaN, so the command is read for finiteness directly.
+TEST_F(WbcTsidPathTest, ANonFiniteMeasuredJointNeverReachesACommand) {
+  ASSERT_TRUE(configured_);
+  RunTicks(3);
+  state_.devices[0].positions[2] = std::numeric_limits<double>::quiet_NaN();
+  state_.iteration += 1;
+  const auto out = ctrl_->Compute(state_);
+  ASSERT_GE(out.num_devices, 1);
+  for (int d = 0; d < out.num_devices; ++d) {
+    const auto& dev = out.devices[static_cast<std::size_t>(d)];
+    for (int c = 0; c < dev.num_channels; ++c) {
+      const auto i = static_cast<std::size_t>(c);
+      EXPECT_TRUE(std::isfinite(dev.commands[i])) << "device " << d << " command " << c;
+      EXPECT_TRUE(std::isfinite(dev.feedforward[i])) << "device " << d << " feedforward " << c;
+    }
   }
 }
 
