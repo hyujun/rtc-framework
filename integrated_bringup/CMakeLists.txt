@@ -1990,7 +1990,8 @@ if(BUILD_TESTING)
 
   # ── The G1 capsule spec's pair groups (#1312) ─────────────────────────────
   # Every group binds on the walking dynamics model (hands locked, free-flyer
-  # root; base pairs off) and on the manipulation segment model, every group
+  # root; base pairs off); on the manipulation segment model a group binds
+  # unless a pair of it has both links fixed to the base; every group
   # pair is apart at the shipped walking reference posture, and ∇_v d passes
   # the floating-base central-difference gate. Skips without the test models.
   ament_add_gtest(test_g1_self_collision_groups test/test_g1_self_collision_groups.cpp
@@ -2731,11 +2732,12 @@ if(BUILD_TESTING)
   # held to the installed profile by this test.
   rtc_mpc_add_test_includes(test_locomotion_mpc_config)
 
-  # The walking MPC's capsule-pair self-collision barrier (#1312) as shipped:
-  # the section loads through the controller's path helper on the walking
-  # model, every listed group binds with the spec's pair count and ships on;
-  # at the reference posture no pair is in contact, arm_leg is clear of its
-  # band (that group alone costs exactly 0) and the shipped cost pushes the
+  # The walking MPC's capsule-pair self-collision barrier (#1312, #1329) as
+  # shipped: the section loads through the controller's path helper on the
+  # walking model, every listed group binds with the spec's pair count and
+  # ships on; at the reference posture no pair is in contact, arm_leg and
+  # leg_leg are clear of their bands (each alone costs exactly 0) and the
+  # shipped cost pushes the
   # pairs apart; the OCP carries the cost on every stage, and on none with
   # every group off. Skips without the model.
   ament_add_gtest(test_locomotion_mpc_self_collision
