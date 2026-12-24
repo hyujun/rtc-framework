@@ -514,7 +514,8 @@ hold-invalidate 가 은퇴시켰다. 새 바인딩이 그 두 조건 중 하나�
 사본인 `demo_task_controller` 의 인라인 DLS 는 **바인딩이므로** 여기서 건드리지 않았고,
 **#282 에서 같은 2-티어 형식으로 별도 이관됐다** — 그쪽은 배선이 0 이 아니라 출하 로봇 3종이므로
 티어 2 상한을 인용하지 않고 다시 실측했다 (LDLT→LLT 는 여기 CLIK 의 LLT→LLT 와 다른 반올림
-프로파일이다). 하네스는 `integrated_bringup/test/test_task_dls_convergence.cpp`.
+프로파일이다). 그 하네스는 이관이 끝나 지웠고, shell 안 (λ² > 0) 의 풀이 대조 한 건만
+`test/test_dls_convergence.cpp` 의 `InsideTheShellMatchesTheDampedPseudoInverse` 로 옮겼다.
 
 차이는 **두 티어**이고 섞으면 센서가 vacuous 해진다.
 
