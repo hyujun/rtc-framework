@@ -1,14 +1,6 @@
-"""catch_population_collect (#821, stage 2): the finished units as an arm's result files.
-
-Every unit is planted in the test — a status, a ``conditions.txt`` and the
-analyser's ``ct/catching_trials.csv`` — over chunk files the test writes. What is
-pinned: ``sim_throws.csv`` is the units' rows behind ``arm,seed,chunk``; the catch
-set is the thrown throws caught on at least one seed, each with the seeds, and
-its meta lets a reader tell a throw that was not thrown from one that was missed;
-a unit that threw another file (a copy from another result folder) is refused by
-name. The analysis itself (``catching_tc_vector``) needs a recorded session and is
-held by its command line and by which interpreter runs it.
-"""
+"""catch_population_collect (#821, stage 2): finished units, planted here, as an arm's
+``sim_throws.csv`` and catch set; a unit that threw another file is refused. The
+analysis itself needs a session and is held by its command line and interpreter."""
 
 import csv
 import json
@@ -105,12 +97,16 @@ def _collect(layout, thrown_set="segment"):
     return cpc.collect_arm(layout, thrown_set=thrown_set, **ARM)
 
 
+def _catch_set(layout):
+    return read_throw_list_file(layout.set_file(ARM["arm"], "catch"))
+
+
 def _sim_throws(layout):
     with open(layout.sim_throws(ARM["arm"]), newline="") as handle:
         return list(csv.DictReader(handle))
 
 
-# ── the two files ────────────────────────────────────────────────────────────
+# ── the two files ──
 def test_every_row_of_every_done_unit_stands_behind_arm_seed_and_chunk(tmp_path):
     layout = _folder(tmp_path)
     _unit(
@@ -148,8 +144,8 @@ def test_every_row_of_every_done_unit_stands_behind_arm_seed_and_chunk(tmp_path)
 
 
 def test_the_analysers_own_seed_column_does_not_hide_the_estimators(tmp_path):
-    """catching_trials.csv has a `seed` column of its own — the throw series' seed, empty
-    for a list. Two `seed` columns would make the estimator's unreadable by name."""
+    """catching_trials.csv's own `seed` column (the throw series') must not make the
+    estimator's unreadable by name."""
     layout = _folder(tmp_path)
     _unit(layout, 8210, "chunk_000", [(1, "published", True)])
     _collect(layout)
@@ -176,7 +172,7 @@ def test_the_catch_set_is_the_throws_caught_on_at_least_one_seed(tmp_path):
         [(1, "published", False), (2, "published", True), (3, "no_plan", False)],
     )
     result = _collect(layout)
-    listed = read_throw_list_file(layout.set_file(ARM["arm"], "catch"))
+    listed = _catch_set(layout)
     assert [t["throw_id"] for t in listed.throws] == [1, 2, 5]
     assert [(t["caught_seeds"], t["thrown_seeds"]) for t in listed.throws] == [
         ([8210], [8210, 8211]),
@@ -200,7 +196,7 @@ def test_the_meta_says_what_was_thrown_and_what_each_seed_did_with_it(tmp_path):
     _unit(layout, 8210, "chunk_001", [(4, "published", False), (5, "published", True)])
     _unit(layout, 8211, "chunk_000", [(1, "no_plan", False), (2, "published", True), (3, "x", "")])
     _collect(layout)
-    meta = read_throw_list_file(layout.set_file(ARM["arm"], "catch")).meta
+    meta = _catch_set(layout).meta
     assert (meta["kind"], meta["set_name"], meta["tier"]) == (
         "catch_set",
         "throw_catch_set",
@@ -248,15 +244,15 @@ def test_the_meta_says_what_was_thrown_and_what_each_seed_did_with_it(tmp_path):
 
 
 def test_a_chunk_thrown_in_part_is_collected_and_said(tmp_path):
-    """A smoke's limit or a driver that ended early: the unit is DONE, its chunk is not
-    thrown whole, and a throw left out of it is not a missed one."""
+    """A smoke's limit or an early driver end: the unit is DONE, and a throw left
+    out of its chunk is not a missed one."""
     layout = _folder(tmp_path)
     _unit(layout, 8210, "chunk_000", [(1, "published", True)])  # of 1, 2, 3
     _unit(layout, 8210, "chunk_001", [(4, "published", False), (5, "published", True)])
     result = _collect(layout)
     assert result.seeds[0].partial_chunks == ["chunk_000"]
     assert result.lines()[1].endswith("caught 2 (2 chunks, 1 partial)")
-    seed = read_throw_list_file(layout.set_file(ARM["arm"], "catch")).meta["seeds"][0]
+    seed = _catch_set(layout).meta["seeds"][0]
     assert seed["chunks"] == ["chunk_000", "chunk_001"]
     assert seed["partial_chunks"] == ["chunk_000"]
     assert "partial_chunks" in cpc.CATCH_SET_NOTE
@@ -267,10 +263,7 @@ def test_a_seed_thrown_whole_has_no_partial_chunks(tmp_path):
     _unit(layout, 8210, "chunk_001", [(4, "published", False), (5, "published", True)])
     result = _collect(layout)
     assert "partial" not in result.lines()[1]
-    assert (
-        "partial_chunks"
-        not in read_throw_list_file(layout.set_file(ARM["arm"], "catch")).meta["seeds"][0]
-    )
+    assert "partial_chunks" not in _catch_set(layout).meta["seeds"][0]
 
 
 def test_the_catch_set_says_which_run_each_unit_was(tmp_path):
@@ -286,7 +279,7 @@ def test_the_catch_set_says_which_run_each_unit_was(tmp_path):
     _unit(layout, 8210, "chunk_000", [(1, "published", True)], conditions=said)
     _unit(layout, 8211, "chunk_000", [(1, "published", True)])  # an older record: no such lines
     _collect(layout)
-    meta = read_throw_list_file(layout.set_file(ARM["arm"], "catch")).meta
+    meta = _catch_set(layout).meta
     assert meta["runs"] == [
         {"seed": 8210, "chunk": "chunk_000", **said},
         {"seed": 8211, "chunk": "chunk_000", **dict.fromkeys(said)},
@@ -298,7 +291,7 @@ def test_a_set_thrown_whole_says_so(tmp_path):
     layout = _folder(tmp_path, drawn=5, of=5)
     _unit(layout, 8210, "chunk_000", [(1, "published", True)])
     _collect(layout, thrown_set="search")
-    meta = read_throw_list_file(layout.set_file(ARM["arm"], "catch")).meta
+    meta = _catch_set(layout).meta
     assert meta["sample"]["whole_set"] is True and meta["thrown_set"] == "search"
     assert meta["source_set"]["set_name"] == "throw_search_set"
 
@@ -316,7 +309,7 @@ def test_an_invalid_throw_is_thrown_and_nothing_else(tmp_path):
     result = _collect(layout)
     seed = result.seeds[0]
     assert (seed.thrown, seed.invalid, seed.pair_published, seed.caught) == (3, 1, 2, 1)
-    listed = read_throw_list_file(layout.set_file(ARM["arm"], "catch"))
+    listed = _catch_set(layout)
     assert [t["throw_id"] for t in listed.throws] == [2]
     assert _sim_throws(layout)[0]["invalid_reason"] == "not_launched"
 
@@ -388,7 +381,7 @@ def test_units_of_two_analyser_versions_are_joined_on_the_union_of_columns(tmp_p
     assert list(rows[0])[-1] == "pred_wake_mm" and rows[0]["pred_wake_mm"] == ""
 
 
-# ── units that are not this folder's ─────────────────────────────────────────
+# ── units that are not this folder's ──
 def test_a_unit_that_threw_another_file_is_refused_by_name(tmp_path):
     """The merge of two PCs: a unit copied in must have thrown THIS folder's chunk."""
     layout = _folder(tmp_path)
@@ -418,8 +411,8 @@ def test_a_unit_that_threw_another_file_is_refused_by_name(tmp_path):
     ],
 )
 def test_the_units_of_a_seed_thrown_under_two_conditions_are_refused(tmp_path, key, values):
-    """A resumed run skips its DONE units: chunks thrown before and after a change of the
-    estimator's profile or of the rules that end a throw must not become one seed."""
+    """A resumed run skips DONE units: chunks thrown before and after a change of
+    the profile or the throw-ending rules must not become one seed."""
     layout = _folder(tmp_path)
     _unit(layout, 8210, "chunk_000", [(1, "published", True)], conditions={key: values[0]})
     _unit(layout, 8210, "chunk_001", [(4, "published", True)], conditions={key: values[1]})
@@ -522,7 +515,7 @@ def test_the_sample_drawn_from_this_folders_set_is_collected(tmp_path):
     assert _collect(layout).caught_ids == 1
 
 
-# ── what a unit records ──────────────────────────────────────────────────────
+# ── what a unit records ──
 def test_a_units_records_are_read_as_they_are_written(tmp_path):
     unit = tmp_path / "unit"
     unit.mkdir()
@@ -557,7 +550,7 @@ def test_the_units_of_an_arm_are_found_by_seed_and_chunk(tmp_path):
     assert cpc.units_present(cpc.sim_root(layout), "no_such_arm") == []
 
 
-# ── the analysis ─────────────────────────────────────────────────────────────
+# ── the analysis ──
 def test_the_analysis_is_what_analyse_unit_sh_runs(tmp_path):
     unit = tmp_path / "unit"
     command = cpc.analysis_command("/usr/bin/python3", unit, "/share/config/ur5e_p1b")

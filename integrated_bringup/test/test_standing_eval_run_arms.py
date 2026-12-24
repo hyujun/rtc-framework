@@ -1,14 +1,10 @@
-"""tools/standing_eval/run_arms.py (not installed — read from the source tree).
-
-The launch arguments each arm gets: without ``--mpc-threads`` they are the ones
-the tool always passed; with it, every arm launched under the MPC layout also
-names the simulation worker profile and the solver's thread count. The two
-event arms (reentry, estop): the order of their service calls, how each reply
-is read, which reply ends the run, and the windows cut from the recording.
-"""
+"""tools/standing_eval/run_arms.py (not installed — read from the source tree):
+each arm's launch arguments, the event arms' service-call order, reply reading
+and recording windows, the walk arms, provenance and scenario overlays."""
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 from pathlib import Path
@@ -16,12 +12,27 @@ from pathlib import Path
 import pytest
 import yaml
 
+from rtc_tools.analysis import stance_metrics as sm
+
 _PATH = Path(__file__).resolve().parents[1] / "tools" / "standing_eval" / "run_arms.py"
 _SPEC = importlib.util.spec_from_file_location("standing_eval_run_arms", _PATH)
 run_arms = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(run_arms)
 
 POOL = ["layout_profile:=mpc_par_sim", "mpc_threads:=2"]
+
+
+# The head of an overlay that sets something on the locomotion controller.
+LOCO_OVERLAY = "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
+
+
+def _loco_params(path) -> dict:
+    tree = yaml.safe_load(Path(path).read_text())
+    return tree["integrated_rt_controller"]["ros__parameters"]["locomotion_controller"]
+
+
+def _argv(out) -> list[str]:
+    return ["--out", str(out), "--runtime-yaml", "x", "--logging-root", "y"]
 
 
 @pytest.mark.parametrize(
@@ -107,8 +118,7 @@ def test_the_inekf_source_merges_into_an_arm_that_has_an_overlay(tmp_path, arm, 
     overlays = run_arms.source_overlays([arm], mpc_layout, {}, "inekf", tmp_path, "g1_loco")
     merged = Path(overlays[arm])
     assert merged == tmp_path / f"{arm}_inekf.yaml"
-    params = yaml.safe_load(merged.read_text())["integrated_rt_controller"]["ros__parameters"]
-    loco = params["locomotion_controller"]
+    loco = _loco_params(merged)
     assert loco["estimator"]["source"] == "inekf"  # the estimator overlay's
     assert (
         loco["mpc"]["riccati"]["enabled"] is False
@@ -125,9 +135,7 @@ def test_the_truth_source_merges_into_an_arm_that_has_an_overlay(tmp_path):
     overlays = run_arms.source_overlays(["loco"], True, {}, "truth", tmp_path, "g1_loco")
     merged = Path(overlays["loco"])
     assert merged == tmp_path / "loco_truth.yaml"
-    loco = yaml.safe_load(merged.read_text())["integrated_rt_controller"]["ros__parameters"][
-        "locomotion_controller"
-    ]
+    loco = _loco_params(merged)
     assert loco["estimator"]["source"] == "truth" and loco["mpc"]["enabled"] is False
     assert loco["contact_observation"]["source"] == "none"  # mpc_off's
     meta = json.loads(merged.with_suffix(".meta.json").read_text())
@@ -136,22 +144,14 @@ def test_the_truth_source_merges_into_an_arm_that_has_an_overlay(tmp_path):
 
 def test_the_inekf_source_merges_a_given_overlay_and_refuses_a_conflict(tmp_path):
     given = tmp_path / "cand.yaml"
-    given.write_text(
-        "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
-        "      mpc:\n        max_policy_age_s: 0.35\n"
-    )
+    given.write_text(LOCO_OVERLAY + "      mpc:\n        max_policy_age_s: 0.35\n")
     overlays = run_arms.source_overlays(
         ["walk"], False, {"walk": str(given)}, "inekf", tmp_path / "o", "g1_loco"
     )
-    loco = yaml.safe_load(Path(overlays["walk"]).read_text())["integrated_rt_controller"][
-        "ros__parameters"
-    ]["locomotion_controller"]
+    loco = _loco_params(overlays["walk"])
     assert loco["mpc"]["max_policy_age_s"] == 0.35 and loco["estimator"]["source"] == "inekf"
     # A candidate that sets the source itself to something else cannot be merged.
-    given.write_text(
-        "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
-        "      estimator:\n        source: truth\n"
-    )
+    given.write_text(LOCO_OVERLAY + "      estimator:\n        source: truth\n")
     with pytest.raises(ValueError, match="estimator"):
         run_arms.source_overlays(
             ["walk"], False, {"walk": str(given)}, "inekf", tmp_path / "o", "g1_loco"
@@ -181,8 +181,7 @@ def _main(threads: str, shown: str, out: Path, monkeypatch) -> int:
     monkeypatch.setattr(
         run_arms, "sh", lambda cmd, timeout=30.0: type("Shown", (), {"stdout": shown})()
     )
-    argv = ["--out", str(out), "--runtime-yaml", "x", "--logging-root", "y", "-k", "0"]
-    return run_arms.main([*argv, "--mpc-threads", threads])
+    return run_arms.main([*_argv(out), "-k", "0", "--mpc-threads", threads])
 
 
 @pytest.mark.parametrize(
@@ -309,17 +308,29 @@ def _services(shell: FakeShell) -> list[str]:
     return [c[3] for c in shell.calls if c[:3] == ["ros2", "service", "call"]]
 
 
-def test_the_estop_script_calls_trigger_clear_switch_in_order_and_marks_each(monkeypatch):
-    shell = FakeShell(
+def _patch_shell(monkeypatch, replies, active, pub_rc: int = 0) -> FakeShell:
+    """FakeShell in place of `sh`, and no real sleeping."""
+    shell = FakeShell(replies, active=active, pub_rc=pub_rc)
+    monkeypatch.setattr(run_arms, "sh", shell)
+    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    return shell
+
+
+def _estop_shell(monkeypatch) -> FakeShell:
+    """Every step of the estop script succeeds."""
+    return _patch_shell(
+        monkeypatch,
         {
             "/rtc_cm/trigger_estop": TRIGGER_OK,
             "/rtc_cm/clear_estop": CLEAR_OK,
             "/rtc_cm/switch_controller": SWITCH_OK,
         },
-        active=["demo_joint_controller", "locomotion_controller"],
+        ["demo_joint_controller", "locomotion_controller"],
     )
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+
+
+def test_the_estop_script_calls_trigger_clear_switch_in_order_and_marks_each(monkeypatch):
+    shell = _estop_shell(monkeypatch)
     note: dict = {}
     clock = FakeClock()
     assert run_arms.run_events("estop", _args(), note, clock, t0=100.0)
@@ -347,16 +358,7 @@ def test_the_estop_script_calls_trigger_clear_switch_in_order_and_marks_each(mon
 
 
 def test_the_estop_script_scales_its_waits_by_the_rtf(monkeypatch):
-    shell = FakeShell(
-        {
-            "/rtc_cm/trigger_estop": TRIGGER_OK,
-            "/rtc_cm/clear_estop": CLEAR_OK,
-            "/rtc_cm/switch_controller": SWITCH_OK,
-        },
-        active=["demo_joint_controller", "locomotion_controller"],
-    )
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    _estop_shell(monkeypatch)
     clock = FakeClock()
     assert run_arms.run_events("estop", _args(rtf=0.5), {}, clock, t0=100.0)
     assert clock.sleeps == [4.0, 20.0, 4.0, 2.0, 20.0]
@@ -388,9 +390,7 @@ def test_the_estop_script_scales_its_waits_by_the_rtf(monkeypatch):
     ],
 )
 def test_the_estop_script_stops_at_the_first_unexpected_reply(replies, active, error, monkeypatch):
-    shell = FakeShell(replies, active=list(active))
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    _patch_shell(monkeypatch, replies, list(active))
     note: dict = {}
     assert not run_arms.run_events("estop", _args(), note, FakeClock(), t0=100.0)
     assert error in note["error"]
@@ -406,9 +406,9 @@ REENTRY_REPLIES = {
 
 
 def test_the_reentry_script_stops_stands_the_robot_up_and_switches_back(monkeypatch):
-    shell = FakeShell(REENTRY_REPLIES, active=["demo_joint_controller", "locomotion_controller"])
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    shell = _patch_shell(
+        monkeypatch, REENTRY_REPLIES, ["demo_joint_controller", "locomotion_controller"]
+    )
     note: dict = {}
     clock = FakeClock()
     assert run_arms.run_events("reentry", _args(), note, clock, t0=100.0)
@@ -459,9 +459,7 @@ def test_the_reentry_script_stops_stands_the_robot_up_and_switches_back(monkeypa
 def test_the_reentry_script_stops_at_the_step_that_failed(
     replies, pub_rc, error, last, monkeypatch
 ):
-    shell = FakeShell(replies, active=["demo_joint_controller"], pub_rc=pub_rc)
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    shell = _patch_shell(monkeypatch, replies, ["demo_joint_controller"], pub_rc)
     note: dict = {}
     assert not run_arms.run_events("reentry", _args(), note, FakeClock(), t0=100.0)
     assert error in note["error"]
@@ -511,8 +509,6 @@ def test_the_clear_reply_is_read_for_the_post_clear_switch(reply, cls, expected)
 
 
 def test_the_windows_are_cut_from_the_recording_between_their_marks(tmp_path):
-    from rtc_tools.analysis import stance_metrics as sm
-
     samples = [
         sm.Sample(
             t=float(i) * 0.1,
@@ -545,8 +541,8 @@ def test_the_windows_are_cut_from_the_recording_between_their_marks(tmp_path):
 
 # ── The walk arms ──────────────────────────────────────────────────────────
 
-# A stand-in for twist_script.py: its start line at once, then it rests until
-# its own end (`--rtf` read as the seconds it lasts) or SIGINT, exit 0.
+# Stand-in for twist_script.py: start line at once, then rests until its own end
+# (`--rtf` read as the seconds it lasts) or SIGINT, exit 0.
 FAKE_TWIST = """
 import json, signal, sys, time
 signal.signal(signal.SIGINT, lambda *_: (print(json.dumps({"event": "end"}), flush=True), sys.exit(0)))
@@ -784,20 +780,13 @@ def test_an_arm_named_once_keeps_its_overlay_as_given(tmp_path):
 
 def test_several_overlays_of_one_arm_are_merged(tmp_path):
     cand = tmp_path / "cand.yaml"
-    cand.write_text(
-        "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
-        "      mpc:\n        max_policy_age_s: 0.35\n"
-    )
+    cand.write_text(LOCO_OVERLAY + "      mpc:\n        max_policy_age_s: 0.35\n")
     out = run_arms.arm_overlays(
         ["walk"], [f"walk={cand}", "walk=mpc_riccati_off"], None, tmp_path / "o", "g1_loco"
     )
-    merged = yaml.safe_load(Path(out["walk"]).read_text())
-    mpc = merged["integrated_rt_controller"]["ros__parameters"]["locomotion_controller"]["mpc"]
+    mpc = _loco_params(out["walk"])["mpc"]
     assert mpc == {"max_policy_age_s": 0.35, "riccati": {"enabled": False}}
-    cand.write_text(
-        "integrated_rt_controller:\n  ros__parameters:\n    locomotion_controller:\n"
-        "      mpc:\n        riccati:\n          enabled: true\n"
-    )
+    cand.write_text(LOCO_OVERLAY + "      mpc:\n        riccati:\n          enabled: true\n")
     with pytest.raises(ValueError, match="riccati"):
         run_arms.arm_overlays(
             ["walk"], [f"walk={cand}", "walk=mpc_riccati_off"], None, tmp_path / "o", "g1_loco"
@@ -819,8 +808,6 @@ def test_friction_is_a_piece_of_every_arms_overlay(tmp_path):
 
 
 def test_the_push_reaches_the_command_script_as_given():
-    import argparse
-
     none = argparse.Namespace(push=None, push_body=None)
     assert run_arms.push_arguments(none) == []
     args = argparse.Namespace(push=[6.0, 0.2, 40.0, 0.0, 0.0], push_body="pelvis")
@@ -875,18 +862,7 @@ def test_lockstep_is_the_default_and_needs_no_mpc_arm(monkeypatch, tmp_path):
     monkeypatch.setattr(
         run_arms, "run_once", lambda arm, k, args: seen.update(sync=args.mpc_sync) or {}
     )
-    argv = [
-        "--out",
-        str(tmp_path),
-        "--runtime-yaml",
-        "x",
-        "--logging-root",
-        "y",
-        "-k",
-        "1",
-        "--arms",
-        "servo",
-    ]
+    argv = [*_argv(tmp_path), "-k", "1", "--arms", "servo"]
     run_arms.main(argv)
     assert seen["sync"] == "lockstep"
     run_arms.main([*argv, "--mpc-sync", "free_run"])
@@ -941,22 +917,14 @@ def test_sim_clock_raises_when_the_sim_does_not_advance_within_the_wall_bound():
 
 
 def test_lockstep_events_sleep_sim_seconds_whatever_the_rtf(monkeypatch):
-    shell = FakeShell(
-        {
-            "/rtc_cm/trigger_estop": TRIGGER_OK,
-            "/rtc_cm/clear_estop": CLEAR_OK,
-            "/rtc_cm/switch_controller": SWITCH_OK,
-        },
-        active=["demo_joint_controller", "locomotion_controller"],
-    )
-    monkeypatch.setattr(run_arms, "sh", shell)
-    monkeypatch.setattr(run_arms.time, "sleep", lambda s: None)
+    _estop_shell(monkeypatch)
     clock = FakeClock()
     assert run_arms.run_events("estop", _args(rtf=0.5, mpc_sync="lockstep"), {}, clock, t0=100.0)
     assert clock.sleeps == [2.0, 10.0, 2.0, 1.0, 10.0]  # not divided by the rtf
 
 
-def test_the_twist_script_gets_the_sim_clock_under_lockstep(monkeypatch, tmp_path):
+def _fake_popen(monkeypatch) -> list:
+    """The command script "starts" without a process; returns the command lines."""
     seen = []
 
     class Proc:
@@ -965,6 +933,11 @@ def test_the_twist_script_gets_the_sim_clock_under_lockstep(monkeypatch, tmp_pat
 
     monkeypatch.setattr(run_arms.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
     monkeypatch.setattr(run_arms, "read_events", lambda path: [{"event": "start", "wall": 1.0}])
+    return seen
+
+
+def test_the_twist_script_gets_the_sim_clock_under_lockstep(monkeypatch, tmp_path):
+    seen = _fake_popen(monkeypatch)
     for sync, flags in (("free_run", ["--rtf", "1.0"]), ("lockstep", ["--clock", "sim"])):
         args = _args(mpc_sync=sync, run_out=tmp_path, push=None, push_body=None)
         assert run_arms._twist_start(args)[0]
@@ -974,14 +947,7 @@ def test_the_twist_script_gets_the_sim_clock_under_lockstep(monkeypatch, tmp_pat
 
 
 def test_a_cell_starts_the_script_on_the_controllers_clock_per_sim_time(monkeypatch, tmp_path):
-    seen = []
-
-    class Proc:
-        def poll(self):
-            return None
-
-    monkeypatch.setattr(run_arms.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
-    monkeypatch.setattr(run_arms, "read_events", lambda path: [{"event": "start", "wall": 1.0}])
+    seen = _fake_popen(monkeypatch)
     cell = {
         "mpc_sync": "lockstep",
         "run_out": tmp_path,
@@ -1011,16 +977,7 @@ def _run_numbers(argv, monkeypatch) -> list[int]:
 
 
 def test_k0_numbers_the_runs_and_keeps_the_other_parts_list(monkeypatch, tmp_path):
-    argv = [
-        "--out",
-        str(tmp_path),
-        "--runtime-yaml",
-        "x",
-        "--logging-root",
-        "y",
-        "--arms",
-        "servo",
-    ]
+    argv = [*_argv(tmp_path), "--arms", "servo"]
     assert _run_numbers([*argv, "-k", "2"], monkeypatch) == [0, 1]
     assert _run_numbers([*argv, "-k", "2", "--k0", "6"], monkeypatch) == [6, 7]
     assert (tmp_path / "runs.json").is_file() and (tmp_path / "runs_k6.json").is_file()
@@ -1036,7 +993,7 @@ def test_k0_numbers_the_runs_and_keeps_the_other_parts_list(monkeypatch, tmp_pat
     ],
 )
 def test_a_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path, extra):
-    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    argv = [*_argv(tmp_path), "--arms", "walk"]
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, *extra])
     assert e.value.code == 2
@@ -1059,14 +1016,7 @@ def test_a_command_cell_is_a_function_of_the_run_number(monkeypatch, tmp_path):
     assert run_arms.cell_command(_args(run_k=2, cell_scale=(0.97, 1.03)))["yaw_delay_s"] == 0.0
     assert run_arms.cell_command(_args(run_k=2, cell_yaw_delay=(0.0, 1.0)))["scale"] == 1.0
 
-    seen = []
-
-    class Proc:
-        def poll(self):
-            return None
-
-    monkeypatch.setattr(run_arms.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
-    monkeypatch.setattr(run_arms, "read_events", lambda path: [{"event": "start", "wall": 1.0}])
+    seen = _fake_popen(monkeypatch)
     assert run_arms._twist_start(_args(run_k=1, run_out=tmp_path, mpc_sync="free_run", **cell))[0]
     cmd = seen[-1]
     assert float(cmd[cmd.index("--scale") + 1]) == first[1]["scale"]
@@ -1086,7 +1036,7 @@ def test_a_command_cell_is_a_function_of_the_run_number(monkeypatch, tmp_path):
     ],
 )
 def test_a_command_cell_that_cannot_run_is_refused_before_the_first_run(tmp_path, extra):
-    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    argv = [*_argv(tmp_path), "--arms", "walk"]
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, *extra])
     assert e.value.code == 2
@@ -1143,7 +1093,7 @@ def test_terrain_joints_are_the_only_other_difference_and_are_recorded(tmp_path,
     assert step["compiled_height_error"] <= run_arms.TERRAIN_HEIGHT_TOL_M
     assert source.read_text() == JOINTED_PLANT
     # Joints without a terrain have no copy to go on: refused before any file.
-    argv = ["--out", str(tmp_path / "x"), "--runtime-yaml", "x", "--logging-root", "y"]
+    argv = _argv(tmp_path / "x")
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, "--arms", "walk", "--terrain-joints", str(tmp_path / "j.yaml")])
     assert e.value.code == 2 and "give --terrain" in capsys.readouterr().err
@@ -1184,7 +1134,7 @@ def test_a_run_is_its_terrains_only_on_the_terrains_plant(tmp_path):
 
 
 def test_a_terrain_spec_it_cannot_read_is_refused_before_the_first_run(tmp_path, capsys):
-    argv = ["--out", str(tmp_path), "--runtime-yaml", "x", "--logging-root", "y", "--arms", "walk"]
+    argv = [*_argv(tmp_path), "--arms", "walk"]
     with pytest.raises(SystemExit) as e:
         run_arms.main([*argv, "--terrain", "hill:h=1"])
     assert e.value.code == 2 and "the kind is one of" in capsys.readouterr().err
