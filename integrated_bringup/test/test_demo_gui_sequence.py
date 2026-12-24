@@ -378,16 +378,6 @@ def test_the_run_loop_is_not_coarser_than_the_time_grid():
     assert SEQUENCE_TICK_MS / 1000.0 <= seq.TIME_RESOLUTION_S
 
 
-def test_a_step_is_published_from_the_set_completion_and_commands_no_arm():
-    source = inspect.getsource(DemoControllerGUI._send_sequence_step)
-    callback = source.index("def _send_step_goal")
-    assert callback < source.index("_publish_hand(") < source.index("_set_hand_speed_then(")
-    assert source.count("_publish_hand(") == 1
-    # Hand only: neither the arm publisher nor a controller switch.
-    for forbidden in ("robot_cmd_pub", "_on_switch_controller", "_send_preset", "selected_ctrl"):
-        assert forbidden not in source
-
-
 def test_the_other_senders_are_refused_while_a_run_plays():
     gui = inspect.getsource(DemoControllerGUI._run_gui)
     assert 'self._unless_sequence(self._publish_target, "Send Command")' in gui

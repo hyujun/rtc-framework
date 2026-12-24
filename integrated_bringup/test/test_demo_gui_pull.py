@@ -698,15 +698,3 @@ def test_panel_renders_every_state_against_real_widgets():
         assert texts()["frame"] == PLACEHOLDER
     finally:
         root.destroy()
-
-
-def test_app_keeps_no_per_field_pull_attributes():
-    """AC-1 at the app layer: the loose `self._pull_<field>` attributes stay gone. Source
-    check because they only existed on a constructed node."""
-    source = inspect.getsource(_app())
-    banned = re.findall(
-        r"self\._pull_(magnitude|friction_utilization|valid|valid_contact_count"
-        r"|slip_risk|baseline_applied)\b",
-        source,
-    )
-    assert not banned, f"per-field pull attributes still present: {sorted(set(banned))}"

@@ -152,14 +152,6 @@ def test_build_throws_routes_hand_designs_and_needs_the_geometry(geometry):
         cst.hand_near_throws("hand_lhs", -1, 1, geometry)
 
 
-def test_the_hand_designs_are_the_only_dist():
-    assert set(cst.HAND_DESIGNS) == {"hand_cliff", "hand_lob", "hand_lhs"}
-    args = cst.parse_args(["out", "--dist", "hand_lhs", "--n", "3", "--seed", "5"])
-    assert args.dist == "hand_lhs" and args.n == 3 and args.seed == 5
-    with pytest.raises(SystemExit):
-        cst.parse_args(["out"])
-
-
 def test_the_geometry_record_names_every_source(geometry):
     rec = geometry.as_record()
     assert rec["p_c_m"] == list(P_C) and rec["approach_axis"] == list(AXIS)

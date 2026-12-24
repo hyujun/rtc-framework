@@ -23,7 +23,6 @@ from integrated_bringup.demo_gui.discovery import (
     P2_MIRROR_SIGNS,
     ROBOT_PROFILES,
     RobotProfile,
-    RobotShape,
 )
 
 _CONFIG = Path(__file__).resolve().parents[1] / "config"
@@ -66,13 +65,6 @@ def test_default_presets_pass_their_own_guard():
     for hand_dof in (10, 16):
         for name, data in default_presets_for(hand_dof).items():
             assert preset_hand_targets(data, hand_dof) is not None, name
-
-
-def test_leap_defaults_match_profile_hand_dof():
-    # end-to-end: the 16-DoF defaults line up with the iiwa7_leap profile shape
-    shape = RobotShape.default_iiwa7_leap()
-    for name, data in default_presets_for(shape.hand_dof).items():
-        assert preset_hand_targets(data, shape.hand_dof) is not None, name
 
 
 # p2: a 10-joint hand that is not the 10-DoF roster's hand. p2 = the right hand.

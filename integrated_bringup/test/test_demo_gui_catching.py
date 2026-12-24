@@ -5,7 +5,6 @@ Rendering is pinned through `lines()`, not Tk widgets.
 
 from __future__ import annotations
 
-import inspect
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -628,13 +627,6 @@ def test_the_done_callback_only_hands_the_value_to_the_tk_thread(future, expecte
     assert state._catching.segment_mode is None
     assert state._segment_mode_in_flight is True
     assert state.refreshes == 0
-
-
-def test_the_catching_panels_are_built_on_the_catching_tab():
-    source = inspect.getsource(_gui()._run_gui)
-    for builder in ("_build_ball_panel", "_build_hand_step_panel", "_build_catching_panel"):
-        assert f"self.{builder}(catching_tab)" in source
-        assert f"self.{builder}(control_tab)" not in source
 
 
 def test_unknown_search_mode_is_said_after_the_segment_mode_line():

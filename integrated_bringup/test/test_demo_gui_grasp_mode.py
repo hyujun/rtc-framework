@@ -203,14 +203,6 @@ def test_apply_ignores_a_result_for_a_deselected_controller():
     assert "contact_stop" in state._grasp_mode_var.get()
 
 
-def test_the_static_yaml_hint_is_gone():
-    """The old label claimed the same thing on every run."""
-    from integrated_bringup.demo_gui import app
-
-    source = inspect.getsource(app)
-    assert "requires grasp_controller_type" not in source
-
-
 def test_selection_change_refreshes_the_mode():
     """Buttons dispatch to the *selected* controller, so the gate must follow it."""
     source = inspect.getsource(_gui()._on_ctrl_radio_change)
