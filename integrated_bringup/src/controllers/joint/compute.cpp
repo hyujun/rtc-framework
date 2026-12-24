@@ -546,10 +546,12 @@ void DemoJointController::ComputeControl(const ControllerState& state, double dt
       // 해당 finger 는 이완 중. 모든 gate finger 가 이완 방향일 때만 "release 의도".
       //   sign > 0: 각도 증가 = loosening (e.g. thumb CMC_FE) → target > actual
       //   sign < 0: 각도 감소 = loosening (e.g. index/middle MCP_FE) → target < actual
-      // E-STOP (arm or hand) drops the latch so a post-clear resume honours
-      // fresh trajectory goals instead of an old hold. The filter keeps tracking.
-      if (estopped_.load(std::memory_order_acquire) ||
-          hand_estopped_.load(std::memory_order_acquire)) {
+      // A hand E-STOP drops the latch so a post-clear resume honours fresh
+      // trajectory goals instead of an old hold. The filter keeps tracking.
+      // An arm E-STOP does not (contract on contact_latched_): its ticks never
+      // reach this function, and estopped_ is not read here so that one landing
+      // mid-tick cannot drop the latch either.
+      if (hand_estopped_.load(std::memory_order_acquire)) {
         contact_latched_ = false;
       }
 

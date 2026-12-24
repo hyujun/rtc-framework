@@ -778,9 +778,13 @@ class DemoJointController final : public RTControllerInterface {
   std::array<int, rtc::grasp::kMaxGraspFingers> release_gate_sign_{{+1, -1, -1}};
 
   /// contact_stop hold latch (RT-thread-only). Set when contact first engages,
-  /// cleared only by the release-phase gate, E-STOP, or the mode-switch race
-  /// closure — so the hand keeps its position after contact drops, rather than
-  /// snapping back to the trajectory.
+  /// cleared only by the release-phase gate, a hand E-STOP, or the mode-switch
+  /// race closure — so the hand keeps its position after contact drops, rather
+  /// than snapping back to the trajectory.
+  /// @note Contract: an arm E-STOP does NOT clear it. The latch outlives the
+  ///       stop, so the first tick after the clear still holds, and a mode
+  ///       switch that landed during the stop is still closed by the race
+  ///       closure (which re-seeds the hand goal off a set latch).
   bool contact_latched_{false};
   /// Non-RT-readable mirror of contact_latched_, stored once per tick by the
   /// grasp block. The parameter callback's quiet gate has to know whether the

@@ -445,6 +445,37 @@ TEST_F(JointContactStopWithPiBuiltTest, LatchMirrorTracksTheLatchForTheQuietGate
   EXPECT_FALSE(ctrl_.GetContactLatchedMirrorForTesting());
 }
 
+// The latch across a stop (contract on contact_latched_). Contact is gone and
+// its filter settled before the stop, so nothing can re-latch afterwards.
+namespace {
+template <typename Stop, typename Clear>
+bool LatchedAfterAStop(DemoJointController& ctrl, ControllerState& state, Stop stop, Clear clear) {
+  PrimeHandMotion(ctrl, state);
+  (void)RunHandTicks(ctrl, state, 100);
+  SetPairForce(state, 0.0F);
+  (void)RunHandTicks(ctrl, state, 300);
+  EXPECT_TRUE(ctrl.GetContactLatchedMirrorForTesting()) << "the hold must outlive the contact";
+
+  stop();
+  (void)RunHandTicks(ctrl, state, 1);
+  clear();
+  (void)RunHandTicks(ctrl, state, 1);
+  return ctrl.GetContactLatchedMirrorForTesting();
+}
+}  // namespace
+
+TEST_F(JointContactStopWithPiBuiltTest, AHandEstopDropsTheLatch) {
+  EXPECT_FALSE(LatchedAfterAStop(
+      ctrl_, state_, [&] { ctrl_.SetHandEstop(true); }, [&] { ctrl_.SetHandEstop(false); }));
+}
+
+// EstopTickDoesNotSwallowTheModeEdge is why: the mode-switch closure re-seeds
+// the hand goal off a latch that is still set after the clear.
+TEST_F(JointContactStopWithPiBuiltTest, AnArmEstopKeepsTheLatch) {
+  EXPECT_TRUE(
+      LatchedAfterAStop(ctrl_, state_, [&] { ctrl_.TriggerEstop(); }, [&] { ctrl_.ClearEstop(); }));
+}
+
 // The gate's OTHER input, the FSM phase mirror: stuck at 0 it reads as an idle
 // hand, the state the gate treats as safe to switch.
 TEST_F(JointForcePiBuiltTest, PhaseMirrorLeavesIdleOnceAGraspIsCommanded) {
