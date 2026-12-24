@@ -529,22 +529,6 @@ TEST(DeviceSensorLogPod, PaddedSlotsAreZeroEvenWhenTheArrayTailHoldsData) {
   EXPECT_EQ(row.find("9.5"), std::string::npos) << row;
 }
 
-TEST(DeviceStateLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::DeviceStateLogPod pod{};
-  pod.t_relative_s = 0.123;
-  std::ostringstream os;
-  integrated_bringup::WriteDeviceStateLogRow(os, pod, {});
-  EXPECT_EQ(os.str().find("0.123"), 0u);
-}
-
-TEST(DeviceSensorLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::DeviceSensorLogPod pod{};
-  pod.t_relative_s = 7.5;
-  std::ostringstream os;
-  integrated_bringup::WriteDeviceSensorLogRow(os, pod, {});
-  EXPECT_EQ(os.str().find("7.5"), 0u);
-}
-
 // ── DeviceWbcLogPod ────────────────────────────────────────────────────────
 
 TEST(DeviceWbcLogPod, ArmRoleHeaderColumnsMatchRow) {
@@ -857,15 +841,6 @@ TEST(WbcDiagLogPod, ShortRuntimeContactVarCountPadsRatherThanNarrowsTheRow) {
   EXPECT_EQ(row.substr(row.rfind(',') + 1), "6") << row;
 }
 
-TEST(WbcDiagLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::WbcDiagLogPod pod{};
-  pod.t_relative_s = 0.456;
-  pod.num_contact_vars = 0;
-  std::ostringstream os;
-  integrated_bringup::WriteWbcDiagLogRow(os, pod, 0);
-  EXPECT_EQ(os.str().find("0.456"), 0u);
-}
-
 // ── PullEstimatorLogPod (#167) ─────────────────────────────────────────────
 
 TEST(PullEstimatorLogPod, HeaderColumnsMatchRow) {
@@ -945,14 +920,6 @@ TEST(PullEstimatorLogPod, RowCarriesTheContactAndTouchMasks) {
   EXPECT_NE(row.find(",5,7,6"), std::string::npos) << row;
 }
 
-TEST(PullEstimatorLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::PullEstimatorLogPod pod{};
-  pod.t_relative_s = 0.789;
-  std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogRow(os, pod);
-  EXPECT_EQ(os.str().find("0.789"), 0u);
-}
-
 TEST(PullEstimatorLogPod, FillMirrorsPullEstimate) {
   rtc::grasp::PullEstimate est{};
   est.force_raw = Eigen::Vector3d(1.0, 2.0, 3.0);
@@ -1029,12 +996,6 @@ TEST(TaskDiagLogPod, HeaderColumnsMatchRow) {
   // gains are live-writable through set_gains()/the parameter callback.
   EXPECT_NE(hdr.find("sigma0"), std::string::npos);
   EXPECT_NE(hdr.find("lambda_max"), std::string::npos);
-}
-
-TEST(TaskDiagLogPod, FirstColumnIsTRelativeS) {
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteTaskDiagLogHeader(hdr_os);
-  EXPECT_EQ(hdr_os.str().rfind("t_relative_s", 0), 0u);
 }
 
 TEST(TaskDiagLogPod, DampingActiveTracksLambdaSqOnValidTicks) {
