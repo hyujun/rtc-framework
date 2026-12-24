@@ -93,12 +93,6 @@ void SetMode(HandJointController& ctrl, HandJointMode mode) {
 
 constexpr double kTauTol = 1e-4;  // N·m, the pre-registered oracle tolerance
 
-std::size_t IndexOf(const std::vector<std::string>& names, const std::string& name) {
-  const auto it = std::find(names.begin(), names.end(), name);
-  EXPECT_NE(it, names.end()) << name;
-  return static_cast<std::size_t>(it - names.begin());
-}
-
 // Closed-chain oracle ∂U/∂q_a: by independent-joint name in and out.
 std::map<std::string, double> PotentialGradient(const Rig& rig,
                                                 const std::map<std::string, double>& q_by_name) {
