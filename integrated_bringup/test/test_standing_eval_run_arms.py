@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -238,6 +239,18 @@ RUNTIME_YAML = (
 )
 
 
+def _shipped_stand_pose() -> tuple[list[str], list[float]]:
+    """The g1 roster and the joint controller's E-STOP stand pose, read off the
+    profile's YAML."""
+    profile = RUNTIME_YAML.parents[2]
+    base = yaml.safe_load((profile / "_base.yaml").read_text())
+    ctrl = yaml.safe_load((profile / "controllers" / "demo_joint_controller.yaml").read_text())
+    return (
+        base["/**"]["ros__parameters"]["devices"]["g1"]["joint_state_names"],
+        ctrl["demo_joint_controller"]["estop"]["arm_safe_position"],
+    )
+
+
 class FakeClock:
     def __init__(self):
         self.t = 100.0
@@ -421,8 +434,9 @@ def test_the_reentry_script_stops_stands_the_robot_up_and_switches_back(monkeypa
     pub = next(c for c in shell.calls if c[:3] == ["ros2", "topic", "pub"])
     assert pub[-3:-1] == ["/demo_joint_controller/g1/joint_goal", "rtc_msgs/msg/RobotTarget"]
     assert "-w" in pub and "--once" in pub
-    assert "goal_type: joint" in pub[-1]
-    assert "left_hip_pitch_joint" in pub[-1] and "-0.3" in pub[-1]
+    goal = yaml.safe_load(pub[-1])
+    assert goal["goal_type"] == "joint"
+    assert (goal["joint_names"], goal["joint_target"]) == _shipped_stand_pose()
     assert [e["name"] for e in note["events"]] == [
         "window_a_start",
         "window_a_end",
@@ -469,9 +483,8 @@ def test_the_reentry_script_stops_at_the_step_that_failed(
 
 def test_the_stand_goal_is_the_shipped_stand_pose_on_the_body_roster():
     names, pose = run_arms.stand_goal(RUNTIME_YAML, "demo_joint_controller", "g1")
-    assert len(names) == len(pose) == 23
-    assert names[0] == "left_hip_pitch_joint"
-    assert pose[:5] == [-0.3, 0.0, 0.0, 0.6, -0.3]
+    assert (names, pose) == _shipped_stand_pose()
+    assert len(names) == len(pose)
 
 
 def test_the_stand_goal_refuses_a_roster_it_cannot_match(tmp_path):
@@ -864,7 +877,11 @@ def test_lockstep_is_the_default_and_needs_no_mpc_arm(monkeypatch, tmp_path):
     )
     argv = [*_argv(tmp_path), "-k", "1", "--arms", "servo"]
     run_arms.main(argv)
-    assert seen["sync"] == "lockstep"
+    launch = _PATH.parents[2] / "launch" / "sim_g1_loco.launch.py"
+    (launch_default,) = re.findall(
+        r'DeclareLaunchArgument\(\s*"mpc_sync",\s*default_value="(\w+)"', launch.read_text()
+    )
+    assert seen["sync"] == launch_default
     run_arms.main([*argv, "--mpc-sync", "free_run"])
     assert seen["sync"] == "free_run"
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from rtc_tools.analysis import stance_metrics as sm
 
@@ -60,7 +61,8 @@ def test_the_cms_refusals_are_counted(tmp_path):
 
 
 def test_the_gait_order_is_the_shipped_sequence():
-    assert walk_gate.gait_names(GAIT_YAML) == ["stance", "slow_walk", "walk"]
+    gait = yaml.safe_load(GAIT_YAML.read_text())["locomotion_controller"]["gait"]
+    assert walk_gate.gait_names(GAIT_YAML) == gait["sequence"]
 
 
 GAIT_HEAD = "locomotion_controller:\n  gait:\n    sequence: [stance, walk]\n    gaits:\n"
@@ -205,12 +207,14 @@ def test_the_probe_does_not_apply_to_lockstep_runs(tmp_path, capsys):
 
 
 def test_the_step_limit_is_a_share_of_the_touch_downs_the_gait_schedules(tmp_path):
-    assert walk_gate.touchdowns_per_cycle(GAIT_YAML) == 2  # a biped walk: one per foot
+    walk = yaml.safe_load(GAIT_YAML.read_text())["locomotion_controller"]["gait"]["gaits"]["walk"]
+    feet = len({foot for mode in walk["modes"] for foot in mode})
+    assert walk_gate.touchdowns_per_cycle(GAIT_YAML) == feet  # one per foot per cycle
     # the limit the judge had as a constant: 14 steps at the 1.4 s cycle
     assert walk_gate.steps_min(1.4, 2) == 14
     # the same share of a shorter cycle's schedule is more steps
-    assert walk_gate.steps_min(walk_gate.walk_period(GAIT_YAML), 2) == math.ceil(
-        0.7 * 2 * 14.0 / walk_gate.walk_period(GAIT_YAML)
+    assert walk_gate.steps_min(walk_gate.walk_period(GAIT_YAML), feet) == math.ceil(
+        0.7 * feet * 14.0 / walk_gate.walk_period(GAIT_YAML)
     )
     assert walk_gate.steps_min(1.0, 2) == 20  # 19.6 rounds up
     assert walk_gate.steps_min(2.8, 4) == 14  # twice the touch-downs at twice the cycle

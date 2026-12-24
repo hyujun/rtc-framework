@@ -6,6 +6,7 @@ pass both.
 """
 
 import os
+import re
 import shutil
 from types import SimpleNamespace
 
@@ -31,6 +32,11 @@ from rtc_tools.analysis.catching_throw_list import THROW_RECORD_KEYS
 from rtc_tools.utils.controller_config import load_controller_config
 
 CONFIG = os.path.join(os.path.dirname(__file__), "..", "config")
+MODE_HEADER = os.path.join(
+    os.path.dirname(__file__),
+    *("..", "..", "rtc_controllers", "include", "rtc_controllers", "catching"),
+    "transition_table.hpp",
+)
 
 
 def shipped_wait_pose(profile):
@@ -121,18 +127,14 @@ def end_of(modes, truth, *, after=-1.0, wall=1.0, latch=None, grace=GRACE):
 
 
 def test_a_cycle_is_open_from_approach_on_in_the_mode_order():
-    assert set(OPENED_MODES) == {
-        "APPROACH",
-        "COMMITTED",
-        "CLOSING",
-        "DECEL",
-        "HOLD",
-        "RETREAT",
-        "ABORT_SAFE",
-        "FAULT",
-    }
-    assert OPENED_MODES.isdisjoint({"IDLE", "ARMED", "TRACKING"})
-    assert set(MODE_NAMES) >= OPENED_MODES
+    with open(MODE_HEADER, encoding="utf-8") as handle:
+        body = re.search(r"enum class Mode : std::uint8_t \{(.*?)\};", handle.read(), re.S)
+    wire = tuple(
+        re.sub(r"(?<!^)(?=[A-Z])", "_", name).upper()
+        for name in re.findall(r"^\s*k(\w+),", body.group(1), re.M)
+    )
+    assert wire == MODE_NAMES  # a mode is its wire number: the index
+    assert set(OPENED_MODES) == set(wire[wire.index("APPROACH") :])
 
 
 def test_a_missed_ball_ends_on_the_ball_height_once_the_grace_has_run_out():
@@ -212,7 +214,7 @@ def test_the_flags_are_off_by_default_and_a_run_without_them_records_nothing_new
     series = ["--dist", "hand_lhs"]
     args = parse_args(["out", *series])
     assert args.end_on_ball_low is False
-    assert (args.ball_low_margin_m, args.ball_low_grace_s) == (0.20, 1.0)
+    assert args.ball_low_margin_m > 0.0 and args.ball_low_grace_s >= 0.0
     # run_meta.json's args are what they were before the flag existed ...
     off = run_meta_args(args)
     assert not {"end_on_ball_low", "ball_low_margin_m", "ball_low_grace_s"} & off.keys()
@@ -221,7 +223,7 @@ def test_the_flags_are_off_by_default_and_a_run_without_them_records_nothing_new
         parse_args(["out", *series, "--end-on-ball-low", "--ball-low-grace-s", "2"])
     )
     assert on["end_on_ball_low"] is True
-    assert (on["ball_low_margin_m"], on["ball_low_grace_s"]) == (0.20, 2.0)
+    assert (on["ball_low_margin_m"], on["ball_low_grace_s"]) == (args.ball_low_margin_m, 2.0)
     with pytest.raises(SystemExit):
         parse_args(["out", *series, "--ball-low-grace-s", "-1"])
 

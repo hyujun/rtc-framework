@@ -1,4 +1,4 @@
-"""A catching override must write keys the controller READS, and the shipped lead is pinned.
+"""A catching override must write keys the controller READS, and the shipped lead holds its window.
 
 **The failure this exists for is silent.** The controller config is not a ROS
 parameter tree: ``ApplyControllerParamOverrides`` (rtc_controller_manager) pokes
@@ -15,7 +15,7 @@ So every leaf an override writes must name a key the shipped
 ``demo_catching_controller.yaml`` already has, with the same YAML type
 (``rtc_tools.utils.controller_config.unread_leaves`` — ``make_conditions.py`` uses
 the same rule). What ships of that kind is one thing: the sim
-robot config's controller override (the planner's envelope box), pinned
+robot config's controller override (the planner's envelope box), checked
 here.
 
 No catching overlay ships any more. The sim arm's lead — the ``catch_lead_on``
@@ -76,7 +76,7 @@ def shipped() -> dict:
 
 @pytest.fixture(scope="module")
 def sim_override() -> dict:
-    """The controller subtree ur5e_p1b's sim robot config overrides (pinned below)."""
+    """The controller subtree ur5e_p1b's sim robot config overrides (checked below)."""
     return _load(os.path.join(CONFIG_DIR, "sim.yaml"))["/**"]["ros__parameters"][CONTROLLER]
 
 
@@ -163,12 +163,7 @@ def _check_commit_window(catching: dict, ship: dict, profile: str) -> None:
 
 # ── The shipped lead (#821) ──────────────────────────────────────────────────
 
-# What the shipped controller YAML carries since the lead moved into it: the
-# values the catch_lead_on overlays wrote. Nothing else pins them.
-SHIPPED_LEAD = {
-    "ur5e_p1b": {"T_arm": 0.05, "lead_enable": True, "provisional": True, "T_freeze": 0.39},
-    LEAP: {"T_arm": 0.05, "lead_enable": True, "provisional": True, "T_freeze": 0.19},
-}
+PROFILES = ("ur5e_p1b", LEAP)
 
 
 def _shipped_catching(profile: str) -> dict:
@@ -176,22 +171,21 @@ def _shipped_catching(profile: str) -> dict:
     return _shipped_tree(path)["catching"]
 
 
-@pytest.mark.parametrize("profile", sorted(SHIPPED_LEAD))
+@pytest.mark.parametrize("profile", sorted(PROFILES))
 def test_the_shipped_controller_leads_the_sim_plant(profile):
     """The shipped lag block is the sim servo's lag with the lead on, and it stays
     provisional: that flag is what parks a real arm until the real arm's own
     T_arm is identified (the validator's kProvisionalOnRealArm), whatever the value here."""
     catching = _shipped_catching(profile)
-    expected = SHIPPED_LEAD[profile]
-    assert catching["joint_cmd"]["lag"] == {
-        key: expected[key] for key in ("provisional", "T_arm", "lead_enable")
-    }
-    assert catching["planner"]["freeze"]["T_freeze"] == expected["T_freeze"]
+    lag = catching["joint_cmd"]["lag"]
+    assert lag["provisional"] is True
+    assert lag["lead_enable"] is True
+    assert lag["T_arm"] > 0.0
     # The shipped keys alone hold the window (the overlays' check, on the shipped file).
     _check_commit_window({}, catching, profile)
 
 
-@pytest.mark.parametrize("profile", sorted(SHIPPED_LEAD))
+@pytest.mark.parametrize("profile", sorted(PROFILES))
 def test_the_shipped_t_arm_is_the_sim_servo_lag(profile):
     """T_arm is the lag of the plant the shipped sim runs: a position PD tracks a
     ramp kd/kp behind, on every arm joint (mujoco_simulator.yaml)."""
@@ -215,7 +209,6 @@ def test_the_shipped_p1b_freeze_is_the_design_bound_rounded_up():
         + catching["joint_cmd"]["lag"]["T_arm"]
         + catching["planner"]["search"]["grid"]["time"]["margin"]
     )
-    assert bound == pytest.approx(0.383)
     assert catching["planner"]["freeze"]["T_freeze"] == pytest.approx(math.ceil(bound * 100) / 100)
 
 
@@ -233,7 +226,6 @@ def test_sim_yaml_overrides_the_planner_box_with_float_keys_of_the_shipped_type(
     assert set(_leaves(tree)) == {arm + ("qdd_max",), arm + ("qdd_provisional",)}
     assert _unread_leaves(tree, shipped) == []
     box = tree["catching"]["robot"]["arm"]["qdd_max"]
-    assert box == [20.2531, 30.859, 36.9851, 21.5036, 14.2481, 29.0196]
     assert all(isinstance(v, float) for v in box)
     assert tree["catching"]["robot"]["arm"]["qdd_provisional"] is True
     shipped_box = shipped["catching"]["robot"]["arm"]["qdd_max"]

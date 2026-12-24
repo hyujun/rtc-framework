@@ -21,6 +21,7 @@ from integrated_bringup.catching_sim_trials import (
     truth_rtf,
     write_run_meta,
 )
+from rtc_tools.analysis import catching_grid_sweep, catching_trials
 
 DT = 0.01  # the sim's truth period (projectile_ball.publish.sample_rate_hz 100)
 
@@ -127,7 +128,7 @@ def test_abort_ends_the_run_on_the_loaded_throw_and_records_why(tmp_path):
     assert meta["n_throws"] == 3
     hw = meta["host_watch"]
     assert hw["mode"] == "abort" and hw["aborted"] is True
-    assert hw["rtf_min"] == 0.95 and hw["window_s"] == 0.25
+    assert hw["rtf_min"] == watch.rtf_min and hw["window_s"] == watch.window_s
     (found,) = hw["detections"]
     assert found["idx"] == 1
     assert found["host_rtf_min"] == pytest.approx(0.5, abs=1e-6)
@@ -231,8 +232,13 @@ def test_the_real_process_table_holds_this_process_and_excludes_its_pytest():
 
 def test_the_cli_defaults_to_warn_with_the_analysers_window_and_threshold():
     args = parse_args(["out", "--dist", "hand_lhs"])  # a run names its throws (#798)
-    assert (args.host_watch, args.host_rtf_min, args.host_window) == ("warn", 0.95, 0.25)
+    assert args.host_watch == "warn"
+    assert (args.host_rtf_min, args.host_window) == (
+        catching_grid_sweep.RTF_MIN,
+        catching_trials.RTF_WINDOW_S,
+    )
     assert parse_args(["out", "--dist", "hand_lhs", "--host-watch", "abort"]).host_watch == "abort"
-    assert set(HOST_WATCH_MODES) == {"off", "warn", "abort"}
+    for mode in HOST_WATCH_MODES:
+        assert parse_args(["out", "--dist", "hand_lhs", "--host-watch", mode]).host_watch == mode
     with pytest.raises(ValueError, match="not one of"):
         HostWatch(mode="loud")

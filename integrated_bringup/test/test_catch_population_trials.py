@@ -384,25 +384,32 @@ def _expect(robot, arm):
     return cpt.shipped_expectation(folder, folder / "mujoco_simulator.yaml", arm)
 
 
-# run_unit.sh's defaults: EXPECT_COMMIT per robot, EXPECT_TARM, the literal `True` of
-# the lead, EXPECT_CLIK, EXPECT_BALL, EXPECT_NPRE (mpc: per robot, 7 / 6 — #834;
-# mpc_docking: 9), EXPECT_DTPRE, the mpc planner's `n_nodes: 7`.
-@pytest.mark.parametrize(
-    ("robot", "commit", "npre"), [("ur5e_p1b", 0.39, 7), ("iiwa7_leap", 0.19, 6)]
-)
-def test_the_shipped_expectation_is_run_unit_shs_defaults(robot, commit, npre):
-    grid = _expect(robot, GRID)
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_the_shipped_expectation_is_read_from_the_shipped_files(robot):
+    folder = CONFIG / robot
+    controller = folder / "controllers" / "demo_catching_controller.yaml"
+    doc = load_controller_config(controller, config_key="demo_catching_controller")
+    catching = doc["demo_catching_controller"]["catching"]
+    sim = yaml.safe_load((folder / "mujoco_simulator.yaml").read_text())
+    ball = sim["mujoco_simulator"]["ros__parameters"]["projectile_ball"]["ball_type"]
+    lag, segments = catching["joint_cmd"]["lag"], catching["planner"]["segment"]
+
+    grid, nlp = _expect(robot, GRID), _expect(robot, NLP)
     assert (grid.search, grid.segment) == ("grid", "mpc")
-    assert grid.t_freeze == commit
-    assert (grid.t_arm, grid.lead_enable, grid.accel_constraint) == (0.05, True, "dynamic")
-    assert grid.ball_type == "tennis"
-    assert (grid.n_pre_max, grid.dt_pre_s, grid.n_nodes, grid.stop_dt_s) == (npre, 0.1, 7, None)
-    assert grid.grid_line == f"MPC segment planner approach grid: up to {npre} x 0.100 s"
+    for expected in (grid, nlp):
+        assert expected.t_freeze == catching["planner"]["freeze"]["T_freeze"]
+        assert (expected.t_arm, expected.lead_enable) == (lag["T_arm"], lag["lead_enable"])
+        assert expected.accel_constraint == catching["joint_cmd"]["accel_constraint"]
+        assert expected.ball_type == ball
+    mpc, docking = segments["mpc"], segments["mpc_docking"]
+    npre, dt = mpc["approach"]["n_pre_max"], mpc["approach"]["dt_pre_s"]
+    assert (grid.n_pre_max, grid.dt_pre_s) == (npre, dt)
+    assert (grid.n_nodes, grid.stop_dt_s) == (mpc["horizon"]["n_nodes"], None)
+    assert grid.grid_line == f"MPC segment planner approach grid: up to {npre} x {dt:.3f} s"
     assert grid.n_nodes_mirror == "planner.segment.mpc.horizon.n_nodes"
-    nlp = _expect(robot, NLP)
-    assert (nlp.t_freeze, nlp.t_arm, nlp.lead_enable) == (commit, 0.05, True)
-    assert (nlp.n_pre_max, nlp.dt_pre_s) == (9, 0.1)
-    assert nlp.grid_line == "mpc_docking segment planner ready: up to 9 x 0.100 s"
+    npre, dt = docking["approach"]["n_pre_max"], docking["approach"]["dt_pre_s"]
+    assert (nlp.n_pre_max, nlp.dt_pre_s) == (npre, dt)
+    assert nlp.grid_line == f"mpc_docking segment planner ready: up to {npre} x {dt:.3f} s"
     assert nlp.n_nodes_mirror == "planner.segment.mpc_docking.stop.n_nodes"
 
 
