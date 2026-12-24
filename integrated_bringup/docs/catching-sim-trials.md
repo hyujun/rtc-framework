@@ -172,8 +172,7 @@ ros2 run integrated_bringup catch_population_trials --config <파일> --out <결
 | `run_all.sh` | `DATA=… PLAN=<plan 파일> run_all.sh`. plan 의 unit 을 차례로 돌린다. 다시 띄우면 `DONE` 은 건너뛴다. rig 실패만 `<dir>.fail<N>` 으로 치우고 같은 seed 로 `MAX_TRY` (기본 3) 번까지 다시 돌린다. `$DATA/STOP` 이 있으면 그 unit 뒤에 멈춘다. `with_verify_hold.sh` 로 띄운다 |
 | `analyse_unit.sh` | `analyse_unit.sh <ur5e_p1b\|iiwa7_leap> <unit>...`. 끝난 unit 에 `catching_trials` 와 `tc_vector.py` 를 돌려 `<unit>/ct/` 에 쓴다. unit 을 모으는 중에는 돌리지 않는다 |
 | `mk_overlay.py` | `mk_overlay.py <out.yaml> <p1b\|leap> <closed_form\|mpc\|mpc_docking> [grid\|nlp [tennis\|beanbag\|hard]] [--set <key>=<value>]…`. 한 arm 의 overlay (구간 mode, 선택적으로 탐색 mode · sim 의 공) 를 쓴다. `--set` 은 컨트롤러 값 하나를 더 적고 (key 는 `catching` 아래의 미러 이름), 출하 트리에 없는 key · 다른 타입의 값은 거부한다. `catch_population_trials` 는 overlay 대신 launch 인자를 쓰므로 이 도구는 `run_unit.sh` 용이다 |
-| `summarize.py` | 두 arm 의 짝 판정: `--cfg <config dir> --overlay-cf … --overlay-mpc … --cf <unit>… --mpc <unit>…`. N arm 의 기록: `--cfg <config dir> --unit <unit>… [--vary <미러>]… [--all-pairs] [--allow-mixed-build] [--json out.json]` (아무것도 판정하지 않는다) |
-| `unit_report.py` | `unit_report.py <unit>... [--json out.json]`. unit 하나가 기록한 것을 그대로 낸다 (투척 수 · HOLD · ABORT_SAFE · `final_outcome` 별 수, 계획기 wake, 구간 풀이 표, RT 구간 lane). 판정하지 않는다 |
+| `summarize.py` | N arm 의 기록: `--cfg <config dir> --unit <unit>… [--vary <미러>]… [--all-pairs] [--allow-mixed-build] [--json out.json]` (아무것도 판정하지 않는다) |
 | `tc_vector.py` | `analyse_unit.sh` 가 부르는 shim (분석은 설치되는 `integrated_bringup.catching_tc_vector`) |
 | `check_startup.py` · `check_segment_mode.py` · `expect_kv.py` | `run_unit.sh` 가 부르는 보조 (기동 판정 · mode 줄 대조 · 기대값 대조) |
 | `make_conditions.py` | 예측 격자 조건의 profile · overlay · `conditions.tsv` · plan 을 `$DATA/conditions/` 에 쓴다. 이 plan 은 `run_all.sh` 의 plan 형식이 아니다 — 조건의 행을 `run_unit.sh` 에 손으로 넘긴다 |

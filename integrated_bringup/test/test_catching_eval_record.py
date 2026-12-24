@@ -1,11 +1,10 @@
-"""tools/catching_eval: the record of N arms (#746), on planted inputs.
+"""tools/catching_eval: the record of N arms (#746), on planted inputs built in each test.
 
-``summarize.py --unit`` reads each unit's arm off the unit, joins the arms throw by
-throw inside one repetition and describes the tables — it judges nothing. ``run_all.sh``
-carries the arm's search and ball in a plan line and retries a rig failure only;
-``mk_overlay.py`` states the sim's ball. Every input is built in the test.
+``summarize.py --unit`` describes paired tables and judges nothing; ``run_all.sh`` retries
+a rig failure only; ``mk_overlay.py`` states the sim's ball.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -30,7 +29,6 @@ C2 = sm.Arm("nlp", "mpc_docking", "beanbag")
 SHA1, SHA2 = "ab" * 32, "cd" * 32
 
 
-# ── the arm is read off the unit ─────────────────────────────────────────────
 def _unit(tmp_path, name, arm, *, expect=None, seed="3011", sha=SHA1, mirror_drop=()):
     unit = tmp_path / name
     unit.mkdir()
@@ -92,7 +90,6 @@ def test_a_string_mirror_is_not_read_as_a_number():
     assert sm.mirror_text(mirror, "x") is None and sm.mirror_text(mirror, "absent") is None
 
 
-# ── which arms are tabled against each other ─────────────────────────────────
 def test_the_pairs_differ_in_the_planner_or_in_the_ball_never_in_both():
     pairs = sm.record_pairs([C2, C, B, A])  # any order in
     assert [(a, b, what) for a, b, what in pairs] == [
@@ -106,13 +103,12 @@ def test_the_pairs_differ_in_the_planner_or_in_the_ball_never_in_both():
     assert (A, C2, "planner+ball") in everything and (B, C2, "planner+ball") in everything
 
 
-# ── a record of values (#822) ─────────────────────────────────────────────────
 _NPRE = "planner.segment.mpc.approach.n_pre_max"
 _DTPRE = "planner.segment.mpc.approach.dt_pre_s"
 
 
 def _valued(tmp_path, name, values, *, seed="3011", cond=None):
-    """A unit of arm B whose mirror also says ``values`` (as ros2 param get prints them)."""
+    """Arm B's unit, its mirror also saying ``values`` as ros2 param get prints them."""
     unit = _unit(tmp_path, name, B, seed=seed)
     with open(unit / "mirror.txt", "a") as mirror:
         for key, (kind, value) in values.items():
@@ -210,7 +206,7 @@ def test_an_arms_first_wakes_are_counted_unit_by_unit():
         u["mirror"]["planner.segment.mpc.approach.n_pre_max"] = "Integer value is: 6"
         return u
 
-    # generation 1 is in both units: two throws, not one
+    # generation 1 is in both units: two throws
     first = unit([(1, "published", 20_000, 6), (2, "catch_error", 30_000, 4)])
     second = unit([(1, "catch_error", 25_000, 6)])
     fw = sm.arm_solves([first, second], B)["first_wake"]
@@ -235,7 +231,6 @@ def test_an_arm_thrown_under_two_caps_has_its_first_wakes_without_one():
     assert "at n_pre_max" not in sm.format_first_wake(fw)
 
 
-# ── a table, described ───────────────────────────────────────────────────────
 def test_a_table_is_described_not_judged():
     tab = {"n": 180, "both": 4, "a_only": 12, "b_only": 3, "neither": 161}
     d = sm.describe(tab)
@@ -246,9 +241,8 @@ def test_a_table_is_described_not_judged():
     assert d["diff"] == pytest.approx((3 - 12) / 180)  # b − a
     assert d["score_ci95"] == pytest.approx(cd.tango_score_ci(12, 3, 180))
     assert d["mcnemar_exact_p"] == pytest.approx(ct.mcnemar_exact(12, 3))
-    # The Tango row is the G-1 verdict's own statistic on the same table — and here it
-    # is a reference: the record carries no verdict of it.
-    g1 = sm.test_block({"n": 180, "both": 4, "cf_only": 12, "mpc_only": 3, "neither": 161})
+    # Tango is a reference only: no verdict of it.
+    g1 = cd.tango_noninferiority(12, 3, 180, sm.MARGIN, alpha=sm.ALPHA)
     assert d["tango_reference"]["z"] == pytest.approx(g1["z"])
     assert "reference" in d["tango_reference"]["note"]
     assert not {"noninferior", "verdict", "pass", "reject"} & set(d)
@@ -256,8 +250,7 @@ def test_a_table_is_described_not_judged():
 
 
 def test_a_table_of_no_catch_at_all_is_described_and_an_empty_one_is_left_as_it_is():
-    # Nobody catches. Tango alone would read 0 vs 0 as "non-inferior" (Z 3.8) —
-    # which is why it is a reference row beside the rates, not the record.
+    # Tango alone reads 0 vs 0 as "non-inferior" (Z 3.8): hence a reference row only.
     d = sm.describe({"n": 130, "both": 0, "a_only": 0, "b_only": 0, "neither": 130})
     assert d["p_a"] == d["p_b"] == 0.0 and d["diff"] == 0.0
     assert d["wilson95_a"][0] == 0.0 and 0.02 < d["wilson95_a"][1] < 0.03
@@ -290,7 +283,6 @@ def test_an_arms_rates_are_over_its_valid_throws():
     assert none["valid"] == 0 and none["truth"]["p"] is None
 
 
-# ── units joined inside one repetition ───────────────────────────────────────
 def _units(spec):
     """``{(seed, sha): (name, rows)}`` → the ``units`` and ``rows`` pair_record takes."""
     units = {key: {"name": name} for key, (name, _) in spec.items()}
@@ -363,10 +355,8 @@ def test_an_arm_against_itself_shows_what_a_repetition_moves():
         {
             ("3011", SHA1): ("c_1", [_row(SHA1, i, i in (0, 1, 2)) for i in range(8)]),
             ("3012", SHA1): ("c_2", [_row(SHA1, i, i in (2, 3)) for i in range(8)]),
-            ("3011", SHA2): (
-                "c_3",
-                [_row(SHA2, i, True) for i in range(8)],
-            ),  # one seed: no repeat
+            # one seed: no repeat
+            ("3011", SHA2): ("c_3", [_row(SHA2, i, True) for i in range(8)]),
         }
     )
     rep = sm.repeat_record(units, rows)
@@ -375,7 +365,6 @@ def test_an_arm_against_itself_shows_what_a_repetition_moves():
     assert (t["both"], t["a_only"], t["b_only"], t["neither"]) == (1, 2, 1, 4)
 
 
-# ── what the planner did, per arm ────────────────────────────────────────────
 def _ct(rows):
     return pd.DataFrame(rows)
 
@@ -524,8 +513,8 @@ def test_the_nlp_searchs_wakes_are_counted_with_their_budget():
     before = _solve_unit(events, **_BUDGETS)
     old = sm.arm_solves([before], C)["nlp"]
     assert old["budget"] == {"wake_s": None, "solve_s": None, "max_solves": None}
-    # … and beside a unit that did record it, the arm has the recorded value: the
-    # finished unit cannot be mirrored again, so it must not stop the record
+    # … beside a unit that did, the recorded value stands: a finished unit cannot be
+    # mirrored again, so it must not stop the record
     after = _solve_unit(events, **_BUDGETS, **nlp_budget)
     assert sm.arm_solves([before, after], C)["nlp"]["budget"]["solve_s"] == 0.024
     other = _solve_unit(
@@ -542,8 +531,7 @@ def test_the_nlp_searchs_wakes_are_counted_with_their_budget():
 
 
 def _arm_block(arm, units, rows):
-    """What ``arm_record`` assembles for one arm, from planted units: the blocks that
-    read a real session (FK, limits of a state log, the RT tick) are left out of it."""
+    """``arm_record``'s assembly from planted units, minus the blocks needing a session."""
     loaded = [units[k] for k in sorted(units)]
     arm_rows = [r for u in loaded for r in rows[u["name"]]]
     return {
@@ -566,8 +554,6 @@ def _arm_block(arm, units, rows):
 
 
 def test_a_record_prints_and_dumps_and_carries_no_verdict(tmp_path):
-    import json
-
     def unit(name, caught):
         frame = _ct(
             [
@@ -631,30 +617,6 @@ def test_a_record_prints_and_dumps_and_carries_no_verdict(tmp_path):
     assert dumped["arms"]["grid×mpc·tennis"]["solves"]["search"]["p99_within_budget"] is True
 
 
-# ── the two modes of the command line ────────────────────────────────────────
-def test_the_record_and_the_verdict_do_not_mix_on_one_command_line(tmp_path):
-    run = [sys.executable, str(TOOLS / "summarize.py"), "--cfg", str(tmp_path)]
-    both = subprocess.run([*run, "--unit", "u1", "--cf", "u2"], capture_output=True, text=True)
-    assert both.returncode == 2 and "takes no --cf" in both.stderr
-    half = subprocess.run([*run, "--cf", "u1", "--mpc", "u2"], capture_output=True, text=True)
-    assert half.returncode == 2 and "(missing: --overlay-cf --overlay-mpc)" in half.stderr
-    # --all-pairs belongs to the record: with every flag of the verdict present it is
-    # still refused, and nothing is named missing
-    verdict = [
-        *run,
-        "--cf",
-        "u1",
-        "--mpc",
-        "u2",
-        "--overlay-cf",
-        "a.yaml",
-        "--overlay-mpc",
-        "b.yaml",
-    ]
-    stray = subprocess.run([*verdict, "--all-pairs"], capture_output=True, text=True)
-    assert stray.returncode == 2 and "(missing: -)" in stray.stderr
-
-
 def test_units_of_one_arm_seed_and_list_twice_are_refused(tmp_path):
     for name in ("c_1", "c_1_again"):
         _unit(tmp_path, name, C)
@@ -671,13 +633,17 @@ def test_units_of_one_arm_seed_and_list_twice_are_refused(tmp_path):
         sm.record(tmp_path, [str(gone)])
 
 
-# ── run_all.sh: the arm in a plan line, and which failures are retried ───────
 _STUB = """#!/bin/bash
 OUT=$1; NAME=$(basename "$OUT"); mkdir -p "$OUT"
 echo "$NAME|$2|$3|$5|$ARM|$EXPECT_MODE|$EXPECT_SEARCH|$EXPECT_BALL|$EXPECT_KV" >> "$DATA/calls.log"
 N=$(grep -c "^$NAME|" "$DATA/calls.log")
 sed -n "${N}p" "$DATA/script_$NAME" > "$OUT/status"
 """
+
+
+def _batch_env(tmp_path, data, **extra):
+    return {**os.environ, "DATA": str(data), "PLAN": str(tmp_path / "plan.txt"),
+            "IDLE_GRACE": "0", "IDLE_MAX_S": "0", **extra}  # fmt: skip
 
 
 def _run_all(tmp_path, plan, scripts, **env):
@@ -691,8 +657,7 @@ def _run_all(tmp_path, plan, scripts, **env):
     for name, statuses in scripts.items():
         (data / f"script_{name}").write_text("".join(s + "\n" for s in statuses))
     (tmp_path / "plan.txt").write_text(plan)
-    full = {**os.environ, "DATA": str(data), "PLAN": str(tmp_path / "plan.txt"),
-            "IDLE_GRACE": "0", "IDLE_MAX_S": "0", **env}  # fmt: skip
+    full = _batch_env(tmp_path, data, **env)
     for name in ("EXPECT_SEARCH", "EXPECT_BALL", "ONLY", "MAX_TRY", "RETRY_ON"):
         if name not in env:
             full.pop(name, None)
@@ -765,16 +730,14 @@ def test_a_relaunch_runs_a_failed_unit_anew_and_skips_a_done_one(tmp_path):
     plan = "ovl p1b /o.yaml 1 3011 mpc\nok p1b /o.yaml 1 3011 mpc\n"
     data, calls = _run_all(tmp_path, plan, {"ovl": ["FAIL:overlay x", "DONE"], "ok": ["DONE"]})
     assert [c[0] for c in calls] == ["ovl", "ok"]
-    env = {**os.environ, "DATA": str(data), "PLAN": str(tmp_path / "plan.txt"),
-           "IDLE_GRACE": "0", "IDLE_MAX_S": "0"}  # fmt: skip
-    subprocess.run(["bash", str(tmp_path / "tools" / "run_all.sh")], env=env, check=True)
+    script = str(tmp_path / "tools" / "run_all.sh")
+    subprocess.run(["bash", script], env=_batch_env(tmp_path, data), check=True)
     calls = [line.split("|")[0] for line in (data / "calls.log").read_text().splitlines()]
     assert calls == ["ovl", "ok", "ovl"]
     assert (data / "ovl" / "status").read_text().strip() == "DONE"
     assert (data / "ovl.fail1" / "status").read_text().strip() == "FAIL:overlay x"
 
 
-# ── mk_overlay.py: the ball; run_unit.sh: the arm in conditions.txt ──────────
 def test_mk_overlay_states_the_sims_ball_only_when_given(tmp_path):
     out = tmp_path / "bb.yaml"
     mk_overlay.main([str(out), "p1b", "mpc_docking", "nlp", "beanbag"])
