@@ -1571,6 +1571,7 @@ TEST_F(JointGraspDiagLogTest, EstopTickIsAZeroedValidZeroRowNotAGap) {
   state_.iteration = ++tick;
   (void)ctrl_.Compute(state_);
   log_set_.DrainAll();
+  ASSERT_EQ(log_set_.TotalDropCount(), 0U) << "the ring overflowed; a missing row proves nothing";
 
   const auto lines = ReadLines(CsvPath());
   ASSERT_GE(lines.size(), 3U);

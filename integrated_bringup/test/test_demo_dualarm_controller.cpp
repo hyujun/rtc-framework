@@ -27,6 +27,7 @@
 
 #include "dualarm_test_rig.hpp"
 #include "integrated_bringup/support/owned_topics.hpp"
+#include "max_abs.hpp"
 #include "rtc_tsid/kinematics/se3_error.hpp"
 #include "rtc_urdf_bridge/collision/capsule_model.hpp"
 #include "rtc_urdf_bridge/collision/capsule_workspace.hpp"
@@ -74,13 +75,7 @@ std::string Sci(double value) {
   return os.str();
 }
 
-double MaxAbsDiff(const std::vector<double>& a, const std::vector<double>& b) {
-  double worst = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    worst = std::max(worst, std::abs(a[i] - b[i]));
-  }
-  return worst;
-}
+using integrated_bringup::testfx::MaxAbsDiff;
 
 /// `pose` moved by `delta` along the BASE frame's axes.
 pinocchio::SE3 Shifted(const pinocchio::SE3& pose, const Eigen::Vector3d& delta) {

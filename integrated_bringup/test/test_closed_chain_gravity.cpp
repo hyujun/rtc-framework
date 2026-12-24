@@ -3,6 +3,7 @@
 // G1 with a synthetic hand of the real hand's loop topology).
 #include "closed_chain_gravity_oracle.hpp"
 #include "integrated_bringup/support/closed_chain_gravity.hpp"
+#include "max_abs.hpp"
 #include "rtc_urdf_bridge/rt_closed_chain_handle.hpp"
 #include "shipped_catching_bringup_fixture.hpp"
 
@@ -114,13 +115,7 @@ class ClosedChainGravityTest : public ::testing::Test {
   std::map<std::string, double> q_;
 };
 
-double MaxAbsDiff(const std::vector<double>& a, const std::vector<double>& b) {
-  double m = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    m = std::max(m, std::abs(a[i] - b[i]));
-  }
-  return m;
-}
+using fx::MaxAbsDiff;
 
 // The contract: at a tilted, translated root with the body moved, the group's
 // gravity is ∂V/∂q_a of the loop-consistent configuration — the oracle's.

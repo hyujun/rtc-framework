@@ -26,6 +26,7 @@
 #include "integrated_bringup/support/controller_log_registration.hpp"
 #include "integrated_bringup/support/virtual_tcp.hpp"
 #include "integrated_bringup/support/virtual_tcp_params.hpp"
+#include "max_abs.hpp"
 #include "rtc_controllers/compliance/task_dynamics.hpp"  // kMinMaxDamping
 
 #include <lifecycle_msgs/msg/state.hpp>
@@ -397,24 +398,10 @@ std::array<double, kArmDof> CommandUnderGains(
   return cmd;
 }
 
-// Non-finite input short-circuits to infinity instead of being skipped.
-// `std::max` is `a < b ? b : a` and `x < NaN` is false, so a naive running max
-// reports **0** for two commands that are entirely NaN — which would make every
-// `MaxAbsDiff(...) == 0` assertion below pass on a controller that had gone
-// non-finite. That is the same laundering FloorMaxDamping exists to prevent,
-// reproduced inside the sensor meant to detect it.
-[[nodiscard]] double MaxAbsDiff(const std::array<double, kArmDof>& a,
-                                const std::array<double, kArmDof>& b) {
-  double m = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const double d = std::abs(a[i] - b[i]);
-    if (!std::isfinite(d)) {
-      return std::numeric_limits<double>::infinity();
-    }
-    m = std::max(m, d);
-  }
-  return m;
-}
+// Non-finite input reads as infinity (max_abs.hpp): a naive running max would
+// report 0 for two all-NaN commands and pass every `== 0` assertion below —
+// the same laundering FloorMaxDamping exists to prevent.
+using integrated_bringup::testfx::MaxAbsDiff;
 
 }  // namespace
 
@@ -2485,6 +2472,7 @@ TEST_F(TaskGraspDiagLogTest, EstopTickStillLeavesAValidZeroRow) {
   ctrl_->TriggerEstop();
   (void)RunTicks(1, /*feedback_hand=*/false);
   log_set_.DrainAll();
+  ASSERT_EQ(log_set_.TotalDropCount(), 0U) << "the ring overflowed; a missing row proves nothing";
 
   const auto lines = ReadLines(CsvPath());
   ASSERT_GE(lines.size(), 3U);

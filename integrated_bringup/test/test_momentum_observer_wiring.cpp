@@ -23,10 +23,9 @@
 // payload least-squares is exactly determined and `fit_error` is identically
 // zero — `max_fit_error` could never fire. iiwa7's 7 DOF make it
 // over-determined, which is the case the gate exists for.
-#include "integrated_bringup/support/momentum_observer_wiring.hpp"
-
 #include "iiwa7_leap_test_fixture.hpp"
-
+#include "integrated_bringup/support/momentum_observer_wiring.hpp"
+#include "max_abs.hpp"
 #include "rtc_urdf_bridge/pinocchio_model_builder.hpp"
 #include "rtc_urdf_bridge/rt_model_handle.hpp"
 
@@ -108,12 +107,7 @@ std::vector<std::string> ArmJointNames(const rub::RtModelHandle& h) {
   return h.GetPinocchioJointNames();
 }
 
-double MaxAbsDiff(const std::vector<double>& a, const std::vector<double>& b) {
-  double m = 0.0;
-  for (std::size_t i = 0; i < a.size(); ++i)
-    m = std::max(m, std::fabs(a[i] - b[i]));
-  return m;
-}
+using integrated_bringup::testfx::MaxAbsDiff;
 
 /// g(q) in DEVICE order — what a resting arm's joint torque sensor would read
 /// while holding this posture against gravity with nothing in its hand.
@@ -239,8 +233,7 @@ TEST(MomentumObserverWiringTest, ClosedLaneGateHoldsTheObserverAndFreezesTheResi
   const std::vector<double> q_dev(integrated_bringup::testfx::kArmHome.begin(),
                                   integrated_bringup::testfx::kArmHome.end());
   const std::vector<double> g_dev = GravityInDeviceOrder(h, q_dev);
-  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt),
-                                   std::end(kQuasiStaticTauExt));
+  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt), std::end(kQuasiStaticTauExt));
 
   rtc::DeviceState dev = FullyReadableDevice();
   for (int i = 0; i < kArmDof; ++i) {
@@ -318,8 +311,7 @@ TEST(MomentumObserverWiringTest, KnownExternalTorqueIsRecovered) {
   const std::vector<double> q_dev(integrated_bringup::testfx::kArmHome.begin(),
                                   integrated_bringup::testfx::kArmHome.end());
   const std::vector<double> g_dev = GravityInDeviceOrder(h, q_dev);
-  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt),
-                                   std::end(kQuasiStaticTauExt));
+  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt), std::end(kQuasiStaticTauExt));
 
   rtc::DeviceState dev = FullyReadableDevice();
   for (int i = 0; i < kArmDof; ++i) {
@@ -367,8 +359,7 @@ TEST(MomentumObserverWiringTest, PermutedDeviceOrderStillRecoversTheTorquePerJoi
   std::reverse(q_dev.begin(), q_dev.end());
 
   const std::vector<double> g_dev = GravityInDeviceOrder(h, q_dev);
-  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt),
-                                   std::end(kQuasiStaticTauExt));
+  const std::vector<double> tau_ext(std::begin(kQuasiStaticTauExt), std::end(kQuasiStaticTauExt));
 
   rtc::DeviceState dev = FullyReadableDevice();
   for (int i = 0; i < kArmDof; ++i) {
@@ -481,8 +472,8 @@ TEST(MomentumObserverWiringTest, RecoversTorqueWhileTheArmIsMoving) {
   // The moving, unloaded arm must still report ~nothing: this is the term that
   // a wrong M q̇ or a wrong C^T q̇ would corrupt, and it has no gravity torque
   // to hide behind.
-  EXPECT_LT(unloaded_err, 0.05) << "moving unloaded arm produced a residual (err="
-                                << unloaded_err << ")";
+  EXPECT_LT(unloaded_err, 0.05) << "moving unloaded arm produced a residual (err=" << unloaded_err
+                                << ")";
   EXPECT_LT(loaded_err, 0.25) << "external torque not recovered while moving (err=" << loaded_err
                               << ")";
   EXPECT_GT(MaxAbsDiff(r_loaded, zero), 0.2) << "loaded run produced no residual at all";
@@ -576,7 +567,8 @@ TEST(PayloadEstimatorWiring, RecoversHangingMassUnderReversedDeviceOrder) {
 
   std::vector<double> q_dev(static_cast<std::size_t>(kArmDof));
   for (int i = 0; i < kArmDof; ++i)
-    q_dev[static_cast<std::size_t>(i)] = integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
+    q_dev[static_cast<std::size_t>(i)] =
+        integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
 
   const double mass = 3.0;
   const Eigen::Vector3d g_world = model->gravity.linear();
@@ -592,8 +584,7 @@ TEST(PayloadEstimatorWiring, RecoversHangingMassUnderReversedDeviceOrder) {
 
   SettleUnderPayload(wir, q_dev, tau);
 
-  ASSERT_TRUE(wir.payload.valid())
-      << "reason " << static_cast<int>(wir.payload.invalid_reason());
+  ASSERT_TRUE(wir.payload.valid()) << "reason " << static_cast<int>(wir.payload.invalid_reason());
   EXPECT_NEAR(wir.payload.estimate().mass, mass, 1e-3)
       << "a reversed device order must not change the recovered mass";
   EXPECT_GT(wir.payload.estimate().mass, 0.0);
@@ -609,7 +600,8 @@ TEST(PayloadEstimatorWiring, UnloadedArmReportsNoPayload) {
 
   std::vector<double> q_dev(static_cast<std::size_t>(kArmDof));
   for (int i = 0; i < kArmDof; ++i)
-    q_dev[static_cast<std::size_t>(i)] = integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
+    q_dev[static_cast<std::size_t>(i)] =
+        integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
   const std::vector<double> tau = GravityInDeviceOrder(probe, q_dev);  // holding only itself
 
   MomentumObserverWiring wir;
@@ -631,7 +623,8 @@ TEST(PayloadEstimatorWiring, PeripheralDeviceMotionClosesTheGate) {
 
   std::vector<double> q_dev(static_cast<std::size_t>(kArmDof));
   for (int i = 0; i < kArmDof; ++i)
-    q_dev[static_cast<std::size_t>(i)] = integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
+    q_dev[static_cast<std::size_t>(i)] =
+        integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
   const std::vector<double> tau = GravityInDeviceOrder(probe, q_dev);
 
   MomentumObserverWiring wir;
@@ -665,7 +658,8 @@ TEST(PayloadEstimatorWiring, ArmMotionClosesTheGate) {
 
   std::vector<double> q_dev(static_cast<std::size_t>(kArmDof));
   for (int i = 0; i < kArmDof; ++i)
-    q_dev[static_cast<std::size_t>(i)] = integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
+    q_dev[static_cast<std::size_t>(i)] =
+        integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
   const std::vector<double> tau = GravityInDeviceOrder(probe, q_dev);
 
   MomentumObserverWiring wir;
@@ -695,7 +689,8 @@ TEST(PayloadEstimatorWiring, EstimateIsWithheldUntilTheResidualHasSettled) {
 
   std::vector<double> q_dev(static_cast<std::size_t>(kArmDof));
   for (int i = 0; i < kArmDof; ++i)
-    q_dev[static_cast<std::size_t>(i)] = integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
+    q_dev[static_cast<std::size_t>(i)] =
+        integrated_bringup::testfx::kArmHome[static_cast<std::size_t>(i)];
   const std::vector<double> tau = GravityInDeviceOrder(probe, q_dev);
 
   MomentumObserverWiring wir;

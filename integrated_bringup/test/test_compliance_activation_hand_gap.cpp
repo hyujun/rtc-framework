@@ -50,6 +50,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
+#include "max_abs.hpp"
 #include "shipped_config_test_fixture.hpp"
 
 #include <lifecycle_msgs/msg/state.hpp>
@@ -150,17 +151,11 @@ HandGap GapOf(const ControllerOutput& out, const ControllerState& state) {
   return gap;
 }
 
-double MaxAbs(const HandGap& gap) {
-  double m = 0.0;
-  for (const double g : gap) {
-    m = std::max(m, std::abs(g));
-  }
-  return m;
-}
+using integrated_bringup::testfx::MaxAbs;
 
 // Tick the controller `n` times from `iteration`, returning the last output.
 ControllerOutput TickFor(DemoComplianceController& ctrl, ControllerState& state, int n,
-                     std::uint64_t& iteration) {
+                         std::uint64_t& iteration) {
   ControllerOutput out{};
   for (int k = 0; k < n; ++k) {
     state.iteration = ++iteration;
