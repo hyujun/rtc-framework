@@ -5790,30 +5790,6 @@ class DemoControllerGUI(Node):
         self._set_gains_result(f"loaded {len(data)} values from /{ctrl}", True)
 
         ctrl_name = self._catalog.display_label(ctrl)
-
-        # Sync grasp target force entry from loaded gains.
-        # Layout tail (see CLAUDE.md): [..., grasp_command, grasp_target_force].
-        #   demo_joint_controller: target_force is index 8 (9 values total)
-        #   demo_task_controller : target_force is index 20 (21 values total)
-        #   demo_compliance_controller: same WIDTHS as the task controller, so
-        #     the same index. #469 D-A13 renamed three of its rows (ik_kp_pos /
-        #     ik_kp_rot / nullspace_kp) without changing any width, and
-        #     test_demo_gui_catalog pins that row by row. S3 adds admittance
-        #     ROWS, and that is the sprint that moves this index.
-        tf_idx_map = {
-            "demo_joint_controller": 8,
-            "demo_task_controller": 20,
-            "demo_compliance_controller": 20,
-        }
-        tf_idx = tf_idx_map.get(ctrl_name)
-        if (
-            tf_idx is not None
-            and tf_idx < len(data)
-            and hasattr(self, "_grasp_target_force_entry")
-        ):
-            self._grasp_target_force_entry.delete(0, tk.END)
-            self._grasp_target_force_entry.insert(0, f"{data[tf_idx]:.2f}")
-
         self.get_logger().info(f"Loaded gains for {ctrl_name}: {[f'{v:.4f}' for v in data]}")
 
     def _collect_gain_values(self) -> list[float] | None:

@@ -2127,10 +2127,13 @@ bool DemoWbcController::SpawnMpcThreadIfNeeded() noexcept {
       }
 
       if (!thread_started) {
-        // Mock fallback — linear interpolation placeholder.
+        // Mock fallback. No SetTarget: activation runs before the first tick,
+        // so combined_cache_.q() is not a measurement here (the model's neutral
+        // configuration, or the last tick of an earlier activation), and a
+        // plan towards it would pull the posture reference off the arm. A mock
+        // without a target holds the state each plan starts from.
         auto mock = std::make_unique<rtc::mpc::MockMPCThread>();
         mock->Configure(nq, nv, /*horizon=*/10, /*dt_node=*/0.01);
-        mock->SetTarget(combined_cache_.q());
         mock->Init(mpc_manager_, launch);
         mock->Start();
         RCLCPP_INFO(logger_, "MPC thread started (mock): core=%d prio=%d freq=%.1f Hz",

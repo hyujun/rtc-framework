@@ -126,6 +126,9 @@ void QPSolverWrapper::Init(int max_n_vars, int max_n_eq, int max_n_ineq,
   }
   l_inf_ = Eigen::VectorXd::Constant(max_n_ineq, -std::numeric_limits<double>::infinity());
   u_inf_ = Eigen::VectorXd::Constant(max_n_ineq, std::numeric_limits<double>::infinity());
+  h_rm_ = RowMatrixXd::Zero(max_n_vars, max_n_vars);
+  a_rm_ = RowMatrixXd::Zero(max_n_eq, max_n_vars);
+  c_rm_ = RowMatrixXd::Zero(max_n_ineq, max_n_vars);
   cx_buf_ = Eigen::VectorXd::Zero(max_n_ineq);
   start_x_ = Eigen::VectorXd::Zero(max_n_vars);
   start_y_ = Eigen::VectorXd::Zero(max_n_eq);
@@ -190,7 +193,6 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   const int n_eq = max_n_eq_;
   const int n_ineq = max_n_ineq_;
 
-  auto H_view = qp.H.topLeftCorner(n, n);
   auto g_view = qp.g.head(n);
 
   // When the caller has no active inequality rows (qp.n_ineq == 0) the padded C
@@ -204,19 +206,28 @@ const SolveResult& QPSolverWrapper::Solve(const QPData& qp) noexcept {
   const Eigen::VectorXd& l_src = ineq_degenerate ? l_inf_ : qp.l;
   const Eigen::VectorXd& u_src = ineq_degenerate ? u_inf_ : qp.u;
 
+  // Into the preallocated row-major buffers: same coefficients, no temporary
+  // (reason on the members). The destinations already have these sizes.
+  h_rm_ = qp.H.topLeftCorner(n, n);
+  if (n_eq > 0) {
+    a_rm_ = qp.A.topLeftCorner(n_eq, n);
+  }
+  if (n_ineq > 0) {
+    c_rm_ = C_src.topLeftCorner(n_ineq, n);
+  }
+
   const auto update_and_solve = [&]() {
     if (n_eq > 0 && n_ineq > 0) {
-      qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq),
-                  C_src.topLeftCorner(n_ineq, n), l_src.head(n_ineq), u_src.head(n_ineq),
-                  config_.update_preconditioner);
+      qp_->update(h_rm_, g_view, a_rm_, qp.b.head(n_eq), c_rm_, l_src.head(n_ineq),
+                  u_src.head(n_ineq), config_.update_preconditioner);
     } else if (n_eq > 0) {
-      qp_->update(H_view, g_view, qp.A.topLeftCorner(n_eq, n), qp.b.head(n_eq), std::nullopt,
-                  std::nullopt, std::nullopt, config_.update_preconditioner);
+      qp_->update(h_rm_, g_view, a_rm_, qp.b.head(n_eq), std::nullopt, std::nullopt, std::nullopt,
+                  config_.update_preconditioner);
     } else if (n_ineq > 0) {
-      qp_->update(H_view, g_view, std::nullopt, std::nullopt, C_src.topLeftCorner(n_ineq, n),
-                  l_src.head(n_ineq), u_src.head(n_ineq), config_.update_preconditioner);
+      qp_->update(h_rm_, g_view, std::nullopt, std::nullopt, c_rm_, l_src.head(n_ineq),
+                  u_src.head(n_ineq), config_.update_preconditioner);
     } else {
-      qp_->update(H_view, g_view, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+      qp_->update(h_rm_, g_view, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
                   std::nullopt, config_.update_preconditioner);
     }
     qp_->solve();

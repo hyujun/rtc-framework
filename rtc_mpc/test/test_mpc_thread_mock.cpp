@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -107,6 +108,60 @@ TEST(MpcEndToEnd, MockSolverDrivesConvergence) {
   }
   // q should have advanced some distance toward the target.
   EXPECT_GT(q.norm(), 0.1) << "RT state did not advance toward target — MPC pipeline inactive?";
+}
+
+// A mock started without a target must not move its consumer: every plan it
+// publishes holds the state it was solved from. (It used to head for the zero
+// configuration, so a consumer away from zero was pulled there.)
+TEST(MpcEndToEnd, MockWithoutATargetHoldsTheMeasuredState) {
+  MPCSolutionManager mgr;
+  mgr.Init(Config(), kNq, kNv, 0);
+
+  MockMPCThread mock;
+  mock.Configure(kNq, kNv, kHorizon, kDtNode);
+
+  MpcThreadLaunchConfig launch{};
+  launch.main.cpu_core = -1;
+  launch.target_frequency_hz = 100.0;
+  mock.Init(mgr, launch);
+
+  Eigen::VectorXd q(kNq);
+  q << 0.4, -0.3, 0.7;
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(kNv);
+  mgr.WriteState(q, v, 0);
+  mock.Start();
+
+  Eigen::VectorXd q_ref = Eigen::VectorXd::Zero(kNq);
+  Eigen::VectorXd v_ref = Eigen::VectorXd::Zero(kNv);
+  Eigen::VectorXd a_ff = Eigen::VectorXd::Zero(kNv);
+  Eigen::VectorXd lambda_ref = Eigen::VectorXd::Zero(1);
+  Eigen::VectorXd u_fb = Eigen::VectorXd::Zero(kNv);
+  InterpMeta meta{};
+
+  int valid_count = 0;
+  double max_q_dev = 0.0;
+  double max_v_ref = 0.0;
+  const auto start = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(300)) {
+    const uint64_t now_ns =
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count());
+    mgr.WriteState(q, v, now_ns);
+    if (mgr.ComputeReference(q, v, now_ns, q_ref, v_ref, a_ff, lambda_ref, u_fb, meta)) {
+      ++valid_count;
+      max_q_dev = std::max(max_q_dev, (q_ref - q).cwiseAbs().maxCoeff());
+      max_v_ref = std::max(max_v_ref, v_ref.cwiseAbs().maxCoeff());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  mock.RequestStop();
+  mock.Join();
+
+  ASSERT_GT(valid_count, 10) << "no plan reached the consumer, nothing was checked";
+  // The plan is the constant q0, so its interpolation is q0 up to rounding.
+  EXPECT_LT(max_q_dev, 1e-12);
+  EXPECT_LT(max_v_ref, 1e-12);
 }
 
 }  // namespace

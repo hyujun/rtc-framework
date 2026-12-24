@@ -15,6 +15,7 @@ void MockMPCThread::Configure(int nq, int nv, int horizon, double dt_node) noexc
   dt_node_ = dt_node > 0.0 ? dt_node : 0.01;
   if (q_target_.size() != nq_) {
     q_target_.setZero(nq_);
+    has_target_ = false;
   }
 }
 
@@ -25,12 +26,14 @@ void MockMPCThread::SetTarget(const Eigen::Ref<const Eigen::VectorXd>& q_target)
   }
   const int n = std::min<int>(static_cast<int>(q_target.size()), nq_);
   q_target_.head(n) = q_target.head(n);
+  has_target_ = true;
 }
 
 bool MockMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out_sol) {
   // Snapshot target under lock so SetTarget() can't tear the read. The
   // Solve method runs off the RT path, so a mutex here is acceptable.
   Eigen::VectorXd target;
+  bool has_target = false;
   int nq = 0;
   int nv = 0;
   int horizon = 10;
@@ -42,6 +45,7 @@ bool MockMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out_sol) {
     horizon = horizon_;
     dt = dt_node_;
     target = q_target_;
+    has_target = has_target_;
   }
   if (nq <= 0 || nv <= 0) {
     return false;
@@ -53,6 +57,11 @@ bool MockMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out_sol) {
     for (int i = 0; i < nq; ++i) {
       q0(i) = state.q[static_cast<std::size_t>(i)];
     }
+  }
+
+  // No target yet: hold the state this plan starts from (contract in the header).
+  if (!has_target) {
+    target = q0;
   }
 
   const double horizon_sec = static_cast<double>(horizon) * dt;

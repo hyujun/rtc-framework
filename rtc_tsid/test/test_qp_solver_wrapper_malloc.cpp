@@ -7,7 +7,9 @@
 #include "rtc_base/testing/malloc_gate.hpp"
 #include "rtc_tsid/solver/qp_solver_wrapper.hpp"
 
+#include <Eigen/Core>
 #include <gtest/gtest.h>
+#include <proxsuite/proxqp/dense/dense.hpp>
 
 #include <cstddef>
 #include <limits>
@@ -99,6 +101,109 @@ TEST(QPSolverWrapperMallocTest, ClearSlackDualsAddsNoAllocation) {
   RecordProperty("retried_ticks", on.retried_ticks);
   EXPECT_LE(on.mallocs * kTicks,
             off.mallocs * (kTicks + static_cast<std::size_t>(on.retried_ticks)));
+}
+
+// A strictly convex QP with equality and inequality rows, perturbed per tick
+// so every solve has work to do.
+void SetBoxedQp(QPData& qp, int k) {
+  constexpr int kN = 6;
+  qp.n_vars = kN;
+  qp.n_eq = 2;
+  qp.n_ineq = 4;
+  for (int i = 0; i < kN; ++i) {
+    for (int j = 0; j < kN; ++j) {
+      qp.H(i, j) = (i == j) ? 2.0 + 0.1 * i : 0.05;
+    }
+    qp.g(i) = -1.0 + 0.3 * i + 0.01 * k;
+  }
+  qp.A.setZero();
+  qp.A(0, 0) = 1.0;
+  qp.A(0, 1) = 1.0;
+  qp.A(1, 2) = 1.0;
+  qp.A(1, 5) = -1.0;
+  qp.b << 0.5, 0.0;
+  qp.C.setZero();
+  for (int i = 0; i < 4; ++i) {
+    qp.C(i, i) = 1.0;
+    qp.C(i, i + 1) = 0.25;
+    qp.l(i) = -0.2;
+    qp.u(i) = 0.2;
+  }
+}
+
+// RT-1: Solve() allocates what ProxQP allocates and nothing on top. The
+// reference is the same solver driven directly with the row-major matrices
+// its API takes, so nothing is converted at the call; a column-major argument
+// costs one heap temporary per matrix per solve.
+TEST(QPSolverWrapperMallocTest, SolveAddsNoAllocationToTheSolverItself) {
+  using RowMatrixXd = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  constexpr int kN = 6;
+  constexpr int kEq = 2;
+  constexpr int kIneq = 4;
+  constexpr int kWarm = 4;
+  constexpr int kTicks = 20;
+  const QPSolverConfig c;
+  QPData qp;
+  qp.Init(kN, kEq, kIneq);
+
+  QPSolverWrapper w;
+  w.Init(kN, kEq, kIneq, c);
+  for (int k = 0; k < kWarm; ++k) {
+    SetBoxedQp(qp, k);
+    ASSERT_TRUE(w.Solve(qp).converged);
+  }
+  std::size_t wrapper = 0;
+  {
+    rtc::testing::ScopedMallocGate gate;
+    for (int k = kWarm; k < kWarm + kTicks; ++k) {
+      SetBoxedQp(qp, k);
+      (void)w.Solve(qp);
+    }
+    wrapper = gate.count();
+  }
+
+  proxsuite::proxqp::dense::QP<double> direct(
+      kN, kEq, kIneq, false, proxsuite::proxqp::HessianType::Dense, c.dense_backend);
+  direct.settings.eps_abs = c.eps_abs;
+  direct.settings.eps_rel = c.eps_rel;
+  direct.settings.max_iter = c.max_iter;
+  direct.settings.max_iter_in = c.max_iter_in;
+  direct.settings.eps_primal_inf = c.eps_primal_inf;
+  direct.settings.compute_timings = false;
+  RowMatrixXd H;
+  RowMatrixXd A;
+  RowMatrixXd C;
+  const auto load = [&](int k) {
+    SetBoxedQp(qp, k);
+    H = qp.H;
+    A = qp.A;
+    C = qp.C;
+  };
+  load(0);
+  direct.init(H, qp.g, A, qp.b, C, qp.l, qp.u);
+  direct.solve();
+  direct.settings.initial_guess =
+      proxsuite::proxqp::InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT;
+  for (int k = 1; k < kWarm; ++k) {
+    load(k);
+    direct.update(H, qp.g, A, qp.b, C, qp.l, qp.u, c.update_preconditioner);
+    direct.solve();
+  }
+  std::size_t library = 0;
+  {
+    rtc::testing::ScopedMallocGate gate;
+    for (int k = kWarm; k < kWarm + kTicks; ++k) {
+      load(k);
+      direct.update(H, qp.g, A, qp.b, C, qp.l, qp.u, c.update_preconditioner);
+      direct.solve();
+    }
+    library = gate.count();
+  }
+  RecordProperty("c_malloc_wrapper", static_cast<int>(wrapper));
+  RecordProperty("c_malloc_library", static_cast<int>(library));
+  // The control: the gate does see ProxQP's own allocations.
+  EXPECT_GT(library, 0U);
+  EXPECT_LE(wrapper, library);
 }
 
 }  // namespace
