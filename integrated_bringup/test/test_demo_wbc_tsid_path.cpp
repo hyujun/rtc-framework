@@ -560,6 +560,36 @@ TEST_F(WbcTsidPathTest, PublishSurfaceCarriesArmTcpAndFingertipPoses) {
   }
 }
 
+// kFallback runs no TSID solve, but the arm tip pose it publishes must still be
+// the measured one: a cache refreshed only on TSID ticks would replay the pose of
+// the last solved tick (2168a438).
+TEST_F(WbcTsidPathTest, FallbackTickPublishesTheMeasuredArmTipPose) {
+  ASSERT_TRUE(configured_);
+  const auto at_home = RunTicks(1);
+  ASSERT_TRUE(at_home.arm_tip_pose_valid);
+
+  // A solved tick somewhere else, then back home on a kFallback tick.
+  const double q1_home = state_.devices[0].positions[1];
+  state_.devices[0].positions[1] = q1_home + 0.4;
+  const auto moved = ctrl_->Compute(state_);
+  ASSERT_TRUE(moved.arm_tip_pose_valid);
+  double shift = 0.0;
+  for (std::size_t i = 0; i < 3; ++i) {
+    shift = std::max(shift,
+                     std::abs(moved.arm_tip_pose.position[i] - at_home.arm_tip_pose.position[i]));
+  }
+  ASSERT_GT(shift, 1e-2) << "the two measured poses must be distinguishable";
+
+  state_.devices[0].positions[1] = q1_home;
+  ctrl_->ForcePhaseForTesting(WbcPhase::kFallback);
+  const auto fallback = ctrl_->Compute(state_);
+  ASSERT_TRUE(fallback.arm_tip_pose_valid);
+  for (std::size_t i = 0; i < 3; ++i) {
+    EXPECT_NEAR(fallback.arm_tip_pose.position[i], at_home.arm_tip_pose.position[i], 1e-9)
+        << "axis " << i << ": kFallback published a pose other than the measured one";
+  }
+}
+
 // The WBC CSV device pod fills without NaN on a solved tick.
 TEST_F(WbcTsidPathTest, DeviceWbcLogPodReflectsSolvedTick) {
   ASSERT_TRUE(configured_);

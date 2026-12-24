@@ -104,23 +104,20 @@ TEST(RegisteredControllerConfig, ProfilesAreDiscoverable) {
   }
 }
 
-TEST(RegisteredControllerConfig, TheGateHasSomethingToRuleOut) {
-  // If every profile shipped every controller's YAML, the contract below would
-  // be satisfied without ever exercising config_required, and the day someone
-  // dropped a YAML it would be the first real evaluation. Assert that the
-  // asymmetry this gate exists for is actually present.
-  const auto profiles = DiscoverProfiles();
-  bool some_pair_unshipped = false;
-  for (const auto& entry : rtc::ControllerRegistry::Instance().GetEntries()) {
-    for (const auto& profile : profiles) {
-      if (!ProfileShips(profile, entry)) {
-        some_pair_unshipped = true;
-      }
-    }
+TEST(RegisteredControllerConfig, ThePathCheckTellsShippedFromUnshipped) {
+  // The contract below is only as good as the path ProfileShips builds: one that
+  // matched nothing, or everything, would leave it vacuous. Planted keys, so the
+  // control does not depend on which YAMLs happen to ship.
+  const auto& entries = rtc::ControllerRegistry::Instance().GetEntries();
+  ASSERT_FALSE(entries.empty());
+  rtc::ControllerEntry probe = entries.front();
+  probe.config_subdir.clear();
+  for (const auto& profile : DiscoverProfiles()) {
+    probe.config_key = "demo_shared";  // every profile has it (ProfilesAreDiscoverable)
+    EXPECT_TRUE(ProfileShips(profile, probe)) << profile;
+    probe.config_key = "no_such_controller";
+    EXPECT_FALSE(ProfileShips(profile, probe)) << profile;
   }
-  EXPECT_TRUE(some_pair_unshipped)
-      << "every profile ships every registered controller's YAML — this gate is currently "
-         "vacuous; that is fine, but check the paths it builds still match the real layout";
 }
 
 // ── The contract ────────────────────────────────────────────────────────────
