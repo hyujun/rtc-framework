@@ -102,7 +102,7 @@ YAML 에서 이름 목록을 바꾸는 방법은 §7.1.
 ## 2. 상태 머신 (`GraspPhase`)
 
 ```
-                CommandGrasp              앞 두 손가락 접촉         contact_settle_time 경과
+                CommandGrasp              thumb + 하나 접촉         contact_settle_time 경과
    Idle ──────────────────────► Approaching ──────────────► Contact ──────────────────────┐
      ▲                             │  ▲                                                   │
      │                             │  └── s=1.0 도달해도 머무름 (접촉 판정 계속, 실패 없음)  │
@@ -164,8 +164,9 @@ YAML 에서 이름 목록을 바꾸는 방법은 §7.1.
 > `GraspParams::settle_epsilon` 선언부 주석과 `UpdateForceControl` 의 수렴 판정 주석이 SSoT이고,
 > 운용상의 결론만 §4.5 에 싣는다. 회귀는 `HoldingIsNotEnteredWhileForceIsShortOfTarget` 가 잡는다.
 
-> **주의**: `all_settled` 는 접촉된 손가락만 집계한다. 즉 앞 두 손가락 기준으로 판정하며, 접촉 못 한
-> 손가락은 settle 검사에서 제외된다 (PI 가 돌지 않으므로 의미상 일관).
+> **주의**: `all_settled` 는 Approaching 에서 접촉이 래치된 손가락 전부를 집계한다 (thumb + 파트너,
+> 같은 구간에 닿은 손가락이 더 있으면 그것도). 접촉 못 한 손가락은 settle 검사에서 제외된다 (PI 가
+> 돌지 않으므로 의미상 일관).
 
 ### 2.5 Holding (`UpdateHolding`)
 
@@ -429,7 +430,7 @@ ds          = clamp(Kp_eff · e_f + Ki_eff · ∫e, ±ds_max)
 - 테스트 물체 없이 `CommandGrasp()` → `s` 가 1.0 까지 ramp 된 뒤 **kApproaching 에 머무르는지**
   확인 (kIdle 로 abort 되지 않는다). 되돌리려면 `CommandRelease()` — 이 검증이 곧 release 경로 점검
 - 이어서 손 안에 물체를 넣어 늦은 접촉이 잡히는지 확인 → `s_at_contact = 1.0` 으로 Contact 전이
-- 테스트 물체 있음 → Contact 전이 시점에 앞 두 손가락의 `f_measured` 가 노이즈 수준을 충분히
+- 테스트 물체 있음 → Contact 전이 시점에 thumb 과 파트너 손가락의 `f_measured` 가 노이즈 수준을 충분히
   넘는지 확인
 - 충격이 크면 `approach_speed` ↓ (배포 0.4 → 0.2 등)
 
