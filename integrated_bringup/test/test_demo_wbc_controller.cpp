@@ -255,8 +255,8 @@ TEST_F(WbcFSMTest, HandTauffActiveClearedEachTick) {
 
 // The cache updates every non-E-STOP tick, so the arm pose tracks measured in
 // kFallback too, but the arm command must stay held. Two kFallback ticks with
-// different measured positions must emit an identical command. (oMf freshness:
-// test_wbc_fallback_omf_freshness.)
+// different measured positions must emit an identical command. (The pose half:
+// WbcTsidPathTest.FallbackTickPublishesTheMeasuredArmTipPose.)
 TEST_F(WbcFSMTest, FallbackHoldsArmCommandAcrossMeasuredChange) {
   ctrl_.ForcePhaseForTesting(WbcPhase::kFallback);
 

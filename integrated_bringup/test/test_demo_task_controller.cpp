@@ -1,6 +1,5 @@
 // DemoTaskController unit tests (#149); no ROS node / DDS.
-//   1. URDF-backed fixture (iiwa7_leap serial profile, mirroring
-//      test_task_arm_cache_equivalence's model topology): CM bring-up by hand.
+//   1. URDF-backed fixture (iiwa7_leap serial profile): CM bring-up by hand.
 //      This controller gates ALL of ComputeControl behind the combined-model
 //      cache, so an empty-URDF controller would exercise none of it.
 //   2. Model-less tests: E-STOP wire path without arm_handle_, LoadConfig throws.
@@ -306,9 +305,9 @@ TEST_F(TaskControllerUrdfTest, Clik6DofConvergesToPoseTarget) {
 
 // ── §6.5 DLS at the binding (#282) ───────────────────────────────────────────
 //
-// The numerics of the migration — the two tiers and their oracle — live in
-// test_task_dls_convergence.cpp. What has to be pinned HERE is that the shipped
-// controller reaches that law at all, on the surfaces that bypass configure.
+// The law's numerics live in rtc_controllers/test/test_dls_convergence.cpp. What
+// has to be pinned HERE is that the shipped controller reaches that law at all,
+// on the surfaces that bypass configure.
 //
 // From one fixed state the arm command is a direct readout of the joint velocity.
 
@@ -317,9 +316,8 @@ namespace {
 // Arm command under the given gains, from a fresh controller.
 //
 // `six_dof`: all shipped robot configs run `control_6dof: true`, so both lanes
-// are driven. `extended`: q = 0, where σ_min is EXACTLY 0 (the same pose sits at
-// the bottom of test_task_dls_convergence.cpp's recorded σ_min range) — the only
-// pose at which the σ₀ floor is observable.
+// are driven. `extended`: q = 0, where σ_min is EXACTLY 0 — the only pose at
+// which the σ₀ floor is observable.
 std::array<double, kArmDof> CommandUnderGains(
     bool six_dof, bool extended, const std::function<void(DemoTaskController::Gains&)>& mutate) {
   DemoTaskController ctrl("", DemoTaskController::Gains{});

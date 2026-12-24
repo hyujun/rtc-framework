@@ -15,7 +15,8 @@
 //   (tight tol) on BOTH the serial (iiwa7_leap) and closed-chain (ur5e_p1b)
 //   configs — this also empirically settles arm-model vs combined-model
 //   frame-id consistency, the precondition for the controller's existing
-//   clik_tcp registration to be correct.
+//   clik_tcp registration to be correct. The arm columns of the tip Jacobian
+//   are compared the same way (the extraction DemoTaskController does).
 #include <gtest/gtest.h>
 
 #include <span>
@@ -82,9 +83,12 @@ void RunEquivalence(const EquivConfig& ec) {
   Eigen::VectorXd v_comb = Eigen::VectorXd::Zero(combined->nv);
   SetMatchedArmConfig(arm_handle.GetModel(), q_arm, *combined, q_comb);
 
-  // Old path: arm_handle_ FK (what FillTaskPosePods / ComputeTcpError read today).
-  arm_handle.ComputeForwardKinematics(
+  // Arm-model path: FK + tip Jacobian through arm_handle_.
+  const pinocchio::Model& arm = arm_handle.GetModel();
+  arm_handle.ComputeJacobians(
       std::span<const double>(q_arm.data(), static_cast<std::size_t>(q_arm.size())));
+  Eigen::MatrixXd J_arm = Eigen::MatrixXd::Zero(6, arm.nv);
+  arm_handle.GetFrameJacobian(tip_fid, pinocchio::LOCAL_WORLD_ALIGNED, J_arm);
   const pinocchio::SE3 fk_tip = arm_handle.GetFramePlacement(tip_fid);
   const pinocchio::SE3 fk_root = arm_handle.GetFramePlacement(root_fid);
 
@@ -102,6 +106,28 @@ void RunEquivalence(const EquivConfig& ec) {
   const pinocchio::SE3 rel_old = fk_root.actInv(fk_tip);
   const pinocchio::SE3 rel_new = cache_root.actInv(cache_tip);
   ExpectSe3Equal(rel_old, rel_new, std::string(ec.label) + " tcp(base-relative)");
+
+  // The arm-column extraction DemoTaskController does on the same cache: each
+  // 1-DoF arm joint's tip Jacobian column equals the combined-model column at
+  // that joint's combined v-index.
+  const Eigen::MatrixXd& J_comb = cache.registered_frames[static_cast<std::size_t>(tip_idx)].J;
+  int checked = 0;
+  for (pinocchio::JointIndex jid = 1; jid < arm.joints.size(); ++jid) {
+    if (arm.joints[jid].nv() != 1) {
+      continue;
+    }
+    const std::string& jname = arm.names[jid];
+    ASSERT_TRUE(combined->existJointName(jname))
+        << ec.label << ": arm joint '" << jname << "' missing in combined model";
+    const auto cjid = combined->getJointId(jname);
+    ASSERT_EQ(combined->joints[cjid].nv(), 1)
+        << ec.label << ": arm joint '" << jname << "' not 1-DoF in combined model";
+    const double col_diff =
+        (J_arm.col(arm.idx_vs[jid]) - J_comb.col(combined->idx_vs[cjid])).cwiseAbs().maxCoeff();
+    EXPECT_LT(col_diff, 1e-12) << ec.label << " J column for '" << jname << "' max|Δ|=" << col_diff;
+    ++checked;
+  }
+  EXPECT_GT(checked, 0) << ec.label << ": no arm Jacobian columns checked";
 }
 
 }  // namespace
