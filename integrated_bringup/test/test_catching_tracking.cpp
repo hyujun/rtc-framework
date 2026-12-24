@@ -768,15 +768,15 @@ TEST_F(CatchingTrackingTest, TheStopStaysInsideTheBoxTheSolverWasGiven) {
   // fenced 0.12 rad above home, so the margined bound sits 0.05 rad inside a
   // bound the ramp can actually reach, and the catch point pushes that joint
   // straight at it.
-  constexpr double kMargin = 0.05;
+  // Not the fixture's own 0.05: with the same value an override that never
+  // reached the controller would still satisfy the precondition below.
+  constexpr double kMargin = 0.03;
   constexpr double kFence = 0.12;
   const double pan_home = kUr5eHome[0];
   ASSERT_NO_FATAL_FAILURE(BringUp(
       start_pose_.translation() + Eigen::Vector3d(0.02, 0.22, 0.0), start_pose_.rotation().col(2),
       /*gamma_f=*/0.0, /*t_c_offset_s=*/1.0,
-      [kMargin](YAML::Node& y) {
-        y["demo_catching_controller"]["catching"]["robot"]["arm"]["limit_margin"] = kMargin;
-      },
+      [kMargin](YAML::Node& y) { y["catching"]["robot"]["arm"]["limit_margin"] = kMargin; },
       [pan_home, kFence](std::map<std::string, rtc::DeviceNameConfig>& devices) {
         auto& lim = devices["ur5e"].joint_limits;
         ASSERT_TRUE(lim.has_value()) << "precondition: the fixture arm declares joint limits";
