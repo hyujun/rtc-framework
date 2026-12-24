@@ -1,31 +1,16 @@
-// ── DemoCatchingController ───────────────────────────────────────────────────
-//
-// What this suite pins, and why each one is here rather than assumed:
-//
-//   1. The arm is HELD. The whole sim-only argument (E-8) rests on the arm
-//      command being a constant from the first readable tick, so the constancy
-//      is asserted bit-exactly over many ticks with the measurement MOVING
-//      underneath — a controller that tracked the measurement would pass a
-//      one-tick check.
-//   2. The hand step reaches the wire UNSHAPED. The slot target IS
-//      the backend command, and the CM half of that is already pinned in
-//      test_rt_loop_pipeline (it copies, it does not clamp or filter). What is
-//      left to prove is the binding half: what this controller writes equals
-//      clamp(target), bit for bit, from the tick the target is accepted. If it
-//      were shaped, a hand-step measurement would be measuring the controller, not the hand.
-//   3. The refusals refuse: a non-simulator backend, a hand target with the
-//      diagnostic off, and an arm target at any time.
+// DemoCatchingController. What the suite pins:
+//   1. The arm is HELD (the E-8 sim-only argument): bit-exact over many ticks while the
+//      measurement MOVES, so a controller tracking the measurement cannot pass.
+//   2. The hand step reaches the wire UNSHAPED: clamp(target), bit for bit, from the accepting
+//      tick (the CM half, copy without clamp/filter, is pinned in test_rt_loop_pipeline). A
+//      shaped step would make a hand-step measurement measure the controller.
+//   3. The refusals refuse: non-sim backend, hand target with the diagnostic off, any arm target.
 //   4. A target queued while Inactive does not leak into the next activation.
 //
-// Deliberately NOT in the four shared per-controller suites (agent_docs/sensor-matrix.md,
-// the compliance · catching row): device-readability and
-// gate-closure assertions live HERE instead of in
-// test_device_readability_gate because half of that suite's contract is the
-// E-STOP safe-position ramp, which this controller does not have (it overrides
-// no E-STOP hook — that IS the E-8 decision). The momentum-observer embedding
-// suite does not apply either: this skeleton runs no arm dynamics and
-// registers no observer. Both apply once the controller runs the law those
-// suites are about.
+// Device-readability and gate-closure assertions live here, not in the shared per-controller
+// suites (agent_docs/sensor-matrix.md, compliance · catching row): test_device_readability_gate
+// covers the E-STOP safe-position ramp, which this controller does not have (no E-STOP hook, E-8),
+// and no momentum observer is registered. Both apply once the controller runs that law.
 
 #include "catching_cloud_fixture.hpp"
 #include "csv_log_fixture.hpp"
@@ -64,6 +49,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,18 +64,18 @@ using integrated_bringup::kCatchingHandDeviceIdx;
 using rtc::ControllerOutput;
 using rtc::ControllerState;
 
+constexpr auto kSuccess = DemoCatchingController::CallbackReturn::SUCCESS;
+constexpr auto kFailure = DemoCatchingController::CallbackReturn::FAILURE;
 constexpr int kArmDof = 6;
-/// The shipped `control_rate` both catching profiles run at (`_base.yaml` /
-/// `sim.yaml`). Stated rather than read because the validator needs a rate
-/// before the config is parsed; a profile that changed it would show up as a
-/// discretisation warning in the shipped-profile test below.
+/// The shipped `control_rate` of both catching profiles; stated because the validator needs a rate
+/// before the config is parsed (a change shows as a discretisation warning below).
 constexpr double kShippedControlRateHz = 500.0;
 constexpr int kHandDof = 4;
 constexpr double kHandLower = -1.0;
 constexpr double kHandUpper = 1.0;
 
-/// A 4-joint hand profile: every joint cages, and q_close is inside the
-/// limits below so a clamp only fires when a test asks for one.
+/// A 4-joint hand profile: every joint cages; q_close is inside the limits, so a clamp only fires
+/// when a test asks for one.
 std::string MinimalYaml(bool hand_step) {
   return std::string(R"(
 command_type: "position"
@@ -160,18 +146,11 @@ topics:
 )";
 }
 
-/// The same profile with the consumed subset RESOLVED: not provisional, and
-/// `T_close_e2e` filled in. Used for the cases that need the controller to be
-/// armable — which is the consumed subset's verdict, not the whole schema's
-/// (`reference.*` and `planner.*` are still TBD here, exactly as they are in
-/// the shipped profile, and neither blocks this step).
+/// The same profile with the consumed subset resolved, i.e. armable (`planner.*` stays TBD, as
+/// shipped, and does not block).
 std::string ClearedYaml(bool hand_step) {
   std::string yaml = MinimalYaml(hand_step);
-  // Replaces EVERY occurrence: the profile carries more than one provisional
-  // flag (the hand profile and the reference block), and clearing only the
-  // first leaves a "cleared" profile that a real arm still refuses — which
-  // reads as the controller being broken rather than as the fixture being
-  // half-written.
+  // EVERY occurrence: one provisional flag left behind still refuses a real arm.
   const auto replace = [&yaml](std::string_view from, std::string_view to) {
     std::size_t at = 0;
     while ((at = yaml.find(from, at)) != std::string::npos) {
@@ -252,7 +231,14 @@ void BringUp(DemoCatchingController& ctrl, bool hand_step = true) {
   ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
 }
 
-// ── 1. The arm is held ──────────────────────────────────────────────────────
+/// Bit-exact `got[i] == want[i]` over the first `n` joints.
+template <class Got, class Want>
+void ExpectJointsEq(const Got& got, const Want& want, int n, const std::string& why) {
+  for (int i = 0; i < n; ++i) {
+    const auto idx = static_cast<std::size_t>(i);
+    EXPECT_EQ(got[idx], want[idx]) << why << " (joint " << i << ")";
+  }
+}
 
 TEST(DemoCatchingController, ArmCommandIsLatchedOnTheFirstTickAndNeverMovesAgain) {
   DemoCatchingController ctrl{""};
@@ -261,23 +247,17 @@ TEST(DemoCatchingController, ArmCommandIsLatchedOnTheFirstTickAndNeverMovesAgain
   const ControllerOutput first = ctrl.Compute(MakeState(0.0));
   ASSERT_EQ(first.devices[0].num_channels, kArmDof);
 
-  // The measurement drifts away under the controller; the command must not
-  // follow it. A controller that tracked the measurement would pass a
-  // single-tick comparison and fail here on tick 2.
+  // The measurement drifts; the command must not follow (fails on tick 2 if it tracks).
   for (int tick = 1; tick < 50; ++tick) {
     const ControllerOutput out = ctrl.Compute(MakeState(0.01 * static_cast<double>(tick)));
     ASSERT_EQ(out.devices[0].num_channels, kArmDof) << "tick " << tick;
-    for (int i = 0; i < kArmDof; ++i) {
-      const auto idx = static_cast<std::size_t>(i);
-      EXPECT_EQ(out.devices[0].commands[idx], first.devices[0].commands[idx])
-          << "arm joint " << i << " moved on tick " << tick;
-    }
+    ExpectJointsEq(out.devices[0].commands, first.devices[0].commands, kArmDof,
+                   "arm joint moved on tick " + std::to_string(tick));
   }
 }
 
 TEST(DemoCatchingController, ArmLatchSeedsFromTheFirstREADABLETickNotTheFirstTick) {
-  // Latching from an unreadable device would freeze a hold whose unreported
-  // joints are 0 — "go to the origin" — and the latch makes that permanent.
+  // Latching from an unreadable device would freeze unreported joints at 0, permanently.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
 
@@ -289,15 +269,11 @@ TEST(DemoCatchingController, ArmLatchSeedsFromTheFirstREADABLETickNotTheFirstTic
   const ControllerState good = MakeState(0.5);
   const ControllerOutput out = ctrl.Compute(good);
   ASSERT_EQ(out.devices[0].num_channels, kArmDof);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].commands[idx], good.devices[0].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[0].commands, good.devices[0].positions, kArmDof, "joint mismatch");
 }
 
 TEST(DemoCatchingController, SilencedTickReportsThePARKEDPositionNotZeros) {
-  // The log lane is bounded by the DEVICE's channel count, so an untouched
-  // reference row would be stored as zeros and read as an origin command.
+  // The log lane is sized by the DEVICE channel count: an untouched row reads as an origin command.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
 
@@ -306,10 +282,8 @@ TEST(DemoCatchingController, SilencedTickReportsThePARKEDPositionNotZeros) {
   blind.devices[1].valid = false;
   const ControllerOutput out = ctrl.Compute(blind);
 
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].trajectory_positions[idx], blind.devices[0].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[0].trajectory_positions, blind.devices[0].positions, kArmDof,
+                 "joint mismatch");
 }
 
 TEST(DemoCatchingController, AWideDeviceIsNotAFault) {
@@ -325,10 +299,8 @@ TEST(DemoCatchingController, AWideDeviceIsNotAFault) {
 }
 
 TEST(DemoCatchingController, AWideDeviceWithHolesIsLatchedOnlyUpToTheFirstHole) {
-  // `readable` vouches for [0, dof) only. The channels past it can be wire
-  // slots no state message ever wrote, which read 0.0 out of the persistent
-  // cache — latching those would freeze "go to the origin" on them for the
-  // whole activation, and this latch never re-seeds.
+  // `readable` vouches for [0, dof) only; slots past it that no message wrote read 0.0, and this
+  // latch never re-seeds.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   ControllerState holed = MakeState(0.0, kHandDof + 2);
@@ -341,8 +313,6 @@ TEST(DemoCatchingController, AWideDeviceWithHolesIsLatchedOnlyUpToTheFirstHole) 
   EXPECT_EQ(out.devices[1].num_channels, kHandDof)
       << "a never-written slot was latched and is now commanded every tick";
 }
-
-// ── 2. The hand step reaches the wire unshaped ───────────────────────────────
 
 TEST(DemoCatchingController, AcceptedStepIsCommandedBitExactFromTheAcceptingTick) {
   DemoCatchingController ctrl{""};
@@ -357,19 +327,15 @@ TEST(DemoCatchingController, AcceptedStepIsCommandedBitExactFromTheAcceptingTick
   for (int tick = 0; tick < 5; ++tick) {
     const ControllerOutput out = ctrl.Compute(MakeState(0.0));
     ASSERT_EQ(out.devices[1].num_channels, kHandDof) << "tick " << tick;
-    for (int i = 0; i < kHandDof; ++i) {
-      const auto idx = static_cast<std::size_t>(i);
-      EXPECT_EQ(out.devices[1].commands[idx], target[idx])
-          << "hand joint " << i << " was shaped on tick " << tick;
-    }
+    ExpectJointsEq(out.devices[1].commands, target, kHandDof,
+                   "hand joint was shaped on tick " + std::to_string(tick));
   }
   EXPECT_EQ(ctrl.GetHandStepAppliedCount(), 1U);
 }
 
 TEST(DemoCatchingController, OutOfRangeStepIsClampedOnTheWireAndRawInTheGoalLane) {
-  // The CM neither clamps nor filters, so the position clamp is this
-  // controller's job. The goal lane keeps the raw ask, so a clamp shows up in
-  // the CSV as a divergence rather than silently rewriting the request.
+  // The CM does not clamp, so this controller does. The goal lane keeps the raw ask, so the CSV
+  // shows the clamp.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   static_cast<void>(ctrl.Compute(MakeState(0.0)));
@@ -394,20 +360,12 @@ TEST(DemoCatchingController, HandHoldsItsActivationPoseUntilAStepArrives) {
   static_cast<void>(ctrl.Compute(seed));
 
   const ControllerOutput out = ctrl.Compute(MakeState(0.3));
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], seed.devices[1].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[1].commands, seed.devices[1].positions, kHandDof, "joint mismatch");
 }
 
-// ── 3. The refusals refuse ──────────────────────────────────────────────────
-
 TEST(DemoCatchingController, ATaskGoalOnTheHandIsRefusedRatherThanSteppedAsJoints) {
-  // The base's default SetDeviceTaskTarget forwards a task goal straight to
-  // SetDeviceTarget, so without an override the six Cartesian numbers would be
-  // written into the first six HAND JOINTS as an unshaped step — clamped to the
-  // joint limits, and with the base's limit warning deliberately skipped
-  // because "joint limits do not apply to a Cartesian goal".
+  // The base's default SetDeviceTaskTarget forwards to SetDeviceTarget: without an override the
+  // Cartesian numbers land in the first six HAND JOINTS, limit warning skipped.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   const ControllerState seed = MakeState(0.0);
@@ -421,18 +379,13 @@ TEST(DemoCatchingController, ATaskGoalOnTheHandIsRefusedRatherThanSteppedAsJoint
 
   EXPECT_EQ(ctrl.GetTaskTargetRejectCount(), 1U);
   EXPECT_EQ(ctrl.GetHandStepAppliedCount(), 0U);
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], seed.devices[1].positions[idx])
-        << "a Cartesian pose value reached hand joint " << i;
-  }
+  ExpectJointsEq(out.devices[1].commands, seed.devices[1].positions, kHandDof,
+                 "a Cartesian pose value reached hand joint");
 }
 
 TEST(DemoCatchingController, AShortHandGoalIsRefusedRatherThanHalfApplied) {
-  // This controller has no persistent target row: the overlay covers
-  // [0, width) and the REST comes from the activation latch. So a short goal
-  // would not leave the untouched joints where the previous step put them — it
-  // would snap them back to the activation pose, unshaped.
+  // No persistent target row (the overlay covers [0, width), the rest is the activation latch),
+  // so a short goal would snap the other joints back, unshaped.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   static_cast<void>(ctrl.Compute(MakeState(0.0)));
@@ -447,11 +400,7 @@ TEST(DemoCatchingController, AShortHandGoalIsRefusedRatherThanHalfApplied) {
 
   EXPECT_EQ(ctrl.GetHandTargetWidthRejectCount(), 1U);
   EXPECT_EQ(ctrl.GetHandStepAppliedCount(), 1U) << "the short goal was applied";
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], full[idx])
-        << "hand joint " << i << " left the previous step";
-  }
+  ExpectJointsEq(out.devices[1].commands, full, kHandDof, "hand joint left the previous step");
 }
 
 TEST(DemoCatchingController, HandStepIsRefusedWhenTheDiagnosticFlagIsOff) {
@@ -466,11 +415,8 @@ TEST(DemoCatchingController, HandStepIsRefusedWhenTheDiagnosticFlagIsOff) {
 
   EXPECT_EQ(ctrl.GetHandStepDisabledRejectCount(), 1U);
   EXPECT_EQ(ctrl.GetHandStepAppliedCount(), 0U);
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], seed.devices[1].positions[idx])
-        << "a refused step still moved hand joint " << i;
-  }
+  ExpectJointsEq(out.devices[1].commands, seed.devices[1].positions, kHandDof,
+                 "a refused step still moved hand joint");
 }
 
 TEST(DemoCatchingController, ArmTargetsAreAlwaysRefusedAndCounted) {
@@ -484,47 +430,37 @@ TEST(DemoCatchingController, ArmTargetsAreAlwaysRefusedAndCounted) {
   const ControllerOutput out = ctrl.Compute(MakeState(0.0));
 
   EXPECT_EQ(ctrl.GetArmTargetRejectCount(), 1U);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].commands[idx], seed.devices[0].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[0].commands, seed.devices[0].positions, kArmDof, "joint mismatch");
 }
-
-// ── 4. A stale target does not survive re-activation ────────────────────────
 
 TEST(DemoCatchingController, TargetQueuedWhileInactiveIsDroppedOnReactivation) {
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   const rclcpp_lifecycle::State unconfigured;
-  ASSERT_EQ(ctrl.on_activate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(unconfigured), kSuccess);
   const ControllerState seed = MakeState(0.0);
   static_cast<void>(ctrl.Compute(seed));
 
-  ASSERT_EQ(ctrl.on_deactivate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_deactivate(unconfigured), kSuccess);
   const std::array<double, kHandDof> stale{0.9, 0.9, 0.9, 0.9};
   ctrl.SetDeviceTarget(kCatchingHandDeviceIdx, std::span<const double>(stale));
-  ASSERT_EQ(ctrl.on_activate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(unconfigured), kSuccess);
 
   const ControllerState reseed = MakeState(0.2);
   const ControllerOutput out = ctrl.Compute(reseed);
   EXPECT_EQ(ctrl.GetHandStepAppliedCount(), 0U) << "a stale goal reached the RT slot";
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], reseed.devices[1].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[1].commands, reseed.devices[1].positions, kHandDof, "joint mismatch");
 }
 
 TEST(DemoCatchingController, ActivationDelegatesToTheBase) {
   DemoCatchingController ctrl{""};
   const rclcpp_lifecycle::State unconfigured;
-  ASSERT_EQ(ctrl.on_activate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(unconfigured), kSuccess);
   EXPECT_EQ(ctrl.ActivationGeneration(), 1U);
-  ASSERT_EQ(ctrl.on_deactivate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(unconfigured), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_deactivate(unconfigured), kSuccess);
+  ASSERT_EQ(ctrl.on_activate(unconfigured), kSuccess);
   EXPECT_EQ(ctrl.ActivationGeneration(), 2U);
 }
-
-// ── 5. configure-time refusals (needs a LifecycleNode) ──────────────────────
 
 class CatchingConfigureTest : public ::testing::Test {
  protected:
@@ -535,154 +471,109 @@ class CatchingConfigureTest : public ::testing::Test {
 
   void TearDown() override { node_.reset(); }
 
+  /// Give `ctrl` the two backends and run on_configure on this test's node.
+  DemoCatchingController::CallbackReturn Configure(DemoCatchingController& ctrl,
+                                                   const YAML::Node& yaml,
+                                                   const std::string& arm = "mujoco_native",
+                                                   const std::string& hand = "mujoco_native") {
+    ctrl.SetDeviceNameConfigs(MakeConfigs(arm, hand));
+    return ctrl.on_configure(prev_, node_, yaml);
+  }
+
+  const rclcpp_lifecycle::State prev_;
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
   static inline int counter_ = 0;
 };
 
 TEST_F(CatchingConfigureTest, ConfiguresOnAnAllMujocoProfile) {
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true))), kSuccess);
   EXPECT_TRUE(ctrl.GetNonSimGroups().empty());
   EXPECT_TRUE(ctrl.IsHandStepEnabled());
   EXPECT_EQ(ctrl.GetHandDof(), kHandDof);
 }
 
 // ── Parking a real-arm configuration ────────────────────────────────────────
-//
-// A provisional or still-TBD value blocks a REAL-ARM configuration and only
-// warns in sim. The rule once was "refuse to activate unless every claimed
-// device has proven it is the simulator"; commanding a real arm was later
-// approved (E-8, 2026-09-22), leaving this rule.
-//
-// The profile these tests load is provisional, so the OUTCOME for a real
-// backend is the same as before — parked at configure, activation refused —
-// and the assertions are unchanged. What the reason change costs is a
-// distinction these tests could not previously express, so a new one is added
-// below for it: a real-arm configuration whose profile is CLEARED now
-// configures and activates, which is the entire content of the E-8 approval.
-// Deleting that case would leave the suite passing on a controller that still
-// refuses hardware outright.
-//
-// Activation is still where the refusal bites: nothing is commanded until a
-// controller is active, and refusing the CONFIGURE would take the whole robot
-// down with it (sim and real share `config/<variant>/controllers/`, and CM
-// latches `bring_up_failed` on any controller's configure failure).
+// A provisional or TBD consumed value PARKS a real-arm configuration (E-8) and only warns in sim:
+// configure succeeds, activation is refused. Refusing the CONFIGURE would take the whole robot
+// down (sim and real share the controllers dir; CM latches `bring_up_failed`). A CLEARED real-arm
+// profile configures and activates — without that case a controller that refuses all hardware
+// would pass.
 
 TEST_F(CatchingConfigureTest, ConfiguresDisabledOnARealDriverBackend) {
-  // The profile is provisional (`robot.hand.provisional: true`), which on the
-  // real-arm axis is a failure on a key this controller consumes.
+  // Provisional (`robot.hand.provisional: true`): a failure on the real-arm axis.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("ur_driver_native", "udp_hand_native"));
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  EXPECT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true)), "ur_driver_native", "udp_hand_native"),
+            kSuccess)
       << "a configure failure here refuses EVERY controller on the real robot";
   EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
   EXPECT_EQ(ctrl.GetNonSimGroups().size(), 2U);
 }
 
 TEST_F(CatchingConfigureTest, RefusesToActivateOnARealDriverBackend) {
-  // Where the refusal bites: nothing is commanded until a controller is
-  // active, so a parked controller cannot reach the arm. The generation
-  // assertion is what says the base activation did not run anyway — a refusal
-  // that still bumped it would leave the RT tick believing an activation
-  // boundary was crossed.
+  // The generation assertion shows the base activation did not run anyway, which would make the RT
+  // tick see an activation boundary.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("ur_driver_native", "udp_hand_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true)), "ur_driver_native", "udp_hand_native"),
+            kSuccess);
+  EXPECT_EQ(ctrl.on_activate(prev_), kFailure);
   EXPECT_EQ(ctrl.ActivationGeneration(), 0U) << "the base activation ran anyway";
 }
 
 TEST_F(CatchingConfigureTest, ConfiguresDisabledOnADeviceThatDeclaresNoBackendAtAll) {
-  // Silence does not prove the device is the simulator, so the strict axis
-  // applies and the provisional profile parks the instance.
+  // Silence does not prove simulator, so the strict axis applies.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", ""));
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true)), "mujoco_native", ""), kSuccess);
   EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(ctrl.on_activate(prev_), kFailure);
 }
 
 TEST_F(CatchingConfigureTest, ADisabledInstanceExposesNoProfileParameters) {
-  // A disabled instance stops before DeclareProfileParameters, so the real
-  // robot does not even advertise the diagnostic step lane's profile.
+  // Parked before DeclareProfileParameters: no diagnostic profile advertised on the real robot.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("ur_driver_native", "udp_hand_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true)), "ur_driver_native", "udp_hand_native"),
+            kSuccess);
   EXPECT_FALSE(node_->has_parameter("hand.q_close"));
   EXPECT_FALSE(node_->has_parameter("diagnostic.hand_step"));
 }
 
 TEST_F(CatchingConfigureTest, ConfigureIsReentrantOnTheSameNode) {
-  // The profile parameters are read_only, so on_cleanup cannot undeclare them.
-  // Without a has_parameter guard the second declare throws and turns a legal
-  // re-configure into a configure failure.
+  // read_only parameters survive on_cleanup; an unguarded re-declare would throw.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true))), kSuccess);
+  ASSERT_EQ(ctrl.on_cleanup(prev_), kSuccess);
+  EXPECT_EQ(ctrl.on_configure(prev_, node_, YAML::Load(MinimalYaml(true))), kSuccess);
   EXPECT_FALSE(ctrl.IsSimOnlyDisabled());
 }
 
 TEST_F(CatchingConfigureTest, ADisabledInstanceRecoversWhenTheBackendsBecomeSim) {
-  // The verdict is re-decided per configure — a disabled instance must not
-  // stay disabled once it is given simulator backends.
+  // The verdict is re-decided per configure.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("ur_driver_native", "udp_hand_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true)), "ur_driver_native", "udp_hand_native"),
+            kSuccess);
   ASSERT_TRUE(ctrl.IsSimOnlyDisabled());
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_cleanup(prev_), kSuccess);
 
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true))), kSuccess);
   EXPECT_FALSE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(ctrl.on_activate(prev_), kSuccess);
 }
 
-// The case the previous rule could not express: E-8 is approved, so a real
-// arm whose profile is CLEARED configures and activates. Without this test the
-// suite would still pass on a controller that refuses hardware outright, which
-// is what the earlier rule did.
+// Without this a controller refusing hardware outright would pass (E-8 is approved).
 TEST_F(CatchingConfigureTest, RealArmWithAClearedProfileConfiguresAndActivates) {
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("ur_driver_native", "udp_hand_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(ClearedYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(ClearedYaml(true)), "ur_driver_native", "udp_hand_native"),
+            kSuccess);
   EXPECT_TRUE(ctrl.IsRealArmConfig()) << "precondition: judged on the strict axis";
   EXPECT_FALSE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(ctrl.on_activate(prev_), kSuccess);
 }
 
-// ── The arm latch ───────────────────────────────────────────────────────────
-
 TEST_F(CatchingConfigureTest, ActivationDoesNotArmTheController) {
-  // An activation is not an arming. A controller that armed itself here would
-  // resume catching after any deactivate/activate cycle — including the one an
-  // E-STOP recovery goes through, which is precisely the resume the contract bans.
+  // Self-arming on activation would resume catching after an E-STOP recovery, which is banned.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(ClearedYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(ClearedYaml(true))), kSuccess);
+  ASSERT_EQ(ctrl.on_activate(prev_), kSuccess);
 
   EXPECT_FALSE(ctrl.IsArmRequested());
   (void)ctrl.Compute(MakeState(0.0));
@@ -690,16 +581,11 @@ TEST_F(CatchingConfigureTest, ActivationDoesNotArmTheController) {
 }
 
 TEST_F(CatchingConfigureTest, TheEnableParameterArmsTheSupervisor) {
-  // The operator channel end to end: the parameter is what moves the latch,
-  // and the TICK is what acts on it. Asserting the mode rather than the latch
-  // is deliberate — a callback that stored the flag somewhere the tick never
-  // reads would pass an IsArmRequested()-only check.
+  // Assert the mode, not the latch: a callback storing a flag the tick never reads would pass
+  // IsArmRequested().
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(ClearedYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(ClearedYaml(true))), kSuccess);
+  ASSERT_EQ(ctrl.on_activate(prev_), kSuccess);
   ASSERT_TRUE(node_->has_parameter(integrated_bringup::kCatchingEnableParam));
 
   (void)ctrl.Compute(MakeState(0.0));
@@ -711,8 +597,7 @@ TEST_F(CatchingConfigureTest, TheEnableParameterArmsTheSupervisor) {
   EXPECT_EQ(ctrl.GetMode(), rtc::catching::Mode::kArmed);
   EXPECT_EQ(ctrl.GetLastReason(), rtc::catching::Reason::kNone);
 
-  // Disarming sends it back to IDLE through the documented reuse of
-  // kParamsTbd for "an ARMED precondition stopped holding".
+  // Disarm: IDLE, with kParamsTbd reused for "an ARMED precondition stopped holding".
   node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, false));
   (void)ctrl.Compute(MakeState(0.02));
   EXPECT_EQ(ctrl.GetMode(), rtc::catching::Mode::kIdle);
@@ -720,16 +605,10 @@ TEST_F(CatchingConfigureTest, TheEnableParameterArmsTheSupervisor) {
 }
 
 TEST_F(CatchingConfigureTest, EstopDisarmsAndClearingItDoesNotResume) {
-  // The point is what does NOT happen after the clear: the latch
-  // stays down and the supervisor stays in IDLE for as long as anyone cares to
-  // tick it. A controller that resumed on the clear would show kArmed here,
-  // and on a real robot that is a catching attempt nobody asked for.
+  // What must NOT happen after the clear: resuming to kArmed (an unrequested catch on a real arm).
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(ClearedYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(ClearedYaml(true))), kSuccess);
+  ASSERT_EQ(ctrl.on_activate(prev_), kSuccess);
   node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
   (void)ctrl.Compute(MakeState(0.0));
   ASSERT_EQ(ctrl.GetMode(), rtc::catching::Mode::kArmed) << "precondition: it was armed";
@@ -754,21 +633,13 @@ TEST_F(CatchingConfigureTest, EstopDisarmsAndClearingItDoesNotResume) {
 }
 
 // ── The vision lane, end to end ────────────────────────────────────────────
-//
-// These go through a REAL subscription rather than calling the decoder: what
-// they are about is the path — a message published on the configured topic,
-// decoded on the non-RT callback group, handed across a SeqLock, and judged by
-// the tick — and every one of those steps has its own way of being wired
-// wrong while the decoder stays correct.
+// Through a REAL subscription: the path (topic, non-RT decode, SeqLock, tick judge) can be
+// miswired while the decoder stays correct.
 
 class CatchingVisionTest : public CatchingConfigureTest {
  protected:
-  /// The profile plus a vision lane pointed at this test's own topic.
-  ///
-  /// The topic is set on the PARSED node rather than spliced into the text:
-  /// the profile already carries the rest of the `io:` block, and appending a
-  /// second one would leave the document with two keys of the same name —
-  /// which parses, silently keeps one, and makes the test depend on which.
+  /// The profile plus this test's own topic, set on the PARSED node: a second `io:` block in the
+  /// text would parse and silently keep one.
   static YAML::Node VisionYaml(const std::string& topic) {
     YAML::Node yaml = YAML::Load(ClearedYaml(/*hand_step=*/true));
     yaml["catching"]["io"]["traj_topic"] = topic;
@@ -777,11 +648,8 @@ class CatchingVisionTest : public CatchingConfigureTest {
 
   void BringUpWithVision() {
     topic_ = "/test_catching_vision/prediction";
-    ctrl_.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-    const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl_.on_configure(prev, node_, VisionYaml(topic_)),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_EQ(ctrl_.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(Configure(ctrl_, VisionYaml(topic_)), kSuccess);
+    ASSERT_EQ(ctrl_.on_activate(prev_), kSuccess);
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
 
     executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
@@ -800,10 +668,8 @@ class CatchingVisionTest : public CatchingConfigureTest {
     CatchingConfigureTest::TearDown();
   }
 
-  /// Publish and let the callback run. The message's stamp is built from the
-  /// CURRENT wall clock so the conversion sees a plausible origin delay —
-  /// a fixed stamp would be hundreds of seconds in the past by the time the
-  /// test runs and would be refused as malformed rather than decoded.
+  /// Publish one prediction stamped from the CURRENT wall clock (a fixed stamp would be refused as
+  /// malformed).
   void PublishPrediction(std::uint64_t sequence, std::uint64_t generation = 42,
                          std::int64_t origin_delay_ns = 5'000'000) {
     integrated_bringup::testing::CloudSpec spec;
@@ -811,6 +677,12 @@ class CatchingVisionTest : public CatchingConfigureTest {
     spec.sequence = sequence;
     spec.generation = generation;
     spec.origin_delay_ns = origin_delay_ns;
+    PublishStamped(spec, origin_delay_ns);
+  }
+
+  /// Publish `spec` stamped `origin_delay_ns` before the current wall clock.
+  void PublishStamped(const integrated_bringup::testing::CloudSpec& spec,
+                      std::int64_t origin_delay_ns = 0) {
     auto msg = integrated_bringup::testing::MakeCloud(spec);
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const std::int64_t wall =
@@ -818,6 +690,16 @@ class CatchingVisionTest : public CatchingConfigureTest {
     msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
     msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
     pub_->publish(msg);
+  }
+
+  /// Spin until a reject of kind `which` is counted (400 ms bound); returns the count.
+  auto SpinUntilRejected(integrated_bringup::CloudReject which) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (std::chrono::steady_clock::now() < deadline &&
+           ctrl_.GetIngressSnapshot().rejects[static_cast<std::size_t>(which)] == 0U) {
+      executor_->spin_some(std::chrono::milliseconds(20));
+    }
+    return ctrl_.GetIngressSnapshot().rejects[static_cast<std::size_t>(which)];
   }
 
   void Spin() {
@@ -841,8 +723,7 @@ class CatchingVisionTest : public CatchingConfigureTest {
 TEST_F(CatchingVisionTest, APublishedPredictionArmsAndThenTracks) {
   BringUpWithVision();
 
-  // Armed, no ball: ARMED is the waiting state, and it must be reachable
-  // without vision — readiness is about the robot.
+  // No ball: ARMED must be reachable without vision (readiness is about the robot).
   (void)ctrl_.Compute(MakeState(0.0));
   ASSERT_EQ(ctrl_.GetMode(), rtc::catching::Mode::kArmed);
 
@@ -862,13 +743,10 @@ TEST_F(CatchingVisionTest, APublishedPredictionArmsAndThenTracks) {
 }
 
 TEST_F(CatchingVisionTest, AStaleLaneSendsTrackingBackToArmed) {
-  // The lane going quiet is the failure mode `t_stale` exists for, and it is
-  // indistinguishable from a lane being refused — which is why the reject
-  // counters are asserted to be empty here: this test would otherwise pass on
-  // a controller that was rejecting every message for an unrelated reason.
+  // A quiet lane (`t_stale`) looks like a refused one, hence the empty reject count: else a
+  // controller rejecting every message would pass.
   BringUpWithVision();
-  // One tick to leave IDLE: the supervisor takes ONE edge per tick, so
-  // reaching TRACKING from IDLE is two ticks whatever vision does.
+  // One supervisor edge per tick: IDLE to TRACKING takes two.
   (void)ctrl_.Compute(MakeState(0.0));
   ASSERT_EQ(ctrl_.GetMode(), rtc::catching::Mode::kArmed);
   PublishPrediction(/*sequence=*/1, /*generation=*/42, /*origin_delay_ns=*/5'000'000);
@@ -886,10 +764,8 @@ TEST_F(CatchingVisionTest, AStaleLaneSendsTrackingBackToArmed) {
 }
 
 TEST_F(CatchingVisionTest, ABacklogIsCollapsedToTheNewestSnapshot) {
-  // ARCH-6. The callback is not spun while three predictions are
-  // published, so they queue in the subscription — and a depth-1 KEEP_LAST
-  // queue keeps the LAST one. A deeper queue would make the controller work
-  // through stale predictions after any hiccup, each one arriving as "new".
+  // ARCH-6: unspun predictions queue and depth-1 KEEP_LAST keeps the last; a deeper queue feeds
+  // stale ones as "new".
   BringUpWithVision();
   (void)ctrl_.Compute(MakeState(0.0));  // IDLE → ARMED (one edge per tick)
   PublishPrediction(/*sequence=*/1);
@@ -899,29 +775,24 @@ TEST_F(CatchingVisionTest, ABacklogIsCollapsedToTheNewestSnapshot) {
 
   EXPECT_EQ(ctrl_.GetTrajInput().AcceptCount(), 1U)
       << "more than one queued prediction was delivered — the depth is not 1";
-  // And the one that survived is the NEWEST. A queue that kept the oldest
-  // would also deliver exactly one here, so the sequence is what separates
-  // "depth 1" from "depth 1, wrong end".
+  // NEWEST survives: keep-oldest would also deliver one, the sequence separates them.
   EXPECT_EQ(ctrl_.GetTrajInput().LastDiagnostics().accepted_sequence, 3U);
   (void)ctrl_.Compute(MakeState(0.005));
   EXPECT_EQ(ctrl_.GetMode(), rtc::catching::Mode::kTracking);
 }
 
 TEST_F(CatchingVisionTest, ATrajectoryReceivedWhileInactiveIsNotConsumedOnReactivation) {
-  // The subscription outlives deactivation — lifecycle gates
-  // publishers, not subscriptions — so the message IS decoded and stored while
-  // the controller is inactive. The refusal has to happen at the RT read, on
-  // the activation generation the snapshot carries.
+  // Subscriptions outlive deactivation, so the message IS stored; the RT read must refuse it on
+  // the snapshot's activation generation.
   BringUpWithVision();
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_.on_deactivate(prev_), kSuccess);
 
   PublishPrediction(/*sequence=*/1);
   Spin();
   ASSERT_EQ(ctrl_.GetTrajInput().AcceptCount(), 1U)
       << "precondition: the subscription is still alive while inactive";
 
-  ASSERT_EQ(ctrl_.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_.on_activate(prev_), kSuccess);
   node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
   (void)ctrl_.Compute(MakeState(0.0));
   EXPECT_TRUE(ctrl_.GetTrajView().stale)
@@ -934,62 +805,42 @@ TEST_F(CatchingConfigureTest, RefusesAProfileWhoseHandWidthDisagreesWithTheDevic
   auto configs = MakeConfigs("mujoco_native", "mujoco_native");
   configs["hand"].joint_state_names = {"h0", "h1", "h2"};  // 3, profile declares 4
   ctrl.SetDeviceNameConfigs(configs);
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(ctrl.on_configure(prev_, node_, YAML::Load(MinimalYaml(true))), kFailure);
 }
 
 TEST_F(CatchingConfigureTest, RefusesAnAbsentCatchingSection) {
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
   YAML::Node yaml = YAML::Load(MinimalYaml(true));
   yaml.remove("catching");
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, yaml), DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(Configure(ctrl, yaml), kFailure);
 }
 
 TEST_F(CatchingConfigureTest, RefusesACagingJointThatDoesNotTravel) {
   // rho divides by |q_close - q_pre| on the caging set.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
   YAML::Node yaml = YAML::Load(MinimalYaml(true));
   yaml["catching"]["robot"]["hand"]["q_close"][0] = 0.1;  // == q_pre[0], and masked
-  const rclcpp_lifecycle::State prev;
-  EXPECT_EQ(ctrl.on_configure(prev, node_, yaml), DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(Configure(ctrl, yaml), kFailure);
 }
 
 TEST_F(CatchingConfigureTest, StillConfiguresWhileTCloseE2eIsTbd) {
   // T_close_e2e is the number the hand-step measurement produces WITH this controller; gating on it
-  // would make the measurement its own precondition. The minimal YAML above
-  // ships it as TBD, so every passing case here already covers this — assert it
-  // by name so a future widening of the gate is a red test and not a silent
-  // deadlock.
+  // T_close_e2e is what the hand-step measurement produces WITH this controller, so gating on it
+  // would deadlock. Asserted by name so a widened gate is red.
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true))), kSuccess);
   EXPECT_TRUE(ctrl.GetCatchingParams().hand.T_close_e2e.tbd);
   EXPECT_FALSE(ctrl.GetValidationReport().armable)
       << "the report itself must still say 'not armable' — only the GATE is narrower";
 }
 
-// A successful configure must leave a real `joint_goal` ENDPOINT behind, not
-// just a parsed `topics:` entry. Those are different things: the YAML parses
-// and the group lands in topic_config_ whether or not CreateOwnedTopics ever
-// runs, and a controller that skips it drops every step on the floor with no
-// error on any lane — the step simply never arrives. Asserting through
-// DeliverTargetMessage cannot see this, because that call bypasses the
-// subscription the operator and the runner actually publish to.
+// Configure must create a real `joint_goal` ENDPOINT: a parsed `topics:` entry without
+// CreateOwnedTopics drops every step silently, and DeliverTargetMessage bypasses it.
 TEST_F(CatchingConfigureTest, ConfigureCreatesTheDeclaredJointGoalEndpoints) {
   DemoCatchingController ctrl{""};
-  ctrl.SetDeviceNameConfigs(MakeConfigs("mujoco_native", "mujoco_native"));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_, YAML::Load(MinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(ctrl, YAML::Load(MinimalYaml(true))), kSuccess);
 
-  // Graph discovery is not instantaneous even for a node's own endpoints, so
-  // poll rather than sample once.
+  // Graph discovery is not instantaneous; poll.
   const auto wait_for_subscriber = [this](const std::string& topic) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -1007,14 +858,15 @@ TEST_F(CatchingConfigureTest, ConfigureCreatesTheDeclaredJointGoalEndpoints) {
       << "the arm lane has no endpoint, so its targets are never counted as rejected";
 }
 
-// ── 6. The shipped profiles ─────────────────────────────────────────────────
+YAML::Node ShippedNode(const std::string& profile) {
+  return integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+}
 
 class ShippedCatchingProfile : public ::testing::TestWithParam<std::pair<std::string, int>> {};
 
 TEST_P(ShippedCatchingProfile, ParsesWithinLimitsAndMatchesTheHandWidth) {
   const auto& [profile, expected_dof] = GetParam();
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  const YAML::Node node = ShippedNode(profile);
   ASSERT_TRUE(node["catching"]) << profile << ": no catching section";
 
   const auto params = rtc::catching::ParseCatchingParams(node["catching"]);
@@ -1025,19 +877,13 @@ TEST_P(ShippedCatchingProfile, ParsesWithinLimitsAndMatchesTheHandWidth) {
   EXPECT_FALSE(hand.eta_close.tbd);
   EXPECT_TRUE(hand.provisional) << "hand profiles are provisional until the hardware confirms them";
 
-  // Every pose inside the shipped device limits. The limits live in the
-  // profile's device YAML, which is a different file — read it rather than
-  // restating the numbers, or this check pins a copy instead of the config.
-  // Profiles differ in which file carries `devices:` (ur5e_p1b splits a
-  // `_base.yaml` out, iiwa7_leap keeps it in `sim.yaml`), so both are merged
-  // the way the sim launch layers them; a profile that has neither must fail
-  // loudly rather than skip the limit check.
+  // Poses inside the shipped device limits, read from the profile's device YAML (`_base.yaml` +
+  // `sim.yaml` merged as the sim launch does); a profile without them fails loudly.
   const YAML::Node shipped_params = integrated_bringup::testfx::ShippedSimParams(profile);
   const YAML::Node devices = shipped_params["devices"];
   ASSERT_TRUE(devices && devices.IsMap()) << profile << ": no devices block found";
 
-  // The hand group is the SECOND entry of the controller's own topics list —
-  // taken from there rather than hard-coded, so this stays robot-agnostic.
+  // The hand group is the SECOND entry of the controller's topics list (robot-agnostic).
   ASSERT_TRUE(node["topics"] && node["topics"].size() >= 2);
   auto topic_it = node["topics"].begin();
   ++topic_it;
@@ -1070,27 +916,81 @@ using integrated_bringup::testfx::ShippedModelBuilder;
 using integrated_bringup::testfx::ShippedModelConfig;
 using integrated_bringup::testfx::ShippedSimConfigs;
 
-// The sensor whose absence let a bring-up-killing profile ship.
-//
-// Every other case in this suite configures a profile the TEST wrote, and
-// those all passed on 2026-09-22 while the shipped `ur5e_p1b` sim profile
-// refused to configure at all — `reference.*` was moved into the consumed
-// subset and the shipped file had no `reference:` block, so a consumed TBD
-// refused the configure. CM latches `bring_up_failed` on ANY controller's
-// configure failure and then refuses to configure EVERY controller, so the
-// symptom was not "no catching" but "no robot".
-//
-// This runs the same on_configure the CM runs, on the file that ships, with
-// the devices and the model the file declares, on the SIM axis — which is the
-// one that refuses rather than parks.
-// No shipped profile declares joint groups or a whole-body term, so
-// every value the feature added parses to its default — "off", the problem
-// every core solved before (the goldens pin that problem).
+/// A file of the profile's controller tree, read on its own (no `include:` composition).
+YAML::Node RawControllerFile(const std::string& profile, const std::string& file) {
+  return YAML::LoadFile(std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile + "/controllers/" +
+                        file)["demo_catching_controller"];
+}
+
+YAML::Node ShippedWithPlanner(const std::string& profile, bool planner, bool oracle) {
+  YAML::Node node = ShippedNode(profile);
+  node["catching"]["planner"]["enabled"] = planner;
+  node["diagnostic"]["oracle_plan"]["enabled"] = oracle;
+  if (!planner) {
+    // The shipped `mpc` law follows planner segments; with no planner only v1's law can run.
+    node["catching"]["planner"]["segment"]["mode"] = "closed_form";
+  }
+  return node;
+}
+
+rclcpp_lifecycle::LifecycleNode::SharedPtr NodeWithProfile(const std::string& name,
+                                                           const std::string& layout_profile) {
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({rclcpp::Parameter("rt_layout_profile", layout_profile)});
+  return std::make_shared<rclcpp_lifecycle::LifecycleNode>(name, options);
+}
+
+/// A shipped-profile controller brought up on its own node, ready for on_configure. The node is
+/// declared before the controller so that it outlives it. `layout` null: no rt_layout_profile.
+struct ShippedRig {
+  ShippedRig(const std::string& profile, const YAML::Node& tree, const std::string& node_name,
+             const char* layout = "mpc_on", bool real_arm = false,
+             const std::function<void(rtc_urdf_bridge::ModelConfig&)>& tweak_model = nullptr)
+      : yaml(tree),
+        configs(ShippedSimConfigs(profile, tree)),
+        node(layout != nullptr ? NodeWithProfile(node_name, layout)
+                               : std::make_shared<rclcpp_lifecycle::LifecycleNode>(node_name)) {
+    if (real_arm) {
+      for (auto& [name, cfg] : configs) {
+        cfg.backend->type = "ur_driver_native";
+      }
+    }
+    BringUpShipped(ctrl, profile, configs, tweak_model);
+  }
+
+  DemoCatchingController::CallbackReturn Configure() { return ctrl.on_configure(prev, node, yaml); }
+
+  // The read-only mirrors, and whether a write to one is accepted.
+  double Double(const std::string& name) const { return node->get_parameter(name).as_double(); }
+
+  auto Int(const std::string& name) const { return node->get_parameter(name).as_int(); }
+
+  bool Bool(const std::string& name) const { return node->get_parameter(name).as_bool(); }
+
+  std::string String(const std::string& name) const {
+    return node->get_parameter(name).as_string();
+  }
+
+  std::vector<double> Doubles(const std::string& name) const {
+    return node->get_parameter(name).as_double_array();
+  }
+
+  bool Write(const std::string& name, double value) {
+    return node->set_parameter(rclcpp::Parameter(name, value)).successful;
+  }
+
+  YAML::Node yaml;
+  std::map<std::string, rtc::DeviceNameConfig> configs;
+  rclcpp_lifecycle::LifecycleNode::SharedPtr node;
+  DemoCatchingController ctrl{""};
+  const rclcpp_lifecycle::State prev;
+};
+
+// No shipped profile declares joint groups or a whole-body term: all of them parse to "off" (the
+// problem the goldens pin).
 TEST_P(ShippedCatchingProfile, DeclaresNoJointGroupAndNoWholeBodyTerm) {
-  const auto& [profile, expected_dof] = GetParam();
-  (void)expected_dof;
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   ASSERT_TRUE(node["catching"]);
   const rtc::catching::PlannerParams planner = rtc::catching::ParsePlannerParams(node["catching"]);
   EXPECT_TRUE(planner.groups.empty()) << profile;
@@ -1118,60 +1018,40 @@ TEST_P(ShippedCatchingProfile, DeclaresNoJointGroupAndNoWholeBodyTerm) {
 }
 
 TEST_P(ShippedCatchingProfile, ConfiguresAndIsArmableOnTheSimAxis) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  const auto& profile = GetParam().first;
+  YAML::Node node = ShippedNode(profile);
   ASSERT_TRUE(node["catching"]);
 
-  auto configs = ShippedSimConfigs(profile, node);
-  ASSERT_EQ(configs.size(), 2U) << profile << ": could not build both device configs";
-
-  auto node_handle =
-      std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_shipped_" + profile);
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  ShippedRig rig(profile, node, "catching_shipped_" + profile, nullptr);
+  ASSERT_EQ(rig.configs.size(), 2U) << profile << ": could not build both device configs";
+  ASSERT_EQ(rig.Configure(), kSuccess)
       << profile
       << ": the shipped profile does not configure in sim. CM refuses EVERY controller "
          "when one fails, so this is a robot-wide bring-up failure";
-  EXPECT_FALSE(ctrl.IsRealArmConfig()) << profile << ": precondition — judged on the sim axis";
-  EXPECT_FALSE(ctrl.IsSimOnlyDisabled());
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS)
+  EXPECT_FALSE(rig.ctrl.IsRealArmConfig()) << profile << ": precondition — judged on the sim axis";
+  EXPECT_FALSE(rig.ctrl.IsSimOnlyDisabled());
+  ASSERT_EQ(rig.ctrl.on_activate(rig.prev), kSuccess)
       << profile << ": the shipped profile configures but cannot activate";
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
-// The vision world the shipped sim bring-up reads (#779): the model frame
-// `scene_world` from sim.yaml, composed into the Pinocchio universe. The
-// numbers are the ones main logged before the frame moved out of
-// `catching.io` (issue #779, 0-step baseline: ur5e_p1b `yaw 180.0 deg,
-// t [0 0 -0.7]` through `base`, iiwa7_leap `yaw 0.0, t [0 0 -0.7]` through
-// `link_0`) — the move must not have changed what a prediction is read as.
+// The vision world from sim.yaml's `scene_world` frame (#779). The numbers are those logged before
+// the frame left `catching.io` (#779 0-step baseline): the move must not change what a prediction
+// is read as.
 TEST_P(ShippedCatchingProfile, ReadsTheVisionWorldTheSceneWorldFramePlaces) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
-  auto node_handle =
-      std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_shipped_world_" + profile);
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_FALSE(ctrl.IsVisionInert()) << profile << ": sim.yaml defines scene_world";
+  const auto& profile = GetParam().first;
+  YAML::Node node = ShippedNode(profile);
+  ShippedRig rig(profile, node, "catching_shipped_world_" + profile, nullptr);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  EXPECT_FALSE(rig.ctrl.IsVisionInert()) << profile << ": sim.yaml defines scene_world";
 
-  // Row-major r_model_world; p1b's model root (base_link) is a half turn
-  // about z from `base`, iiwa7's root is `link_0` itself.
+  // Row-major r_model_world; p1b's root is a half turn about z from `base`, iiwa7's is `link_0`.
   const std::map<std::string, std::array<double, 9>> rotation = {
       {"ur5e_p1b", {-1, 0, 0, 0, -1, 0, 0, 0, 1}}, {"iiwa7_leap", {1, 0, 0, 0, 1, 0, 0, 0, 1}}};
   const std::array<double, 3> translation = {0.0, 0.0, -0.7};
   ASSERT_TRUE(rotation.count(profile)) << profile << ": no baseline recorded";
-  const auto& cfg = ctrl.GetTrajInputConfig();
+  const auto& cfg = rig.ctrl.GetTrajInputConfig();
   EXPECT_TRUE(cfg.to_model);
   for (std::size_t k = 0; k < 9; ++k) {
     EXPECT_NEAR(cfg.r_model_world[k], rotation.at(profile)[k], 1e-12)
@@ -1180,72 +1060,45 @@ TEST_P(ShippedCatchingProfile, ReadsTheVisionWorldTheSceneWorldFramePlaces) {
   for (std::size_t k = 0; k < 3; ++k) {
     EXPECT_NEAR(cfg.t_model_world[k], translation[k], 1e-12) << profile << " t[" << k << "]";
   }
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
-// The real-arm bring-up (`_base.yaml` + `robot.yaml`) defines no scene_world:
-// the controller still configures — the CM refuses EVERY controller when one
-// fails — and its vision lane takes nothing until the camera is calibrated
-// (#779 V3).
+// The real-arm files define no scene_world: still configures, vision inert until the camera is
+// calibrated (#779 V3).
 TEST_P(ShippedCatchingProfile, WithoutASceneWorldTheVisionLaneIsInertButConfigures) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
-  auto node_handle =
-      std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_shipped_noworld_" + profile);
-  DemoCatchingController ctrl{""};
-  BringUpShipped(
-      ctrl, profile, ShippedSimConfigs(profile, node), [](rtc_urdf_bridge::ModelConfig& cfg) {
-        std::erase_if(cfg.extra_frames, [](const auto& ef) { return ef.name == "scene_world"; });
-      });
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_TRUE(ctrl.IsVisionInert());
-  EXPECT_FALSE(ctrl.GetTrajInputConfig().to_model);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  const auto& profile = GetParam().first;
+  YAML::Node node = ShippedNode(profile);
+  ShippedRig rig(profile, node, "catching_shipped_noworld_" + profile, nullptr, false,
+                 [](rtc_urdf_bridge::ModelConfig& cfg) {
+                   std::erase_if(cfg.extra_frames,
+                                 [](const auto& ef) { return ef.name == "scene_world"; });
+                 });
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  EXPECT_TRUE(rig.ctrl.IsVisionInert());
+  EXPECT_FALSE(rig.ctrl.GetTrajInputConfig().to_model);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
-// A REAL arm is still blocked by the same profile — the provisional values are
-// what does it, and a profile that stopped blocking would be indistinguishable
-// from one that had been cleared for hardware.
+// A REAL arm is still parked by the provisional values; otherwise it looks cleared for hardware.
 TEST_P(ShippedCatchingProfile, IsStillParkedOnTheRealArmAxis) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
-  auto configs = ShippedSimConfigs(profile, node);
-  ASSERT_EQ(configs.size(), 2U);
-  for (auto& [name, cfg] : configs) {
-    static_cast<void>(name);
-    cfg.backend->type = "ur_driver_native";
-  }
-  auto node_handle =
-      std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_shipped_real_" + profile);
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  const auto& profile = GetParam().first;
+  YAML::Node node = ShippedNode(profile);
+  ShippedRig rig(profile, node, "catching_shipped_real_" + profile, nullptr, /*real_arm=*/true);
+  ASSERT_EQ(rig.configs.size(), 2U);
+  ASSERT_EQ(rig.Configure(), kSuccess)
       << profile << ": a real-arm configuration is PARKED, never refused";
-  EXPECT_TRUE(ctrl.IsRealArmConfig());
-  EXPECT_TRUE(ctrl.IsSimOnlyDisabled())
+  EXPECT_TRUE(rig.ctrl.IsRealArmConfig());
+  EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled())
       << profile << ": the provisional values stopped blocking a real arm";
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
-// The shipped law is `mpc`, which needs the arm model (its catch
-// sub-model and the CLIK). Without one the shipped profile still configures —
-// the robot comes up — but this controller parks and refuses to activate,
-// never falls back to the closed form. The positive control is
-// ConfiguresAndIsArmableOnTheSimAxis, the same file with the model.
+// The shipped law `mpc` needs the arm model; without it the controller parks, never falls back to
+// closed_form. Positive control: ConfiguresAndIsArmableOnTheSimAxis.
 TEST_P(ShippedCatchingProfile, WithoutAModelTheShippedMpcLawParks) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  const auto& profile = GetParam().first;
+  YAML::Node node = ShippedNode(profile);
   ASSERT_EQ(node["catching"]["planner"]["segment"]["mode"].as<std::string>(), "mpc")
       << profile << ": precondition — the shipped law";
   auto node_handle =
@@ -1254,84 +1107,51 @@ TEST_P(ShippedCatchingProfile, WithoutAModelTheShippedMpcLawParks) {
   ctrl.SetControlRate(kShippedControlRateHz);
   ctrl.SetDeviceNameConfigs(ShippedSimConfigs(profile, node));
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node), kSuccess)
       << profile << ": a missing model parks this controller, it must not fail the bring-up";
   EXPECT_FALSE(ctrl.IsRealArmConfig()) << "precondition: judged on the sim axis";
   EXPECT_TRUE(ctrl.IsSimOnlyDisabled()) << profile;
   EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kSegmentModeUnmet)
       << profile;
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(ctrl.on_activate(prev), kFailure);
+  ASSERT_EQ(ctrl.on_cleanup(prev), kSuccess);
 }
 
 // ── The shipped profiles with the planner thread ────────────────────────────
-//
-// The planner is ON in these cases whatever the file says (and the oracle
-// OFF), because the property under test is "the shipped profile runs the
-// planner through the whole lifecycle" — testing only what each file enables
-// would leave a profile's planner path unexercised.
-
-YAML::Node ShippedWithPlanner(const std::string& profile, bool planner, bool oracle) {
-  YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
-  node["catching"]["planner"]["enabled"] = planner;
-  node["diagnostic"]["oracle_plan"]["enabled"] = oracle;
-  if (!planner) {
-    // The shipped law (`mpc`) follows the planner's segments, so a
-    // profile with the planner off runs v1's law — the only one it can.
-    node["catching"]["planner"]["segment"]["mode"] = "closed_form";
-  }
-  return node;
-}
-
-rclcpp_lifecycle::LifecycleNode::SharedPtr NodeWithProfile(const std::string& name,
-                                                           const std::string& layout_profile) {
-  rclcpp::NodeOptions options;
-  options.parameter_overrides({rclcpp::Parameter("rt_layout_profile", layout_profile)});
-  return std::make_shared<rclcpp_lifecycle::LifecycleNode>(name, options);
-}
+// Planner forced ON (oracle OFF): every shipped profile's planner path must survive the whole
+// lifecycle.
 
 TEST_P(ShippedCatchingProfile, RunsThePlannerThroughTheWholeLifecycle) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, /*planner=*/true, /*oracle=*/false);
-  auto configs = ShippedSimConfigs(profile, node);
-  ASSERT_EQ(configs.size(), 2U);
-  auto node_handle = NodeWithProfile("catching_shipped_planner_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(ctrl.IsSimOnlyDisabled());
-  EXPECT_TRUE(ctrl.GetPlannerParams().enabled);
-  EXPECT_EQ(ctrl.GetPlannerThread(), nullptr) << "the thread is spawned at activation, not before";
+  ShippedRig rig(profile, node, "catching_shipped_planner_" + profile);
+  ASSERT_EQ(rig.configs.size(), 2U);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled());
+  EXPECT_TRUE(rig.ctrl.GetPlannerParams().enabled);
+  EXPECT_EQ(rig.ctrl.GetPlannerThread(), nullptr)
+      << "the thread is spawned at activation, not before";
 
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  const auto* thread = ctrl.GetPlannerThread();
+  ASSERT_EQ(rig.ctrl.on_activate(rig.prev), kSuccess);
+  const auto* thread = rig.ctrl.GetPlannerThread();
   ASSERT_NE(thread, nullptr);
   EXPECT_TRUE(thread->Running());
   EXPECT_FALSE(thread->Paused());
 
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
   EXPECT_TRUE(thread->Paused());
   // Re-activation reuses the thread (lazy spawn is once per controller).
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_EQ(ctrl.GetPlannerThread(), thread);
+  ASSERT_EQ(rig.ctrl.on_activate(rig.prev), kSuccess);
+  EXPECT_EQ(rig.ctrl.GetPlannerThread(), thread);
   EXPECT_FALSE(thread->Paused());
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheLeadFloorAndTheClikFormAsRun) {
-  // The two values a tuning overlay moves per arm.
-  // The lead floor is the commit lead while `planner.search.grid.slice.t_lead_min` is
-  // absent and the key's value once it is set; every shipped profile runs the
-  // dynamic CLIK form. Each case moves the loaded value off the shipped one,
-  // as above.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // The lead floor is the commit lead while `...grid.slice.t_lead_min` is absent, else the key;
+  // shipped form is dynamic. Each case moves the loaded value.
+  const auto& profile = GetParam().first;
 
   struct Case {
     const char* name;
@@ -1357,31 +1177,19 @@ TEST_P(ShippedCatchingProfile, MirrorsTheLeadFloorAndTheClikFormAsRun) {
       joint_cmd["task_accel_max_linear"] = 500.0;
       joint_cmd["task_accel_max_angular"] = 500.0;
     }
-    auto node_handle =
-        NodeWithProfile("catching_shipped_tuning_mirror_" + profile + "_" + c.name, "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-    const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+    ShippedRig rig(profile, node, "catching_shipped_tuning_mirror_" + profile + "_" + c.name);
+    ASSERT_EQ(rig.Configure(), kSuccess) << profile << " " << c.name;
+    EXPECT_DOUBLE_EQ(rig.Double("planner.search.grid.slice.t_lead_min"), floor)
         << profile << " " << c.name;
-    EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.search.grid.slice.t_lead_min").as_double(),
-                     floor)
-        << profile << " " << c.name;
-    EXPECT_EQ(node_handle->get_parameter("joint_cmd.accel_constraint").as_string(),
-              c.kinematic ? "kinematic" : "dynamic")
+    EXPECT_EQ(rig.String("joint_cmd.accel_constraint"), c.kinematic ? "kinematic" : "dynamic")
         << profile << " " << c.name;
   }
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheTrialRunnerInputsTheControllerLoaded) {
-  // The trial runner reads the wait pose, T_freeze and the lead axis
-  // from these read-only parameters instead of the installed YAML, because a
-  // sim overlay changes them without changing the file. So the loaded values
-  // are MOVED off the shipped ones here: a mirror that re-read the file (or a
-  // default) would still pass an equality check against the file.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);  // the hand's; the wait pose is the arm's
+  // The trial runner reads these read-only mirrors, not the installed YAML (a sim overlay changes
+  // values, not the file), so they are MOVED off the shipped ones.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   YAML::Node planner = node["catching"]["planner"];
   std::vector<double> wait = planner["wait_pose"].as<std::vector<double>>();
@@ -1390,35 +1198,26 @@ TEST_P(ShippedCatchingProfile, MirrorsTheTrialRunnerInputsTheControllerLoaded) {
   planner["wait_pose"] = wait;
   const double t_freeze = planner["freeze"]["T_freeze"].as<double>() + 0.01;
   planner["freeze"]["T_freeze"] = t_freeze;
-  // The lead switch flipped off its shipped value, with the shipped T_arm: the
-  // validator reads T_arm whatever the switch says, so the freeze-window check
-  // is unchanged and this is the only mirrored value that moves the switch alone.
+  // Flip only the lead switch: the validator reads T_arm either way, so the freeze-window check is
+  // unchanged.
   const bool lead_enable = !node["catching"]["joint_cmd"]["lag"]["lead_enable"].as<bool>();
   node["catching"]["joint_cmd"]["lag"]["lead_enable"] = lead_enable;
   const double t_arm = node["catching"]["joint_cmd"]["lag"]["T_arm"].as<double>();
+  ShippedRig rig(profile, node, "catching_shipped_mirror_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled());
 
-  auto node_handle = NodeWithProfile("catching_shipped_mirror_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(ctrl.IsSimOnlyDisabled());
-
-  const auto mirrored = node_handle->get_parameter("planner.wait_pose").as_double_array();
+  const auto mirrored = rig.Doubles("planner.wait_pose");
   ASSERT_EQ(mirrored.size(), wait.size());
   for (std::size_t i = 0; i < wait.size(); ++i) {
     EXPECT_DOUBLE_EQ(mirrored[i], wait[i]) << profile << " joint " << i;
   }
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.freeze.T_freeze").as_double(), t_freeze);
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("joint_cmd.lag.T_arm").as_double(), t_arm);
-  EXPECT_EQ(node_handle->get_parameter("joint_cmd.lag.lead_enable").as_bool(), lead_enable);
-  // RETREAT's hand timeout. A profile that does not set the key gets
-  // the DERIVED value (ur5e_p1b); one that sets it from a measurement gets
-  // exactly that (iiwa7_leap, #537 — the derived 1.454 s was
-  // shorter than its measured release). Either way the mirror is the only
-  // place a reader can see the value the controller runs with.
-  const auto& hand = ctrl.GetCatchingParams().hand;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.freeze.T_freeze"), t_freeze);
+  EXPECT_DOUBLE_EQ(rig.Double("joint_cmd.lag.T_arm"), t_arm);
+  EXPECT_EQ(rig.Bool("joint_cmd.lag.lead_enable"), lead_enable);
+  // RETREAT's hand timeout: DERIVED when unset (ur5e_p1b), the measured value when set (iiwa7_leap,
+  // #537 — derived 1.454 s was shorter than its measured release).
+  const auto& hand = rig.ctrl.GetCatchingParams().hand;
   const YAML::Node set = node["catching"]["robot"]["hand"]["T_release_timeout"];
   EXPECT_EQ(hand.T_release_timeout_derived, !set) << profile;
   ASSERT_FALSE(hand.T_release_timeout.tbd) << profile;
@@ -1426,57 +1225,39 @@ TEST_P(ShippedCatchingProfile, MirrorsTheTrialRunnerInputsTheControllerLoaded) {
     EXPECT_DOUBLE_EQ(hand.T_release_timeout.value, set.as<double>()) << profile;
   }
   EXPECT_GT(hand.T_release_timeout.value, hand.T_close_e2e.value) << profile;
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("hand.T_release_timeout").as_double(),
-                   hand.T_release_timeout.value)
-      << profile;
-  // Read-only, like the hand profile: the runner must not be able to "fix" a
-  // mismatch by writing the value it expected.
-  const auto result = node_handle->set_parameter(rclcpp::Parameter("planner.freeze.T_freeze", 0.5));
-  EXPECT_FALSE(result.successful);
+  EXPECT_DOUBLE_EQ(rig.Double("hand.T_release_timeout"), hand.T_release_timeout.value) << profile;
+  // Read-only: the runner must not be able to "fix" a mismatch.
+  EXPECT_FALSE(rig.Write("planner.freeze.T_freeze", 0.5));
 }
 
-// The acceleration box is two plain keys of the main file: the search reads it,
-// and so do the stop and homing ramps, so it is no one function's. The mirror
-// is what every reader of the loaded value sees, so it is the place to pin the
-// value.
+// The acceleration box is two plain keys of the main file, read by the search and the stop/homing
+// ramps.
 TEST_P(ShippedCatchingProfile, MirrorsTheShippedAccelerationBox) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   const std::vector<double> expected =
       profile == "ur5e_p1b" ? std::vector<double>(6, 2.03052) : std::vector<double>(7, 9.197629);
 
-  const std::string main_path = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                                "/controllers/demo_catching_controller.yaml";
   const YAML::Node main_arm =
-      YAML::LoadFile(main_path)["demo_catching_controller"]["catching"]["robot"]["arm"];
+      RawControllerFile(profile, "demo_catching_controller.yaml")["catching"]["robot"]["arm"];
   EXPECT_TRUE(main_arm["qdd_max"].IsDefined()) << profile << ": the box is the arm's (main file)";
   EXPECT_TRUE(main_arm["qdd_provisional"].IsDefined()) << profile;
 
   YAML::Node node = ShippedWithPlanner(profile, true, false);
-  auto node_handle = NodeWithProfile("catching_shipped_box_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
-      << profile;
-  const auto mirrored = node_handle->get_parameter("robot.arm.qdd_max").as_double_array();
+  ShippedRig rig(profile, node, "catching_shipped_box_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess) << profile;
+  const auto mirrored = rig.Doubles("robot.arm.qdd_max");
   ASSERT_EQ(mirrored.size(), expected.size()) << profile;
   for (std::size_t i = 0; i < expected.size(); ++i) {
     EXPECT_DOUBLE_EQ(mirrored[i], expected[i]) << profile << " joint " << i;
   }
-  EXPECT_FALSE(node_handle->has_parameter("robot.arm.accel_limits_path"))
+  EXPECT_FALSE(rig.node->has_parameter("robot.arm.accel_limits_path"))
       << profile << ": the box file is gone, so is its mirror";
 }
 
-// ur5e_p1b's sim.yaml replaces the box with the executed envelope. The CM
-// applies that block like a sim_overlay — it writes the block's leaves into
-// the composed tree — so the same write is made here and read back from the
-// mirror. The block's arrays must be float arrays (a ROS parameter array has one
-// type; `[20, ...]` would be an integer array).
+// ur5e_p1b's sim.yaml replaces the box with the executed envelope; the CM writes those leaves into
+// the composed tree, done here too. The arrays must be float (`[20, ...]` would be integers).
 TEST_P(ShippedCatchingProfile, TheP1bSimOverrideSetsTheEnvelopeBox) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   if (profile != "ur5e_p1b") {
     GTEST_SKIP() << "only ur5e_p1b's sim.yaml overrides the box";
   }
@@ -1496,13 +1277,9 @@ TEST_P(ShippedCatchingProfile, TheP1bSimOverrideSetsTheEnvelopeBox) {
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   node["catching"]["robot"]["arm"]["qdd_max"] = arm["qdd_max"];
   node["catching"]["robot"]["arm"]["qdd_provisional"] = arm["qdd_provisional"];
-  auto node_handle = NodeWithProfile("catching_shipped_envelope_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  const auto mirrored = node_handle->get_parameter("robot.arm.qdd_max").as_double_array();
+  ShippedRig rig(profile, node, "catching_shipped_envelope_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  const auto mirrored = rig.Doubles("robot.arm.qdd_max");
   ASSERT_EQ(mirrored.size(), envelope.size());
   for (std::size_t i = 0; i < envelope.size(); ++i) {
     EXPECT_DOUBLE_EQ(mirrored[i], envelope[i]) << "joint " << i;
@@ -1510,81 +1287,56 @@ TEST_P(ShippedCatchingProfile, TheP1bSimOverrideSetsTheEnvelopeBox) {
 }
 
 TEST_P(ShippedCatchingProfile, RefusesToActivateThePlannerUnderTheMpcOffProfile) {
-  // Same gate, same place as DemoWbc's (#350): on_activate's first statement,
-  // before any side effect — above all, no planner thread on a core the
-  // shield no longer holds.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // Same gate as DemoWbc's (#350): on_activate's first statement, so no planner thread lands on a
+  // core the shield no longer holds.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
-  auto node_handle = NodeWithProfile("catching_shipped_mpc_off_" + profile, "mpc_off");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  ShippedRig rig(profile, node, "catching_shipped_mpc_off_" + profile, "mpc_off");
+  ASSERT_EQ(rig.Configure(), kSuccess)
       << "the profile gate refuses ACTIVATION; configure must still succeed";
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  EXPECT_EQ(ctrl.GetPlannerThread(), nullptr);
+  EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+  EXPECT_EQ(rig.ctrl.GetPlannerThread(), nullptr);
 
-  // The planner OFF under the same profile is a normal activation: the gate
-  // refuses a configuration, not a controller.
+  // Planner off under the same profile activates: the gate refuses a configuration.
   YAML::Node off = ShippedWithPlanner(profile, false, false);
-  auto node_off = NodeWithProfile("catching_shipped_mpc_off_noplan_" + profile, "mpc_off");
-  DemoCatchingController ctrl_off{""};
-  BringUpShipped(ctrl_off, profile, ShippedSimConfigs(profile, off));
-  ASSERT_EQ(ctrl_off.on_configure(prev, node_off, off),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_EQ(ctrl_off.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_off.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ShippedRig off_rig(profile, off, "catching_shipped_mpc_off_noplan_" + profile, "mpc_off");
+  ASSERT_EQ(off_rig.Configure(), kSuccess);
+  EXPECT_EQ(off_rig.ctrl.on_activate(off_rig.prev), kSuccess);
+  ASSERT_EQ(off_rig.ctrl.on_deactivate(off_rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, AConsumedKeyLeftTbdParksTheSimProfileInsteadOfFailingIt) {
-  // Positive control: the shipped sim profile with one consumed key
-  // removed. This once refused the configure, and CM then refused
-  // EVERY controller — no robot. Now the robot comes up and only this
-  // controller declines to activate.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // Positive control: one consumed key removed. A refused configure would make CM refuse EVERY
+  // controller.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, false, false);
   ASSERT_TRUE(node["catching"]["io"]["t_stale"]) << "precondition: the key is shipped";
   node["catching"]["io"].remove("t_stale");
-  auto node_handle = NodeWithProfile("catching_shipped_tbd_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  ShippedRig rig(profile, node, "catching_shipped_tbd_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess)
       << profile << ": a consumed TBD in sim must park, not refuse";
-  EXPECT_FALSE(ctrl.IsRealArmConfig()) << "precondition: judged on the sim axis";
-  EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kConsumedValues);
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_FALSE(rig.ctrl.IsRealArmConfig()) << "precondition: judged on the sim axis";
+  EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+  EXPECT_EQ(rig.ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kConsumedValues);
+  EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, WithoutAClikFormItParksInsteadOfFailingTheConfigure) {
-  // #712: the shipped sim profile with its form line removed, and with the
-  // line set to `box`, the form that no longer exists. `eta_tau` — the dynamic
-  // form's key — stays in both, as it does in an overlay that touches only
-  // that line; refused at parse, it would take every controller down with it.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const rclcpp_lifecycle::State prev;
+  // #712: form line removed, or set to the removed `box`. `eta_tau` stays, as in an overlay that
+  // touches only that line; refused at parse it would take every controller down.
+  const auto& profile = GetParam().first;
 
-  // Positive control: the same profile as shipped is NOT parked, so a park
-  // below is the form's and not some other value this profile leaves open.
+  // Positive control: as shipped it is NOT parked, so a park below is the form's.
   {
     YAML::Node node = ShippedWithPlanner(profile, false, false);
-    auto node_handle = NodeWithProfile("catching_shipped_noform_" + profile + "_shipped", "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_FALSE(ctrl.IsSimOnlyDisabled())
+    ShippedRig rig(profile, node, "catching_shipped_noform_" + profile + "_shipped");
+    ASSERT_EQ(rig.Configure(), kSuccess);
+    ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled())
         << profile << ": the shipped sim profile parks (reason "
-        << static_cast<int>(ctrl.GetParkReason()) << ") — the cases below would prove nothing";
-    EXPECT_EQ(node_handle->get_parameter("joint_cmd.accel_constraint").as_string(), "dynamic");
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+        << static_cast<int>(rig.ctrl.GetParkReason()) << ") — the cases below would prove nothing";
+    EXPECT_EQ(rig.String("joint_cmd.accel_constraint"), "dynamic");
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 
   struct Case {
@@ -1607,54 +1359,41 @@ TEST_P(ShippedCatchingProfile, WithoutAClikFormItParksInsteadOfFailingTheConfigu
     } else {
       joint_cmd.remove("accel_constraint");
     }
-    auto node_handle =
-        NodeWithProfile("catching_shipped_noform_" + profile + "_" + c.name, "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
-        << "a profile without a form must park, not refuse";
-    EXPECT_FALSE(ctrl.IsRealArmConfig()) << "precondition: judged on the sim axis";
-    EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-    EXPECT_EQ(ctrl.GetParkReason(), c.reason);
-    EXPECT_FALSE(node_handle->has_parameter("joint_cmd.accel_constraint"))
+    ShippedRig rig(profile, node, "catching_shipped_noform_" + profile + "_" + c.name);
+    ASSERT_EQ(rig.Configure(), kSuccess) << "a profile without a form must park, not refuse";
+    EXPECT_FALSE(rig.ctrl.IsRealArmConfig()) << "precondition: judged on the sim axis";
+    EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+    EXPECT_EQ(rig.ctrl.GetParkReason(), c.reason);
+    EXPECT_FALSE(rig.node->has_parameter("joint_cmd.accel_constraint"))
         << "a parked instance mirrors no form";
-    EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
 TEST_P(ShippedCatchingProfile, ThePlannerAndTheOracleTogetherPark) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, /*planner=*/true, /*oracle=*/true);
-  auto node_handle = NodeWithProfile("catching_shipped_both_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kPlannerOracleConflict);
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  EXPECT_EQ(ctrl.GetPlannerThread(), nullptr);
+  ShippedRig rig(profile, node, "catching_shipped_both_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+  EXPECT_EQ(rig.ctrl.GetParkReason(),
+            integrated_bringup::CatchingParkReason::kPlannerOracleConflict);
+  EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+  EXPECT_EQ(rig.ctrl.GetPlannerThread(), nullptr);
 }
 
 TEST_P(ShippedCatchingProfile, AnUnsetPlannerDecisionParksInsteadOfGuessing) {
-  // sub_model, T_freeze, d_eff and r_cap are decisions with no default.
-  // Each one removed parks the controller and names the key; the robot still
-  // comes up. Positive control: the shipped file itself does not
-  // park (RunsThePlannerThroughTheWholeLifecycle).
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // sub_model, T_freeze, d_eff, r_cap have no default: each removed one parks. Positive control:
+  // RunsThePlannerThroughTheWholeLifecycle.
+  const auto& profile = GetParam().first;
   const std::vector<std::pair<const char*, const char*>> keys{
       {"sub_model", nullptr}, {"freeze", "T_freeze"}, {"hand", "d_eff"}, {"hand", "r_cap"}};
   int n = 0;
   for (const auto& [section, key] : keys) {
     YAML::Node node = ShippedWithPlanner(profile, true, false);
-    // The grid search's own sections sit under planner.search.grid. Chosen at
-    // construction: assigning to an existing YAML::Node rebinds the node it
-    // aliases (the tree's `planner` would become the grid map).
+    // Grid keys sit under planner.search.grid. Chosen at construction: assigning to an existing
+    // YAML::Node rebinds the node it aliases.
     const bool grid = std::string(section) == "hand";
     YAML::Node planner =
         grid ? node["catching"]["planner"]["search"]["grid"] : node["catching"]["planner"];
@@ -1666,28 +1405,19 @@ TEST_P(ShippedCatchingProfile, AnUnsetPlannerDecisionParksInsteadOfGuessing) {
     } else {
       planner[section].remove(key);
     }
-    auto node_handle =
-        NodeWithProfile("catching_shipped_unset_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-    const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+    ShippedRig rig(profile, node, "catching_shipped_unset_" + profile + "_" + std::to_string(n++));
+    ASSERT_EQ(rig.Configure(), kSuccess) << profile << " without " << section;
+    EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled()) << profile << " without " << section;
+    EXPECT_EQ(rig.ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kPlannerUnset)
         << profile << " without " << section;
-    EXPECT_TRUE(ctrl.IsSimOnlyDisabled()) << profile << " without " << section;
-    EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kPlannerUnset)
-        << profile << " without " << section;
-    EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
+    EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
   }
 }
 
 TEST_P(ShippedCatchingProfile, TheWaitPoseIsOnePerArmJointAndInsideTheArmLimits) {
-  // Decision L: arm joint order. Read against the arm device's own limits
-  // rather than restated numbers.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // Decision L: arm joint order, against the arm device's own limits.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   const auto configs = ShippedSimConfigs(profile, node);
   const auto arm_group = node["topics"].begin()->first.as<std::string>();
@@ -1706,7 +1436,6 @@ TEST_P(ShippedCatchingProfile, TheWaitPoseIsOnePerArmJointAndInsideTheArmLimits)
   }
 }
 
-// ── The wait pose the arm was switched in at ─────────────────────────────────
 namespace {
 
 constexpr int kP1bHandChannels = 10;
@@ -1715,9 +1444,7 @@ constexpr int kP1bHandChannels = 10;
 struct WaitPoseRig {
   explicit WaitPoseRig(const char* source, const std::string& node_name) {
     node = ShippedWithPlanner("ur5e_p1b", /*planner=*/true, /*oracle=*/false);
-    // No arm model here (the refusal below needs none), so not the
-    // shipped `mpc` law, which parks without one: v1's law, as the
-    // profile shipped until then.
+    // No arm model (the refusal needs none), so v1's law: the shipped `mpc` parks without one.
     node["catching"]["planner"]["segment"]["mode"] = "closed_form";
     if (source != nullptr) {
       node["catching"]["planner"]["wait_pose_source"] = source;
@@ -1729,10 +1456,9 @@ struct WaitPoseRig {
   }
 
   void ConfigureAndActivate() {
-    ASSERT_EQ(ctrl.on_configure(prev, handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl.on_configure(prev, handle, node), kSuccess);
     ASSERT_FALSE(ctrl.IsSimOnlyDisabled());
-    ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl.on_activate(prev), kSuccess);
   }
 
   void ExpectWaitPoseIs(const std::vector<double>& expect, const char* why) const {
@@ -1758,17 +1484,11 @@ struct WaitPoseRig {
 }  // namespace
 
 TEST_P(ShippedCatchingProfile, ShipsTheApproachStopGridSwitchedOn) {
-  // The shipped profiles carry the
-  // APPROACH–stop grid — 7 x 0.05 s after the catch, up to n x 0.1 s before
-  // it (n = 7 on ur5e_p1b, 6 on iiwa7_leap — #834). They
-  // also ship the segment MPC on and DECEL on `mpc` — the law the grid
-  // serves; before it they shipped both off and the closed form. The CODE
-  // defaults are neither (14 x 0.025, n_pre_max 0, `closed_form`), so only
-  // reading the file shows what a robot runs.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // APPROACH–stop grid: 7 x 0.05 s after the catch, up to n x 0.1 s before it (n = 7 ur5e_p1b, 6
+  // iiwa7_leap, #834), with segment MPC and DECEL `mpc` on. CODE defaults differ (14 x 0.025,
+  // n_pre_max 0, `closed_form`), so only the file shows what a robot runs.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   const auto& d = planner.mpc_segment;
   EXPECT_TRUE(d.horizon_explicit) << profile;
@@ -1783,9 +1503,8 @@ TEST_P(ShippedCatchingProfile, ShipsTheApproachStopGridSwitchedOn) {
   EXPECT_EQ(d.n_pre_max, profile == "ur5e_p1b" ? 7 : 6) << profile;
   EXPECT_EQ(d.DtPreNs(), 100'000'000) << profile;
   EXPECT_TRUE(d.replan_same_point) << profile;
-  // The budgets must leave the planner's wake inside the segment admission age
-  // bound the RT judges a segment by (50 ms): configure parks mode mpc unless
-  // budget.replan_s + 3 ticks is below it (SegmentModeUnmet).
+  // configure parks mode mpc unless budget.replan_s + 3 ticks is under the 50 ms segment admission
+  // age (SegmentModeUnmet).
   EXPECT_GT(d.budget_first_s, 0.0) << profile;
   EXPECT_GT(d.budget_replan_s, 0.0) << profile;
   EXPECT_GT(d.catch_pos_err_max, 0.0) << profile;
@@ -1794,21 +1513,15 @@ TEST_P(ShippedCatchingProfile, ShipsTheApproachStopGridSwitchedOn) {
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheVelocitySlackWrittenAndOff) {
-  // The relative-velocity slack row's keys are WRITTEN in
-  // catching/segment_mpc.yaml — not left to the code default — and both 0:
-  // the row is off, so the shipped solve is the one before the keys existed.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // The relative-velocity slack keys are WRITTEN in catching/segment_mpc.yaml, both 0: row off.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const YAML::Node dcatch = node["catching"]["planner"]["segment"]["mpc"]["catch"];
   ASSERT_TRUE(dcatch.IsMap()) << profile;
   ASSERT_TRUE(dcatch["rho_v"].IsDefined()) << profile << ": catch.rho_v is not written";
   ASSERT_TRUE(dcatch["v_rel_allow"].IsDefined()) << profile << ": catch.v_rel_allow is not written";
-  const std::string main_path = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                                "/controllers/demo_catching_controller.yaml";
   const YAML::Node main_planner =
-      YAML::LoadFile(main_path)["demo_catching_controller"]["catching"]["planner"];
+      RawControllerFile(profile, "demo_catching_controller.yaml")["catching"]["planner"];
   EXPECT_FALSE(main_planner["segment"]["mpc"].IsDefined())
       << profile << ": the mpc segment planner's keys belong to catching/segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
@@ -1817,15 +1530,10 @@ TEST_P(ShippedCatchingProfile, ShipsTheVelocitySlackWrittenAndOff) {
 }
 
 TEST_P(ShippedCatchingProfile, TheSearchsCopiesAndTheMpcsEqualTheKeysTheyCopy) {
-  // #711: the shipped search rolls out on the closed_form law's own values and
-  // the mpc segment planner runs the search's speed margin and speed floor, so
-  // a shipped profile configures without the "differs from" park or warning
-  // under either segment mode. Written once per function; this is what keeps
-  // the copies from drifting apart unnoticed.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #711: the search's copies of closed_form's values, and the mpc planner's copies of the search's
+  // speed margin/floor, must not drift apart (they park or warn when they differ).
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const auto params = rtc::catching::ParseCatchingParams(node["catching"]);
   std::array<rtc::catching::CatchingKeyCopy, 5> differ{};
   const std::size_t n = rtc::catching::SearchCopiesThatDiffer(params, differ);
@@ -1856,49 +1564,31 @@ TEST_P(ShippedCatchingProfile, TheSearchsCopiesAndTheMpcsEqualTheKeysTheyCopy) {
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheVelocitySlackKeysItRunsWith) {
-  // The two keys moved in the composed tree — where a CM override writes —
-  // reach the controller: its read-only mirrors carry the moved values and the
-  // MPC segment planner configures with the slack row on (every catch core is built
-  // and warmed with it). A mirror declared from the field's default would read
-  // 0 here.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // The keys moved in the composed tree (where a CM override writes) reach the mirrors and turn the
+  // slack row on; a mirror declared from the default would read 0.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   YAML::Node dcatch = node["catching"]["planner"]["segment"]["mpc"]["catch"];
   dcatch["rho_v"] = 2.0;
   dcatch["v_rel_allow"] = 0.3;
-
-  auto node_handle = NodeWithProfile("catching_shipped_v_slack_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
-      << profile;
-  EXPECT_TRUE(ctrl.IsSegmentPlannerConfigured()) << profile;
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.segment.mpc.catch.rho_v").as_double(), 2.0)
-      << profile;
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.segment.mpc.catch.v_rel_allow").as_double(),
-                   0.3)
-      << profile;
-  EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().mpc_segment.rho_v, 2.0) << profile;
-  EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().mpc_segment.v_rel_allow, 0.3) << profile;
+  ShippedRig rig(profile, node, "catching_shipped_v_slack_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess) << profile;
+  EXPECT_TRUE(rig.ctrl.IsSegmentPlannerConfigured()) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.catch.rho_v"), 2.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.catch.v_rel_allow"), 0.3) << profile;
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().mpc_segment.rho_v, 2.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().mpc_segment.v_rel_allow, 0.3) << profile;
   // Read-only, like every other mirror of the profile.
-  EXPECT_FALSE(node_handle->set_parameter(rclcpp::Parameter("planner.segment.mpc.catch.rho_v", 0.0))
-                   .successful);
+  EXPECT_FALSE(rig.Write("planner.segment.mpc.catch.rho_v", 0.0));
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheDesignKeysWrittenAtTheCodeDefaults) {
-  // #698: every design value of the MPC segment core, of the catch
-  // pose IK, of the unit-speed solve and of the switch step bound is WRITTEN in
-  // the shipped fragments, and at what the code used before the key existed —
-  // so the shipped solves, rankings and tests did not move.
-  const auto& [profile, total_dof] = GetParam();
-  static_cast<void>(total_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #698: every design value of the MPC segment core, catch-pose IK, unit-speed solve and switch
+  // bound is WRITTEN in the fragments, at what the code used before the key existed.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const YAML::Node catching = node["catching"];
-  // The arm's joint count: `expected_dof` of the parameter counts the hand too.
+  // The arm's joint count (the parameter's count includes the hand).
   const auto arm_dof = static_cast<int>(catching["robot"]["arm"]["qdd_max"].size());
   const YAML::Node mpc = catching["planner"]["segment"]["mpc"];
   const YAML::Node ik = catching["planner"]["search"]["grid"]["ik"];
@@ -1941,10 +1631,8 @@ TEST_P(ShippedCatchingProfile, ShipsTheDesignKeysWrittenAtTheCodeDefaults) {
     EXPECT_TRUE(k.section[k.name].IsDefined()) << profile << ": " << k.name << " is not written";
   }
 
-  // The core: the planner's parse equals MpcSegmentCoreParams{} field by field (the
-  // fields the planner overwrites — grid, eta, m_q, catch terms — are not
-  // compared). jerk_weight is written, one 1.0 per arm joint, which is the
-  // core's empty = all-ones.
+  // Core: parse equals MpcSegmentCoreParams{} field by field (planner-overwritten fields aside).
+  // jerk_weight is 1.0 per arm joint, the core's empty = all-ones.
   const auto planner = rtc::catching::ParsePlannerParams(catching);
   const rtc::catching::MpcSegmentCoreParams core{};
   const auto& d = planner.mpc_segment;
@@ -1963,18 +1651,13 @@ TEST_P(ShippedCatchingProfile, ShipsTheDesignKeysWrittenAtTheCodeDefaults) {
   EXPECT_EQ(d.solver_eps_abs, core.solver.eps_abs) << profile;
   EXPECT_EQ(d.solver_eps_rel, core.solver.eps_rel) << profile;
   EXPECT_EQ(d.solver_eps_primal_inf, core.solver.eps_primal_inf) << profile;
-  // `solver.max_iter_warm` is written (the key list above) but not compared
-  // here: #887 sets it from a measurement, the core's default stays 0, and
-  // ShipsTheWarmCapMeasured pins it.
-  // `linearization.ref_speed_fraction` is written (the key list above) but not
-  // compared here: #819 moves it off the planner's former constant 0.9, and
-  // ShipsTheFirstReferenceFractionMeasured pins it.
+  // Written but not compared here: `solver.max_iter_warm` (#887, ShipsTheWarmCapMeasured) and
+  // `linearization.ref_speed_fraction` (#819, ShipsTheFirstReferenceFractionMeasured).
   EXPECT_EQ(core.w_perp, 0.0);  // the default; `cost.w_perp` is tested below
   EXPECT_EQ(core.w_path, 0.0);  // the default; `cost.w_path` is tested below
 
-  // The search: the IK options equal CatchPoseIkOptions{} field by field —
-  // except the two the profile has always set (k_manip, max_iter) and the
-  // gate's threshold; alpha_max is now a SET value, no longer a TBD default.
+  // Search: IK options equal CatchPoseIkOptions{}, except k_manip, max_iter and the gate threshold
+  // that the profile sets; alpha_max is a set value.
   const auto ik_cfg = rtc::catching::ParseCatchPoseIkParams(catching);
   const rtc::catching::CatchPoseIkOptions def{};
   const auto& o = ik_cfg.options;
@@ -2000,12 +1683,9 @@ TEST_P(ShippedCatchingProfile, ShipsTheDesignKeysWrittenAtTheCodeDefaults) {
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheDesignKeysItRunsWith) {
-  // The thirteen segment-MPC design keys moved in the composed tree — where a CM
-  // override writes — reach the controller: each read-only mirror carries the
-  // moved value, and the MPC segment planner configures with the cores built on them.
-  // A mirror declared from a default would read the shipped value here.
-  const auto& [profile, total_dof] = GetParam();
-  static_cast<void>(total_dof);
+  // The thirteen segment-MPC design keys moved in the composed tree reach the read-only mirrors; a
+  // mirror declared from a default would read the shipped value.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   YAML::Node mpc = node["catching"]["planner"]["segment"]["mpc"];
   const auto arm_dof = static_cast<int>(node["catching"]["robot"]["arm"]["qdd_max"].size());
@@ -2027,60 +1707,45 @@ TEST_P(ShippedCatchingProfile, MirrorsTheDesignKeysItRunsWith) {
   mpc["solver"]["eps_rel"] = 1.0e-5;
   mpc["solver"]["eps_primal_inf"] = 3.0e-6;
   mpc["solver"]["max_iter_warm"] = 12;
-
-  auto node_handle = NodeWithProfile("catching_shipped_design_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
+  ShippedRig rig(profile, node, "catching_shipped_design_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess) << profile;
+  EXPECT_TRUE(rig.ctrl.IsSegmentPlannerConfigured()) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.cost.u_scale"), 500.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.cost.w_delta"), 2.5) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.cost.rho_tau"), 7.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.catch.axis_theta_max"), 1.2) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.linearization.delta_tr"), 0.2) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.linearization.reference_rest_tol"), 2.0e-5)
       << profile;
-  EXPECT_TRUE(ctrl.IsSegmentPlannerConfigured()) << profile;
-  const auto dbl = [&](const char* name) { return node_handle->get_parameter(name).as_double(); };
-  const auto integer = [&](const char* name) { return node_handle->get_parameter(name).as_int(); };
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.cost.u_scale"), 500.0) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.cost.w_delta"), 2.5) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.cost.rho_tau"), 7.0) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.catch.axis_theta_max"), 1.2) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.linearization.delta_tr"), 0.2) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.linearization.reference_rest_tol"), 2.0e-5) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.linearization.ref_speed_fraction"), 0.8) << profile;
-  EXPECT_EQ(integer("planner.segment.mpc.solver.max_iter"), 300) << profile;
-  EXPECT_EQ(integer("planner.segment.mpc.solver.max_iter_in"), 150) << profile;
-  EXPECT_EQ(integer("planner.segment.mpc.solver.max_iter_warm"), 12) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.solver.eps_abs"), 2.0e-7) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.solver.eps_rel"), 1.0e-5) << profile;
-  EXPECT_DOUBLE_EQ(dbl("planner.segment.mpc.solver.eps_primal_inf"), 3.0e-6) << profile;
-  const auto jw =
-      node_handle->get_parameter("planner.segment.mpc.cost.jerk_weight").as_double_array();
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.linearization.ref_speed_fraction"), 0.8)
+      << profile;
+  EXPECT_EQ(rig.Int("planner.segment.mpc.solver.max_iter"), 300) << profile;
+  EXPECT_EQ(rig.Int("planner.segment.mpc.solver.max_iter_in"), 150) << profile;
+  EXPECT_EQ(rig.Int("planner.segment.mpc.solver.max_iter_warm"), 12) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.solver.eps_abs"), 2.0e-7) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.solver.eps_rel"), 1.0e-5) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.solver.eps_primal_inf"), 3.0e-6) << profile;
+  const auto jw = rig.Doubles("planner.segment.mpc.cost.jerk_weight");
   ASSERT_EQ(jw.size(), static_cast<std::size_t>(arm_dof)) << profile;
   for (int i = 0; i < arm_dof; ++i) {
     EXPECT_DOUBLE_EQ(jw[static_cast<std::size_t>(i)], 1.0 + 0.25 * i) << profile << " " << i;
   }
-  EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().mpc_segment.ref_speed_fraction, 0.8) << profile;
-  EXPECT_FALSE(
-      node_handle->set_parameter(rclcpp::Parameter("planner.segment.mpc.cost.u_scale", 1.0))
-          .successful);
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().mpc_segment.ref_speed_fraction, 0.8) << profile;
+  EXPECT_FALSE(rig.Write("planner.segment.mpc.cost.u_scale", 1.0));
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheStopPathWeightWrittenAndOn) {
-  // #698 · #713: `cost.w_perp` is WRITTEN in catching/segment_mpc.yaml — not
-  // left to the code default, which stays 0 (off) — and it is the value #713
-  // measured, 100 on both profiles: the shipped solve keeps its stop on the
-  // ball's line. A profile that lost the key would run the core's default.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #698 · #713: `cost.w_perp` is WRITTEN (code default 0 = off) at the measured 100: the stop
+  // stays on the ball's line.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const YAML::Node cost = node["catching"]["planner"]["segment"]["mpc"]["cost"];
   ASSERT_TRUE(cost.IsMap()) << profile;
   ASSERT_TRUE(cost["w_perp"].IsDefined()) << profile << ": cost.w_perp is not written";
   EXPECT_EQ(cost["w_perp"].as<double>(), 100.0) << profile;
-  const std::string fragment = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                               "/controllers/catching/segment_mpc.yaml";
-  const YAML::Node in_fragment =
-      YAML::LoadFile(fragment)["demo_catching_controller"]["catching"]["planner"]["segment"]["mpc"]
-                              ["cost"]["w_perp"];
+  const YAML::Node in_fragment = RawControllerFile(
+      profile,
+      "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]["cost"]["w_perp"];
   EXPECT_TRUE(in_fragment.IsDefined()) << profile << ": the key belongs to segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   EXPECT_EQ(planner.mpc_segment.w_perp, 100.0) << profile;
@@ -2088,27 +1753,20 @@ TEST_P(ShippedCatchingProfile, ShipsTheStopPathWeightWrittenAndOn) {
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheFirstReferenceFractionMeasured) {
-  // #819: `linearization.ref_speed_fraction` is WRITTEN in
-  // catching/segment_mpc.yaml, at a value #819 measured rather than at the
-  // code default, and the parse runs what is written. The code default stays
-  // the planner's former constant 0.9; a profile that lost the key would run it.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #819: `linearization.ref_speed_fraction` is WRITTEN at a measured value; the code default is
+  // 0.9.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const YAML::Node lin = node["catching"]["planner"]["segment"]["mpc"]["linearization"];
   ASSERT_TRUE(lin.IsMap()) << profile;
   ASSERT_TRUE(lin["ref_speed_fraction"].IsDefined())
       << profile << ": linearization.ref_speed_fraction is not written";
   const double written = lin["ref_speed_fraction"].as<double>();
-  // The measured value, 1.2 on both profiles: above 1, so the first solve's
-  // reference may pass the velocity box and is not cut short of the catch pose.
+  // Measured 1.2: above 1, so the first solve's reference is not cut short of the catch pose.
   EXPECT_EQ(written, 1.2) << profile;
-  const std::string fragment = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                               "/controllers/catching/segment_mpc.yaml";
-  const YAML::Node in_fragment =
-      YAML::LoadFile(fragment)["demo_catching_controller"]["catching"]["planner"]["segment"]["mpc"]
-                              ["linearization"]["ref_speed_fraction"];
+  const YAML::Node in_fragment = RawControllerFile(
+      profile, "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]
+                                           ["linearization"]["ref_speed_fraction"];
   EXPECT_TRUE(in_fragment.IsDefined()) << profile << ": the key belongs to segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   EXPECT_EQ(planner.mpc_segment.ref_speed_fraction, written) << profile;
@@ -2117,14 +1775,10 @@ TEST_P(ShippedCatchingProfile, ShipsTheFirstReferenceFractionMeasured) {
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheWarmCapMeasured) {
-  // #887: `solver.max_iter_warm` is WRITTEN in catching/segment_mpc.yaml at the
-  // value the core's timing fixture chose (1.5 x the outer steps of the
-  // slowest converging warm solve), below max_iter so it is a cap; the code
-  // default stays 0 (none).
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #887: `solver.max_iter_warm` is written from the timing fixture (1.5 x the slowest converging
+  // warm solve), below max_iter so it caps; code default 0 (none).
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   EXPECT_EQ(planner.mpc_segment.solver_max_iter_warm, 14) << profile;
   EXPECT_LT(planner.mpc_segment.solver_max_iter_warm, planner.mpc_segment.solver_max_iter)
@@ -2134,50 +1788,31 @@ TEST_P(ShippedCatchingProfile, ShipsTheWarmCapMeasured) {
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheStopPathWeightItRunsWith) {
-  // The key moved in the composed tree — where a CM override writes — reaches
-  // the controller: the read-only mirror carries the moved value, and the
-  // MPC segment planner configures with the term ON, which means every stop core and
-  // every catch core was built with it and warmed up on a line the planner
-  // built (a warm-up that fails fails the configure). A mirror declared from
-  // the field's default would read 0 here.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // The moved key reaches the mirror and turns the term ON: every stop and catch core is built and
+  // warmed with it (a failed warm-up fails configure). A default-declared mirror would read 0.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   node["catching"]["planner"]["segment"]["mpc"]["cost"]["w_perp"] = 40.0;
-
-  auto node_handle = NodeWithProfile("catching_shipped_w_perp_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
-      << profile;
-  EXPECT_TRUE(ctrl.IsSegmentPlannerConfigured()) << profile;
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.segment.mpc.cost.w_perp").as_double(), 40.0)
-      << profile;
-  EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().mpc_segment.w_perp, 40.0) << profile;
+  ShippedRig rig(profile, node, "catching_shipped_w_perp_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess) << profile;
+  EXPECT_TRUE(rig.ctrl.IsSegmentPlannerConfigured()) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.cost.w_perp"), 40.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().mpc_segment.w_perp, 40.0) << profile;
   // Read-only, like every other mirror of the profile.
-  EXPECT_FALSE(node_handle->set_parameter(rclcpp::Parameter("planner.segment.mpc.cost.w_perp", 0.0))
-                   .successful);
+  EXPECT_FALSE(rig.Write("planner.segment.mpc.cost.w_perp", 0.0));
 }
 
 TEST_P(ShippedCatchingProfile, ShipsTheClosingWindowPathWeightWrittenAndOff) {
-  // #716: `cost.w_path` is WRITTEN in catching/segment_mpc.yaml, at 0 (off)
-  // until a measurement turns it on — a profile that lost the key would run
-  // the code default, which is the same 0 but unwritten.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
-  const YAML::Node node =
-      integrated_bringup::testfx::ShippedControllerNode(profile, "demo_catching_controller");
+  // #716: `cost.w_path` is WRITTEN at 0 (off) until a measurement turns it on.
+  const auto& profile = GetParam().first;
+  const YAML::Node node = ShippedNode(profile);
   const YAML::Node cost = node["catching"]["planner"]["segment"]["mpc"]["cost"];
   ASSERT_TRUE(cost.IsMap()) << profile;
   ASSERT_TRUE(cost["w_path"].IsDefined()) << profile << ": cost.w_path is not written";
   EXPECT_EQ(cost["w_path"].as<double>(), 0.0) << profile;
-  const std::string fragment = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                               "/controllers/catching/segment_mpc.yaml";
-  const YAML::Node in_fragment =
-      YAML::LoadFile(fragment)["demo_catching_controller"]["catching"]["planner"]["segment"]["mpc"]
-                              ["cost"]["w_path"];
+  const YAML::Node in_fragment = RawControllerFile(
+      profile,
+      "catching/segment_mpc.yaml")["catching"]["planner"]["segment"]["mpc"]["cost"]["w_path"];
   EXPECT_TRUE(in_fragment.IsDefined()) << profile << ": the key belongs to segment_mpc.yaml";
   const auto planner = rtc::catching::ParsePlannerParams(node["catching"]);
   EXPECT_EQ(planner.mpc_segment.w_path, 0.0) << profile;
@@ -2185,37 +1820,22 @@ TEST_P(ShippedCatchingProfile, ShipsTheClosingWindowPathWeightWrittenAndOff) {
 }
 
 TEST_P(ShippedCatchingProfile, MirrorsTheClosingWindowPathWeightItRunsWith) {
-  // As the stop-path weight's mirror: the key moved in the composed tree
-  // reaches the controller, and the planner configures with the term ON — the
-  // hand's closing timing the controller fills into the planner's constants is
-  // known on both shipped hands (a TBD one would refuse here), and every
-  // catch core's warm-up ran with its window nodes.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // As the stop-path mirror: term ON, so the hand's closing timing (TBD would refuse) reaches the
+  // planner and every catch core warms with its window nodes.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   node["catching"]["planner"]["segment"]["mpc"]["cost"]["w_path"] = 40.0;
-
-  auto node_handle = NodeWithProfile("catching_shipped_w_path_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS)
-      << profile;
-  EXPECT_TRUE(ctrl.IsSegmentPlannerConfigured()) << profile;
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("planner.segment.mpc.cost.w_path").as_double(), 40.0)
-      << profile;
-  EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().mpc_segment.w_path, 40.0) << profile;
-  EXPECT_FALSE(node_handle->set_parameter(rclcpp::Parameter("planner.segment.mpc.cost.w_path", 0.0))
-                   .successful);
+  ShippedRig rig(profile, node, "catching_shipped_w_path_" + profile);
+  ASSERT_EQ(rig.Configure(), kSuccess) << profile;
+  EXPECT_TRUE(rig.ctrl.IsSegmentPlannerConfigured()) << profile;
+  EXPECT_DOUBLE_EQ(rig.Double("planner.segment.mpc.cost.w_path"), 40.0) << profile;
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().mpc_segment.w_path, 40.0) << profile;
+  EXPECT_FALSE(rig.Write("planner.segment.mpc.cost.w_path", 0.0));
 }
 
 TEST_P(ShippedCatchingProfile, RefusesAJerkWeightListOfTheWrongLengthAtConfigure) {
-  // The parser has no joint count, so the length is checked where the arm is
-  // known: the configure fails, and the planner is not configured (the
-  // controller parks rather than running a core built on the wrong list).
-  const auto& [profile, total_dof] = GetParam();
-  static_cast<void>(total_dof);
+  // The parser has no joint count, so configure checks the length where the arm is known.
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithPlanner(profile, true, false);
   const auto arm_dof = static_cast<int>(node["catching"]["robot"]["arm"]["qdd_max"].size());
   YAML::Node weights;
@@ -2223,22 +1843,15 @@ TEST_P(ShippedCatchingProfile, RefusesAJerkWeightListOfTheWrongLengthAtConfigure
     weights.push_back(1.0);
   }
   node["catching"]["planner"]["segment"]["mpc"]["cost"]["jerk_weight"] = weights;
-  auto node_handle = NodeWithProfile("catching_shipped_jw_len_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-  const rclcpp_lifecycle::State prev;
-  const auto rc = ctrl.on_configure(prev, node_handle, node);
-  EXPECT_FALSE(rc == DemoCatchingController::CallbackReturn::SUCCESS &&
-               ctrl.IsSegmentPlannerConfigured())
+  ShippedRig rig(profile, node, "catching_shipped_jw_len_" + profile);
+  const auto rc = rig.Configure();
+  EXPECT_FALSE(rc == kSuccess && rig.ctrl.IsSegmentPlannerConfigured())
       << profile << ": a list one short was accepted";
 }
 
 TEST(DemoCatchingWaitPose, WithoutAnArmBoxTheSwitchedInPoseIsRefusedAndTheYamlPoseStands) {
-  // The fail-closed half. This fixture has no arm model, so the arm has
-  // no margined joint box to admit a pose against: `current` must refuse (and
-  // count) rather than adopt an unchecked pose. The adoption, E-STOP and
-  // re-activation semantics run under a model in
-  // test_catching_supervisor_scenarios.cpp.
+  // Fail-closed half: with no arm model there is no margined box, so `current` must refuse (and
+  // count). Adoption, E-STOP and re-activation run in test_catching_supervisor_scenarios.cpp.
   WaitPoseRig rig("current", "catching_wait_pose_current");
   rig.ConfigureAndActivate();
   EXPECT_EQ(rig.handle->get_parameter("planner.wait_pose_source").as_string(), "current");
@@ -2251,16 +1864,15 @@ TEST(DemoCatchingWaitPose, WithoutAnArmBoxTheSwitchedInPoseIsRefusedAndTheYamlPo
   EXPECT_FALSE(rig.ctrl.GetLastTickRecord().wait_pose_adopted);
   EXPECT_EQ(rig.ctrl.GetWaitPoseRefusedCount(), 1U) << "refused once, on the first readable tick";
   rig.ExpectWaitPoseIs(rig.yaml_wait, "refused → YAML");
-  // Not retried every tick: a refusal is one event per activation, like an
-  // adoption; a new activation asks again.
+  // One refusal event per activation, not a retry per tick.
   (void)rig.ctrl.Compute(MakeState(0.3, kP1bHandChannels));
   EXPECT_EQ(rig.ctrl.GetWaitPoseRefusedCount(), 1U);
-  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(rig.ctrl.on_activate(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+  ASSERT_EQ(rig.ctrl.on_activate(rig.prev), kSuccess);
   (void)rig.ctrl.Compute(MakeState(0.3, kP1bHandChannels));
   EXPECT_EQ(rig.ctrl.GetWaitPoseRefusedCount(), 2U);
-  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST(DemoCatchingWaitPose, TheYamlSourceIsTheDefaultAndNeverAdopts) {
@@ -2274,18 +1886,13 @@ TEST(DemoCatchingWaitPose, TheYamlSourceIsTheDefaultAndNeverAdopts) {
   EXPECT_FALSE(rig.ctrl.GetPlannerRtState().wait_pose_adopted);
   rig.ExpectWaitPoseIs(rig.yaml_wait, "YAML");
   EXPECT_EQ(rig.ctrl.GetWaitPoseRefusedCount(), 0U);
-  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 // ── One search and one segment planner per configuration ────────────────────
-//
-// The shipped profile with its two selectors set and some fragments LEFT OUT of
-// its include list: the controller file and the fragments are copied to a
-// scratch directory, the copy's `include:` and the two `mode` keys rewritten,
-// and the result read back through the CM's own loader — so what the
-// controller is handed is the tree a profile without those files composes to,
-// not a tree with keys deleted after the fact.
+// The shipped profile with its two selectors set and some fragments LEFT OUT of the include list,
+// read back through the CM's loader: the tree a profile without those files composes to.
 
 constexpr const char* kFragmentGrid = "search_grid.yaml";
 constexpr const char* kFragmentNlp = "search_nlp.yaml";
@@ -2363,11 +1970,13 @@ std::vector<const char*> AllBut(const std::vector<const char*>& own) {
   return out;
 }
 
-/// Every ERROR and WARN that reaches the log while it lives (process-global
-/// handler, restored on destruction): what a parked configure SAID.
+/// The WARN..`max_severity` lines logged while it lives (process-global handler, restored on
+/// destruction).
 class ConfigureLog {
  public:
-  ConfigureLog() : previous_(rcutils_logging_get_output_handler()) {
+  explicit ConfigureLog(int max_severity = RCUTILS_LOG_SEVERITY_FATAL)
+      : previous_(rcutils_logging_get_output_handler()) {
+    MaxSeverity() = max_severity;
     {
       const std::lock_guard<std::mutex> lock(Mutex());
       Lines().clear();
@@ -2387,6 +1996,17 @@ class ConfigureLog {
     });
   }
 
+  [[nodiscard]] static std::vector<std::string> Containing(const std::string& needle) {
+    const std::lock_guard<std::mutex> lock(Mutex());
+    std::vector<std::string> hits;
+    for (const auto& line : Lines()) {
+      if (line.find(needle) != std::string::npos) {
+        hits.push_back(line);
+      }
+    }
+    return hits;
+  }
+
   [[nodiscard]] static std::string All() {
     const std::lock_guard<std::mutex> lock(Mutex());
     std::string out;
@@ -2400,7 +2020,7 @@ class ConfigureLog {
   static void Handler(const rcutils_log_location_t* /*location*/, int severity,
                       const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
                       const char* format, va_list* args) {
-    if (severity < RCUTILS_LOG_SEVERITY_WARN) {
+    if (severity < RCUTILS_LOG_SEVERITY_WARN || severity > MaxSeverity()) {
       return;
     }
     // Value-initialised: on an encoding failure vsnprintf need not terminate.
@@ -2411,6 +2031,11 @@ class ConfigureLog {
     va_end(copy);
     const std::lock_guard<std::mutex> lock(Mutex());
     Lines().emplace_back(buffer);
+  }
+
+  static std::atomic<int>& MaxSeverity() {
+    static std::atomic<int> severity{RCUTILS_LOG_SEVERITY_FATAL};
+    return severity;
   }
 
   static std::vector<std::string>& Lines() {
@@ -2427,17 +2052,11 @@ class ConfigureLog {
 };
 
 TEST_P(ShippedCatchingProfile, AKeyOfEachFragmentReachesTheControllerThatRunsIt) {
-  // The profile is a main file plus five `include:` fragments,
-  // one per function. One mirrored key per fragment is moved in the composed
-  // tree — the place a CM override writes — and read back from a controller
-  // configured with a selection that RUNS that fragment's function: a function
-  // that does not run has no mirror, because its keys are not read.
-  //
-  // The main file read on its own must NOT hold these keys: that is what makes
-  // each line below a statement about its fragment, and what turns the suite
-  // red when an entry is dropped from the include list.
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  // Main file plus five `include:` fragments, one per function. One mirrored key per fragment is
+  // moved in the composed tree and read back from a selection that RUNS that function (others have
+  // no mirror). The main file alone must NOT hold the key: that ties each line to its fragment and
+  // fails if an include entry is dropped.
+  const auto& profile = GetParam().first;
 
   using Path = std::vector<std::string>;  // under `catching:`
 
@@ -2448,9 +2067,8 @@ TEST_P(ShippedCatchingProfile, AKeyOfEachFragmentReachesTheControllerThatRunsIt)
     Path path;
     const char* mirror;
     double moved_by;
-    // Keys that have to move with it for the selection to run: the grid
-    // search's own copy of a closed_form value parks grid x closed_form when
-    // the two differ.
+    // Keys that must move with it: grid search's own copy of a closed_form value parks grid x
+    // closed_form when they differ.
     std::vector<Path> with;
   };
 
@@ -2520,9 +2138,8 @@ TEST_P(ShippedCatchingProfile, AKeyOfEachFragmentReachesTheControllerThatRunsIt)
     return moved;
   };
 
-  const std::string main_path = std::string(RTC_DEMO_SHARED_CONFIG_DIR) + "/" + profile +
-                                "/controllers/demo_catching_controller.yaml";
-  const YAML::Node main_only = YAML::LoadFile(main_path)["demo_catching_controller"]["catching"];
+  const YAML::Node main_only =
+      RawControllerFile(profile, "demo_catching_controller.yaml")["catching"];
 
   int n = 0;
   for (const Case& c : cases) {
@@ -2538,25 +2155,18 @@ TEST_P(ShippedCatchingProfile, AKeyOfEachFragmentReachesTheControllerThatRunsIt)
       ASSERT_TRUE(at(node["catching"], other).IsDefined()) << profile;
       static_cast<void>(move(node["catching"], other, c.moved_by));
     }
-
-    auto node_handle = NodeWithProfile(
-        "catching_shipped_fragments_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, ShippedSimConfigs(profile, node));
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node,
+                   "catching_shipped_fragments_" + profile + "_" + std::to_string(n++));
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
-        << ConfigureLog::All();
-    ASSERT_FALSE(ctrl.IsSimOnlyDisabled()) << "the moved key parked the selection:\n"
-                                           << ConfigureLog::All();
-    EXPECT_DOUBLE_EQ(node_handle->get_parameter(c.mirror).as_double(), moved);
+    ASSERT_EQ(rig.Configure(), kSuccess) << ConfigureLog::All();
+    ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled()) << "the moved key parked the selection:\n"
+                                               << ConfigureLog::All();
+    EXPECT_DOUBLE_EQ(rig.Double(c.mirror), moved);
   }
 }
 
 TEST_P(ShippedCatchingProfile, EachSelectionConfiguresOnItsOwnFragmentsAlone) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   using rtc::catching::CatchingSearchMode;
   using rtc::catching::CatchingSegmentMode;
   int n = 0;
@@ -2564,52 +2174,45 @@ TEST_P(ShippedCatchingProfile, EachSelectionConfiguresOnItsOwnFragmentsAlone) {
     SCOPED_TRACE(std::string(sel.search) + " x " + sel.segment);
     // Only the selected functions' fragments are in the profile.
     YAML::Node node = ShippedWithSelection(profile, sel.search, sel.segment, AllBut(sel.own));
-    auto configs = ShippedSimConfigs(profile, node);
-    ASSERT_EQ(configs.size(), 2U);
-    auto node_handle =
-        NodeWithProfile("catching_selection_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, "catching_selection_" + profile + "_" + std::to_string(n++));
+    ASSERT_EQ(rig.configs.size(), 2U);
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
-        << ConfigureLog::All();
-    ASSERT_FALSE(ctrl.IsSimOnlyDisabled())
+    ASSERT_EQ(rig.Configure(), kSuccess) << ConfigureLog::All();
+    ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled())
         << "parked although every fragment the selection reads is there:\n"
         << ConfigureLog::All();
     // Exactly the selected search and segment planner were built.
     const bool grid = std::string(sel.search) == "grid";
     const std::string segment = sel.segment;
-    EXPECT_EQ(ctrl.GetSearchMode(), grid ? CatchingSearchMode::kGrid : CatchingSearchMode::kNlp);
-    EXPECT_STREQ(rtc::catching::SegmentModeName(ctrl.GetSegmentMode()), sel.segment);
-    EXPECT_EQ(ctrl.GetGridCatchSearchForTesting() != nullptr, grid);
-    EXPECT_EQ(ctrl.GetNlpCatchSearchForTesting() != nullptr, !grid);
-    EXPECT_EQ(ctrl.GetMpcSegmentPlannerForTesting() != nullptr, segment == "mpc");
-    EXPECT_EQ(ctrl.GetMpcDockingSegmentPlannerForTesting() != nullptr, segment == "mpc_docking");
-    EXPECT_TRUE(ctrl.IsGridCatchSearchConfigured()) << "a search is installed";
-    EXPECT_EQ(ctrl.IsSegmentPlannerConfigured(), segment != "closed_form");
+    EXPECT_EQ(rig.ctrl.GetSearchMode(),
+              grid ? CatchingSearchMode::kGrid : CatchingSearchMode::kNlp);
+    EXPECT_STREQ(rtc::catching::SegmentModeName(rig.ctrl.GetSegmentMode()), sel.segment);
+    EXPECT_EQ(rig.ctrl.GetGridCatchSearchForTesting() != nullptr, grid);
+    EXPECT_EQ(rig.ctrl.GetNlpCatchSearchForTesting() != nullptr, !grid);
+    EXPECT_EQ(rig.ctrl.GetMpcSegmentPlannerForTesting() != nullptr, segment == "mpc");
+    EXPECT_EQ(rig.ctrl.GetMpcDockingSegmentPlannerForTesting() != nullptr,
+              segment == "mpc_docking");
+    EXPECT_TRUE(rig.ctrl.IsGridCatchSearchConfigured()) << "a search is installed";
+    EXPECT_EQ(rig.ctrl.IsSegmentPlannerConfigured(), segment != "closed_form");
     // The mirrors say what runs, and only that.
-    EXPECT_EQ(node_handle->get_parameter("planner.search.mode").as_string(), sel.search);
-    EXPECT_EQ(node_handle->get_parameter("planner.segment.mode").as_string(), sel.segment);
-    EXPECT_EQ(node_handle->has_parameter("reference.a_max"), segment == "closed_form");
-    EXPECT_EQ(node_handle->has_parameter("planner.search.grid.slice.dt"), grid);
-    EXPECT_EQ(node_handle->has_parameter("planner.search.nlp.cand_dt"), !grid);
-    EXPECT_EQ(node_handle->has_parameter("planner.segment.mpc.horizon.n_nodes"), segment == "mpc");
-    EXPECT_EQ(node_handle->has_parameter("planner.segment.mpc_docking.approach.n_pre_max"),
+    EXPECT_EQ(rig.String("planner.search.mode"), sel.search);
+    EXPECT_EQ(rig.String("planner.segment.mode"), sel.segment);
+    EXPECT_EQ(rig.node->has_parameter("reference.a_max"), segment == "closed_form");
+    EXPECT_EQ(rig.node->has_parameter("planner.search.grid.slice.dt"), grid);
+    EXPECT_EQ(rig.node->has_parameter("planner.search.nlp.cand_dt"), !grid);
+    EXPECT_EQ(rig.node->has_parameter("planner.segment.mpc.horizon.n_nodes"), segment == "mpc");
+    EXPECT_EQ(rig.node->has_parameter("planner.segment.mpc_docking.approach.n_pre_max"),
               segment == "mpc_docking");
     // A mode that follows segments runs with no `reference.*` at all: the arm
     // path is wired, and the configuration activates.
-    ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS)
-        << ConfigureLog::All();
-    ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(rig.ctrl.on_activate(rig.prev), kSuccess) << ConfigureLog::All();
+    ASSERT_EQ(rig.ctrl.on_deactivate(rig.prev), kSuccess);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
 TEST_P(ShippedCatchingProfile, ASelectionWithoutItsOwnFragmentParksAndNamesTheMissingKeys) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   // The prefix of the keys each fragment owns: what the configure log has to
   // name when the fragment is not there.
   const std::map<std::string, std::string> owned{
@@ -2624,30 +2227,21 @@ TEST_P(ShippedCatchingProfile, ASelectionWithoutItsOwnFragmentParksAndNamesTheMi
     for (const char* missing : sel.own) {
       SCOPED_TRACE(std::string(sel.search) + " x " + sel.segment + " without " + missing);
       YAML::Node node = ShippedWithSelection(profile, sel.search, sel.segment, {missing});
-      auto configs = ShippedSimConfigs(profile, node);
-      ASSERT_EQ(configs.size(), 2U);
-      auto node_handle =
-          NodeWithProfile("catching_missing_" + profile + "_" + std::to_string(n++), "mpc_on");
-      DemoCatchingController ctrl{""};
-      BringUpShipped(ctrl, profile, configs);
-      const rclcpp_lifecycle::State prev;
+      ShippedRig rig(profile, node, "catching_missing_" + profile + "_" + std::to_string(n++));
+      ASSERT_EQ(rig.configs.size(), 2U);
       const ConfigureLog log;
-      // Parked, never refused: the robot comes up, this controller does not
-      // activate, and the log says which key.
-      ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-                DemoCatchingController::CallbackReturn::SUCCESS)
-          << ConfigureLog::All();
-      EXPECT_TRUE(ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
+      // Parked, never refused, and the log names the key.
+      ASSERT_EQ(rig.Configure(), kSuccess) << ConfigureLog::All();
+      EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
       EXPECT_TRUE(ConfigureLog::Said(owned.at(missing))) << ConfigureLog::All();
-      EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-      ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+      EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+      ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
     }
   }
 }
 
 TEST_P(ShippedCatchingProfile, AWrongValueOfAnUnselectedFunctionDoesNotBreakTheConfigure) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
 
   struct Case {
     const char* search;
@@ -2695,18 +2289,14 @@ TEST_P(ShippedCatchingProfile, AWrongValueOfAnUnselectedFunctionDoesNotBreakTheC
       leaf.reset(leaf[key]);
     }
     leaf = c.value;
-    auto configs = ShippedSimConfigs(profile, node);
-    auto node_handle = NodeWithProfile(name, "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, name);
     struct Verdict {
       DemoCatchingController::CallbackReturn result;
       bool parked;
     };
-    const auto result = ctrl.on_configure(prev, node_handle, node);
-    const Verdict v{result, ctrl.IsSimOnlyDisabled()};
-    static_cast<void>(ctrl.on_cleanup(prev));
+    const auto result = rig.Configure();
+    const Verdict v{result, rig.ctrl.IsSimOnlyDisabled()};
+    static_cast<void>(rig.ctrl.on_cleanup(rig.prev));
     return v;
   };
   int n = 0;
@@ -2716,39 +2306,32 @@ TEST_P(ShippedCatchingProfile, AWrongValueOfAnUnselectedFunctionDoesNotBreakTheC
     const std::string tag = profile + "_" + std::to_string(n++);
     // Where the function does not run the value is not this configure's.
     const auto unselected = configure(c.search, c.segment, c, "catching_wrong_unselected_" + tag);
-    EXPECT_EQ(unselected.result, DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_EQ(unselected.result, kSuccess);
     EXPECT_FALSE(unselected.parked);
     // Positive control: where it does run, the same value refuses the configure.
     const auto selected =
         configure(c.reads_search, c.reads_segment, c, "catching_wrong_selected_" + tag);
-    EXPECT_EQ(selected.result, DemoCatchingController::CallbackReturn::FAILURE);
+    EXPECT_EQ(selected.result, kFailure);
   }
 }
 
 TEST_P(ShippedCatchingProfile, TheNlpSearchWithTheClosedFormLawParksNamingBothKeys) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithSelection(profile, "nlp", "closed_form", {});
-  auto configs = ShippedSimConfigs(profile, node);
-  auto node_handle = NodeWithProfile("catching_combination_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
+  ShippedRig rig(profile, node, "catching_combination_" + profile);
   const ConfigureLog log;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl.GetParkReason(),
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+  EXPECT_EQ(rig.ctrl.GetParkReason(),
             integrated_bringup::CatchingParkReason::kSearchSegmentCombination);
   EXPECT_TRUE(ConfigureLog::Said("catching.planner.search.mode: nlp")) << ConfigureLog::All();
   EXPECT_TRUE(ConfigureLog::Said("catching.planner.segment.mode: closed_form"));
-  EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, TheCloseLeadReachesEveryReaderAndTheClosureTimeItsOwn) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   // A lead well apart from the closure time, so that each reader shows which
   // of the two it took.
   constexpr double kLead = 0.02;
@@ -2756,42 +2339,31 @@ TEST_P(ShippedCatchingProfile, TheCloseLeadReachesEveryReaderAndTheClosureTimeIt
   const double e2e = node["catching"]["robot"]["hand"]["T_close_e2e"].as<double>();
   ASSERT_GT(e2e, 2.0 * kLead) << "precondition: the two values are apart";
   node["catching"]["robot"]["hand"]["T_close_lead"] = kLead;
-  auto configs = ShippedSimConfigs(profile, node);
-  auto node_handle = NodeWithProfile("catching_lead_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
+  ShippedRig rig(profile, node, "catching_lead_" + profile);
   const ConfigureLog log;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
   // The search: the lead times the close command and the commit gate; the
   // closure time (+ h/2) is what the closing hand absorbs (the gamma window).
-  const auto& grid = ctrl.GetGridCatchSearchConstantsForTesting();
+  const auto& grid = rig.ctrl.GetGridCatchSearchConstantsForTesting();
   EXPECT_DOUBLE_EQ(grid.t_close_lead, kLead);
   EXPECT_DOUBLE_EQ(grid.t_close_total, e2e + 0.5 / kShippedControlRateHz);
   // The mirrors: both, each under its own name.
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("hand.T_close_lead").as_double(), kLead);
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("hand.T_close_e2e").as_double(), e2e);
+  EXPECT_DOUBLE_EQ(rig.Double("hand.T_close_lead"), kLead);
+  EXPECT_DOUBLE_EQ(rig.Double("hand.T_close_e2e"), e2e);
   // The profile gives the key: nothing is said about a missing one.
   EXPECT_FALSE(ConfigureLog::Said("robot.hand.T_close_lead is not set"));
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, TheLeadIsRunFromWhatTheFollowedSegmentsMakeOfTheCatchInstant) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   // `robot.hand.T_close_lead` is to the ball's arrival at the catch point. The
-  // sequencer subtracts a lead from a plan's catch instant, and what that
-  // instant is in the arm's motion is the planner's whose segments the arm
-  // follows: the mpc_docking planner puts it at the ball's crossing of the
-  // entrance plane, s_ent before the catch point — there the lead as run is
-  // shorter by the flight between the two. closed_form and the mpc planner put
-  // the catch point on the ball at t_c, WHICHEVER search produced the plan: an
-  // nlp plan followed on mpc segments closes on the lead as written.
-  //
-  // A docking function's own cores are another matter: their catch node is the
-  // entrance crossing always, so the nominal closure instant they are given is
+  // `robot.hand.T_close_lead` is relative to the ball's arrival at the catch point. The mpc_docking
+  // planner places a plan's catch instant at the entrance-plane crossing, s_ent earlier, so there
+  // the lead as run is shorter by that flight. closed_form and mpc put it at t_c whichever search
+  // made the plan. A docking function's own cores always have the entrance crossing as catch node,
+  // so their nominal closure instant is T_close_e2e less the lead from THAT crossing.
   // T_close_e2e less the lead from THAT crossing, at their own closing speed.
   int n = 0;
   for (const Selection& sel : RunnableSelections()) {
@@ -2811,93 +2383,67 @@ TEST_P(ShippedCatchingProfile, TheLeadIsRunFromWhatTheFollowedSegmentsMakeOfTheC
     ASSERT_GT(c_ref, 0.0);
     const double from_entrance = lead - s_ent / c_ref;
     const double as_run = docking ? from_entrance : lead;
-    auto configs = ShippedSimConfigs(profile, node);
-    auto node_handle =
-        NodeWithProfile("catching_lead_axis_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, "catching_lead_axis_" + profile + "_" + std::to_string(n++));
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_FALSE(ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
-    EXPECT_DOUBLE_EQ(node_handle->get_parameter("hand.T_close_lead").as_double(), lead);
-    EXPECT_NEAR(node_handle->get_parameter("hand.T_close_lead_from_t_c").as_double(), as_run,
-                1e-12);
+    ASSERT_EQ(rig.Configure(), kSuccess);
+    ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
+    EXPECT_DOUBLE_EQ(rig.Double("hand.T_close_lead"), lead);
+    EXPECT_NEAR(rig.Double("hand.T_close_lead_from_t_c"), as_run, 1e-12);
     if (docking) {
       EXPECT_LT(as_run, lead);
     }
     if (nlp || docking) {
       // The docking cores' nominal closure instant, inside the hand's window.
-      const double delta_0 = node_handle->get_parameter("hand.docking.closure.delta_0").as_double();
+      const double delta_0 = rig.Double("hand.docking.closure.delta_0");
       EXPECT_NEAR(delta_0, e2e - from_entrance, 1e-12);
       EXPECT_GT(delta_0, hand["docking"]["closure"]["delta_lo"].as<double>());
       EXPECT_LT(delta_0, hand["docking"]["closure"]["delta_hi"].as<double>());
     }
     if (!nlp) {
-      EXPECT_NEAR(ctrl.GetGridCatchSearchConstantsForTesting().t_close_lead, as_run, 1e-12);
+      EXPECT_NEAR(rig.ctrl.GetGridCatchSearchConstantsForTesting().t_close_lead, as_run, 1e-12);
     }
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
-// The nlp search's map has no decision key to be unset (the catch box was the
-// one). An overlay that writes a leaf into a profile without the
-// search's fragment makes the map exist and little else: every other value
-// would be a code default nobody wrote. Parked, the missing core named.
+// An overlay writing one leaf into a profile without the nlp fragment makes the map exist with code
+// defaults nobody wrote: parked, the missing core named.
 TEST_P(ShippedCatchingProfile, AnNlpMapWithoutItsCoreParksNamingIt) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   int n = 0;
   for (const char* segment : {"mpc", "mpc_docking"}) {
     SCOPED_TRACE(segment);
     YAML::Node node = ShippedWithSelection(profile, "nlp", segment, {kFragmentNlp});
     node["catching"]["planner"]["search"]["nlp"]["budget"]["solve_s"] = 0.02;
-    auto configs = ShippedSimConfigs(profile, node);
-    auto node_handle =
-        NodeWithProfile("catching_nlp_no_core_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, "catching_nlp_no_core_" + profile + "_" + std::to_string(n++));
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS)
-        << ConfigureLog::All();
-    EXPECT_TRUE(ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
-    EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid);
+    ASSERT_EQ(rig.Configure(), kSuccess) << ConfigureLog::All();
+    EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
+    EXPECT_EQ(rig.ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid);
     EXPECT_TRUE(ConfigureLog::Said("'catching.planner.search.nlp.core' is not in this profile"))
         << ConfigureLog::All();
-    EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
-// The nlp search may run for its whole budget before the segment planner sees
-// the RT state the wake loaded, and the planner refuses a first segment from a
-// state older than its bound: a budget at that bound leaves no pair to publish,
-// ever. A profile mistake — parked, the key named.
+// The planner refuses a first segment from an RT state older than its bound, so an nlp budget at
+// that bound never publishes a pair: parked, key named.
 TEST_P(ShippedCatchingProfile, AnNlpBudgetThatOutlastsTheRtStateParksNamingTheKey) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   int n = 0;
   for (const char* segment : {"mpc", "mpc_docking"}) {
     SCOPED_TRACE(segment);
     YAML::Node node = ShippedWithSelection(profile, "nlp", segment, {});
     node["catching"]["planner"]["search"]["nlp"]["budget"]["budget_s"] = 0.05;
-    auto configs = ShippedSimConfigs(profile, node);
-    auto node_handle =
-        NodeWithProfile("catching_nlp_budget_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, "catching_nlp_budget_" + profile + "_" + std::to_string(n++));
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-    EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid);
+    ASSERT_EQ(rig.Configure(), kSuccess);
+    EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+    EXPECT_EQ(rig.ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid);
     EXPECT_TRUE(ConfigureLog::Said("catching.planner.search.nlp.budget.budget_s"))
         << ConfigureLog::All();
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
@@ -2917,17 +2463,12 @@ void ClearProvisionalBut(YAML::Node node, const std::string& keep, const std::st
   }
 }
 
-// The hand's capture set is a sim identification while
-// `robot.hand.docking.provisional` is true, and only the two docking functions
-// read it. A real-arm configuration that selects either function is parked for
-// THAT flag — with every other provisional flag cleared, so that this gate is
-// what parks it. Two controls: the same cleared profile with neither function,
-// and the same selection with that flag cleared too, which this gate lets
-// through — the QP solver's allocations inside a solve are a recorded RT-1
-// violation (invariants.md, #654), not a park condition.
+// The hand's capture set is sim identification while `robot.hand.docking.provisional` is true, read
+// only by the two docking functions: a real arm selecting one is parked for THAT flag (all others
+// cleared). Controls: neither function; flag cleared too. QP allocations inside a solve are a
+// recorded RT-1 violation (invariants.md, #654), not a park condition.
 TEST_P(ShippedCatchingProfile, OnARealArmADockingFunctionParksWhileTheCaptureSetIsProvisional) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
 
   struct Case {
     const char* search;
@@ -2946,86 +2487,66 @@ TEST_P(ShippedCatchingProfile, OnARealArmADockingFunctionParksWhileTheCaptureSet
     YAML::Node node = ShippedWithSelection(profile, c.search, c.segment, {});
     ClearProvisionalBut(node["catching"],
                         c.capture_set_provisional ? "robot.hand.docking.provisional" : "");
-    auto configs = ShippedSimConfigs(profile, node);
-    for (auto& [name, cfg] : configs) {
-      static_cast<void>(name);
-      cfg.backend->type = "ur_driver_native";
-    }
-    auto node_handle =
-        NodeWithProfile("catching_real_docking_" + profile + "_" + std::to_string(n++), "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
+    ShippedRig rig(profile, node, "catching_real_docking_" + profile + "_" + std::to_string(n++),
+                   "mpc_on", /*real_arm=*/true);
     const ConfigureLog log;
-    ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_TRUE(ctrl.IsRealArmConfig());
+    ASSERT_EQ(rig.Configure(), kSuccess);
+    ASSERT_TRUE(rig.ctrl.IsRealArmConfig());
     if (c.docking_function && c.capture_set_provisional) {
-      EXPECT_TRUE(ctrl.IsSimOnlyDisabled());
-      EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid)
+      EXPECT_TRUE(rig.ctrl.IsSimOnlyDisabled());
+      EXPECT_EQ(rig.ctrl.GetParkReason(),
+                integrated_bringup::CatchingParkReason::kMpcDockingInvalid)
           << ConfigureLog::All();
       EXPECT_TRUE(ConfigureLog::Said("sim only while `robot.hand.docking.provisional` is true"))
           << ConfigureLog::All();
-      EXPECT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
+      EXPECT_EQ(rig.ctrl.on_activate(rig.prev), kFailure);
     } else {
-      // The controls. Whatever this profile is parked for, it is not this
-      // gate: no docking function runs, or the capture set is cleared.
-      EXPECT_NE(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kMpcDockingInvalid)
+      // Controls: not parked by this gate.
+      EXPECT_NE(rig.ctrl.GetParkReason(),
+                integrated_bringup::CatchingParkReason::kMpcDockingInvalid)
           << ConfigureLog::All();
       EXPECT_FALSE(ConfigureLog::Said("sim only while")) << ConfigureLog::All();
       if (c.docking_function) {
         // Both docking functions, every flag cleared: nothing else parks it.
-        EXPECT_FALSE(ctrl.IsSimOnlyDisabled())
-            << "park reason " << static_cast<int>(ctrl.GetParkReason()) << "\n"
+        EXPECT_FALSE(rig.ctrl.IsSimOnlyDisabled())
+            << "park reason " << static_cast<int>(rig.ctrl.GetParkReason()) << "\n"
             << ConfigureLog::All();
       }
     }
-    ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
   }
 }
 
 TEST_P(ShippedCatchingProfile, AProfileWithoutACloseLeadClosesTheClosureTimeEarlyAndSaysSo) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   YAML::Node node = ShippedWithSelection(profile, "grid", "mpc", {});
   const double e2e = node["catching"]["robot"]["hand"]["T_close_e2e"].as<double>();
   node["catching"]["robot"]["hand"].remove("T_close_lead");
-  auto configs = ShippedSimConfigs(profile, node);
-  auto node_handle = NodeWithProfile("catching_no_lead_" + profile, "mpc_on");
-  DemoCatchingController ctrl{""};
-  BringUpShipped(ctrl, profile, configs);
-  const rclcpp_lifecycle::State prev;
+  ShippedRig rig(profile, node, "catching_no_lead_" + profile);
   const ConfigureLog log;
-  ASSERT_EQ(ctrl.on_configure(prev, node_handle, node),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
-  EXPECT_DOUBLE_EQ(ctrl.GetGridCatchSearchConstantsForTesting().t_close_lead, e2e);
-  EXPECT_DOUBLE_EQ(node_handle->get_parameter("hand.T_close_lead").as_double(), e2e);
+  ASSERT_EQ(rig.Configure(), kSuccess);
+  ASSERT_FALSE(rig.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
+  EXPECT_DOUBLE_EQ(rig.ctrl.GetGridCatchSearchConstantsForTesting().t_close_lead, e2e);
+  EXPECT_DOUBLE_EQ(rig.Double("hand.T_close_lead"), e2e);
   EXPECT_TRUE(ConfigureLog::Said("robot.hand.T_close_lead is not set")) << ConfigureLog::All();
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(rig.ctrl.on_cleanup(rig.prev), kSuccess);
 }
 
 TEST_P(ShippedCatchingProfile, TheSearchMayStopBeforeThePlanFreezesNeverAfter) {
-  const auto& [profile, expected_dof] = GetParam();
-  static_cast<void>(expected_dof);
+  const auto& profile = GetParam().first;
   const auto parked_with = [&profile](double t_stop_plan, const std::string& name) {
     YAML::Node node = ShippedWithSelection(profile, "grid", "mpc", {});
     const double t_freeze = node["catching"]["planner"]["freeze"]["T_freeze"].as<double>();
     node["catching"]["planner"]["freeze"]["t_stop_plan"] = t_freeze + t_stop_plan;
-    auto configs = ShippedSimConfigs(profile, node);
-    auto node_handle = NodeWithProfile(name, "mpc_on");
-    DemoCatchingController ctrl{""};
-    BringUpShipped(ctrl, profile, configs);
-    const rclcpp_lifecycle::State prev;
-    EXPECT_EQ(ctrl.on_configure(prev, node_handle, node),
-              DemoCatchingController::CallbackReturn::SUCCESS);
-    const bool parked = ctrl.IsSimOnlyDisabled();
+    ShippedRig rig(profile, node, name);
+    EXPECT_EQ(rig.Configure(), kSuccess);
+    const bool parked = rig.ctrl.IsSimOnlyDisabled();
     if (parked) {
-      EXPECT_EQ(ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kPlannerUnset);
+      EXPECT_EQ(rig.ctrl.GetParkReason(), integrated_bringup::CatchingParkReason::kPlannerUnset);
     } else {
-      EXPECT_DOUBLE_EQ(ctrl.GetPlannerParams().t_stop_plan, t_freeze + t_stop_plan);
+      EXPECT_DOUBLE_EQ(rig.ctrl.GetPlannerParams().t_stop_plan, t_freeze + t_stop_plan);
     }
-    static_cast<void>(ctrl.on_cleanup(prev));
+    static_cast<void>(rig.ctrl.on_cleanup(rig.prev));
     return parked;
   };
   const ConfigureLog log;
@@ -3042,31 +2563,24 @@ INSTANTIATE_TEST_SUITE_P(BothCatchingRobots, ShippedCatchingProfile,
                          [](const auto& info) { return info.param.first; });
 
 // ── The search on a chain of the arm device (#640) ──────────────────────────
-//
-// No shipped profile names `planner.search.sub_model` yet (the G1 catching
-// profile does not), so the configure path that resolves a second model
-// would run nowhere. These cases run it on the shipped ur5e_p1b profile with
-// one sub-model added to its model config: the arm from `shoulder_link` to
-// the catch frame's parent — the shipped catch sub-model with its first joint
-// locked, a chain of the arm device as G1's waist + right arm is of its 17
-// joints. What is judged is the configure — which model each part of the
-// planner is built on, and what is refused — not a catch: nothing here says a
-// five-joint search suits this arm.
+// No shipped profile names `planner.search.sub_model`, so these add one sub-model to ur5e_p1b
+// (`shoulder_link` to the catch frame's parent: the catch chain with its first joint locked, as
+// G1's waist + right arm is of 17 joints). Judged: what each planner part is built on and what is
+// refused, not a catch.
 
 constexpr const char* kChainProfile = "ur5e_p1b";
 constexpr const char* kChainName = "ur5e_catch_chain";
 constexpr const char* kChainLockedJoint = "shoulder_pan_joint";
 
-rtc_urdf_bridge::ModelConfig ModelWithSearchChain(const std::string& root, const std::string& tip) {
-  rtc_urdf_bridge::ModelConfig cfg = integrated_bringup::testfx::ShippedModelConfig(kChainProfile);
+rtc_urdf_bridge::ModelConfig ModelWithSearchChain(const std::string& tip = "l_palm_link",
+                                                  const std::string& root = "shoulder_link") {
+  rtc_urdf_bridge::ModelConfig cfg = ShippedModelConfig(kChainProfile);
   cfg.sub_models.push_back({kChainName, root, tip});
   return cfg;
 }
 
-// A controller of the shipped profile on `cfg`, the planner on, with
-// `planner.search.sub_model` set to `search_sub_model` (left absent when empty).
-// `selection` is the profile's tree when the case selects a search and a
-// segment mode of its own (ShippedWithSelection); the shipped pair otherwise.
+// A controller of the shipped profile on `cfg`, planner on, `planner.search.sub_model` set unless
+// empty. `selection` is a ShippedWithSelection tree; else the shipped pair.
 struct SearchChainBringUp {
   rclcpp_lifecycle::LifecycleNode::SharedPtr node;
   DemoCatchingController ctrl{""};
@@ -3116,23 +2630,21 @@ struct SearchChainBringUp {
 };
 
 TEST(CatchingSearchChainConfigure, TheSearchIsBuiltOnTheChainAndTheSegmentsOnTheDevice) {
-  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain("shoulder_link", "l_palm_link");
+  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain();
   const rclcpp_lifecycle::State prev;
   // The control: without the key the search plans every joint of the device.
   {
     SearchChainBringUp whole;
-    ASSERT_EQ(whole.Configure(cfg, "", "catching_search_chain_absent"),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(whole.Configure(cfg, "", "catching_search_chain_absent"), kSuccess);
     ASSERT_FALSE(whole.ctrl.IsSimOnlyDisabled());
     ASSERT_NE(whole.ctrl.GetGridCatchSearchForTesting(), nullptr);
     const int n = static_cast<int>(whole.arm_joints.size());
     ASSERT_GT(n, 1);
     EXPECT_EQ(whole.ctrl.GetGridCatchSearchForTesting()->Joints(), rtc::catching::FullJointSet(n));
-    ASSERT_EQ(whole.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(whole.ctrl.on_cleanup(prev), kSuccess);
   }
   SearchChainBringUp chain;
-  ASSERT_EQ(chain.Configure(cfg, kChainName, "catching_search_chain"),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(chain.Configure(cfg, kChainName, "catching_search_chain"), kSuccess);
   ASSERT_FALSE(chain.ctrl.IsSimOnlyDisabled());
   EXPECT_EQ(chain.ctrl.GetPlannerParams().search_sub_model, kChainName);
   const int n_dev = static_cast<int>(chain.arm_joints.size());
@@ -3147,21 +2659,17 @@ TEST(CatchingSearchChainConfigure, TheSearchIsBuiltOnTheChainAndTheSegmentsOnThe
   ASSERT_NE(chain.ctrl.GetMpcSegmentPlannerForTesting(), nullptr);
   EXPECT_EQ(chain.ctrl.GetMpcSegmentPlannerForTesting()->Nv(), n_dev);
   // ... and the pair runs through the lifecycle.
-  ASSERT_EQ(chain.ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(chain.ctrl.on_activate(prev), kSuccess);
   ASSERT_NE(chain.ctrl.GetPlannerThread(), nullptr);
   EXPECT_TRUE(chain.ctrl.GetPlannerThread()->Running());
-  ASSERT_EQ(chain.ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(chain.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(chain.ctrl.on_deactivate(prev), kSuccess);
+  ASSERT_EQ(chain.ctrl.on_cleanup(prev), kSuccess);
 }
 
-// The nlp search on the chain. Its per-joint keys (`core.cost.r_tau`, …) are
-// sized by the SEARCH model's joint count, which only the system model knows —
-// so the configure has the model before it parses them. Sized by the device's
-// count instead, a core of the chain's width refuses them and the controller
-// parks; and it must not matter whether this is the controller's first
-// configure or one after a cleanup.
+// The nlp per-joint keys (`core.cost.r_tau`, …) are sized by the SEARCH model's joint count, so the
+// model must precede the parse (else a chain-width core parks), on a first and a later configure.
 TEST(CatchingSearchChainConfigure, TheNlpSearchsKeysAreSizedByTheChain) {
-  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain("shoulder_link", "l_palm_link");
+  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain();
   const rclcpp_lifecycle::State prev;
   for (const char* segment : {"mpc", "mpc_docking"}) {
     SCOPED_TRACE(segment);
@@ -3169,7 +2677,7 @@ TEST(CatchingSearchChainConfigure, TheNlpSearchsKeysAreSizedByTheChain) {
     SearchChainBringUp c;
     ASSERT_EQ(c.Configure(cfg, kChainName, std::string("catching_search_chain_nlp_") + segment,
                           ShippedWithSelection(kChainProfile, "nlp", segment, {})),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+              kSuccess)
         << ConfigureLog::All();
     const int n_dev = static_cast<int>(c.arm_joints.size());
     const auto built_on_the_chain = [&](const char* when) {
@@ -3187,22 +2695,20 @@ TEST(CatchingSearchChainConfigure, TheNlpSearchsKeysAreSizedByTheChain) {
       }
     };
     ASSERT_NO_FATAL_FAILURE(built_on_the_chain("the first configure"));
-    ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_EQ(c.ConfigureAgain(), DemoCatchingController::CallbackReturn::SUCCESS)
-        << ConfigureLog::All();
+    ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
+    ASSERT_EQ(c.ConfigureAgain(), kSuccess) << ConfigureLog::All();
     ASSERT_NO_FATAL_FAILURE(built_on_the_chain("a configure after a cleanup"));
-    ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
   }
 }
 
 TEST(CatchingSearchChainConfigure, RefusesASearchModelThatIsNotADeclaredChain) {
-  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain("shoulder_link", "l_palm_link");
+  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain();
   const ConfigureLog log;
   // A name the robot config does not declare.
   {
     SearchChainBringUp c;
-    EXPECT_EQ(c.Configure(cfg, "no_such_chain", "catching_search_chain_undeclared"),
-              DemoCatchingController::CallbackReturn::FAILURE);
+    EXPECT_EQ(c.Configure(cfg, "no_such_chain", "catching_search_chain_undeclared"), kFailure);
     EXPECT_TRUE(ConfigureLog::Said("urdf.sub_models has no 'no_such_chain'"))
         << ConfigureLog::All();
   }
@@ -3212,30 +2718,24 @@ TEST(CatchingSearchChainConfigure, RefusesASearchModelThatIsNotADeclaredChain) {
     ASSERT_FALSE(cfg.tree_models.empty()) << "precondition — the profile declares a tree model";
     const std::string tree = cfg.tree_models.front().name;
     SearchChainBringUp c;
-    EXPECT_EQ(c.Configure(cfg, tree, "catching_search_chain_tree"),
-              DemoCatchingController::CallbackReturn::FAILURE);
+    EXPECT_EQ(c.Configure(cfg, tree, "catching_search_chain_tree"), kFailure);
     EXPECT_TRUE(ConfigureLog::Said("urdf.sub_models has no '" + tree + "'")) << ConfigureLog::All();
   }
 }
 
 TEST(CatchingSearchChainConfigure, RefusesAChainThatDoesNotEndOnTheCatchFramesParent) {
-  // The chain ends on the flange; the catch frame is fixed to the palm past it.
-  // The frame is still in the reduced model (so its lookup alone would pass),
-  // but the chain's tip is not the link the robot config fixes it to.
-  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain("shoulder_link", "tool0");
+  // The chain ends on the flange; the frame (fixed to the palm past it) is still in the reduced
+  // model, so lookup alone would pass.
+  const rtc_urdf_bridge::ModelConfig cfg = ModelWithSearchChain("tool0");
   const ConfigureLog log;
   SearchChainBringUp c;
-  EXPECT_EQ(c.Configure(cfg, kChainName, "catching_search_chain_short"),
-            DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(c.Configure(cfg, kChainName, "catching_search_chain_short"), kFailure);
   EXPECT_TRUE(ConfigureLog::Said("tip_link ('tool0')")) << ConfigureLog::All();
 }
 
 // ── `planner.groups` on the arm device (#641) ───────────────────────────────
-//
-// No shipped profile declares groups yet (G1's catching profile does not);
-// these cases add a declaration to the shipped ur5e_p1b profile. What is judged
-// is the configure — the groups resolved on the device's joint names, the
-// mirror, the refusals — not what a group's weights do.
+// No shipped profile declares groups; these add them to ur5e_p1b and judge the configure (name
+// resolution, mirror, refusals), not the weights' effect.
 
 // The shipped profile's tree with `groups` under `planner`.
 YAML::Node ShippedWithGroups(const YAML::Node& groups) {
@@ -3245,17 +2745,15 @@ YAML::Node ShippedWithGroups(const YAML::Node& groups) {
 }
 
 TEST(CatchingJointGroupsConfigure, GroupsResolveOnTheDeviceAndAreMirroredAcrossAReconfigure) {
-  const rtc_urdf_bridge::ModelConfig cfg =
-      integrated_bringup::testfx::ShippedModelConfig(kChainProfile);
+  const rtc_urdf_bridge::ModelConfig cfg = ShippedModelConfig(kChainProfile);
   const rclcpp_lifecycle::State prev;
   // The control: no declaration, no group and no mirror.
   {
     SearchChainBringUp none;
-    ASSERT_EQ(none.Configure(cfg, "", "catching_groups_absent"),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(none.Configure(cfg, "", "catching_groups_absent"), kSuccess);
     EXPECT_EQ(none.ctrl.GetJointGroups().n_groups, 0);
     EXPECT_FALSE(none.node->has_parameter("planner.groups.names"));
-    ASSERT_EQ(none.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(none.ctrl.on_cleanup(prev), kSuccess);
   }
   // Written out of device order on purpose: the map is by name.
   const YAML::Node groups = YAML::Load(
@@ -3267,9 +2765,7 @@ TEST(CatchingJointGroupsConfigure, GroupsResolveOnTheDeviceAndAreMirroredAcrossA
       YAML::Load("{wrist: {w_vel: 0.2, blocks: {pre: 2}}, base: {w_rest: 1.5}}");
   SearchChainBringUp c;
   const ConfigureLog log;
-  ASSERT_EQ(c.Configure(cfg, "", "catching_groups", yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS)
-      << ConfigureLog::All();
+  ASSERT_EQ(c.Configure(cfg, "", "catching_groups", yaml), kSuccess) << ConfigureLog::All();
   const auto resolved = [&c](const char* when) {
     SCOPED_TRACE(when);
     EXPECT_FALSE(c.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
@@ -3302,16 +2798,14 @@ TEST(CatchingJointGroupsConfigure, GroupsResolveOnTheDeviceAndAreMirroredAcrossA
     EXPECT_TRUE(mpc->ApproachCore(1).RestTermActive());
   };
   ASSERT_NO_FATAL_FAILURE(resolved("the first configure"));
-  ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(c.ConfigureAgain(), DemoCatchingController::CallbackReturn::SUCCESS)
-      << ConfigureLog::All();
+  ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
+  ASSERT_EQ(c.ConfigureAgain(), kSuccess) << ConfigureLog::All();
   ASSERT_NO_FATAL_FAILURE(resolved("a configure after a cleanup"));
-  ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
 }
 
 TEST(CatchingJointGroupsConfigure, RefusesAJointOfNoGroupAndOneTheDeviceLacks) {
-  const rtc_urdf_bridge::ModelConfig cfg =
-      integrated_bringup::testfx::ShippedModelConfig(kChainProfile);
+  const rtc_urdf_bridge::ModelConfig cfg = ShippedModelConfig(kChainProfile);
 
   struct Case {
     const char* groups;
@@ -3332,17 +2826,15 @@ TEST(CatchingJointGroupsConfigure, RefusesAJointOfNoGroupAndOneTheDeviceLacks) {
     SearchChainBringUp c;
     EXPECT_EQ(
         c.Configure(cfg, "", "catching_groups_refused", ShippedWithGroups(YAML::Load(k.groups))),
-        DemoCatchingController::CallbackReturn::FAILURE);
+        kFailure);
     EXPECT_TRUE(ConfigureLog::Said(k.says)) << ConfigureLog::All();
   }
 }
 
-// The angular-momentum term reads every joint of the segment model, so a
-// joint the search's plan leaves out (the chain locks shoulder_pan_joint) needs
-// its group's rest weight — refused by the group's name without one.
+// The angular-momentum term reads every segment-model joint, so a joint the search plan leaves out
+// (shoulder_pan_joint) needs its group's rest weight.
 TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLeavesOut) {
-  const rtc_urdf_bridge::ModelConfig chain_cfg =
-      ModelWithSearchChain("shoulder_link", "l_palm_link");
+  const rtc_urdf_bridge::ModelConfig chain_cfg = ModelWithSearchChain();
   const YAML::Node groups = YAML::Load(
       "[{name: base, joints: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint]},"
       " {name: wrist, joints: [wrist_1_joint, wrist_2_joint, wrist_3_joint]}]");
@@ -3361,7 +2853,7 @@ TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLe
     const ConfigureLog log;
     SearchChainBringUp c;
     EXPECT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_unheld", profile(true, 0.0)),
-              DemoCatchingController::CallbackReturn::FAILURE);
+              kFailure);
     EXPECT_TRUE(ConfigureLog::Said("leaves out joints of group 'base' with no rest weight"))
         << ConfigureLog::All();
   }
@@ -3369,15 +2861,14 @@ TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLe
     const ConfigureLog log;
     SearchChainBringUp c;
     EXPECT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_no_groups", profile(false, 0.0)),
-              DemoCatchingController::CallbackReturn::FAILURE);
+              kFailure);
     EXPECT_TRUE(ConfigureLog::Said("leaves out joints of the arm (no planner.groups)"))
         << ConfigureLog::All();
   }
   {
     const ConfigureLog log;
     SearchChainBringUp c;
-    ASSERT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_held", profile(true, 1.0)),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+    ASSERT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_held", profile(true, 1.0)), kSuccess)
         << ConfigureLog::All();
     const rtc::catching::MpcSegmentPlanner* mpc = c.ctrl.GetMpcSegmentPlannerForTesting();
     ASSERT_NE(mpc, nullptr) << ConfigureLog::All();
@@ -3385,25 +2876,23 @@ TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLe
     EXPECT_TRUE(mpc->ApproachCore(1).RestTermActive());
     EXPECT_EQ(c.node->get_parameter("planner.segment.mpc.cost.angular_momentum.w_post").as_double(),
               1.0);
-    ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
   }
   // The control: one model for both — a plan holds every joint.
   {
     const ConfigureLog log;
     SearchChainBringUp c;
-    EXPECT_EQ(c.Configure(integrated_bringup::testfx::ShippedModelConfig(kChainProfile), "",
-                          "catching_d9_whole", profile(false, 0.0)),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+    EXPECT_EQ(c.Configure(ShippedModelConfig(kChainProfile), "", "catching_d9_whole",
+                          profile(false, 0.0)),
+              kSuccess)
         << ConfigureLog::All();
   }
 }
 
-// The same rule for the docking planner, per node range: the angular term on the stop
-// nodes needs the left-out group's stop rest; the pre-catch half is w_q_nom
-// (shipped 0.1 on every joint).
+// Same for the docking planner, per node range: stop nodes need the left-out group's stop rest; the
+// pre-catch half has w_q_nom (shipped 0.1).
 TEST(CatchingJointGroupsConfigure, TheDockingAngularTermNeedsTheStopRestOfAGroupAPlanLeavesOut) {
-  const rtc_urdf_bridge::ModelConfig chain_cfg =
-      ModelWithSearchChain("shoulder_link", "l_palm_link");
+  const rtc_urdf_bridge::ModelConfig chain_cfg = ModelWithSearchChain();
   const auto profile = [](double w_rest_stop) {
     YAML::Node yaml = ShippedWithSelection(kChainProfile, "nlp", "mpc_docking", {});
     yaml["catching"]["planner"]["groups"] = YAML::Load(
@@ -3421,7 +2910,7 @@ TEST(CatchingJointGroupsConfigure, TheDockingAngularTermNeedsTheStopRestOfAGroup
     const ConfigureLog log;
     SearchChainBringUp c;
     EXPECT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_docking_unheld", profile(0.0)),
-              DemoCatchingController::CallbackReturn::FAILURE);
+              kFailure);
     EXPECT_TRUE(
         ConfigureLog::Said("the angular-momentum term on the stop nodes reads joints a "
                            "plan of the search model leaves out (group 'base')"))
@@ -3431,7 +2920,7 @@ TEST(CatchingJointGroupsConfigure, TheDockingAngularTermNeedsTheStopRestOfAGroup
     const ConfigureLog log;
     SearchChainBringUp c;
     ASSERT_EQ(c.Configure(chain_cfg, kChainName, "catching_d9_docking_held", profile(1.0)),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+              kSuccess)
         << ConfigureLog::All();
     EXPECT_FALSE(c.ctrl.IsSimOnlyDisabled()) << ConfigureLog::All();
     const rtc::catching::MpcDockingSegmentPlanner* dock =
@@ -3442,22 +2931,16 @@ TEST(CatchingJointGroupsConfigure, TheDockingAngularTermNeedsTheStopRestOfAGroup
     EXPECT_EQ(
         c.node->get_parameter("planner.segment.mpc_docking.groups.base.w_rest_stop").as_double(),
         1.0);
-    ASSERT_EQ(c.ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(c.ctrl.on_cleanup(prev), kSuccess);
   }
 }
 
-// ── 5. The minimum E-STOP/fault contract (E-8) ──────────────────────────────
-//
-// The four parts are tested separately because they fail separately: (a) is
-// about WHO writes, (b) about WHEN, (c) about what a clear does NOT do, and
-// (d) about two latches staying independent. A single "estop works" test would
-// pass with three of them broken.
+// ── The minimum E-STOP/fault contract (E-8) ─────────────────────────────────
+// Four parts, tested separately because they fail separately: (a) WHO writes, (b) WHEN, (c) what a
+// clear does NOT do, (d) two latches stay independent.
 
 TEST(DemoCatchingEstop, HooksOnlyRequestAndTheTickIsTheWriter) {
-  // The hooks are called here the way CM calls them — off the tick,
-  // between ticks — and then NOTHING is allowed to have changed until a tick
-  // runs. A hook that reset state directly would move the counter and the mode
-  // on these lines, before any Compute().
+  // Called off the tick as CM does; nothing may change until a tick runs.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeState(0.0));
@@ -3474,8 +2957,7 @@ TEST(DemoCatchingEstop, HooksOnlyRequestAndTheTickIsTheWriter) {
 }
 
 TEST(DemoCatchingEstop, IsEstoppedTracksTheRequestWithoutATick) {
-  // The CM polls this from off the RT thread and must not need a tick to get a
-  // true answer — it is the REQUEST's observable, not the tick's.
+  // CM polls off the RT thread: this observes the REQUEST, not the tick.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   EXPECT_FALSE(ctrl.IsEstopped());
@@ -3486,14 +2968,8 @@ TEST(DemoCatchingEstop, IsEstoppedTracksTheRequestWithoutATick) {
 }
 
 TEST(DemoCatchingEstop, ReactivationCommandsTheNewPoseNotTheOldOne) {
-  // The controller is activated, holds a pose, is deactivated, the
-  // arm is then moved by something else, and is reactivated. The first tick of
-  // the new activation must command where the arm IS, not where it was.
-  //
-  // This is the failure the activation-generation reset exists for: the hold
-  // latch survives the object, so without a reset keyed to the activation
-  // boundary the first command of the second activation is the first
-  // activation's pose — a step of whatever distance the other controller moved.
+  // Reactivation after something else moved the arm must command where it IS: the hold latch
+  // outlives the deactivation, so the reset is keyed to the activation generation.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
 
@@ -3501,26 +2977,19 @@ TEST(DemoCatchingEstop, ReactivationCommandsTheNewPoseNotTheOldOne) {
   const ControllerOutput first = ctrl.Compute(first_pose);
   ASSERT_EQ(first.devices[0].num_channels, kArmDof);
 
-  // Deactivate, someone else moves the arm, reactivate. on_activate is the
-  // real path: the base bumps the activation generation and calls
-  // ResetTargetInitialization, and the generation bump is what the tick reads.
+  // on_activate is the real path: it bumps the activation generation the tick reads.
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(prev), kSuccess);
 
   const ControllerState moved = MakeState(0.75);
   const ControllerOutput after = ctrl.Compute(moved);
   ASSERT_EQ(after.devices[0].num_channels, kArmDof);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(after.devices[0].commands[idx], moved.devices[0].positions[idx])
-        << "arm joint " << i << " was commanded to the PREVIOUS activation's pose";
-  }
+  ExpectJointsEq(after.devices[0].commands, moved.devices[0].positions, kArmDof,
+                 "arm joint was commanded to the PREVIOUS activation's pose");
 }
 
 TEST(DemoCatchingEstop, EstopCycleReseedsTheHoldFromTheMeasuredPose) {
-  // On the arm command lane. An E-STOP is not an activation, so the
-  // generation does not move — the epoch is what carries the reset, and the
-  // command after the cycle must come from the pose the arm is actually in.
+  // An E-STOP is not an activation: the epoch carries the reset.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeState(0.0));
@@ -3532,18 +3001,13 @@ TEST(DemoCatchingEstop, EstopCycleReseedsTheHoldFromTheMeasuredPose) {
   const ControllerState recovered = MakeState(0.9);
   const ControllerOutput out = ctrl.Compute(recovered);
   ASSERT_EQ(out.devices[0].num_channels, kArmDof);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].commands[idx], recovered.devices[0].positions[idx])
-        << "arm joint " << i << " carried a pre-E-STOP command across the stop";
-  }
+  ExpectJointsEq(out.devices[0].commands, recovered.devices[0].positions, kArmDof,
+                 "arm joint carried a pre-E-STOP command across the stop");
 }
 
 TEST(DemoCatchingEstop, ATriggerAndClearBetweenTwoTicksStillReseeds) {
-  // The reason the E-STOP request is an EPOCH and not a flag. A stop that is
-  // raised and cleared inside one tick period leaves the flag back at false —
-  // a tick that only looked at the flag would see nothing happened and carry
-  // q_c straight across a stop.
+  // Why the request is an EPOCH, not a flag: raised and cleared within one tick, a flag reads false
+  // and q_c crosses the stop.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeState(0.0));
@@ -3556,17 +3020,13 @@ TEST(DemoCatchingEstop, ATriggerAndClearBetweenTwoTicksStillReseeds) {
   const ControllerState after_pose = MakeState(0.4);
   const ControllerOutput out = ctrl.Compute(after_pose);
   EXPECT_GT(ctrl.GetRtResetCount(), resets_before);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].commands[idx], after_pose.devices[0].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[0].commands, after_pose.devices[0].positions, kArmDof,
+                 "joint mismatch");
 }
 
 TEST(DemoCatchingEstop, AQueuedHandStepDoesNotSurviveAnEstop) {
-  // On the target lane. The base's generation gate drops goals queued
-  // across an ACTIVATION, but an E-STOP does not bump that generation — so
-  // without DiscardPendingTargets a step issued just before the stop lands on
-  // the hand just after it.
+  // An E-STOP does not bump the activation generation, so without DiscardPendingTargets a step
+  // queued before the stop lands after it.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeState(0.0));
@@ -3578,20 +3038,13 @@ TEST(DemoCatchingEstop, AQueuedHandStepDoesNotSurviveAnEstop) {
   const ControllerState state = MakeState(0.0);
   const ControllerOutput out = ctrl.Compute(state);
   ASSERT_EQ(out.devices[1].num_channels, kHandDof);
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], state.devices[1].positions[idx])
-        << "hand joint " << i << " took a step queued before the E-STOP";
-  }
+  ExpectJointsEq(out.devices[1].commands, state.devices[1].positions, kHandDof,
+                 "hand joint took a step queued before the E-STOP");
 }
 
 TEST(DemoCatchingEstop, AStepIssuedDuringAStopNeverReachesTheHand) {
-  // The second layer on the target lane. CM substitutes its own hold for this
-  // controller's whole output while the global latch is up, so this cannot be
-  // observed on an actuator today — which is the point: the layer doing the
-  // work belongs to another component, and this asserts the one this
-  // controller owns. It is also what makes a step issued mid-stop not arrive
-  // LATE, once the stop clears.
+  // CM substitutes its hold while the global latch is up, so this is unobservable on an actuator;
+  // it asserts the layer this controller owns (a mid-stop step must not arrive late).
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeState(0.0));
@@ -3605,29 +3058,20 @@ TEST(DemoCatchingEstop, AStepIssuedDuringAStopNeverReachesTheHand) {
   const ControllerState held = MakeState(0.0);
   const ControllerOutput during = ctrl.Compute(held);
   ASSERT_EQ(during.devices[1].num_channels, kHandDof);
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(during.devices[1].commands[idx], held.devices[1].positions[idx])
-        << "hand joint " << i << " moved on a stopped tick";
-  }
+  ExpectJointsEq(during.devices[1].commands, held.devices[1].positions, kHandDof,
+                 "hand joint moved on a stopped tick");
 
   // And it does not arrive after the clear either: the stop discarded it.
   ctrl.ClearEstop();
   const ControllerState after = MakeState(0.0);
   const ControllerOutput out = ctrl.Compute(after);
-  for (int i = 0; i < kHandDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[1].commands[idx], after.devices[1].positions[idx])
-        << "hand joint " << i << " took a step issued during the stop, one clear later";
-  }
+  ExpectJointsEq(out.devices[1].commands, after.devices[1].positions, kHandDof,
+                 "hand joint took a step issued during the stop, one clear later");
 }
 
 TEST(DemoCatchingEstop, ResetFaultDoesNotClearTheEstopAndNoFaultIsLatchedByDefault) {
-  // The two paths are separate:
-  // a fault reset must not lower the global stop. The other half — a LATCHED
-  // fault surviving ClearEstop — needs a fault source, and the only one in the
-  // design is the QP failure streak; this test would be
-  // asserting on a latch nothing can raise.
+  // A fault reset must not lower the global stop. (A latched fault surviving ClearEstop needs a
+  // fault source; the only one is the QP failure streak.)
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   EXPECT_FALSE(ctrl.HasLatchedFault());
@@ -3639,19 +3083,10 @@ TEST(DemoCatchingEstop, ResetFaultDoesNotClearTheEstopAndNoFaultIsLatchedByDefau
   EXPECT_FALSE(ctrl.HasLatchedFault());
 }
 
-// ── 6. The supervisor mode and the arm latch ────────────────────────────────
-
 TEST(DemoCatchingEstop, ConcurrentHooksNeverResetOutsideATick) {
-  // Hooks are hammered from other threads while ticks run, which is
-  // what CM actually does: the E-STOP propagation and the reset service run on
-  // executor threads with no relationship to the RT loop.
-  //
-  // The invariant that makes this test mean something is RESETS <= TICKS. The
-  // tick performs at most one reset per tick by construction, so a count that
-  // outran the ticks could only have come from a hook doing the work itself —
-  // which is the hooks-only-request violation, and the one that no single-threaded test
-  // can see. (Run under TSAN as well: this asserts the COUNT, and TSAN is what
-  // judges the accesses.)
+  // CM calls hooks from executor threads. Invariant: RESETS <= TICKS (at most one per tick), so an
+  // excess means a hook did the reset itself — invisible to a single-threaded test. TSAN judges the
+  // accesses.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
 
@@ -3681,22 +3116,16 @@ TEST(DemoCatchingEstop, ConcurrentHooksNeverResetOutsideATick) {
   EXPECT_LE(ctrl.GetRtResetCount(), static_cast<std::uint64_t>(kTicks))
       << "more resets than ticks — something other than the tick performed one";
 
-  // And the controller is still coherent afterwards: one more tick with the
-  // stop cleared commands the pose the arm is in.
+  // Still coherent afterwards.
   ctrl.ClearEstop();
   const ControllerState settled = MakeState(0.5);
   const ControllerOutput out = ctrl.Compute(settled);
   ASSERT_EQ(out.devices[0].num_channels, kArmDof);
-  for (int i = 0; i < kArmDof; ++i) {
-    const auto idx = static_cast<std::size_t>(i);
-    EXPECT_EQ(out.devices[0].commands[idx], settled.devices[0].positions[idx]);
-  }
+  ExpectJointsEq(out.devices[0].commands, settled.devices[0].positions, kArmDof, "joint mismatch");
 }
 
 TEST(DemoCatchingSupervisor, StaysIdleWhileTheProfileIsNotArmable) {
-  // On the consumed subset: BringUp never runs on_configure, so nothing
-  // has cleared the profile and the supervisor must not advance out of IDLE
-  // however many ticks it gets.
+  // BringUp never runs on_configure, so the profile is never cleared.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   for (int i = 0; i < 10; ++i) {
@@ -3706,19 +3135,10 @@ TEST(DemoCatchingSupervisor, StaysIdleWhileTheProfileIsNotArmable) {
   EXPECT_EQ(ctrl.GetLastReason(), rtc::catching::Reason::kParamsTbd);
 }
 
-// ── 9. The per-tick record (PROC-7) ─────────────────────────────────────────
-//
-// PROC-7 says every tick publishes a body — including the ones that decide to
-// do nothing — and that a block the tick did not compute is CLEARED rather
-// than left holding the previous tick's value. The mechanism is that the
-// record is default-constructed at the top of Compute(), so these tests are
-// written to fail if that line goes away: each one drives a tick that fills a
-// block and then a tick that does not, and asserts the second one is empty.
-//
-// THE IDENTITY FIELDS ARE THE POINT of the "this tick's body" naming (the
-// EstopTickPublishesThisTicksBody precedent). A publisher that skipped a tick
-// and a publisher that republished the previous tick's numbers are
-// indistinguishable downstream unless the row says WHICH tick it is.
+// ── Per-tick record (PROC-7) ────────────────────────────────────────────────
+// Every tick publishes a body, including ones that do nothing, and an uncomputed block is CLEARED:
+// each test fills a block, then drives a tick that does not. The identity fields separate "this
+// tick's body" from a skipped or republished one.
 
 /// A state whose iteration and session time move, so a record that belonged to
 /// a different tick is visible rather than plausible.
@@ -3774,8 +3194,7 @@ TEST(DemoCatchingRecord, AStaleInputTickPublishesThisTicksBody) {
 }
 
 TEST(DemoCatchingRecord, ANoPlanTickCarriesAnEmptyPlanBlock) {
-  // There is no planner and no oracle in this profile, so the plan
-  // block must be empty on every tick — not merely absent from the topic.
+  // No planner, no oracle: the plan block is empty on every tick.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   for (std::uint64_t tick = 1; tick <= 5; ++tick) {
@@ -3789,8 +3208,7 @@ TEST(DemoCatchingRecord, ANoPlanTickCarriesAnEmptyPlanBlock) {
 }
 
 TEST(DemoCatchingRecord, AHoldingTickStillCarriesTheArmCommandAndTheMeasurement) {
-  // A hold IS a command. A reader that saw an empty q_cmd here could not tell
-  // a held arm from a tick that produced no command at all.
+  // A hold IS a command: an empty q_cmd would look like no command.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   const ControllerState state = MakeStateAt(3, 0.25);
@@ -3804,13 +3222,8 @@ TEST(DemoCatchingRecord, AHoldingTickStillCarriesTheArmCommandAndTheMeasurement)
 }
 
 TEST(DemoCatchingRecord, AHoldingTicksCommandColumnIsTheCommandThatWentOut) {
-  // The row above proves the MEASUREMENT is carried. This one is about the
-  // COMMAND, and it is the half that was wrong: `q_cmd` was written as 0.0
-  // whenever the law had not taken over, while `WriteDeviceCommand` was
-  // really sending the hold latch. Every holding row therefore claimed the
-  // arm was commanded to the origin, and ‖q_meas − q_cmd‖ computed offline
-  // from these two columns showed a multi-radian error that does not exist
-  // on the wire (2026-09-23 review). The column has to equal the output.
+  // `q_cmd` must equal the output on holding ticks too (it was written 0.0, faking a multi-radian
+  // tracking error offline).
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   const ControllerState state = MakeStateAt(3, 0.25);
@@ -3827,14 +3240,11 @@ TEST(DemoCatchingRecord, AHoldingTicksCommandColumnIsTheCommandThatWentOut) {
 }
 
 TEST(DemoCatchingRecord, ATickWithNoCommandOnTheWireReportsNaNRatherThanZero) {
-  // Before the hold latch is set the output is SILENCED — the drive keeps its
-  // own setpoint and no command exists. 0.0 would be a number a reader can
-  // average; NaN is the only encoding that says "there was nothing here".
+  // Silenced output (no hold latch yet): NaN, since 0.0 could be averaged.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   ControllerState state = MakeStateAt(1);
-  // An unreadable arm is what keeps the latch unset: it only latches on a
-  // readable tick, precisely so it never freezes "go to the origin".
+  // An unreadable arm keeps the latch unset.
   state.devices[0].valid = false;
   const ControllerOutput out = ctrl.Compute(state);
   ASSERT_EQ(out.devices[0].num_channels, 0) << "precondition: the arm output is silenced";
@@ -3846,12 +3256,8 @@ TEST(DemoCatchingRecord, ATickWithNoCommandOnTheWireReportsNaNRatherThanZero) {
 }
 
 TEST(DemoCatchingRecord, AVisionLaneThatNeverReceivedReportsTheNeverSentinel) {
-  // `traj_recv_ns` is 0 before the first prediction, so an age measured
-  // against it is the steady clock's own origin distance. Measured on a real
-  // session 2026-09-23: 373966.66 s on all 28476 rows before the first
-  // prediction — a number that is unbounded, plausible, and indistinguishable
-  // from an age to anything that thresholds or averages it. -1 is the same
-  // "never" the fingertip lane already uses.
+  // `traj_recv_ns` is 0 before the first prediction, so an age against it is the steady clock's
+  // origin distance: report -1 ("never"), as the fingertip lane does.
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   (void)ctrl.Compute(MakeStateAt(5));
@@ -3876,12 +3282,9 @@ TEST(DemoCatchingRecord, TheLawBlocksStayEmptyWhileTheLawIsNotWired) {
 }
 
 TEST(DemoCatchingRecord, AFingertipLaneThatNeverReportedIsNeverReadAsFresh) {
-  // The message contract says `tip_age_s < 0` means "never received" and 0
-  // means "arrived this instant". A POD's zero-init gives the second for free,
-  // and the wire arrays are sized from the device's SENSOR NAMES while the
-  // fill loop is bounded by `num_inference_groups` — so a backend that reports
-  // no groups (mujoco with no `fingertip_wrench_topics`, which is the shipped
-  // sim) would publish every configured fingertip as fresh.
+  // `tip_age_s < 0` means never received, but POD zero-init reads "just arrived", and the arrays
+  // are sized from SENSOR NAMES while the fill is bounded by `num_inference_groups` (0 in shipped
+  // sim).
   DemoCatchingController ctrl{""};
   BringUp(ctrl);
   ControllerState state = MakeStateAt(1);
@@ -3895,28 +3298,22 @@ TEST(DemoCatchingRecord, AFingertipLaneThatNeverReportedIsNeverReadAsFresh) {
 }
 
 TEST_F(CatchingVisionTest, ReActivationForgetsThePreviousActivationsIngressDiagnostics) {
-  // `traj_input_.Reset()` puts the jump back to "not compared" and forgets the
-  // accepted sequence, but the BOX the publish thread reads is a separate
-  // object — so without a re-Store the topic keeps reporting a jump measured
-  // against a trajectory this activation has no reason to think is relevant.
+  // `traj_input_.Reset()` does not touch the BOX the publish thread reads; without a re-Store the
+  // previous activation's jump stays published.
   BringUpWithVision();
   PublishPrediction(/*sequence=*/1);
   Spin();
   ASSERT_EQ(ctrl_.GetIngressSnapshot().accept_count, 1U);
   ASSERT_EQ(ctrl_.GetIngressSnapshot().diag.accepted_sequence, 1U);
 
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_.on_deactivate(prev_), kSuccess);
+  ASSERT_EQ(ctrl_.on_activate(prev_), kSuccess);
 
   const auto after = ctrl_.GetIngressSnapshot();
   EXPECT_EQ(after.diag.accepted_sequence, 0U)
       << "the previous activation's accepted sequence is still on the wire";
   EXPECT_LT(after.diag.jump_m, 0.0) << "a jump from the previous activation is still published";
-  // The CUMULATIVE counters are NOT reset, and that is the contract: they are
-  // lifetime totals like the CSV drop counts, and an operator reading "how
-  // many messages has this lane refused" wants the run, not the activation.
-  // Asserting it here stops a future reset from being added quietly.
+  // Cumulative counters are NOT reset, by contract (lifetime totals, like CSV drop counts).
   EXPECT_EQ(after.accept_count, 1U) << "the lifetime accept counter was reset";
 }
 
@@ -3943,32 +3340,18 @@ TEST_F(CatchingVisionTest, AnAcceptedPredictionShowsUpInThisTicksInputBlock) {
 }
 
 TEST_F(CatchingVisionTest, TheIngressCountersReachThePublishSideWhetherOrNotAMessageIsAccepted) {
-  // A lane being REFUSED and a lane being SILENT are the same thing from the
-  // RT side, so these counters are the only way to tell them apart — and they
-  // are published from the subscription thread through their own SeqLock
-  // because reading the ingress members across threads is a race.
+  // Refused and silent lanes look the same to RT, so these counters (own SeqLock, subscription
+  // thread) are the only way to tell them apart.
   BringUpWithVision();
   ASSERT_EQ(ctrl_.GetIngressSnapshot().accept_count, 0U);
 
-  // A message from the wrong frame: decoded far enough to be judged, then
-  // refused. The counters must move even though nothing was stored.
+  // Wrong frame: judged, refused; the counter moves though nothing is stored.
   integrated_bringup::testing::CloudSpec spec;
   spec.n = 8;
   spec.sequence = 1;
   spec.frame_id = "not_the_configured_frame";
-  auto bad = integrated_bringup::testing::MakeCloud(spec);
-  const auto now = std::chrono::system_clock::now().time_since_epoch();
-  const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-  bad.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-  bad.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-  pub_->publish(bad);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-  while (std::chrono::steady_clock::now() < deadline &&
-         ctrl_.GetIngressSnapshot()
-                 .rejects[static_cast<std::size_t>(integrated_bringup::CloudReject::kFrameId)] ==
-             0U) {
-    executor_->spin_some(std::chrono::milliseconds(20));
-  }
+  PublishStamped(spec);
+  SpinUntilRejected(integrated_bringup::CloudReject::kFrameId);
   const auto refused = ctrl_.GetIngressSnapshot();
   EXPECT_EQ(refused.accept_count, 0U);
   EXPECT_EQ(refused.rejects[static_cast<std::size_t>(integrated_bringup::CloudReject::kFrameId)],
@@ -3982,125 +3365,40 @@ TEST_F(CatchingVisionTest, TheIngressCountersReachThePublishSideWhetherOrNotAMes
   EXPECT_EQ(accepted.diag.accepted_sequence, 2U);
 }
 
-// ── An empty cloud is the publisher's idle state ────────────────────────────
-
-/// Every WARN that reaches the log, for the one test below that asserts on a
-/// line NOT being written. The handler is process-global; the test restores it.
-class WarnSink {
- public:
-  WarnSink() : previous_(rcutils_logging_get_output_handler()) {
-    {
-      const std::lock_guard<std::mutex> lock(Mutex());
-      Lines().clear();
-    }
-    rcutils_logging_set_output_handler(&WarnSink::Handler);
-  }
-
-  ~WarnSink() { rcutils_logging_set_output_handler(previous_); }
-
-  WarnSink(const WarnSink&) = delete;
-  WarnSink& operator=(const WarnSink&) = delete;
-
-  [[nodiscard]] static std::vector<std::string> Containing(const std::string& needle) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::vector<std::string> hits;
-    for (const auto& line : Lines()) {
-      if (line.find(needle) != std::string::npos) {
-        hits.push_back(line);
-      }
-    }
-    return hits;
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* /*location*/, int severity,
-                      const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
-                      const char* format, va_list* args) {
-    if (severity != RCUTILS_LOG_SEVERITY_WARN) {
-      return;
-    }
-    // Value-initialised: on an encoding failure vsnprintf need not terminate.
-    char buffer[1024]{};
-    va_list copy;
-    va_copy(copy, *args);
-    std::vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().emplace_back(buffer);
-  }
-
-  static std::vector<std::string>& Lines() {
-    static std::vector<std::string> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  rcutils_logging_output_handler_t previous_;
-};
-
 TEST_F(CatchingVisionTest, AnEmptyCloudIsCountedAsNoTrackAndWarnsNobody) {
   using integrated_bringup::CloudReject;
   BringUpWithVision();
 
-  const auto stamp_now = [](sensor_msgs::msg::PointCloud2& msg) {
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-  };
-  const auto spin_until_counted = [this](CloudReject which) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-    while (std::chrono::steady_clock::now() < deadline &&
-           ctrl_.GetIngressSnapshot().rejects[static_cast<std::size_t>(which)] == 0U) {
-      executor_->spin_some(std::chrono::milliseconds(20));
-    }
-    return ctrl_.GetIngressSnapshot().rejects[static_cast<std::size_t>(which)];
-  };
-
-  // The refusal warning is throttled per call site, and an earlier test in
-  // this binary may have fired it. Wait the window out, or "no line" below
-  // would be the throttle's doing and pass with the warning still in place.
+  // The warning is throttled per call site and an earlier test may have fired it: wait the window
+  // out, or "no line" would pass with the warning still there.
   std::this_thread::sleep_for(
       std::chrono::milliseconds(::integrated_bringup::logging::kThrottleSlowMs + 100));
-  const WarnSink sink;
+  const ConfigureLog sink{RCUTILS_LOG_SEVERITY_WARN};
 
   integrated_bringup::testing::CloudSpec idle;
   idle.n = 0;
-  auto empty = integrated_bringup::testing::MakeCloud(idle);
-  stamp_now(empty);
-  pub_->publish(empty);
-  ASSERT_EQ(spin_until_counted(CloudReject::kNoTrack), 1U) << "the empty cloud was not counted";
+  PublishStamped(idle);
+  ASSERT_EQ(SpinUntilRejected(CloudReject::kNoTrack), 1U) << "the empty cloud was not counted";
 
   const auto counted = ctrl_.GetIngressSnapshot();
   EXPECT_EQ(counted.accept_count, 0U);
   EXPECT_EQ(counted.rejects[static_cast<std::size_t>(CloudReject::kShape)], 0U);
-  EXPECT_TRUE(WarnSink::Containing("vision message refused").empty())
-      << WarnSink::Containing("vision message refused").front();
+  EXPECT_TRUE(ConfigureLog::Containing("vision message refused").empty())
+      << ConfigureLog::Containing("vision message refused").front();
 
-  // Positive control, same sink and same call site: a DEFECT does warn. It
-  // also shows the throttle was open when the empty cloud went through.
+  // Positive control, same call site: a DEFECT warns, so the throttle was open.
   integrated_bringup::testing::CloudSpec wrong;
   wrong.n = 8;
   wrong.frame_id = "not_the_configured_frame";
-  auto bad = integrated_bringup::testing::MakeCloud(wrong);
-  stamp_now(bad);
-  pub_->publish(bad);
-  ASSERT_EQ(spin_until_counted(CloudReject::kFrameId), 1U);
-  EXPECT_EQ(WarnSink::Containing("vision message refused (frame_id)").size(), 1U);
+  PublishStamped(wrong);
+  ASSERT_EQ(SpinUntilRejected(CloudReject::kFrameId), 1U);
+  EXPECT_EQ(ConfigureLog::Containing("vision message refused (frame_id)").size(), 1U);
 }
 
-// ── 10. catching_diag.csv ───────────────────────────────────────────────────
-//
-// A BOUND HANDLE AND A REAL FILE. These fixtures bring the controller up
-// through LoadConfig, which leaves every production log handle unbound — and a
-// row assertion written against that state passes with the push deleted
-// outright (#424). So the channel is registered here through the SHARED
-// registration helper (which puts its `catching_diag_enabled` gate under test
-// too) and read back off disk.
+// ── catching_diag.csv ───────────────────────────────────────────────────────
+// LoadConfig leaves log handles unbound, where a row assertion passes with the push deleted (#424):
+// bind the channel through the SHARED registration helper (testing its `catching_diag_enabled`
+// gate) and read the file.
 
 struct CatchingDiagChannel {
   rtc::LogHandle<integrated_bringup::CatchingDiagLogPod> handle;
@@ -4140,52 +3438,56 @@ CatchingDiagChannel BindCatchingDiagChannel(rtc::ControllerLogSet& log_set,
 const std::vector<std::string> kArmJointNames{"a0", "a1", "a2", "a3", "a4", "a5"};
 const std::vector<std::string> kTipNames{"thumb", "index"};
 
-TEST(CatchingDiagLog, EveryTickIsARowAndTheHeaderMatchesTheRowWidth) {
-  rtc::testing::ScopedSessionDir session{"catching_diag"};
-  rtc::ControllerLogSet log_set{"catching_diag_rows"};
-  auto ch = BindCatchingDiagChannel(log_set, kArmJointNames, kTipNames);
-  ASSERT_TRUE(ch.handle) << "the catching_diag channel did not bind";
+/// A brought-up controller writing its diag channel to a real file in a scoped session dir.
+struct DiagRig {
+  explicit DiagRig(const char* set_name) : log_set{set_name} {
+    auto ch = BindCatchingDiagChannel(log_set, kArmJointNames, kTipNames);
+    bound = static_cast<bool>(ch.handle);
+    path = ch.path;
+    BringUp(ctrl);
+    ctrl.SetCatchingDiagLogHandleForTesting(std::move(ch.handle));
+  }
 
+  auto Drain() {
+    log_set.DrainAll();
+    return integrated_bringup::testfx::ReadCsv(path);
+  }
+
+  rtc::testing::ScopedSessionDir session{"catching_diag"};
+  rtc::ControllerLogSet log_set;
+  std::filesystem::path path;
+  bool bound{false};
   DemoCatchingController ctrl{""};
-  BringUp(ctrl);
-  ctrl.SetCatchingDiagLogHandleForTesting(std::move(ch.handle));
+};
+
+TEST(CatchingDiagLog, EveryTickIsARowAndTheHeaderMatchesTheRowWidth) {
+  DiagRig rig("catching_diag_rows");
+  ASSERT_TRUE(rig.bound) << "the catching_diag channel did not bind";
 
   constexpr int kTicks = 37;
   for (std::uint64_t tick = 1; tick <= kTicks; ++tick) {
-    (void)ctrl.Compute(MakeStateAt(tick, 0.001 * static_cast<double>(tick)));
+    (void)rig.ctrl.Compute(MakeStateAt(tick, 0.001 * static_cast<double>(tick)));
   }
-  log_set.DrainAll();
-  EXPECT_EQ(log_set.TotalDropCount(), 0U) << "the ring overflowed; rows are missing";
-
-  const auto csv = integrated_bringup::testfx::ReadCsv(ch.path);
+  const auto csv = rig.Drain();
+  EXPECT_EQ(rig.log_set.TotalDropCount(), 0U) << "the ring overflowed; rows are missing";
   ASSERT_EQ(csv.rows.size(), static_cast<std::size_t>(kTicks))
       << "a tick did not produce a row (PROC-7)";
   for (std::size_t r = 0; r < csv.rows.size(); ++r) {
     ASSERT_EQ(csv.rows[r].size(), csv.header.size())
         << "row " << r << " does not line up with the header";
   }
-  // The tick column is what makes a gap readable as a dropped row rather than
-  // as a tick the controller chose not to log.
+  // The tick column makes a gap readable as a dropped row.
   for (std::size_t r = 0; r < csv.rows.size(); ++r) {
     EXPECT_DOUBLE_EQ(csv.At(r, "tick"), static_cast<double>(r + 1));
   }
 }
 
 TEST(CatchingDiagLog, TheHeaderNamesTheJointsAndTipsItsColumnsAreIn) {
-  // A stored file has to decode without that run's YAML (#234 P-14). Column
-  // POSITION cannot carry that: the arm width comes from the robot's config.
-  rtc::testing::ScopedSessionDir session{"catching_diag"};
-  rtc::ControllerLogSet log_set{"catching_diag_names"};
-  auto ch = BindCatchingDiagChannel(log_set, kArmJointNames, kTipNames);
-  ASSERT_TRUE(ch.handle);
-
-  DemoCatchingController ctrl{""};
-  BringUp(ctrl);
-  ctrl.SetCatchingDiagLogHandleForTesting(std::move(ch.handle));
-  (void)ctrl.Compute(MakeStateAt(1));
-  log_set.DrainAll();
-
-  const auto csv = integrated_bringup::testfx::ReadCsv(ch.path);
+  // A stored file must decode without the run's YAML (#234 P-14): arm width is per robot.
+  DiagRig rig("catching_diag_names");
+  ASSERT_TRUE(rig.bound);
+  (void)rig.ctrl.Compute(MakeStateAt(1));
+  const auto csv = rig.Drain();
   for (const auto& j : kArmJointNames) {
     EXPECT_TRUE(csv.Has("q_cmd_" + j)) << "no commanded column for " << j;
     EXPECT_TRUE(csv.Has("q_meas_" + j)) << "no measured column for " << j;
@@ -4198,24 +3500,12 @@ TEST(CatchingDiagLog, TheHeaderNamesTheJointsAndTipsItsColumnsAreIn) {
 }
 
 TEST(CatchingDiagLog, TheSegmentBlockIsWrittenAsNumbersAndIsZeroWhenTheLaneDidNotRun) {
-  // The tick record's segment block reaches the file. This
-  // controller runs `closed_form`, so the lane never judges a segment and the
-  // block is the fresh POD's — which is what a reader sees on every tick of a
-  // closed_form log. `segment_refusal` is a std::uint8_t: streamed without a
-  // cast it would be a raw NUL byte, not "0", and the width check above would
-  // not notice.
-  rtc::testing::ScopedSessionDir session{"catching_diag"};
-  rtc::ControllerLogSet log_set{"catching_diag_decel"};
-  auto ch = BindCatchingDiagChannel(log_set, kArmJointNames, kTipNames);
-  ASSERT_TRUE(ch.handle);
-
-  DemoCatchingController ctrl{""};
-  BringUp(ctrl);
-  ctrl.SetCatchingDiagLogHandleForTesting(std::move(ch.handle));
-  (void)ctrl.Compute(MakeStateAt(1));
-  log_set.DrainAll();
-
-  const auto csv = integrated_bringup::testfx::ReadCsv(ch.path);
+  // `closed_form` never judges a segment, so the block is the fresh POD's. `segment_refusal` is a
+  // std::uint8_t: uncast it streams a NUL byte, not "0".
+  DiagRig rig("catching_diag_decel");
+  ASSERT_TRUE(rig.bound);
+  (void)rig.ctrl.Compute(MakeStateAt(1));
+  const auto csv = rig.Drain();
   ASSERT_EQ(csv.rows.size(), 1U);
   for (const char* col : {"segment_judged", "segment_refusal", "segment_event", "segment_following",
                           "segment_seq", "segment_k0", "segment_held", "segment_p_d_x",
@@ -4231,26 +3521,17 @@ TEST(CatchingDiagLog, TheSegmentBlockIsWrittenAsNumbersAndIsZeroWhenTheLaneDidNo
 }
 
 TEST(CatchingDiagLog, AStoppedTickIsARowLikeAnyOtherAndSaysSo) {
-  rtc::testing::ScopedSessionDir session{"catching_diag"};
-  rtc::ControllerLogSet log_set{"catching_diag_estop"};
-  auto ch = BindCatchingDiagChannel(log_set, kArmJointNames, kTipNames);
-  ASSERT_TRUE(ch.handle);
-
-  DemoCatchingController ctrl{""};
-  BringUp(ctrl);
-  ctrl.SetCatchingDiagLogHandleForTesting(std::move(ch.handle));
-  (void)ctrl.Compute(MakeStateAt(1));
-  ctrl.TriggerEstop();
-  (void)ctrl.Compute(MakeStateAt(2));
-  (void)ctrl.Compute(MakeStateAt(3));
-  log_set.DrainAll();
-
-  const auto csv = integrated_bringup::testfx::ReadCsv(ch.path);
+  DiagRig rig("catching_diag_estop");
+  ASSERT_TRUE(rig.bound);
+  (void)rig.ctrl.Compute(MakeStateAt(1));
+  rig.ctrl.TriggerEstop();
+  (void)rig.ctrl.Compute(MakeStateAt(2));
+  (void)rig.ctrl.Compute(MakeStateAt(3));
+  const auto csv = rig.Drain();
   ASSERT_EQ(csv.rows.size(), 3U) << "the stopped ticks are missing from the file";
   EXPECT_DOUBLE_EQ(csv.At(0, "estop_active"), 0.0);
   EXPECT_DOUBLE_EQ(csv.At(1, "estop_active"), 1.0);
-  // Both spellings on purpose: the raw value survives an enum gaining a
-  // member, the name makes the file readable without this build's header.
+  // Both spellings: the raw value survives new enum members, the name needs no header.
   EXPECT_EQ(csv.Text(1, "reason_name"), "estop");
   EXPECT_DOUBLE_EQ(csv.At(1, "reason"), static_cast<double>(rtc::catching::Reason::kEstop));
 }
