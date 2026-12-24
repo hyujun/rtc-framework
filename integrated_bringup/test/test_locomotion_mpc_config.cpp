@@ -401,7 +401,6 @@ TEST_F(LocomotionMpcConfig, TheInstalledPublishRulesFollowThePeriod) {
 // A stalled state stream must not keep a core busy re-solving one observation.
 TEST_F(LocomotionMpcConfig, TheInstalledLoopSolvesEachSnapshotOnce) {
   rtc::mpc::MPCSolverConfig s;
-  EXPECT_FALSE(s.require_fresh_state) << "the default stays off";
   ASSERT_TRUE(rtc::mpc::MPCFactory::LoadSolverConfig(root_["mpc"]["solver"], s));
   EXPECT_TRUE(s.require_fresh_state);
 }

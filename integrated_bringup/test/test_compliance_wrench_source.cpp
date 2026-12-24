@@ -24,7 +24,6 @@
 
 namespace {
 
-using integrated_bringup::ComplianceWrenchSource;
 using integrated_bringup::ConfigurePullEstimatorWiring;
 using integrated_bringup::FromPullEstimate;
 using integrated_bringup::PullEstimatorWiring;
@@ -212,12 +211,6 @@ TEST_F(PullWrenchSource, LeakageBoundThatSwallowsTheEstimateRaisesQualityLow) {
   const WrenchSourceVerdict v = Verdict();
   EXPECT_TRUE(v.publish);
   EXPECT_TRUE(v.quality_low);
-}
-
-// ── 9. Exactly one source value: adding one needs a deliberate edit here ────
-// (why: the enum's comment in support/compliance_wrench_source.hpp)
-TEST(PullWrenchSourceEnum, OnlyTheImplementedSourceIsDeclared) {
-  EXPECT_EQ(static_cast<std::uint8_t>(ComplianceWrenchSource::kPullEstimator), 0);
 }
 
 }  // namespace

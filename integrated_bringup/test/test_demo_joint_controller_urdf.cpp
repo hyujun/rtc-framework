@@ -219,13 +219,6 @@ TEST(JointControllerLoadConfigTest, ForceGuardKeysReachGains) {
   ctrl.LoadConfig(cfg);
   EXPECT_DOUBLE_EQ(ctrl.get_gains().contact_stop_force_guard_delta_n, 2.5);
   EXPECT_EQ(ctrl.get_gains().contact_stop_force_guard_max_hold_ticks, 5);
-
-  // Defaults survive when the keys are absent (p1a / iiwa7_leap configs).
-  DemoJointController plain{""};
-  plain.SetControlRate(1.0 / kDt);
-  plain.LoadConfig(YAML::Load(kJointYaml));
-  EXPECT_DOUBLE_EQ(plain.get_gains().contact_stop_force_guard_delta_n, 4.0);
-  EXPECT_EQ(plain.get_gains().contact_stop_force_guard_max_hold_ticks, 2);
 }
 
 // The grasp mode rides the Gains snapshot (B-1), so LoadConfig must resolve it

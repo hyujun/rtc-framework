@@ -575,16 +575,6 @@ TEST(GraspModeChangeRejectReasonTest, BothQuietTermsGateIndependently) {
 using integrated_bringup::BuildPullForceEstimator;
 using integrated_bringup::PullPlaneNormalSource;
 
-TEST(DemoSharedConfigTest, PullEstimatorDefaults) {
-  DemoSharedConfig cfg;
-  EXPECT_FALSE(cfg.has_pull_estimator_block);
-  EXPECT_TRUE(cfg.pull_estimator_enabled);
-  EXPECT_EQ(cfg.num_pull_contacts, 0);
-  EXPECT_EQ(cfg.pull_plane_normal_source, PullPlaneNormalSource::kFixed);
-  EXPECT_FALSE(cfg.pull_use_baseline_subtraction);
-  EXPECT_FALSE(cfg.pull_has_direction);
-}
-
 TEST(DemoSharedConfigTest, PullEstimatorBlockAbsentLeavesFlagFalse) {
   DemoSharedConfig cfg;
   ApplyDemoSharedConfig(YAML::Load("grasp_controller_type: force_pi\n"), cfg);

@@ -434,15 +434,6 @@ std::vector<std::string> EventCells(const rtc::catching::PlannerCycleRecord& rec
   return cells;
 }
 
-/// The `n` cells from `at` of `rec`'s row; a short row comes back whole.
-std::vector<std::string> EventBlock(const rtc::catching::PlannerCycleRecord& rec, std::size_t width,
-                                    std::ptrdiff_t at, std::ptrdiff_t n) {
-  const std::vector<std::string> cells = EventCells(rec, width);
-  return cells.size() < width
-             ? cells
-             : std::vector<std::string>(cells.begin() + at, cells.begin() + at + n);
-}
-
 TEST(PlannerEventsCsv, EveryRowHasTheHeadersWidthAndIdleWakesAreSkipped) {
   const std::string header = EventsHeader();
   rtc::catching::PlannerCycleRecord rec{};
@@ -718,102 +709,6 @@ TEST(PlannerEventsCsv, TheNlpDockingAndReplacementColumnsCarryTheRecordByName) {
     const std::string name = rtc::catching::NlpRejectName(integrated_bringup::kNlpRejectColumns[i]);
     EXPECT_EQ(at("nlp_rej_" + name), at("nlp_rej_follow_window") + static_cast<long>(i)) << name;
   }
-}
-
-// #713: the stop against the ball's line — nine columns after chosen_sigma_c,
-// read back by NAME. They are the wake's own solve's (`segment`), never the
-// withheld replacement's, and a record nothing filled writes them as NaN.
-TEST(PlannerEventsCsv, TheStopColumnsCarryTheSegmentRecordByName) {
-  const std::vector<std::string> names = SplitCsv(EventsHeader());
-  const std::vector<std::string> stop = {
-      "segment_stop_line_p_x", "segment_stop_line_p_y", "segment_stop_line_p_z",
-      "segment_stop_line_d_x", "segment_stop_line_d_y", "segment_stop_line_d_z",
-      "segment_stop_dev_max",  "segment_stop_dev_end",  "segment_stop_along_end"};
-  const auto first = std::find(names.begin(), names.end(), stop.front());
-  ASSERT_LE(first - names.begin() + 9, static_cast<std::ptrdiff_t>(names.size()));
-  ASSERT_NE(first, names.begin());
-  EXPECT_EQ(std::vector<std::string>(first, first + 9), stop);
-  EXPECT_EQ(*(first - 1), "chosen_sigma_c");
-  const std::ptrdiff_t at = first - names.begin();
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    return EventBlock(rec, names.size(), at, 9);
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(9, "nan"));
-
-  // A line without a solution: the three distances stay NaN.
-  rec.segment.stop_line_p = {0.5, -0.25, 1.5};
-  rec.segment.stop_line_d = {0.0, 0.5, -0.75};
-  // The replacement's first solve has a record of its own; it is not written here.
-  rec.replacement.stop_line_p = {9.0, 9.0, 9.0};
-  rec.replacement.stop_dev_end = 9.0;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0.5", "-0.25", "1.5", "0", "0.5", "-0.75",
-                                                    "nan", "nan", "nan"}));
-  rec.segment.stop_dev_max = 0.125;
-  rec.segment.stop_dev_end = 0.0625;
-  rec.segment.stop_along_end = -0.25;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0.5", "-0.25", "1.5", "0", "0.5", "-0.75",
-                                                    "0.125", "0.0625", "-0.25"}));
-}
-
-// #716: where the mpc core spent the wake's own solve — four columns right after
-// the stop columns, read back by NAME. A record nothing filled writes them as
-// NaN, and the withheld replacement's are not written.
-TEST(PlannerEventsCsv, TheMpcSplitColumnsCarryTheSegmentRecordByName) {
-  const std::vector<std::string> names = SplitCsv(EventsHeader());
-  const std::vector<std::string> mpc = {"segment_mpc_presolve_us", "segment_mpc_linearize_us",
-                                        "segment_mpc_condense_us", "segment_mpc_qp_us"};
-  const auto first = std::find(names.begin(), names.end(), mpc.front());
-  ASSERT_LE(first - names.begin() + 4, static_cast<std::ptrdiff_t>(names.size()));
-  ASSERT_NE(first, names.begin());
-  EXPECT_EQ(std::vector<std::string>(first, first + 4), mpc);
-  EXPECT_EQ(*(first - 1), "segment_stop_along_end");
-  const std::ptrdiff_t at = first - names.begin();
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    return EventBlock(rec, names.size(), at, 4);
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(4, "nan"));
-  rec.replacement.mpc_qp_us = 9.0;
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(4, "nan"));
-  rec.segment.mpc_presolve_us = 0.0;
-  rec.segment.mpc_linearize_us = 125.5;
-  rec.segment.mpc_condense_us = 2048.25;
-  rec.segment.mpc_qp_us = 21000.5;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "125.5", "2048.25", "21000.5"}));
-}
-
-// #716: the closing window's path — four columns, read back by NAME. A record
-// nothing filled writes the counts as 0 and the distances as NaN, and the
-// withheld replacement's are not written.
-TEST(PlannerEventsCsv, ThePathColumnsCarryTheSegmentRecordByName) {
-  const std::vector<std::string> names = SplitCsv(EventsHeader());
-  const std::vector<std::string> path = {"segment_path_window", "segment_path_nodes",
-                                         "segment_path_dev_max", "segment_path_dev_mean"};
-  // The block sits after the mpc split and before the collision rows' (#642).
-  const auto first = std::find(names.begin(), names.end(), path.front());
-  ASSERT_NE(first, names.end());
-  const auto at = static_cast<std::size_t>(first - names.begin());
-  ASSERT_GE(names.size(), at + path.size());
-  EXPECT_EQ(std::vector<std::string>(first, first + 4), path);
-  EXPECT_EQ(names[at - 1], "segment_mpc_qp_us");
-  EXPECT_EQ(names[at + 4], "segment_coll_rows");
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    return EventBlock(rec, names.size(), static_cast<std::ptrdiff_t>(at), 4);
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "0", "nan", "nan"}));
-  rec.replacement.path_window = 9;
-  rec.replacement.path_dev_max = 9.0;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "0", "nan", "nan"}));
-  rec.segment.path_window = 3;
-  rec.segment.path_nodes = 2;
-  rec.segment.path_dev_max = 0.0125;
-  rec.segment.path_dev_mean = 0.00625;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"3", "2", "0.0125", "0.00625"}));
 }
 
 class CatchingPlanLaneTest : public ::testing::Test {

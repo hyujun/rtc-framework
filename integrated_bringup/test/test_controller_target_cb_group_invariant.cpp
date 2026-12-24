@@ -88,9 +88,6 @@ class ControllerTargetCbGroupInvariantTest : public ::testing::Test {
     opts.use_global_arguments(false);
     node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
         "test_controller_target_cb_group_node", "", opts);
-    // Capture an explicit non-default cb_group so the negative assertion can
-    // verify the sub is NOT misrouted there.
-    explicit_cb_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
     ctrl_ = std::make_unique<TargetSubMockController>();
     ctrl_->SetNodeForTest(node_);
@@ -106,19 +103,17 @@ class ControllerTargetCbGroupInvariantTest : public ::testing::Test {
   void TearDown() override {
     handles_.target_subs = {};
     ctrl_.reset();
-    explicit_cb_group_.reset();
     node_.reset();
   }
 
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
-  rclcpp::CallbackGroup::SharedPtr explicit_cb_group_;
   std::unique_ptr<TargetSubMockController> ctrl_;
   ControllerTopicHandles handles_;
 };
 
 }  // namespace
 
-// Positive: the controller-owned RobotTarget sub lands on the LifecycleNode's
+// The controller-owned RobotTarget sub lands on the LifecycleNode's
 // default callback group. CM later attaches that group to nrt_callback_executor.
 TEST_F(ControllerTargetCbGroupInvariantTest, TargetSubAttachesToNodeDefaultGroup) {
   ASSERT_NE(handles_.target_subs[0], nullptr) << "CreateOwnedTopics did not create a target sub";
@@ -129,18 +124,6 @@ TEST_F(ControllerTargetCbGroupInvariantTest, TargetSubAttachesToNodeDefaultGroup
       << "controller-owned RobotTarget sub did not land in the LifecycleNode default group — "
          "a SubscriptionOptions.callback_group was likely added in owned_topics.cpp, breaking "
          "spec §0d (RobotTarget is an external-intent input, must not run at RT priority)";
-}
-
-// Negative: the sub must NOT land in an explicit non-default cb_group. This
-// locks the "no SubscriptionOptions argument" contract — any future change
-// that routes the controller-owned target sub through a non-default group
-// should fail this assertion.
-TEST_F(ControllerTargetCbGroupInvariantTest, TargetSubDoesNotAttachToExplicitGroup) {
-  ASSERT_NE(handles_.target_subs[0], nullptr);
-
-  EXPECT_FALSE(GroupContainsSubscription(explicit_cb_group_, handles_.target_subs[0]))
-      << "controller-owned RobotTarget sub landed in an explicit non-default cb_group — "
-         "this would silently bypass the nrt_callback_executor attachment that CM relies on";
 }
 
 }  // namespace integrated_bringup

@@ -44,7 +44,6 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
@@ -66,7 +65,6 @@ namespace fx = integrated_bringup::testfx;
 using integrated_bringup::DemoInferenceController;
 using rtc::ControllerState;
 using CR = rtc::RTControllerInterface::CallbackReturn;
-using Clock = std::chrono::steady_clock;
 
 /// The graph's per-step bound on both integrators (arm target and synergy).
 constexpr double kPolicySlew = 0.005;
@@ -231,26 +229,6 @@ class ErrorLog {
     return prev;
   }
 };
-
-/// Percentile of an unsorted sample (nearest rank), in the sample's unit.
-double Percentile(std::vector<double> v, double p) {
-  std::sort(v.begin(), v.end());
-  const auto rank = static_cast<std::size_t>(std::ceil(p * static_cast<double>(v.size())));
-  return v[std::min(v.size() - 1, (rank > 0) ? rank - 1 : 0)];
-}
-
-/// Record p50 / p99 / max of a latency sample [µs] under `key`, and print it.
-void RecordLatency(const std::string& key, const std::vector<double>& us) {
-  const double p50 = Percentile(us, 0.50);
-  const double p99 = Percentile(us, 0.99);
-  const double max = *std::max_element(us.begin(), us.end());
-  std::ostringstream s;
-  s.precision(1);
-  s << std::fixed << "p50 " << p50 << " us, p99 " << p99 << " us, max " << max << " us (n "
-    << us.size() << ")";
-  ::testing::Test::RecordProperty(key, s.str());
-  std::printf("[measured] %s: %s\n", key.c_str(), s.str().c_str());
-}
 
 void RecordValue(const std::string& key, double value) {
   std::ostringstream s;
@@ -658,54 +636,7 @@ TEST_F(RealPolicy, DumpsTheTensorsOfSeveralEvaluationsForAnOfflineComparison) {
   RecordProperty("dump_dir", dir.string());
 }
 
-// Measurements: latency and heap traffic of the real engine.
-
-TEST_F(RealPolicy, MeasuresTheLatencyOfTheRealModel) {
-  ASSERT_TRUE(BringUp());
-  const auto state = fx::MakePregraspState();
-  InjectObject(kNominalObject, NominalObjectOrientation());
-  ASSERT_TRUE(RunUntilAccepted(state));
-
-  auto& ort = engine_->inner();
-  for (int k = 0; k < 100; ++k) {
-    ASSERT_TRUE(ort.Run());
-  }
-  constexpr int kRuns = 1000;
-  std::vector<double> binding_us;
-  std::vector<double> direct_us;
-  binding_us.reserve(kRuns);
-  direct_us.reserve(kRuns);
-  const int model = 0;
-  for (int k = 0; k < kRuns; ++k) {
-    const auto t0 = Clock::now();
-    const bool ok = ort.Run();  // IoBinding — what the controller's tick calls
-    const auto t1 = Clock::now();
-    const bool ok_direct = ort.RunModels(&model, 1);  // direct Session::Run
-    const auto t2 = Clock::now();
-    ASSERT_TRUE(ok && ok_direct);
-    binding_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
-    direct_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
-  }
-  RecordLatency("run_iobinding", binding_us);
-  RecordLatency("run_direct", direct_us);
-
-  // The whole tick has to fit in one control period: Run() executes synchronously
-  // inside the tick that owns the policy step.
-  std::vector<double> policy_tick_us;
-  std::vector<double> other_tick_us;
-  for (int t = 0; t < 5 * kRuns; ++t) {
-    Republish();
-    const auto before = ctrl_->InferenceCountForTesting();
-    const auto t0 = Clock::now();
-    last_out_ = ctrl_->Compute(state);
-    const auto t1 = Clock::now();
-    ASSERT_FALSE(ctrl_->LastTickHeldForTesting()) << "tick " << t;
-    const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
-    (ctrl_->InferenceCountForTesting() > before ? policy_tick_us : other_tick_us).push_back(us);
-  }
-  RecordLatency("tick_with_policy_step", policy_tick_us);
-  RecordLatency("tick_without_policy_step", other_tick_us);
-}
+// Measurements: heap traffic of the real engine.
 
 TEST(RealPolicyAllocGate, GatePositiveControl) {
   // Without this every count below could be zero because the gate was inert. A

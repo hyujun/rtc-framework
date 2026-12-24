@@ -877,7 +877,6 @@ class SupervisorScenarioTest : public ::testing::Test {
     ASSERT_TRUE(entry.ref_valid) << "the DECEL entry tick did not step the reference";
     const double e = Eigen::Vector3d(entry.ref_e[0], entry.ref_e[1], entry.ref_e[2]).norm();
     const double ed = Eigen::Vector3d(entry.ref_ed[0], entry.ref_ed[1], entry.ref_ed[2]).norm();
-    RecordProperty("decel_entry_ref_e_nm", static_cast<int>(e * 1e9));
     EXPECT_LT(e, 1e-9) << "|e| at DECEL entry " << e;
     EXPECT_LT(ed, 1e-9) << "|ė| at DECEL entry " << ed;
 
@@ -917,9 +916,6 @@ class SupervisorScenarioTest : public ::testing::Test {
   /// to tick t − 1). Both are vacuous at rest, hence the precondition.
   void ExpectTheStopTakesOverInOneStep(std::size_t t, const char* row) {
     ASSERT_GE(t, 2U);
-    if (log_.size() == t + 1) {
-      Ticks(1);  // the tick after, for the record only
-    }
     const TickRec& entry = log_[t];
     const TickRec& before = log_[t - 1];
     const TickRec& before2 = log_[t - 2];
@@ -944,20 +940,12 @@ class SupervisorScenarioTest : public ::testing::Test {
     ASSERT_TRUE(ramp.valid);
 
     double moved = 0.0;
-    double step_entry = 0.0;
-    double step_after = 0.0;
-    double worst = 0.0;
     for (int j = 0; j < kUr5eArmDof; ++j) {
       const auto u = static_cast<std::size_t>(j);
       const double last = std::abs(before.q_out[u] - before2.q_out[u]);
       const double step = std::abs(entry.q_out[u] - before.q_out[u]);
       const double allowed = last + qdd[u] * kDt * kDt;
       moved = std::max(moved, last);
-      step_entry = std::max(step_entry, step);
-      worst = std::max(worst, step / allowed);
-      if (log_[t + 1].q_out_valid) {
-        step_after = std::max(step_after, std::abs(log_[t + 1].q_out[u] - entry.q_out[u]));
-      }
       EXPECT_LE(step, allowed + 1e-12)
           << row << ": joint " << j << " moved " << step << " rad on the tick the stop took over, "
           << last << " rad the tick before\n"
@@ -966,10 +954,6 @@ class SupervisorScenarioTest : public ::testing::Test {
           << row << ": joint " << j << " is not one ramp step from the command the tick began with";
       EXPECT_DOUBLE_EQ(entry.qd_cmd[u], qd[u]) << row << ": joint " << j << " (velocity)";
     }
-    std::printf(
-        "[ MEASURED ] #749 %s: max |dq| [rad] before %.3e, on the stop's first tick %.3e, "
-        "after %.3e; step / (before + qdd*h^2) = %.3f\n",
-        row, moved, step_entry, step_after, worst);
     ASSERT_GT(moved, kMovingStep) << row
                                   << ": the command was (nearly) at rest — the tick would "
                                      "pass whatever it did. The scenario must stop a "
@@ -1140,71 +1124,6 @@ TEST_F(SupervisorScenarioTest, TheNormalTrialCommandsAreFiniteAndTheArmIsCommand
     }
   }
   EXPECT_GT(commanded, 0) << "the trial never commanded the arm";
-}
-
-TEST_F(SupervisorScenarioTest, TheV1CommandsTimeOffsetFromItsReferenceIsMeasured) {
-  // Recorded rather than judged. The reference's output on tick n is
-  // the reference for t_n + h; this measures which instant of it the command
-  // leaving tick n sits at, along the reference velocity:
-  //   label_n = h + (FK(q_n) − x(t_n + h))·ẋ / |ẋ|².
-  // A first-order model of the CLIK (fixed point 2h) does not describe it:
-  // the error starts at 0 when the reference is seeded at the arm, needs
-  // 1/(hK_p) = 25 ticks to settle, and the posture row (w_arm · K_a) pulls the
-  // task back by more than hẋ on this approach. The segment convention does not
-  // rest on this number — while the RT follows a segment every target comes
-  // from q_ref(s), so the command is q_ref(s + h) by construction, and that is
-  // what the MPC follow scenarios assert. Under the shipped torque rows: the
-  // fixture's derived box (2.03 rad/s²) binds on this approach and the arm
-  // then lags by ẋ/K_p, which would measure the box.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["catching"]["joint_cmd"]["accel_constraint"] = "dynamic";
-  }));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
-  ASSERT_TRUE(TickUntilMode(Mode::kHold, 1500)) << Transitions();
-
-  constexpr double h = kDt;
-  const int a = Entry(Mode::kApproach);
-  const int d = Entry(Mode::kDecel);
-  ASSERT_GT(a, 0);
-  ASSERT_GT(d, a);
-  std::array<double, 64> q{};
-  std::vector<double> labels;
-  double peak_speed = 0.0;
-  double peak_label = 0.0;
-  for (int n = a; n < d; ++n) {
-    const auto& r = log_[static_cast<std::size_t>(n)];
-    if (!(r.q_out_valid && r.body.ref_valid)) {
-      continue;
-    }
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      q[static_cast<std::size_t>(i)] = r.q_out[static_cast<std::size_t>(i)];
-    }
-    const Eigen::Vector3d fk = oracle_->PoseAt(arm_names_, q, kUr5eArmDof).translation();
-    const Eigen::Vector3d x(r.body.ref_x[0], r.body.ref_x[1], r.body.ref_x[2]);  // x(t_n + h)
-    const Eigen::Vector3d v(r.body.ref_xd[0], r.body.ref_xd[1], r.body.ref_xd[2]);
-    const double speed = v.norm();
-    if (speed < 0.02) {
-      continue;
-    }
-    const double label = h + (fk - x).dot(v) / (speed * speed);
-    labels.push_back(label);
-    if (speed > peak_speed) {
-      peak_speed = speed;
-      peak_label = label;
-    }
-  }
-  ASSERT_GT(labels.size(), 20U) << "too few moving ticks to measure on";
-  std::sort(labels.begin(), labels.end());
-  std::ostringstream os;
-  os.precision(3);
-  os << "at peak speed " << peak_label / h << " h (|x_dot| " << peak_speed << " m/s), range ["
-     << labels.front() / h << ", " << labels.back() / h << "] h, median "
-     << labels[labels.size() / 2] / h << " h over " << labels.size() << " ticks";
-  RecordProperty("v1_command_time_label", os.str());
-  std::printf("[ MEASURED ] v1 command time label: %s\n", os.str().c_str());
-  EXPECT_TRUE(std::isfinite(peak_label)) << os.str();
 }
 
 // The arm follows the planner's segments from APPROACH to the end of the stop
@@ -1851,8 +1770,6 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
   os << "over " << n_follow << " ticks, max |FK(q_out) - FK(q_ref(t))| [m]: t = now+h " << err_p[0]
      << ", now+2h " << err_p[1] << ", now+3h " << err_p[2] << " (h*|p_dot|max " << kDt * speed_peak
      << "); joint max [rad]: " << err_q[0] << " / " << err_q[1] << " / " << err_q[2];
-  RecordProperty("segment_follow_time_label", os.str());
-  std::printf("[ MEASURED ] %s\n", os.str().c_str());
   ASSERT_GT(n_follow, 100);
   // 2h is the label: at least twice as close as either neighbour. The rest is
   // the loop's lag, the same on both sides of 2h, so not a time offset.
@@ -2522,13 +2439,6 @@ TEST_P(MpcScenarioTest, TheCloseFollowsALaterPrediction) {
     EXPECT_LE(std::abs(moved_instant - moved_root), kHNs / 2);
     EXPECT_LE(std::abs(moved_tick - moved_root), kHNs) << "two ticks' rounding";
     EXPECT_LE(std::abs(moved_root - delta), 3 * kMsNs) << "the prediction moved by what was asked";
-    std::printf(
-        "[ MEASURED ] %s delta %lld us asked, crossing moved %lld us, instant moved %lld us, "
-        "close tick moved %lld us; crossing %lld us after t_c, lead %lld us, plane %.4f m\n",
-        GetParam(), static_cast<long long>(delta / 1000), static_cast<long long>(moved_root / 1000),
-        static_cast<long long>(moved_instant / 1000), static_cast<long long>(moved_tick / 1000),
-        static_cast<long long>((*run.root_ns - run.t_c) / 1000),
-        static_cast<long long>(run.lead_ns / 1000), run.s_plane);
     // The sequence of the hand and the DECEL tick do not move.
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
@@ -2559,10 +2469,6 @@ TEST_P(MpcScenarioTest, TheCloseFollowsAnEarlierPrediction) {
     EXPECT_LT(run.instant_at_close, run.t_c + ctrl_run.instant_at_close - ctrl_run.t_c);
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
-    std::printf("[ MEASURED ] %s earlier: asked -10000 us, instant moved %lld us\n", GetParam(),
-                static_cast<long long>(((run.instant_at_close - run.t_c) -
-                                        (ctrl_run.instant_at_close - ctrl_run.t_c)) /
-                                       1000));
   }
   // Earlier than the tick it is learned on: the instant is already past (the
   // old one is still ahead), so the close goes out on that tick or the next.
@@ -2585,12 +2491,6 @@ TEST_P(MpcScenarioTest, TheCloseFollowsAnEarlierPrediction) {
         << "the close did not go out on the tick the prediction came or the next";
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
-    std::printf(
-        "[ MEASURED ] %s past instant: learned at %lld us from t_c, instant %lld us, close "
-        "tick %d (learned on %d)\n",
-        GetParam(), static_cast<long long>((learned - run.t_c) / 1000),
-        static_cast<long long>((run.instant_at_close - run.t_c) / 1000), run.close_tick,
-        run.switch_tick);
   }
 }
 
@@ -3418,7 +3318,6 @@ TEST_F(SupervisorScenarioTest, DisarmDuringTheReturnRampsTheArmDownInIdle) {
     ramp_ticks += moving ? 1 : 0;
   }
   EXPECT_GT(ramp_ticks, 1) << "the ramp took a single tick";
-  RecordProperty("disarm_ramp_ticks", ramp_ticks);
   EXPECT_EQ(ctrl_->GetMode(), Mode::kIdle);
 }
 
@@ -3818,23 +3717,15 @@ TEST_P(StopEntryTest, TheNormalEndOfHoldStaysInsideTheStepBoundAtTheShippedHold)
   ASSERT_TRUE(log_[entry].body.clik_ran) << "precondition: HOLD's law did not run on its last tick";
   const std::vector<double> qdd = DerivedQddMax();
   ASSERT_GE(qdd.size(), static_cast<std::size_t>(kUr5eArmDof));
-  double step_before = 0.0;
-  double step_entry = 0.0;
   for (int j = 0; j < kUr5eArmDof; ++j) {
     const auto u = static_cast<std::size_t>(j);
     const double last = std::abs(log_[entry - 1].q_out[u] - log_[entry - 2].q_out[u]);
     const double step = std::abs(log_[entry].q_out[u] - log_[entry - 1].q_out[u]);
-    step_before = std::max(step_before, last);
-    step_entry = std::max(step_entry, step);
     EXPECT_LE(step, last + qdd[u] * kDt * kDt + 1e-12)
         << "joint " << j << " moved " << step << " rad on the tick HOLD ended, " << last
         << " rad the tick before\n"
         << Window(static_cast<int>(entry), 2);
   }
-  std::printf(
-      "[ MEASURED ] #749 HOLD (T_hold 0.5 s over) -> RETREAT, %s: max |dq| [rad] before %.3e, on "
-      "the tick HOLD ended %.3e\n",
-      GetParam(), step_before, step_entry);
 }
 
 INSTANTIATE_TEST_SUITE_P(Forms, StopEntryTest, ::testing::Values("kinematic", "dynamic"));
@@ -3974,7 +3865,6 @@ TEST_F(SupervisorScenarioTest, TheHandClosesAtTcmdOnTheRealAxisUnderAnArmLag) {
   EXPECT_TRUE(closing == c || closing == c + 1)
       << "CLOSING entered at #" << closing << ", the close went out at #" << c << '\n'
       << Window(c, 3);
-  RecordProperty("closing_lag_ticks", closing - c);
   const std::int64_t t_cmd = at.plan_t_c_ns - kTCloseE2eNs;
   EXPECT_GE(at.after_ns, t_cmd - kHNs / 2) << "closed early (lead axis?)";
   EXPECT_LT(before.before_ns, t_cmd - kHNs / 2) << "closed late: an earlier tick was due";
@@ -3983,8 +3873,6 @@ TEST_F(SupervisorScenarioTest, TheHandClosesAtTcmdOnTheRealAxisUnderAnArmLag) {
   const std::int64_t interval = at.before_ns - before.before_ns;
   const std::int64_t slack = std::max<std::int64_t>(0, interval - kHNs);
   const std::int64_t err = at.before_ns - t_cmd;
-  RecordProperty("close_error_us", static_cast<int>(err / 1000));
-  RecordProperty("close_tick_interval_us", static_cast<int>(interval / 1000));
   EXPECT_LE(std::abs(err), kHNs / 2 + slack + 200'000)
       << "close error " << static_cast<double>(err) * 1e-6 << " ms, interval "
       << static_cast<double>(interval) * 1e-6 << " ms";
