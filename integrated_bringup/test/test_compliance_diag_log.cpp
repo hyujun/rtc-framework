@@ -1,25 +1,16 @@
 // ── The §7 diagnostics lane, as this binding writes it (#469 S4) ─────────────
 //
-// S3 gave demo_compliance a law and no way to see it. This file asserts the
-// CHANNEL — that a row exists per tick, that it survives the ticks the law does
-// not run, that it carries the parameters a stored row needs to be readable,
-// and above all that its columns describe ONE tick rather than two.
+// Asserts the CHANNEL: a row per tick (also on ticks the law does not run), the parameters that
+// make a stored row readable, and columns that describe ONE tick.
 //
-// WHY A BOUND HANDLE AND A REAL FILE. The unit fixtures build through
-// LoadConfig, which leaves every production log handle unbound — and a row
-// assertion written against that state passes with the push deleted outright
-// (#424, where exactly that shape let a `fill()` deletion survive its own
-// test). So the channel is registered here against a test-owned
-// ControllerLogSet and read back off disk: the assertions below fail if the
-// push, the registration or the writer goes away.
+// BOUND HANDLE AND REAL FILE: LoadConfig leaves every log handle unbound, so a row assertion
+// there passes with the push deleted (#424). The channel is registered on a test-owned
+// ControllerLogSet and read back off disk.
 //
-// THE ONE-TICK SKEW IS THE POINT OF THE LAST TEST. The wrench is published from
-// ComputeSecondary and consumed by the NEXT tick's ComputeControl, so at the
-// push tail — which runs after both — the controller's live `invalid_reason`
-// already belongs to a sample the law has not seen. The row must carry the
-// verdict that gated ITS OWN wrench, which is why every field is staged inside
-// ComputeControl. That test drives the two apart deliberately and pins which
-// one lands in the file.
+// ONE-TICK SKEW (last test): the wrench is published from ComputeSecondary and consumed by the
+// NEXT tick's ComputeControl, so at the push tail the live `invalid_reason` belongs to a sample
+// the law has not seen. The row must carry the verdict that gated ITS OWN wrench, so every
+// field is staged inside ComputeControl.
 #include "csv_log_fixture.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
@@ -66,8 +57,6 @@ using integrated_bringup::testfx::ShippedControllerNode;
 constexpr const char* kProfile = "iiwa7_leap";
 
 // ── Session dir + CSV reader ────────────────────────────────────────────────
-// Same shape test_momentum_observer_embedding uses; kept local because the two
-// suites are separate binaries and a shared header would couple their fixtures.
 
 using integrated_bringup::testfx::CsvFile;
 using integrated_bringup::testfx::ReadCsv;
@@ -104,11 +93,8 @@ struct LogEntry {
   std::string instance;
 };
 
-/// Register the channel the way on_configure does — through the shared helper,
-/// on the shipped msg_type/instance pair. Going through RegisterControllerLogs
-/// rather than log_set.RegisterLog directly is deliberate: it puts the
-/// registration branch and its `compliance_diag_enabled` gate under test too,
-/// so deleting either shows up here as an unbound handle.
+/// Register the channel through the shared helper, as on_configure does, so the registration
+/// branch and its `compliance_diag_enabled` gate are under test too.
 DiagChannel BindDiagChannel(rtc::ControllerLogSet& log_set, bool enabled = true) {
   const std::vector<LogEntry> entries{
       {std::string(integrated_bringup::kComplianceDiagLogMsgType),
@@ -130,16 +116,11 @@ DiagChannel BindDiagChannel(rtc::ControllerLogSet& log_set, bool enabled = true)
   return out;
 }
 
-/// Drives the controller the way production does, closing the joint loop so the
-/// arm actually travels. `PublishExternalWrenchForTesting` is the S3 fixture's
-/// seam and is used for the same reason: the source adapter has its own suite,
-/// and what is asserted here is the LANE, not the estimate.
+/// Drives the controller as production does, closing the joint loop so the arm travels.
 struct Driver {
   DemoComplianceController* ctrl;
-  /// Drained every `kDrainEvery` ticks, the way the controller's own 100 ms
-  /// timer does. NOT optional: the SPSC ring holds 512 rows, so a program long
-  /// enough to matter silently loses its tail without this — and the row a test
-  /// then reads as "the last tick" is whichever tick filled the ring.
+  /// Drained every `kDrainEvery` ticks: the SPSC ring holds 512 rows, and a long program
+  /// would otherwise silently lose its tail.
   rtc::ControllerLogSet* log_set = nullptr;
   ControllerState state = MakeIiwa7LeapState();
   std::array<double, kArmDof> arm_meas = kArmHome;
@@ -179,15 +160,10 @@ struct Driver {
   }
 };
 
-// A pinch: thumb + index carrying a squeeze force. Enough for the shipped
-// `required_roles: [thumb]` + `min_valid_contacts: 2` gates to be satisfiable,
-// which is what makes the estimator's verdict CHANGE when the force goes away —
-// and a verdict that never changes cannot pin a one-tick skew.
+// A thumb + index + middle pinch: satisfies the shipped `required_roles: [thumb]` and
+// `min_valid_contacts: 2`, so the estimator's verdict CHANGES when the force goes away.
 void StagePinch(ControllerState& state, float fz) {
-  // DeriveFingertipCounts reads this, and the whole fingertip decode loop is
-  // bounded by it — leave it 0 (the bare fixture's value) and every force
-  // written below is silently never read, which is exactly how this test first
-  // asserted a verdict that never moved.
+  // Bounds the fingertip decode loop: at 0 every force below is silently never read.
   state.devices[1].num_inference_groups = 4;
   SetFingertipForce(state, 0, fz);  // thumb — the shipped `required_roles`
   SetFingertipForce(state, 1, fz);  // index
@@ -202,24 +178,37 @@ void ClearPinch(ControllerState& state) {
 
 constexpr int kSettleTicks = 400;  // 100 bias samples + the 0.5 s ramp, with slack
 
+// A brought-up controller with the diag channel bound to a test-owned log set.
+struct Lane {
+  ScopedSessionDir session{"compliance_diag"};
+  rtc::ControllerLogSet log_set;
+  std::unique_ptr<DemoComplianceController> ctrl;
+  DiagChannel ch;
+
+  explicit Lane(const char* config_key) : log_set{config_key} {}
+
+  void Open() {
+    ctrl = BringUp();
+    ch = BindDiagChannel(log_set);
+    ASSERT_TRUE(ch.handle) << "the compliance_diag channel did not bind";
+    ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  }
+};
+
 // ── The channel itself ──────────────────────────────────────────────────────
 
 TEST(ComplianceDiagLog, EveryTickIsARowAndTheHeaderMatchesTheRowWidth) {
-  ScopedSessionDir session{"compliance_diag"};
-  rtc::ControllerLogSet log_set{"compliance_diag_rows"};
-  auto ctrl = BringUp();
-  auto ch = BindDiagChannel(log_set);
-  ASSERT_TRUE(ch.handle) << "the compliance_diag channel did not bind";
-  ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  Lane lane{"compliance_diag_rows"};
+  ASSERT_NO_FATAL_FAILURE(lane.Open());
 
-  Driver d{ctrl.get(), &log_set};
+  Driver d{lane.ctrl.get(), &lane.log_set};
   constexpr int kTicks = 120;
   d.Run(kTicks, rtc::compliance::Wrench6{});
-  log_set.DrainAll();
+  lane.log_set.DrainAll();
 
-  EXPECT_EQ(log_set.TotalDropCount(), 0U)
+  EXPECT_EQ(lane.log_set.TotalDropCount(), 0U)
       << "the ring overflowed — the row count below would be measuring the ring, not the push";
-  const CsvFile csv = ReadCsv(ch.path);
+  const CsvFile csv = ReadCsv(lane.ch.path);
   ASSERT_EQ(csv.rows.size(), static_cast<std::size_t>(kTicks))
       << "one row per tick is the whole contract — a gap must mean a dropped row and nothing else";
   for (std::size_t i = 0; i < csv.rows.size(); ++i) {
@@ -227,38 +216,30 @@ TEST(ComplianceDiagLog, EveryTickIsARowAndTheHeaderMatchesTheRowWidth) {
         << "row " << i << " is not the header's width (#440)";
     EXPECT_EQ(csv.At(i, "tick"), static_cast<double>(i + 1)) << "tick column is not the RT tick";
   }
-  // The fingerprint plot_rtc_log keys on. Asserted here rather than only in the
-  // python suite so a rename of the POD's columns cannot pass C++ review while
-  // silently unclassifying every stored file.
+  // The fingerprint plot_rtc_log keys on: a column rename must not pass C++ review.
   EXPECT_LT(csv.Column("x_tilde_x"), csv.header.size());
 }
 
 TEST(ComplianceDiagLog, AHeldTickIsAZeroedValidZeroRowRatherThanAGap) {
-  ScopedSessionDir session{"compliance_diag"};
-  rtc::ControllerLogSet log_set{"compliance_diag_held"};
-  auto ctrl = BringUp();
-  auto ch = BindDiagChannel(log_set);
-  ASSERT_TRUE(ch.handle);
-  ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  Lane lane{"compliance_diag_held"};
+  ASSERT_NO_FATAL_FAILURE(lane.Open());
 
-  Driver d{ctrl.get(), &log_set};
+  Driver d{lane.ctrl.get(), &lane.log_set};
   constexpr int kLive = 60;
   constexpr int kHeld = 20;
-  // A force large enough that the deviation is unmistakably non-zero, so the
-  // held rows below are asserted against a lane that actually had something in
-  // it — zeros that were always zero would prove nothing.
+  // Large enough that the held rows are asserted against a lane that had something in it.
   const rtc::compliance::Wrench6 push{{25.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
   d.Run(kSettleTicks, rtc::compliance::Wrench6{});
   const auto live = d.Run(kLive, push);
   ASSERT_TRUE(live.engaged) << "the arm lane never ran — the held rows would prove nothing";
   ASSERT_GT(live.deviation.head<3>().norm(), 1e-4) << "no deviation to lose";
 
-  ctrl->TriggerEstop();
+  lane.ctrl->TriggerEstop();
   d.Run(kHeld, push);
-  log_set.DrainAll();
+  lane.log_set.DrainAll();
 
-  EXPECT_EQ(log_set.TotalDropCount(), 0U) << "the ring overflowed";
-  const CsvFile csv = ReadCsv(ch.path);
+  EXPECT_EQ(lane.log_set.TotalDropCount(), 0U) << "the ring overflowed";
+  const CsvFile csv = ReadCsv(lane.ch.path);
   ASSERT_EQ(csv.rows.size(), static_cast<std::size_t>(kSettleTicks + kLive + kHeld))
       << "E-STOP ticks stopped producing rows — a gap the reader cannot distinguish from a drop";
   const std::size_t last_live = static_cast<std::size_t>(kSettleTicks + kLive) - 1;
@@ -267,8 +248,7 @@ TEST(ComplianceDiagLog, AHeldTickIsAZeroedValidZeroRowRatherThanAGap) {
 
   for (std::size_t i = last_live + 1; i < csv.rows.size(); ++i) {
     EXPECT_EQ(csv.At(i, "valid"), 0.0) << "row " << i << " claims the law ran on an E-STOP tick";
-    // Zeroed, not frozen. A frozen wrench on a halted tick reads as a live
-    // measurement — the §10.6 last-value hold this lane exists to make visible.
+    // Zeroed, not frozen: a frozen wrench reads as a live measurement (§10.6).
     EXPECT_EQ(csv.At(i, "wrench_fx"), 0.0) << "row " << i << " froze the last wrench";
     EXPECT_EQ(csv.At(i, "x_tilde_x"), 0.0) << "row " << i << " froze the last deviation";
     EXPECT_EQ(csv.At(i, "alpha"), 0.0) << "row " << i << " froze the activation ramp";
@@ -276,24 +256,17 @@ TEST(ComplianceDiagLog, AHeldTickIsAZeroedValidZeroRowRatherThanAGap) {
 }
 
 TEST(ComplianceDiagLog, TheParameterSnapshotRidesEveryRow) {
-  ScopedSessionDir session{"compliance_diag"};
-  rtc::ControllerLogSet log_set{"compliance_diag_params"};
-  auto ctrl = BringUp();
-  auto ch = BindDiagChannel(log_set);
-  ASSERT_TRUE(ch.handle);
-  ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  Lane lane{"compliance_diag_params"};
+  ASSERT_NO_FATAL_FAILURE(lane.Open());
 
-  Driver d{ctrl.get(), &log_set};
+  Driver d{lane.ctrl.get(), &lane.log_set};
   d.Run(30, rtc::compliance::Wrench6{});
-  log_set.DrainAll();
+  lane.log_set.DrainAll();
 
-  // The oracle is the controller's OWN parsed params, not a copy of the YAML
-  // numbers: a snapshot that silently logged defaults would match a hardcoded
-  // expectation only by luck, and hardcoding would break every time the shipped
-  // profile is retuned. What is asserted is that the row reports what the law
-  // used.
-  const auto& p = ctrl->GetAdmittanceParamsForTesting().admittance;
-  const CsvFile csv = ReadCsv(ch.path);
+  // The oracle is the controller's OWN parsed params, not YAML literals: the row must report
+  // what the law used.
+  const auto& p = lane.ctrl->GetAdmittanceParamsForTesting().admittance;
+  const CsvFile csv = ReadCsv(lane.ch.path);
   ASSERT_FALSE(csv.rows.empty());
   static constexpr const char* kAxes[] = {"x", "y", "z", "rx", "ry", "rz"};
   for (std::size_t row : {std::size_t{0}, csv.rows.size() - 1}) {
@@ -305,8 +278,7 @@ TEST(ComplianceDiagLog, TheParameterSnapshotRidesEveryRow) {
       EXPECT_FLOAT_EQ(csv.AtF(row, std::string("md_") + kAxes[i]),
                       static_cast<float>(p.inertia[i]));
     }
-    // Without the bound, a flat x_tilde cannot be told from one pinned against
-    // the §7.5 box — the reading this whole column set exists to make possible.
+    // Without the bound, a flat x_tilde cannot be told from one pinned against the §7.5 box.
     EXPECT_FLOAT_EQ(csv.AtF(row, "max_disp_lin"), static_cast<float>(p.max_displacement_lin));
     EXPECT_FLOAT_EQ(csv.AtF(row, "max_disp_ang"), static_cast<float>(p.max_displacement_ang));
   }
@@ -314,25 +286,16 @@ TEST(ComplianceDiagLog, TheParameterSnapshotRidesEveryRow) {
 }
 
 TEST(ComplianceDiagLog, EveryRowCarriesTheVerdictThatGatedItsOwnWrench) {
-  ScopedSessionDir session{"compliance_diag"};
-  rtc::ControllerLogSet log_set{"compliance_diag_skew"};
-  auto ctrl = BringUp();
-  auto ch = BindDiagChannel(log_set);
-  ASSERT_TRUE(ch.handle);
-  ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  Lane lane{"compliance_diag_skew"};
+  ASSERT_NO_FATAL_FAILURE(lane.Open());
 
-  Driver d{ctrl.get(), &log_set};
+  Driver d{lane.ctrl.get(), &lane.log_set};
   const rtc::compliance::Wrench6 zero{};
 
-  // Free hand → pinch → free hand, so the estimator's verdict moves at least
-  // twice. WHICH tick it moves on is deliberately not predicted: the pinch
-  // normal is derived from the previous tick's touch set, so the verdict lags
-  // the staged force by a tick or two of its own. Pinning a single boundary
-  // would be pinning that lag, which is the estimator's business, not this
-  // lane's. What IS this lane's business holds on every tick, whatever the lag:
-  // the row written on tick k carries the verdict that was in force when tick
-  // k's law consumed its wrench — i.e. the one ComputeSecondary left on tick
-  // k-1 (D-A14).
+  // Free hand → pinch → free hand, so the verdict moves at least twice. WHICH tick it moves on
+  // is not predicted (the estimator lags). What holds on every tick: row k carries the verdict
+  // in force when tick k's law consumed its wrench, i.e. ComputeSecondary's from tick k-1
+  // (D-A14).
   std::vector<unsigned> reason_after_tick;
   std::vector<int> quality_after_tick;
   const auto drive = [&](int n) {
@@ -354,8 +317,8 @@ TEST(ComplianceDiagLog, EveryRowCarriesTheVerdictThatGatedItsOwnWrench) {
       << "the estimator's verdict never moved — a shifted trace and an unshifted one are the "
          "same file, so this test would pass with the skew reintroduced";
 
-  log_set.DrainAll();
-  const CsvFile csv = ReadCsv(ch.path);
+  lane.log_set.DrainAll();
+  const CsvFile csv = ReadCsv(lane.ch.path);
   ASSERT_EQ(csv.rows.size(), reason_after_tick.size());
 
   for (std::size_t k = 1; k < csv.rows.size(); ++k) {
@@ -367,34 +330,27 @@ TEST(ComplianceDiagLog, EveryRowCarriesTheVerdictThatGatedItsOwnWrench) {
     EXPECT_EQ(static_cast<int>(csv.At(k, "quality_low")), quality_after_tick[k - 1])
         << "row " << k << ": quality_low is skewed the same way";
   }
-  // The first row has no predecessor: it carries the member's initial value,
-  // which is what a controller that has never run ComputeSecondary has.
+  // The first row has no predecessor: it carries the member's initial value.
   EXPECT_EQ(csv.At(0, "invalid_reason"), 0.0);
 }
 
 TEST(ComplianceDiagLog, TheConsumedWrenchAndTheDeviationLandOnTheSameRow) {
-  ScopedSessionDir session{"compliance_diag"};
-  rtc::ControllerLogSet log_set{"compliance_diag_values"};
-  auto ctrl = BringUp();
-  auto ch = BindDiagChannel(log_set);
-  ASSERT_TRUE(ch.handle);
-  ctrl->SetComplianceDiagLogHandleForTesting(std::move(ch.handle));
+  Lane lane{"compliance_diag_values"};
+  ASSERT_NO_FATAL_FAILURE(lane.Open());
 
-  Driver d{ctrl.get(), &log_set};
+  Driver d{lane.ctrl.get(), &lane.log_set};
   const rtc::compliance::Wrench6 push{{12.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
   d.Run(kSettleTicks, rtc::compliance::Wrench6{});
   const auto probe = d.Run(600, push);
-  log_set.DrainAll();
+  lane.log_set.DrainAll();
 
   ASSERT_TRUE(probe.engaged);
   ASSERT_EQ(probe.alpha, 1.0) << "the §10.7 ramp never completed";
 
-  const CsvFile csv = ReadCsv(ch.path);
+  const CsvFile csv = ReadCsv(lane.ch.path);
   ASSERT_FALSE(csv.rows.empty());
   const std::size_t last = csv.rows.size() - 1;
-  // The row is the probe, not a re-derivation of it: same tick, same values,
-  // through float. Anything else means the staging block and the law disagree
-  // about which tick they are on.
+  // Same tick, same values as the probe, through float.
   EXPECT_FLOAT_EQ(csv.AtF(last, "wrench_fx"), static_cast<float>(probe.wrench_lwa[0]));
   EXPECT_FLOAT_EQ(csv.AtF(last, "x_tilde_x"), static_cast<float>(probe.deviation[0]));
   EXPECT_FLOAT_EQ(csv.AtF(last, "nu_c_x"), static_cast<float>(probe.velocity[0]));

@@ -1,14 +1,9 @@
 // locomotion_controller's fault and E-STOP behaviour on the installed g1_loco
-// profile: the tick under the E-STOP (waiting — nothing latched, solved or sent
-// to the MPC, everything logged), the two edges and the packed E-STOP word, the
-// pose guard as a pure function and at every entry (activation, reset, clear,
-// a lost plan — with its settle time and its fault), the damping law against
-// its oracle bit for bit, the hands held from their first readable tick, the
-// lever rule's bounds, the plan lost while a foot swings, the configuration
-// refusals of fault.pose_guard, and the gain tripwire behind the CM's E-STOP
-// hold (the locomotion gains must stay below demo_joint's: the hold keeps the
-// last gains on the simulator's wire, and a soft collapse under them is the
-// documented behaviour).
+// profile: the tick under the E-STOP (waiting; nothing latched, solved or sent
+// to the MPC; all logged), its edges and packed word, the pose guard (pure and
+// at every entry), the damping law against its oracle, the hand hold, the lever
+// rule, a plan lost mid-swing, fault.pose_guard refusals, and the gain tripwire
+// behind the CM's E-STOP hold.
 #include "integrated_bringup/controllers/locomotion/pose_guard.hpp"
 #include "locomotion_mpc_stub.hpp"
 
@@ -89,6 +84,10 @@ PoseGuardInput UprightInput(const Soles& soles, int nc) {
   return in;
 }
 
+// Two level soles at z = 0.
+const double kLevelZ[2] = {0.0, 0.0};
+const Soles kLevelPair = LevelSoles(kLevelZ, 2);
+
 // The shipped fault.pose_guard, as the controller parses it.
 const integrated_bringup::LocomotionControllerConfig& ShippedGuard() {
   static const auto cfg = ParseLocomotionControllerConfig(ShippedConfig());
@@ -109,9 +108,7 @@ TEST(PoseGuard, TheTiltLimitSeparatesAStandFromAFallAndALyingBody) {
   const double tilt = ShippedTilt();
   PoseGuardLimits lim;
   lim.cos_tilt = std::cos(tilt);
-  const double z[2] = {0.0, 0.0};
-  const Soles z_soles = LevelSoles(z, 2);
-  PoseGuardInput in = UprightInput(z_soles, 2);
+  PoseGuardInput in = UprightInput(kLevelPair, 2);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), 0U);
   in.q_xyzw = RollQuaternion(5.0 * M_PI / 180.0);
   EXPECT_EQ(EvaluatePoseGuard(in, lim), 0U) << "5 degrees is a stand";
@@ -125,18 +122,14 @@ TEST(PoseGuard, TheTiltLimitSeparatesAStandFromAFallAndALyingBody) {
 }
 
 TEST(PoseGuard, TheBoundaryIsTheParsedLimitToANanoradian) {
-  // φ = θ ∓ 2e-9 about x gives R22 − cos θ = ±2e-9 · sin θ (≈ ±1e-9 at the
-  // shipped 30°), which the fixture asserts about itself before asking the
-  // guard. No exact-equality case: cos(θ ∓ 2e-9) lands on either side of
-  // cos θ, never on it.
+  // φ = θ ∓ 2e-9 about x gives R22 − cos θ = ±2e-9 · sin θ, asserted by the
+  // fixture first. No exact-equality case: cos(θ ∓ 2e-9) never lands on cos θ.
   const double tilt = ShippedTilt();
   PoseGuardLimits lim;
   lim.cos_tilt = std::cos(tilt);
-  const double z[2] = {0.0, 0.0};
   for (const double sign : {-1.0, +1.0}) {
     const double phi = tilt + sign * 2e-9;
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.q_xyzw = RollQuaternion(phi);
     const double r22 = 1.0 - 2.0 * in.q_xyzw[0] * in.q_xyzw[0];
     ASSERT_NEAR(r22 - lim.cos_tilt, -sign * 2e-9 * std::sin(tilt), 1e-12)
@@ -147,25 +140,21 @@ TEST(PoseGuard, TheBoundaryIsTheParsedLimitToANanoradian) {
 
 TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
   PoseGuardLimits stance = StanceLimits(ShippedTilt());
-  const double z[2] = {0.0, 0.0};
   {
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.q_xyzw = {0.0, 0.0, 0.0, 0.0};  // the zero quaternion: no rotation at all
     // R22 of the zero quaternion reads 1 (upright!): the norm bit must catch it.
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardQuaternion);
   }
   {
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.q_xyzw = {0.0, 0.0, 0.0, 1.0 + 2e-6};  // off unit by more than the tolerance
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardQuaternion);
     in.q_xyzw = {0.0, 0.0, 0.0, 1.0 + 2e-7};  // inside it
     EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U);
   }
   {
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.q_xyzw = {kNaN, 0.0, 0.0, 1.0};
     const auto mask = EvaluatePoseGuard(in, stance);
     EXPECT_TRUE(mask & loco::kPoseGuardNonFinite) << mask;
@@ -173,8 +162,7 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
     EXPECT_TRUE(mask & loco::kPoseGuardTilt) << "a NaN fails the positive comparison";
   }
   {
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.v_base = {0.0, kInf, 0.0};
     const auto mask = EvaluatePoseGuard(in, stance);
     EXPECT_TRUE(mask & loco::kPoseGuardNonFinite) << mask;
@@ -201,13 +189,12 @@ TEST(PoseGuard, EveryNonFiniteOrNonUnitInputFailsAndNamesItsBit) {
     EXPECT_EQ(EvaluatePoseGuard(in, upright_only), 0U);
   }
   {
-    const Soles z_soles = LevelSoles(z, 0);
+    const Soles z_soles = LevelSoles(kLevelZ, 0);
     PoseGuardInput in = UprightInput(z_soles, 0);
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread) << "no contact to stand on";
   }
   {
-    const Soles z_soles = LevelSoles(z, 2);
-    PoseGuardInput in = UprightInput(z_soles, 2);
+    PoseGuardInput in = UprightInput(kLevelPair, 2);
     in.base_valid = false;
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardBaseInvalid);
   }
@@ -266,9 +253,8 @@ std::array<double, 3> Rotate(const std::array<double, 3>& v, int axis, double an
   return r;
 }
 
-// Two soles flat on a plane through the origin tilted by `angle` about
-// `axis` (0 = x: a side slope, 1 = y: a fore-aft one), 0.2 m apart across the
-// slope's fall line, and contact 1 then `lift` off it along its normal.
+// Two soles flat on a plane tilted by `angle` about `axis` (0 = x, 1 = y), 0.2 m
+// apart across the fall line, contact 1 then `lift` off it along its normal.
 Soles SolesOnASlope(int axis, double angle, double lift = 0.0) {
   const std::array<double, 3> apart =
       axis == 0 ? std::array<double, 3>{0.0, 0.2, 0.0} : std::array<double, 3>{0.2, 0.0, 0.0};
@@ -317,10 +303,9 @@ TEST(PoseGuard, TwoSoleNormalsFurtherApartThanTheShippedAngleAreRefused) {
   const PoseGuardLimits stance = StanceLimits(ShippedTilt());
   const double limit = ShippedGuard().pose_guard_relatch_normal_angle_rad;
   ASSERT_GT(limit, 0.0);
-  const double z[2] = {0.0, 0.0};
   for (const int axis : {0, 1}) {
     for (const double sign : {-1.0, +1.0}) {
-      Soles s = LevelSoles(z, 2);
+      Soles s = kLevelPair;
       const auto rotated = [&](double angle) {
         const std::array<double, 3> n = Rotate({0.0, 0.0, 1.0}, axis, sign * angle);
         for (std::size_t k = 0; k < 3; ++k) {
@@ -336,14 +321,14 @@ TEST(PoseGuard, TwoSoleNormalsFurtherApartThanTheShippedAngleAreRefused) {
   }
   {
     // Opposed normals: no surface — refused by both geometry bits.
-    Soles s = LevelSoles(z, 2);
+    Soles s = kLevelPair;
     s.n[5] = -1.0;
     const PoseGuardInput in = UprightInput(s, 2);
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
   }
   {
     // A non-finite normal: no stance (the heights' own bit does not read it).
-    Soles s = LevelSoles(z, 2);
+    Soles s = kLevelPair;
     s.n[3] = kNaN;
     const PoseGuardInput in = UprightInput(s, 2);
     EXPECT_EQ(EvaluatePoseGuard(in, stance), loco::kPoseGuardSpread | loco::kPoseGuardNormals);
@@ -352,9 +337,7 @@ TEST(PoseGuard, TwoSoleNormalsFurtherApartThanTheShippedAngleAreRefused) {
 
 TEST(PoseGuard, AnObservedContactWithoutLoadIsRefusedAndNoVerdictLeavesTheGeometry) {
   const PoseGuardLimits stance = StanceLimits(ShippedTilt());
-  const double z[2] = {0.0, 0.0};
-  const Soles s = LevelSoles(z, 2);
-  PoseGuardInput in = UprightInput(s, 2);
+  PoseGuardInput in = UprightInput(kLevelPair, 2);
   in.observed_valid = 0b11U;
   in.observed_loaded = 0b11U;
   EXPECT_EQ(EvaluatePoseGuard(in, stance), 0U) << "both seen loaded";
@@ -428,9 +411,9 @@ std::uint32_t WorldHeightGuard(const PoseGuardInput& in, const double* z,
 }
 
 TEST(PoseGuard, OnLevelSolesAndAtTheOtherEntriesTheVerdictIsTheWorldHeightGuards) {
-  // Level soles (normal +z): every verdict equals the pre-S4 guard's, bit for
-  // bit, with or without the stance checks; at the other entries any sole
-  // pose and any observation give the pre-S4 verdict.
+  // Level soles (normal +z): every verdict equals the pre-S4 guard's, with or
+  // without the stance checks; at the other entries any sole pose and any
+  // observation give the pre-S4 verdict.
   std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
   const auto uniform = [&rng](double lo, double hi) {
     rng ^= rng << 13U;
@@ -499,13 +482,17 @@ class LocomotionFaultTest : public LocomotionControllerTest {
     ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
   }
 
+  void StandWithStub() {
+    BringUpWithStub();
+    ReachStand();
+  }
+
   std::uint32_t SettleTicks() const {
     return LocomotionControllerTestAccess::GuardSettleTicks(*ctrl_);
   }
 
-  // The base pitched by `angle` about its y axis (x, y, z, w). The two soles
-  // share their x, so a pitch leaves their heights equal: the stance checks
-  // see a level double support and only the tilt bit moves.
+  // Pitch the base about y (x, y, z, w): the soles share their x, so their
+  // heights stay equal and only the tilt bit moves.
   void PitchBase(double angle) {
     auto& p = state_.devices[kBody].base_pose;
     p[3] = 0.0;
@@ -528,8 +515,8 @@ class LocomotionFaultTest : public LocomotionControllerTest {
   }
 
   // From an entry onto a refused pose: settle-time − 1 ticks waiting in damping
-  // with `mask` as the verdict and nothing solved, then the guard's fault on
-  // the next tick. last_out_ is the latching tick's output.
+  // with `mask` and nothing solved, then the guard's fault. last_out_ is the
+  // latching tick's output.
   void ExpectGuardFaultAfterSettle(std::uint32_t mask = loco::kPoseGuardTilt) {
     const std::uint32_t n = SettleTicks();
     for (std::uint32_t k = 1; k < n; ++k) {
@@ -560,8 +547,7 @@ class LocomotionFaultTest : public LocomotionControllerTest {
     return static_cast<int>(it - roster.begin());
   }
 
-  // Test-side forward kinematics of the rig's state on the controller's full
-  // model: the soles' and the CoM's world positions.
+  // Test-side FK of the rig's state on the controller's full model.
   struct Feet {
     Eigen::Vector3d left;
     Eigen::Vector3d right;
@@ -587,14 +573,25 @@ class LocomotionFaultTest : public LocomotionControllerTest {
             data.oMf[full.getFrameId("right_sole")].translation(), data.com[0]};
   }
 
+  // Total weight of the controller's full model.
+  double Weight() const {
+    return pinocchio::computeTotalMass(ctrl_->FullModel()) *
+           ctrl_->FullModel().gravity.linear().norm();
+  }
+
+  // The body position lane of a joint.
+  double& BodyJoint(const std::string& joint) {
+    return state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel(joint))];
+  }
+
   // Both soles back on the floor after a joint change.
   void Relevel() {
     const Feet k = Kinematics();
     state_.devices[kBody].base_pose[2] -= std::min(k.left.z(), k.right.z());
   }
 
-  // Bisect `set(a)` on [lo, hi] until `measure()` is within `tol` of `target`
-  // (monotone in `a` over the bracket).
+  // Bisect `set(a)` on [lo, hi] (monotone) until `measure()` is within `tol` of
+  // `target`.
   void Bisect(const std::function<void(double)>& set, const std::function<double()>& measure,
               double target, double lo, double hi, double tol = 1e-6) {
     set(lo);
@@ -626,8 +623,7 @@ class LocomotionFaultTest : public LocomotionControllerTest {
 // ── Under the E-STOP ────────────────────────────────────────────────────────
 
 TEST_F(LocomotionFaultTest, UnderTheEstopTheTickWaitsLogsAndFeedsNothingToTheMpc) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   ctrl_->TriggerEstop();
   last_out_ = Tick();  // the edge: the stream restarts, nothing is latched
   const std::uint64_t sequence = ctrl_->MpcManager().ReadState().sequence;
@@ -696,8 +692,7 @@ TEST_F(LocomotionFaultTest, TheEstopWordPacksTheFlagAndTheEdgeCount) {
 }
 
 TEST_F(LocomotionFaultTest, ATriggerAndAClearBetweenTwoTicksStillRestartTheReferenceOnce) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   const auto epoch = LocomotionControllerTestAccess::StateEpoch(*ctrl_);
   const double q0 = state_.devices[kBody].positions[2];
   state_.devices[kBody].positions[2] = q0 + 0.02;  // the robot moved while nobody looked
@@ -802,9 +797,7 @@ TEST_F(LocomotionFaultTest, TheSettleClockRestartsAtEveryEntryAndDoesNotRunUnder
 // ── The other entries ───────────────────────────────────────────────────────
 
 TEST_F(LocomotionFaultTest, AnActivationOntoATiltedBaseWaitsThenLatchesAndOntoASlightTiltStands) {
-  Configure(ShippedConfig());
-  Activate();
-  MakeStanding();
+  BringUp();
   PitchBase(45.0 * M_PI / 180.0);
   ExpectGuardFaultAfterSettle();
   EXPECT_EQ(ctrl_->LastDiag().tick_count, static_cast<std::uint64_t>(SettleTicks()));
@@ -888,8 +881,7 @@ TEST_F(LocomotionFaultTest, AResetUnderTheEstopReleasesTheLatchAndTheGuardRunsAf
 }
 
 TEST_F(LocomotionFaultTest, AnActivationUnderTheEstopWaitsAndSolvesNothingUntilTheClear) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   ctrl_->TriggerEstop();
   Tick();
   Deactivate();
@@ -955,8 +947,7 @@ TEST_F(LocomotionFaultTest, FaultThenEstopThenResetThenClearEndsInTheGuardsVerdi
 // ── The lost plan: the stance checks ────────────────────────────────────────
 
 TEST_F(LocomotionFaultTest, ALostPlanOnALevelStillStandIsReLatchedWithAPassingMask) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   stub_->fail = true;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kIdle; }));
   EXPECT_FALSE(ctrl_->HasLatchedFault());
@@ -965,11 +956,10 @@ TEST_F(LocomotionFaultTest, ALostPlanOnALevelStillStandIsReLatchedWithAPassingMa
 }
 
 TEST_F(LocomotionFaultTest, ALostPlanWithAKneeBentLatchesPlanLossOnTheSpreadAndNormalsBits) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   // Bend one knee: that sole lifts off the other's height and pitches with
   // the shin, past the normals angle (#1300 S4).
-  state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel("left_knee_joint"))] += 0.5;
+  BodyJoint("left_knee_joint") += 0.5;
   Tick();
   const auto& d = ctrl_->LastDiag();
   const double spread = std::abs(d.foot_p[2] - d.foot_p[5]);
@@ -982,8 +972,7 @@ TEST_F(LocomotionFaultTest, ALostPlanWithAKneeBentLatchesPlanLossOnTheSpreadAndN
 }
 
 TEST_F(LocomotionFaultTest, ALostPlanOnAMovingBaseLatchesPlanLossOnTheSpeedBit) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   state_.devices[kBody].base_twist[0] = 0.2;
   stub_->fail = true;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }));
@@ -992,8 +981,7 @@ TEST_F(LocomotionFaultTest, ALostPlanOnAMovingBaseLatchesPlanLossOnTheSpeedBit) 
 }
 
 TEST_F(LocomotionFaultTest, ALostPlanOnAPitchedBaseLatchesPlanLossOnTheTiltBitAlone) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   // A pitch about the base y axis: the soles share their x, so their heights
   // stay equal and the base is still — only the tilt refuses the re-latch.
   PitchBase(45.0 * M_PI / 180.0);
@@ -1009,14 +997,13 @@ TEST_F(LocomotionFaultTest, ALostPlanOnAPitchedBaseLatchesPlanLossOnTheTiltBitAl
 }
 
 TEST_F(LocomotionFaultTest, APlanLostWhileAFootSwingsDampsAndKeepsTheHandsAndTheStream) {
-  BringUpWithStub();
-  ReachStand();
+  StandWithStub();
   state_.devices[kHand].positions[2] = 0.3;
   Tick();
   // The right foot in swing: the plan's mask says so and the robot lifts it.
   stub_->mask = 0b01U;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kWalk; }));
-  state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel("right_knee_joint"))] += 0.5;
+  BodyJoint("right_knee_joint") += 0.5;
   state_.devices[kHand].positions[2] = 0.9;  // the hand is pushed meanwhile
   Tick();
   const double hand_target = last_out_.devices[kHand].commands[2];
@@ -1041,7 +1028,7 @@ TEST_F(LocomotionFaultTest, APlanLostWhileAFootSwingsDampsAndKeepsTheHandsAndThe
   }
   ExpectDamping(last_out_);
   // The reset is the one thing that moves the stream on.
-  state_.devices[kBody].positions[static_cast<std::size_t>(BodyChannel("right_knee_joint"))] -= 0.5;
+  BodyJoint("right_knee_joint") -= 0.5;
   ctrl_->ResetFault();
   Tick();
   EXPECT_EQ(LocomotionControllerTestAccess::StateEpoch(*ctrl_), epoch + 1);
@@ -1129,9 +1116,7 @@ TEST_F(LocomotionFaultTest, WithoutATorqueLimitTheDampingIsUnclamped) {
 // ── The hands ───────────────────────────────────────────────────────────────
 
 TEST_F(LocomotionFaultTest, AHandIsHeldFromItsFirstReadableTickWhileTheBodyWaits) {
-  Configure(ShippedConfig());
-  Activate();
-  MakeStanding();
+  BringUp();
   PitchBase(45.0 * M_PI / 180.0);  // the body waits on the guard
   state_.devices[kHand].positions[2] = 0.3;
   rtc::ControllerOutput out = Tick();
@@ -1168,9 +1153,7 @@ TEST_F(LocomotionFaultTest, AHandIsHeldFromItsFirstReadableTickWhileTheBodyWaits
 }
 
 TEST_F(LocomotionFaultTest, AHandHoldDoesNotMoveThroughTheGuardFaultAndItsReset) {
-  Configure(ShippedConfig());
-  Activate();
-  MakeStanding();
+  BringUp();
   PitchBase(45.0 * M_PI / 180.0);
   state_.devices[kHand].positions[4] = 0.25;
   Tick();
@@ -1190,10 +1173,9 @@ TEST_F(LocomotionFaultTest, AHandHoldDoesNotMoveThroughTheGuardFaultAndItsReset)
 
 // ── The lever rule ──────────────────────────────────────────────────────────
 
-// The CoM moved forward of the foot line by leaning both hips: the lever rule
-// splits the weight by projection (here half and half: the feet share their x)
-// and the centres of pressure carry the forward offset — within 0.1 m of each
-// contact's origin, saturated beyond.
+// The CoM moved forward by leaning both hips: the lever rule splits the weight
+// by projection (half and half: the feet share x) and the centres of pressure
+// carry the offset, saturating 0.1 m from each contact's origin.
 TEST_F(LocomotionFaultTest, TheLeverRuleBoundsTheCentreOfPressureToTheSole) {
   BringUp();
   const int left = BodyChannel("left_hip_pitch_joint");
@@ -1208,8 +1190,7 @@ TEST_F(LocomotionFaultTest, TheLeverRuleBoundsTheCentreOfPressureToTheSole) {
     const Feet k = Kinematics();
     return k.com.x() - 0.5 * (k.left.x() + k.right.x());
   };
-  const double weight =
-      pinocchio::computeTotalMass(ctrl_->FullModel()) * ctrl_->FullModel().gravity.linear().norm();
+  const double weight = Weight();
   for (const double target : {0.05, 0.10, 0.20}) {
     SCOPED_TRACE(target);
     Bisect(lean, offset, target, 0.0, 1.2, 1e-7);
@@ -1248,10 +1229,9 @@ TEST_F(LocomotionFaultTest, TheLeverRuleBoundsTheCentreOfPressureToTheSole) {
   }
 }
 
-// One foot moved in toward the other by its hip roll: feet closer than 5 cm
-// share the weight half and half (the projection onto a near-zero line is
-// noise); farther apart, the projection — which, with the CoM near the fixed
-// foot, is far from half.
+// One foot moved toward the other by hip roll: closer than 5 cm the weight is
+// split half and half (a near-zero line is noise); farther apart the projection
+// is used and, with the CoM near the fixed foot, is far from half.
 TEST_F(LocomotionFaultTest, TheLeverRuleSplitsHalfAndHalfBelowFiveCentimetresOfSeparation) {
   BringUp();
   const int roll = BodyChannel("right_hip_roll_joint");
@@ -1264,14 +1244,12 @@ TEST_F(LocomotionFaultTest, TheLeverRuleSplitsHalfAndHalfBelowFiveCentimetresOfS
     const Feet k = Kinematics();
     return (k.right.head<2>() - k.left.head<2>()).norm();
   };
-  const double weight =
-      pinocchio::computeTotalMass(ctrl_->FullModel()) * ctrl_->FullModel().gravity.linear().norm();
+  const double weight = Weight();
   move(0.0);
   const double apart = separation();
   ASSERT_GT(apart, 0.1) << "the stand pose has the feet apart";
-  // The roll that brings the right foot over the left: a coarse scan for the
-  // closest approach (the separation is V-shaped in the roll), then the
-  // bisection runs on the monotone side between the stand and that roll.
+  // Coarse scan for the closest approach (separation is V-shaped in the roll);
+  // the bisection then runs on the monotone side.
   const double sign = (move(0.2), separation()) < apart ? 1.0 : -1.0;
   double closest = 0.0;
   double closest_sep = apart;
@@ -1283,9 +1261,8 @@ TEST_F(LocomotionFaultTest, TheLeverRuleSplitsHalfAndHalfBelowFiveCentimetresOfS
       closest = a;
     }
   }
-  // One roll joint sweeps a circle: the soles' x offset keeps the closest
-  // approach a couple of centimetres apart, which is still well inside the
-  // half-and-half band (a 1 mm case would need a second joint).
+  // One roll joint cannot close the soles' x offset; a couple of centimetres is
+  // still well inside the half-and-half band.
   ASSERT_LT(closest_sep, 0.03) << "the right foot never comes near the left";
   for (const double target : {closest_sep, 0.049, 0.051}) {
     SCOPED_TRACE(target);
@@ -1329,8 +1306,7 @@ TEST_F(LocomotionFaultTest, PointContactsShareTheWeightWithoutAMoment) {
     Tick();
     const Eigen::VectorXd& l = ctrl_->Reference().lambda_des;
     ASSERT_GE(l.size(), 6);
-    const double w = pinocchio::computeTotalMass(ctrl_->FullModel()) *
-                     ctrl_->FullModel().gravity.linear().norm();
+    const double w = Weight();
     EXPECT_NEAR(l(2) + l(5), w, 1e-9 * w);
     EXPECT_EQ(l(0), 0.0);
     EXPECT_EQ(l(1), 0.0);
@@ -1395,10 +1371,9 @@ TEST(LocomotionFaultConfig, BothShippedProfilesPinThirtyDegrees) {
   }
 }
 
-// The CM's E-STOP hold sends no gains, so the simulator keeps the LAST gains
-// on its wire — under this controller its own low ones, under which a held
-// pose settles slowly (documented). This tripwire fires when the two gain sets
-// stop being ordered that way: then that paragraph is wrong.
+// The CM's E-STOP hold sends no gains, so the simulator keeps this controller's
+// own low ones (documented: a held pose settles slowly). Fires when the two gain
+// sets stop being ordered that way.
 TEST(LocomotionFaultConfig, TheLocomotionGainsStayBelowDemoJointsOnEveryJoint) {
   const YAML::Node loco = fx::ShippedControllerNode("g1_loco", kKey);
   const YAML::Node joint = fx::ShippedControllerNode("g1_loco", "demo_joint_controller");

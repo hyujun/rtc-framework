@@ -1,15 +1,12 @@
 // ── 1000 synthetic throws through the shipped ur5e_p1b catch search ──────────
 //
-// Shipped sub-model, planner profile (parsed from the shipped file), IK options
-// and box. Each throw is a ballistic prediction through a catch point the arm
-// can reach (catch frame of a configuration drawn around the wait pose), with
-// random time-to-catch and ball speed; the arm starts at rest at the wait pose.
-// Many throws are too fast or far for the reach and γ rank gates on purpose, so
+// Shipped sub-model, planner profile, IK options and box. Each throw is a ballistic prediction
+// through a reachable catch point (catch frame of a configuration around the wait pose) with
+// random time-to-catch and speed; many are deliberately out of the reach and γ rank gates so
 // the timing covers candidates that reach IK and the rollout.
 //
 //   * ASSERTED: planner cycle p99 < `planner.search.grid.budget_s`.
-//   * RECORDED (RecordProperty): rejection-reason counts, plan rate, rank-gate
-//     failure counts of the chosen candidates — measurements, not criteria.
+//   * RECORDED: rejection reasons, plan rate, rank-gate failures: not criteria.
 //
 // Timing is on this host, on the test thread (not a FIFO thread).
 
@@ -50,8 +47,7 @@ using rtc::catching::TrajectorySnapshot;
 constexpr std::int64_t kMs = 1'000'000;
 constexpr std::int64_t kNow = 50'000 * kMs;
 
-// What a search is handed when the RT reports no segment — every wake this
-// search has been called on so far (it does not read the argument).
+// The RT reports no segment (this search does not read the argument).
 const rtc::catching::ReportedSegments kNoSegments{};
 /// Half-width [rad] of the catch configurations drawn around the wait pose.
 constexpr double kQSpread = 1.2;

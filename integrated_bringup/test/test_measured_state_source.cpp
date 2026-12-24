@@ -96,8 +96,6 @@ std::size_t Joint(const std::string& name) {
   return 0;
 }
 
-// ── BuildDeviceIndices ──────────────────────────────────────────────────────
-
 TEST(BuildDeviceIndices, MapsEveryChannelToItsModelJoint) {
   const auto idx = MakeIndices();
   EXPECT_EQ(5, idx.num_joints);
@@ -141,8 +139,6 @@ TEST(BuildDeviceIndices, RefusesALayoutThatDoesNotCoverTheModelExactlyOnce) {
       static_cast<void>(BuildDeviceIndices(kJointOrder, kBodyDevice, kBodyRoster, {hand}, "t")));
 }
 
-// ── ParseEstimatorConfig ───────────────────────────────────────────────────
-
 TEST(ParseEstimatorConfig, ReadsTheTruthSection) {
   const EstimatorConfig cfg = ParseEstimatorConfig(
       YAML::Load("{source: truth, body_max_age_ms: 10.0, hand_max_age_ms: 50}"), "estimator");
@@ -170,8 +166,6 @@ TEST(ParseEstimatorConfig, RefusesEveryMalformedSection) {
   EXPECT_THROW(static_cast<void>(ParseEstimatorConfig(YAML::Node{}, "estimator")),
                std::invalid_argument);
 }
-
-// ── TruthStateSource ───────────────────────────────────────────────────────
 
 TEST(TruthStateSource, RefusesBadParams) {
   auto p = MakeParams();
@@ -430,13 +424,10 @@ TEST(TruthStateSource, NoContactsMeansAnEmptyPrior) {
   EXPECT_EQ(0U, out.contact_mask);
 }
 
-// ── Random run: the truth source's verdict is consistent with its output ────
-//
-// 1000 ticks of random lanes (finite, NaN, stale, missing, an off-unit
-// quaternion, stale and NaN hands, a Reset now and then). Per tick: a state the
-// source accepts is finite, sized to the model and carries a unit base
-// quaternion with an ok status; a state it refuses says so in status and valid.
-// (No host-recorded digest of the outputs: the copy and each fault have their
+// Random run of 1000 ticks of lanes (finite, NaN, stale, missing, off-unit
+// quaternion, bad hands, Reset): an accepted state is finite, model-sized and
+// unit-quaternion with ok status; a refused one says so in status and valid. No
+// output digest: a hash of one build's bytes pins nothing.
 // own tests above, and a hash of one build's bytes pins nothing a reader can use.)
 
 double Uniform(std::mt19937_64& rng) {  // [0, 1), the same on every library

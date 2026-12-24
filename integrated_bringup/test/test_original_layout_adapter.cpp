@@ -1,23 +1,16 @@
 // Original (wb_humanoid_mpc / OCS2) ↔ pinocchio free-flyer layout adapter
-// (W1-F03, #1026).
-//
-// Every mistake this adapter can make is silent — a reversed Euler triple, a
-// world twist left unrotated, Euler rates passed off as an angular velocity,
-// a swapped yaw / roll weight all produce finite, plausible numbers. So each
-// direction is held against an oracle that does not share the adapter's code:
-//   - weights: an explicit literal index table (not the permutation rule
-//     re-derived), one-hot over all 58 entries plus a non-symmetric input;
-//   - rotation: pinocchio::rpy::rpyToMatrix, not the rtc_math helper the
-//     adapter builds R with;
-//   - twist: a pinocchio free-flyer model's own forward kinematics for the
-//     linear part, and a central finite difference of R(t) along the Euler
-//     trajectory for the angular part — not computeRpyJacobian;
-//   - the weight approximation: the exact frame-transformed diagonal
-//     Jᵀ W_o J, which must agree upright AND visibly disagree at roll 0.3 rad
-//     (the pair proves the comparison can see the approximation at all).
-// Tolerances are pre-registered: 1e-12 where only double round-off separates
-// the two sides (~1e-15), 1e-6 against the h = 1e-6 central difference
-// (truncation ~h² · |R⃛| ≈ 1e-12, round-off ~eps/h ≈ 1e-10).
+// (W1-F03, #1026). Every mistake here is silent (reversed Euler triple, world
+// twist left unrotated, Euler rates as angular velocity, swapped yaw / roll
+// weight), so each direction is held against an oracle that shares no code with
+// the adapter:
+//   - weights: a literal index table, one-hot over all 58 entries;
+//   - rotation: pinocchio::rpy::rpyToMatrix, not the rtc_math helper;
+//   - twist: a pinocchio free-flyer's FK (linear) and a central difference of
+//     R(t) (angular), not computeRpyJacobian;
+//   - weight approximation: the exact diagonal Jᵀ W_o J, equal upright and
+//     visibly not at roll 0.3 rad.
+// Pre-registered tolerances: 1e-12 for double round-off, 1e-6 against the
+// h = 1e-6 central difference.
 
 #include "integrated_bringup/controllers/locomotion/original_layout_adapter.hpp"
 
@@ -129,10 +122,8 @@ Eigen::Vector3d Vee(const Eigen::Matrix3d& S) {
   return 0.5 * Eigen::Vector3d(S(2, 1) - S(1, 2), S(0, 2) - S(2, 0), S(1, 0) - S(0, 1));
 }
 
-// ── Weights: one-hot against an explicit table ───────────────────────────────
-
-// Tangent index of a one-hot at original index i, nj = 23, written out by
-// hand. Not computed: a rule shared with the adapter would cancel its own bug.
+// Tangent index of a one-hot at original index i (nj = 23), written by hand: a
+// rule shared with the adapter would cancel its own bug.
 // Row 1: p_base_{x,y,z}, theta_base_{z,y,x} → δθ_{z,y,x} = 5, 4, 3, joints.
 // Row 2: v_base_{x,y,z}, omega_base_{z,y,x} → δω_{z,y,x} = 34, 33, 32, joints.
 constexpr std::array<int, kNx> kExpectedTangentIndex = {
@@ -190,8 +181,6 @@ TEST(OriginalLayoutAdapter, WeightNonSymmetricInputFollowsTheTable) {
   EXPECT_TRUE(in_place == w);
 }
 
-// ── Forward: rotation and twist against independent oracles ──────────────────
-
 TEST(OriginalLayoutAdapter, ForwardQuaternionMatchesPinocchioRpyToMatrix) {
   std::mt19937 rng(20261112u);
   for (int n = 0; n < 200; ++n) {
@@ -232,7 +221,7 @@ TEST(OriginalLayoutAdapter, RoundTripOriginalFreeFlyerOriginal) {
   }
 }
 
-// ── Rejections, each beside a passing control on the same rig ────────────────
+// Rejections, each beside a passing control on the same rig.
 
 TEST(OriginalLayoutAdapter, SizeMismatchIsRejectedWithoutWriting) {
   const OriginalState s = MakeOriginal(0.4, 0.2, -0.3, 0.1, 0.2, 0.3, kNj);
@@ -345,8 +334,6 @@ TEST(OriginalLayoutAdapter, NegativeOrNonFiniteWeightIsRejected) {
   EXPECT_TRUE((w.array() == 9.0).all());
 }
 
-// ── Non-upright twist against a pinocchio free-flyer and a finite difference ─
-
 TEST(OriginalLayoutAdapter, NonUprightTwistMatchesFreeFlyerKinematicsAndFiniteDifference) {
   pinocchio::Model model;
   const pinocchio::JointIndex root =
@@ -392,8 +379,6 @@ TEST(OriginalLayoutAdapter, NonUprightTwistMatchesFreeFlyerKinematicsAndFiniteDi
   EXPECT_GT((v.segment<3>(3) - Eigen::Vector3d(phi_dot, theta_dot, psi_dot)).norm(), 1e-2);
 }
 
-// ── Weight approximation: exact upright, visibly not at roll 0.3 rad ─────────
-
 // Jᵀ diag(w_o) J with J = ∂x_o/∂dx at zero base velocity:
 // blkdiag(R, P·E_B⁻¹, I, R, P·E_B⁻¹, I), P the (r, p, y) → (y, p, r) reversal.
 Eigen::MatrixXd ExactTangentWeight(double psi, double theta, double phi,
@@ -414,8 +399,7 @@ Eigen::MatrixXd ExactTangentWeight(double psi, double theta, double phi,
 }
 
 Eigen::VectorXd ApproximationProbeWeights() {
-  // x / y isotropic (as the original task), every angular weight distinct and
-  // non-zero so the angular blocks are tested for ANY weights.
+  // x / y isotropic (as the original task); every angular weight distinct.
   Eigen::VectorXd w_o(kNx);
   w_o.head<6>() << 10.0, 10.0, 20.0, 3.0, 5.0, 7.0;
   w_o.segment<6>(kHalf) << 1.0, 1.0, 4.0, 0.5, 1.5, 2.5;
@@ -453,11 +437,9 @@ TEST(OriginalLayoutAdapter, AnisotropicXyWeightIsAnAcceptedDeviationAtYaw) {
   EXPECT_LE((ExactTangentWeight(0.0, 0.0, 0.0, w_o) - permuted).cwiseAbs().maxCoeff(), kTol);
 }
 
-// ── Literals no library computes: the layout itself ─────────────────────────
-
-// R = Rz(ψ) Ry(θ) Rx(φ) by hand: a quarter turn about each axis moves one basis
-// vector onto another. Ties the reversal AND the product order to the original's
-// definition, which a library oracle of the same product could share a misreading of.
+// Literals no library computes. R = Rz(ψ) Ry(θ) Rx(φ) by hand: quarter turns tie
+// the reversal and product order to the original's definition, which a library
+// oracle could share a misreading of.
 TEST(OriginalLayoutAdapter, QuarterTurnsMoveTheBasisByHand) {
   const double h = kPi / 2.0;
 
@@ -506,8 +488,6 @@ TEST(OriginalLayoutAdapter, EulerRatesMapThroughTheWrittenOutMatrix) {
   }
 }
 
-// ── Contract details ─────────────────────────────────────────────────────────
-
 TEST(OriginalLayoutAdapter, VelocityBuffersMayBeTheSameVector) {
   const OriginalState s = MakeOriginal(0.8, -0.4, 0.6, 0.3, -0.2, 0.5, kNj);
   Eigen::VectorXd q(7 + kNj);
@@ -524,8 +504,8 @@ TEST(OriginalLayoutAdapter, VelocityBuffersMayBeTheSameVector) {
 }
 
 TEST(OriginalLayoutAdapter, ForwardQuaternionHasNonNegativeW) {
-  // A turn of about −3 rad about one axis has trace < 0; Eigen's matrix → quaternion
-  // then makes the axis component positive, which here leaves w = cos(−1.5) · −1 < 0.
+  // At about −3 rad about one axis (trace < 0), Eigen's matrix → quaternion can
+  // return w < 0.
   struct Angles {
     double psi, theta, phi;
   };
@@ -584,8 +564,6 @@ TEST(OriginalLayoutAdapter, InverseRejectsANonFiniteVelocityPositionOrJoint) {
     EXPECT_FALSE(FreeFlyerToOriginal(q, bad, q_o, v_o)) << "v[" << i << "]";
   }
 }
-
-// ── WorldFromBase ────────────────────────────────────────────────────────────
 
 TEST(OriginalLayoutAdapter, WorldFromBaseIsRotateThenTranslate) {
   const pinocchio::SE3 base(OracleRotation(0.8, -0.3, 0.45), Eigen::Vector3d(1.0, -0.5, 0.9));

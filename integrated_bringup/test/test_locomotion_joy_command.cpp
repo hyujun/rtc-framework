@@ -1,7 +1,6 @@
 // locomotion_controller's Joy command (joy_command.hpp): the mapping bit for bit,
-// the zero rules, the config refusals, the layout copy against rtc_teleop_input's
-// installed table, and the shipped g1_loco joy overlay. Pure — no node, no spin.
-// The ROS path (subscription → filter → planner, the stop branches) is in
+// zero rules, config refusals, the layout copy against rtc_teleop_input's table
+// and the shipped g1_loco joy overlay. No node; the ROS path is in
 // test_locomotion_mpc's LocomotionCommandTest.
 #include "integrated_bringup/controllers/locomotion/joy_command.hpp"
 #include "locomotion_controller_rig.hpp"
@@ -34,8 +33,7 @@ using loco_rig::ExpectRefused;
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
-// The shipped g1_loco mapping (lefty / leftx / rightx, LB) and command.v_max /
-// hdot_max, written out.
+// The shipped g1_loco mapping (lefty / leftx / rightx, LB) and v_max / hdot_max.
 constexpr JoyCommandMapping kMap{1, 0, 2, -1, 9};
 constexpr JoyCommandScale kScale{2.0, 1.2, 1.0, 0.1};
 
@@ -69,7 +67,7 @@ void ExpectAllZero(const JoyCommandResult& r) {
   ExpectCommand(r, 0.0, 0.0, 0.0, 0.0);
 }
 
-// ── C2: the mapping, bit for bit (expected values are float32→double literals) ──
+// ── C2: the mapping, bit for bit (expected: float32→double literals) ──
 
 TEST(JoyToCommand, MapsTheAxesBitForBit) {
   struct Case {

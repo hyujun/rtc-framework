@@ -1,18 +1,10 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// Shipped demo_wbc_controller.yaml lint (C-0.2)
+// Shipped demo_wbc_controller.yaml lint (C-0.2).
 //
-// SE3Task's runtime identity comes from its inner `name:` field (default "se3"),
-// NOT the YAML map key. Every lookup that drives the SE3 task — phase_presets,
-// the per-tick reference push GetTask("se3_tcp"), and se3_task_active_in_phase —
-// keys on the map key. If a task block omits `name:` (so it resolves to "se3")
-// while its map key is something else, GetTask returns null: the task is never
-// deactivated by a preset and never receives a reference, so it tracks identity
-// and fights every phase.
-//
-// This is a config invariant, so it is checked by parsing the shipped YAML
-// directly (no model / lifecycle needed). RTC_WBC_CONFIG_DIR is injected by
-// CMake and points at integrated_bringup/config.
-// ─────────────────────────────────────────────────────────────────────────────
+// SE3Task's runtime identity is its inner `name:` (default "se3"), NOT the YAML
+// map key, while phase_presets, GetTask("se3_tcp") and se3_task_active_in_phase
+// use the map key. A mismatch leaves the task never deactivated and never given
+// a reference: it tracks identity and fights every phase. A config invariant, so
+// the shipped YAML is parsed directly (RTC_WBC_CONFIG_DIR from CMake).
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
@@ -42,9 +34,8 @@ std::vector<ConfigCase> ShippedConfigs() {
   };
 }
 
-// The arm's root_link / tip_link: the first urdf.sub_models entry of the
-// profile's system config (_base.yaml when the profile has one, else sim.yaml)
-// — the entry the controllers take as the arm.
+// The arm's root_link / tip_link: the first urdf.sub_models entry (the one the
+// controllers take as the arm) of _base.yaml, else sim.yaml.
 struct ArmLinks {
   std::string root;
   std::string tip;
@@ -68,8 +59,7 @@ ArmLinks ShippedArmLinks(const std::string& robot) {
   return {};
 }
 
-// Resolve a task block's effective SE3Task identity, mirroring SE3Task::Init:
-// the `name:` field if present, otherwise the default "se3".
+// A task block's effective SE3Task name, as SE3Task::Init resolves it.
 std::string ResolvedName(const YAML::Node& task_cfg) {
   if (task_cfg["name"]) {
     return task_cfg["name"].as<std::string>();
@@ -77,8 +67,7 @@ std::string ResolvedName(const YAML::Node& task_cfg) {
   return "se3";
 }
 
-// For every `type: se3` entry under demo_wbc_controller.tsid.tasks, the resolved
-// name must equal the map key, or GetTask(key) returns null at runtime.
+// Every `type: se3` task must resolve to its map key.
 TEST(DemoWbcConfigLint, Se3TaskNameMatchesMapKey) {
   for (const auto& cfg : ShippedConfigs()) {
     YAML::Node root = YAML::LoadFile(cfg.path);
@@ -101,14 +90,10 @@ TEST(DemoWbcConfigLint, Se3TaskNameMatchesMapKey) {
   }
 }
 
-// ── #551: the two position margins have an order ────────────────────────────
-//
-// The CLIK position backbone (integration.position_margin) parks a joint at
-// ITS margin; the TSID joint_limit constraint turns its own position_margin
-// into an acceleration box that collapses to full braking inside that band.
-// If the TSID band is not strictly narrower, a joint resting on a limit sits
-// inside it on every tick (p1b idle: 98 % of ticks primal-infeasible before the
-// box repair). The runtime only WARNs, so the shipped files are pinned here.
+// #551: the CLIK backbone parks a joint at integration.position_margin; the TSID
+// joint_limit box collapses to full braking inside its own position_margin. If
+// that band is not strictly narrower, a joint resting on a limit is inside it on
+// every tick (p1b idle was primal-infeasible). The runtime only WARNs.
 TEST(DemoWbcConfigLint, TsidJointLimitMarginIsBelowIntegrationMargin) {
   for (const auto& cfg : ShippedConfigs()) {
     YAML::Node root = YAML::LoadFile(cfg.path);
@@ -137,19 +122,10 @@ TEST(DemoWbcConfigLint, TsidJointLimitMarginIsBelowIntegrationMargin) {
   }
 }
 
-// ── #340: the shipped `arm_dof` migration, pinned ────────────────────────────
-//
-// `arm_dof` became a required key with no fallback, so a shipped YAML that
-// misses it does not degrade — the controller throws at configure. Almost every
-// controller fixture in this package is an inline YAML string, so without this
-// the migration is asserted only by whoever ran it. (test_compliance_task_equivalence
-// also reads the shipped files, but it compares two of them to each other rather
-// than checking either against the schema.)
-//
-// Scope is every shipped controller that parses `arm_dof` (the four below), not
-// just wbc — this file is where shipped-YAML parsing already lives. The profiles
-// are discovered from the config tree: a hand-written profile list left the
-// humanoid profiles' joint controllers unlinted.
+// #340: `arm_dof` is required with no fallback (the controller throws at
+// configure), and most fixtures here are inline YAML, so this pins the shipped
+// files. Covers every shipped controller that parses it; profiles are discovered
+// from the config tree (a hand-written list missed the humanoid profiles).
 std::vector<ConfigCase> AllShippedControllerConfigs() {
   const std::filesystem::path dir = RTC_WBC_CONFIG_DIR;
   std::vector<ConfigCase> out;
@@ -191,8 +167,8 @@ TEST(DemoControllerConfigLint, ArmDofIsPresentAndMatchesSafePositionLength) {
   }
 }
 
-// Cross-check: every task key referenced in a phase_preset must be defined under
-// tsid.tasks (by map key). Catches preset typos that would silently no-op.
+// Every task key referenced in a phase_preset is defined under tsid.tasks (a
+// typo would silently no-op).
 TEST(DemoWbcConfigLint, PhasePresetTaskKeysExist) {
   for (const auto& cfg : ShippedConfigs()) {
     YAML::Node root = YAML::LoadFile(cfg.path);
@@ -219,9 +195,8 @@ TEST(DemoWbcConfigLint, PhasePresetTaskKeysExist) {
   }
 }
 
-// Stage C-2: when a `clik` block is present (CLIK-QP is the position backbone)
-// its structural keys must be well-formed (damping_sq > 0). A typo here would
-// silently fall back to defaults at runtime.
+// Stage C-2: a present `clik` block is well-formed (a typo would silently fall
+// back to defaults).
 TEST(DemoWbcConfigLint, ClikBlockWellFormed) {
   for (const auto& cfg : ShippedConfigs()) {
     YAML::Node root = YAML::LoadFile(cfg.path);
@@ -234,12 +209,8 @@ TEST(DemoWbcConfigLint, ClikBlockWellFormed) {
       EXPECT_GT(clik["damping_sq"].as<double>(), 0.0)
           << cfg.robot << ": clik.damping_sq must be > 0 (ClikReferenceGenerator::Init contract)";
 
-      // Every scalar Init() gates on finiteness (#316 D-9). A non-finite value
-      // here is boot-fatal — Init throws, clik_enabled_ goes false, and DEC-1 ⓐ
-      // turns that into on_configure FAILURE — so the shipped YAML needs a CI
-      // signal of its own rather than being caught on the robot. `.nan` /
-      // `.inf` are legal YAML scalars, so parsing succeeds and only this check
-      // separates them.
+      // Every scalar Init() gates on finiteness (#316 D-9): non-finite is boot-fatal
+      // (on_configure FAILURE), and `.nan` / `.inf` parse as legal YAML.
       for (const char* key :
            {"damping_sq", "w_task", "w_arm", "w_hand", "v_limit", "anchor_drift_max"}) {
         if (clik[key]) {
@@ -255,11 +226,8 @@ TEST(DemoWbcConfigLint, ClikBlockWellFormed) {
 }  // namespace
 
 // F3 (#779): the device's urdf.root_link / tip_link are the SSoT of the arm's
-// base and EE frames. The WBC's SE3 tasks and the MPC models name those frames
-// again in their own YAML; a copy that drifts from the device makes the
-// controller track one frame while goals are converted into another. The F-2
-// gate catches a base_frame mismatch at configure; this catches both frames on
-// every shipped profile without a model.
+// base and EE frames; the SE3 tasks and MPC models name them again, and a drifted
+// copy tracks one frame while goals are converted into another.
 TEST(DemoWbcConfigLint, ArmFramesMatchTheDeviceRootAndTip) {
   for (const auto& cfg : ShippedConfigs()) {
     const ArmLinks arm = ShippedArmLinks(cfg.robot);

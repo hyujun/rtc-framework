@@ -1,19 +1,11 @@
 /// @file test_grasp_pipeline.cpp
-/// @brief Phase 7c integration test — `GraspPhaseManager` + `MPCFactory` +
-///        `HandlerMPCThread` wired as the integrated_bringup handler-mode stack.
+/// @brief Phase 7c: `GraspPhaseManager` + `MPCFactory` + `HandlerMPCThread` wired
+///        as the integrated_bringup handler-mode stack. The WBC FSM bridge is
+///        `ForcePhase`, as `DemoWbcController::OnPhaseEnter` calls it.
 ///
-/// Complements `test_grasp_phase_manager.cpp` (FSM-only, 7a) by driving the
-/// full handler pipeline: the concrete grasp FSM now feeds a real MPC
-/// handler over a 20 Hz thread, with the WBC FSM bridge simulated via
-/// `ForcePhase` — the same surface `DemoWbcController::OnPhaseEnter` calls
-/// in production.
-///
-/// Robot-agnostic: Panda (9-DoF, 2 × 3-dim contacts) is the fixture, in line
-/// with every Phase 3–6 rtc_mpc test. The production integrated_bringup YAMLs
-/// target UR5e + 10-DoF hand; this test validates the *wiring*, not the
-/// specific UR5e parameterisation (that is covered by the MuJoCo E2E in
-/// Phase 7c).
-
+/// test_grasp_phase_manager.cpp covers the FSM alone. Fixture is Panda (9-DoF,
+/// 2 × 3-dim contacts): this validates the wiring, not the UR5e + hand
+/// parameters (MuJoCo E2E covers those).
 #include <gtest/gtest.h>
 
 #pragma GCC diagnostic push
@@ -48,16 +40,14 @@
 
 namespace {
 
-// Generic 7-DOF fixture; path injected at build time from robot_descriptions
-// (see RTC_PANDA_URDF_PATH in CMakeLists.txt). Override via -D or env.
+// Generic 7-DOF fixture; path injected at build time (RTC_PANDA_URDF_PATH).
 constexpr const char* kPandaUrdf = RTC_PANDA_URDF_PATH;
 
 using integrated_bringup::phase::GraspCommand;
 using integrated_bringup::phase::GraspPhaseId;
 using integrated_bringup::phase::GraspPhaseManager;
 
-// Panda-sized equivalent of config/ur5e_p1a/controllers/phase_config.yaml. Kept
-// minimal — only the dimensions the real YAML varies are exercised here.
+// Panda-sized config/ur5e_p1a/controllers/phase_config.yaml, minimal.
 constexpr const char* kPandaPhaseConfig = R"(
 transition:
   approach_tolerance: 0.05
@@ -97,9 +87,8 @@ phases:
   release:     { ocp_type: "contact_light", active_contact_indices: [], cost: *light }
 )";
 
-// Panda-flavoured analogue of config/ur5e_p1a/controllers/mpc/contact_light.yaml.
-// The `mpc.model` block is built by the test fixture before this YAML is
-// consumed — MPCFactory only reads `mpc.ocp_type`, `mpc.solver`, `mpc.limits`.
+// Panda analogue of controllers/mpc/contact_light.yaml. MPCFactory reads only
+// `mpc.ocp_type`, `mpc.solver`, `mpc.limits`.
 constexpr const char* kLightFactoryYaml = R"(
 mpc:
   ocp_type: "contact_light"
@@ -175,8 +164,7 @@ contact_frames:
               integrated_bringup::phase::GraspPhaseInitError::kNoError);
     ASSERT_TRUE(phase_manager_->Initialised());
 
-    // Neutral-pose EE target so the grasp FSM can hand a non-identity pose
-    // to the OCP builder from tick 1.
+    // Neutral-pose EE target: a non-identity pose from tick 1.
     pinocchio::Data pdata(model_);
     const Eigen::VectorXd q0 = pinocchio::neutral(model_);
     pinocchio::framesForwardKinematics(model_, pdata, q0);
@@ -204,12 +192,9 @@ contact_frames:
     mgr.WriteState(q, v, /*timestamp_ns=*/1);
   }
 
-  // Poll until `thread.TotalSolves()` reaches `target`, feeding fresh neutral
-  // state each iteration so ComputeReference stays within the staleness window.
-  // Decouples the solve-throughput assertions from per-solve latency: a cold
-  // 15-knot contact OCP solve runs ~hundreds of ms on CI-class hardware, so a
-  // fixed wall-clock window flakily under-counts. Returns true once the target
-  // is reached, false on timeout.
+  // Polls until TotalSolves() reaches `target`, feeding fresh neutral state so
+  // ComputeReference stays within the staleness window. No fixed window: a cold
+  // 15-knot contact solve takes hundreds of ms. False on timeout.
   [[nodiscard]] bool WaitForSolves(rtc::mpc::HandlerMPCThread& thread,
                                    rtc::mpc::MPCSolutionManager& mgr, std::uint64_t target,
                                    std::chrono::milliseconds timeout) {
@@ -229,8 +214,6 @@ contact_frames:
   std::unique_ptr<GraspPhaseManager> phase_manager_{};
 };
 
-// ── 1. Factory build path ─────────────────────────────────────────────────
-
 TEST_F(GraspPipelineTest, MPCFactoryBuildsContactLightFromIdleContext) {
   const auto ctx = BuildIdleContext();
   ASSERT_EQ(ctx.ocp_type, "contact_light");
@@ -245,8 +228,6 @@ TEST_F(GraspPipelineTest, MPCFactoryBuildsContactLightFromIdleContext) {
   EXPECT_EQ(handler->ocp_type(), "contact_light");
   EXPECT_EQ(handler->nq(), model_handler_.nq());
 }
-
-// ── 2. End-to-end 20 Hz loop (ContactLight) ───────────────────────────────
 
 TEST_F(GraspPipelineTest, HandlerThreadLoopSolvesWithGraspPhaseManager) {
   rtc::mpc::MPCSolutionManager mgr;
@@ -267,11 +248,7 @@ TEST_F(GraspPipelineTest, HandlerThreadLoopSolvesWithGraspPhaseManager) {
   thread.Init(mgr, MakeLaunchCfg(20.0));
   thread.Start();
 
-  // Wait until the 20 Hz thread has solved at least 4 times. Was: assert >3
-  // after a fixed 400 ms window — flaky because a cold contact OCP solve runs
-  // hundreds of ms. The >= 4 threshold is preserved; only the implicit
-  // per-solve latency assumption is dropped. Neutral state is fed each poll to
-  // stay within the MaxStaleSolutions window.
+  // 20 Hz thread, at least 4 solves.
   const bool reached_target = WaitForSolves(thread, mgr, /*target=*/4u, std::chrono::seconds(10));
 
   thread.RequestStop();
@@ -286,13 +263,9 @@ TEST_F(GraspPipelineTest, HandlerThreadLoopSolvesWithGraspPhaseManager) {
   EXPECT_EQ(thread.LastPhaseId(), static_cast<int>(GraspPhaseId::kIdle));
 }
 
-// ── 3. Cross-mode swap via ForcePhase (WBC bridge analogue) ───────────────
-//
-// `DemoWbcController::OnPhaseEnter` calls `phase_manager_->ForcePhase(...)`
-// when the WBC FSM crosses into `kClosure`. That path flips `ctx.ocp_type`
-// from `contact_light` to `contact_rich`, which `HandlerMPCThread`
-// translates into a `MPCFactory::Create`-based handler swap. This test
-// reproduces the same sequence to prove the bridge works end-to-end.
+// `DemoWbcController::OnPhaseEnter` forces kClosure, flipping ctx.ocp_type from
+// contact_light to contact_rich, which HandlerMPCThread turns into an
+// MPCFactory::Create handler swap.
 
 TEST_F(GraspPipelineTest, ForcePhaseClosureTriggersCrossModeSwap) {
   rtc::mpc::MPCSolutionManager mgr;
@@ -307,8 +280,7 @@ TEST_F(GraspPipelineTest, ForcePhaseClosureTriggersCrossModeSwap) {
           .error,
       rtc::mpc::MPCFactoryError::kNoError);
 
-  // Capture a raw pointer so the test thread can call ForcePhase after
-  // ownership moves into HandlerMPCThread::Configure.
+  // Raw pointer: ownership moves into HandlerMPCThread::Configure.
   auto* pm_raw = phase_manager_.get();
 
   rtc::mpc::HandlerMPCThread thread;
@@ -317,17 +289,13 @@ TEST_F(GraspPipelineTest, ForcePhaseClosureTriggersCrossModeSwap) {
   thread.Init(mgr, MakeLaunchCfg(20.0));
   thread.Start();
 
-  // Ensure at least one IDLE solve lands before forcing the phase, so the swap
-  // happens from a live handler. Was: 5 fixed 50 ms ticks — too short for a
-  // slow cold solve.
+  // At least one IDLE solve first, so the swap happens from a live handler.
   ASSERT_TRUE(WaitForSolves(thread, mgr, /*target=*/1u, std::chrono::seconds(10)))
       << "no IDLE solve landed before ForcePhase — loop or solve is stuck";
 
-  // WBC bridge analogue: force the grasp FSM into CLOSURE.
   pm_raw->ForcePhase(static_cast<int>(GraspPhaseId::kClosure));
 
-  // Wait until the handler thread observes the closure phase (cross-mode swap
-  // executed). Feed neutral state each poll to keep ComputeReference fresh.
+  // Wait for the thread to observe the closure phase, feeding fresh state.
   bool saw_closure = false;
   {
     const auto start = std::chrono::steady_clock::now();
@@ -341,8 +309,7 @@ TEST_F(GraspPipelineTest, ForcePhaseClosureTriggersCrossModeSwap) {
     }
   }
 
-  // Give the swapped contact_rich handler room for >= 5 total solves (threshold
-  // preserved; only the fixed window is replaced by a bounded wait).
+  // Room for >= 5 total solves on the swapped contact_rich handler.
   const bool reached_target = WaitForSolves(thread, mgr, /*target=*/5u, std::chrono::seconds(10));
 
   thread.RequestStop();

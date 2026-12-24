@@ -1,8 +1,7 @@
 // locomotion_controller on the installed g1_loco profile and the CM's own model:
-// configure → activate, a standing tick the QP solves on the first try, the
-// fault latch and its three exits (the reset service, activation, the cause
-// staying), the E-STOP edges, and the configuration refusals. Every profile that
-// ships the controller's YAML must load it (the model-free half).
+// configure → activate, the first standing QP tick, the fault latch and its
+// exits, the E-STOP edges, and the configuration refusals. Every profile that
+// ships the controller's YAML must load it (model-free).
 #include "closed_chain_gravity_oracle.hpp"
 #include "locomotion_controller_rig.hpp"
 #include "rtc_controller_manager/controller_node_facts.hpp"
@@ -29,8 +28,6 @@
 namespace {
 
 using namespace loco_rig;  // NOLINT(google-build-using-namespace) — the shared rig
-
-// ── Configuration ───────────────────────────────────────────────────────────
 
 TEST_F(LocomotionControllerTest, ConfiguresWithTheFullAndTheReducedModel) {
   BringUp();
@@ -62,7 +59,6 @@ TEST_F(LocomotionControllerTest, AHandJointMovesOnlyTheHandFramesOfTheFullModel)
   const auto torso0 = ctrl_->FullFramePlacement("torso_link");
   const auto tip0 = ctrl_->FullFramePlacement("l_index_tip_bracket");
   ASSERT_TRUE(sole0 && torso0 && tip0);
-  const Eigen::VectorXd tau0 = ctrl_->LastSolve()->tau;
 
   state_.devices[kHand].positions[5] = -0.6;  // index_mcp_fe
   Tick();
@@ -73,10 +69,7 @@ TEST_F(LocomotionControllerTest, AHandJointMovesOnlyTheHandFramesOfTheFullModel)
             1e-3);
   // The dynamics model holds the hand at neutral: the hand pose is not an input.
   EXPECT_EQ(ctrl_->ReducedModel().nv, 29);
-  static_cast<void>(tau0);
 }
-
-// ── Standing ────────────────────────────────────────────────────────────────
 
 TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
   BringUp();
@@ -119,11 +112,11 @@ TEST_F(LocomotionControllerTest, TheFirstTickAfterActivationSolvesTheStance) {
   EXPECT_LE((lhs - rhs).cwiseAbs().maxCoeff(), 1e-6 * rhs.cwiseAbs().maxCoeff());
 
   // The wire: pd_feedforward on the body with the QP's torque, the target
-  // started from the measurement at the latch (header, "The servo target"),
-  // the shipped gains claimed; the hand held where it was, on its own servo
-  // with its gravity as the feedforward (#1289: a position hold would have the
-  // simulator's gravcomp take the hand's weight off the floating base). The
-  // feedforward's value is LocomotionHandFeedforwardTest's.
+  // started from the measurement at the latch (header, "The servo target"), the
+  // shipped gains claimed. The hand is held on its own servo with its gravity as
+  // feedforward (#1289: a position hold would let the simulator's gravcomp take
+  // the hand's weight off the floating base); its value is
+  // LocomotionHandFeedforwardTest's.
   EXPECT_EQ(out.command_type, rtc::CommandType::kPdFeedforward);
   const auto& body = out.devices[kBody];
   ASSERT_EQ(body.num_channels, 23);
@@ -175,7 +168,7 @@ TEST_F(LocomotionControllerTest, AHandNotSeenAtTheLatchIsHeldWhereItFirstReports
   EXPECT_EQ(out.devices[kHand].commands[4], 0.2);  // and held there
 }
 
-// ── The wbc servo target (header, "The servo target") ───────────────────────
+// The wbc servo target (header, "The servo target").
 
 YAML::Node WbcTargetConfig(double time_constant_s = 0.0) {
   YAML::Node cfg = ShippedConfig();
@@ -191,8 +184,8 @@ TEST_F(LocomotionControllerTest, TheWbcTargetStartsAtTheLatchFromTheMeasuredPose
   ExpectServoTargetFromMeasurement(out);
 }
 
-// The QP's reference stays where it was latched; the wbc target is the QP's own
-// joint state, so it starts from where the knee is, not from the latch.
+// The QP's reference stays latched; the wbc target is the QP's own joint state,
+// so it starts from where the knee is, not from the latch.
 TEST_F(LocomotionControllerTest, TheWbcTargetFollowsTheRobotWhileTheReferenceStaysLatched) {
   BringUp(WbcTargetConfig());
   Tick();
@@ -221,9 +214,8 @@ TEST_F(LocomotionControllerTest, ALongerWbcTargetTimeConstantKeepsPartOfTheGap) 
   EXPECT_LT(out.devices[kBody].commands[3], q0 + 0.05 - 1e-3);
 }
 
-// velocity_target — zero (shipped) sends the servo no velocity target; wbc sends
-// the wbc target's velocity, so the servo's kd term is kd (v_t − v). A moving
-// joint tells the two apart.
+// velocity_target: zero (shipped) sends the servo no velocity target, wbc the
+// wbc target's (kd term kd (v_t − v)). A moving joint tells the two apart.
 class LocomotionVelocityTargetTest : public LocomotionControllerTest {
  protected:
   double KneeVelocityTargetOnTheWire(const char* velocity_target) {
@@ -248,8 +240,7 @@ TEST_F(LocomotionVelocityTargetTest, WbcSendsTheTargetsVelocity) {
   EXPECT_GT(std::abs(KneeVelocityTargetOnTheWire("wbc")), 1e-3);
 }
 
-// The target never leaves the joint's range; where it is clamped its velocity
-// stops, so it does not keep pushing past the limit.
+// The target never leaves the joint's range; where clamped its velocity stops.
 TEST_F(LocomotionControllerTest, TheWbcTargetIsClampedToTheJointRange) {
   BringUp(WbcTargetConfig());
   Tick();
@@ -261,8 +252,7 @@ TEST_F(LocomotionControllerTest, TheWbcTargetIsClampedToTheJointRange) {
   EXPECT_EQ(ctrl_->ServoTargetVelocity()[3], 0.0);
 }
 
-// A tick without a valid state holds the target: the measurement it would be
-// pulled toward is not this tick's.
+// A tick without a valid state holds the target.
 TEST_F(LocomotionControllerTest, AStaleTickHoldsTheWbcTarget) {
   BringUp(WbcTargetConfig());
   Tick();
@@ -274,7 +264,7 @@ TEST_F(LocomotionControllerTest, AStaleTickHoldsTheWbcTarget) {
   }
 }
 
-// ── Degraded and fault ──────────────────────────────────────────────────────
+// Degraded and fault.
 
 TEST_F(LocomotionControllerTest, AShortSourceDropHoldsTheTorqueAndALongOneLatches) {
   BringUp();
@@ -352,8 +342,8 @@ TEST_F(LocomotionControllerTest, ActivationDropsALatchFromTheLastSession) {
   EXPECT_EQ(ctrl_->LastDiag().tick_count, 1U);
 }
 
-// The rows the QP assembled, as the log records them: an anchor per contact
-// in support (latched at the foot, so no error on that tick) and the joint box.
+// The rows the QP assembled, as logged: an anchor per contact in support
+// (latched at the foot, so no error on that tick) and the joint box.
 TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) {
   BringUp();
   Tick();
@@ -374,9 +364,8 @@ TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) 
   EXPECT_GE(d.jbox_width_joint, 0);
   EXPECT_EQ(d.jbox_inverted, 0);
   EXPECT_EQ(d.jbox_cut, 0);
-  // The shipped rows have viability bounds (none of them reached, no joint
-  // past one, standing) and soft roll / pitch rows: a residual per contact in
-  // support, none past them.
+  // The shipped rows have viability bounds (none reached standing) and soft
+  // roll / pitch rows: a residual per contact in support, none past them.
   EXPECT_EQ(d.jbox_viab, 0);
   EXPECT_EQ(d.jbox_nonviable, 0);
   for (std::size_t c = 0; c < d.soft_res.size(); ++c) {
@@ -401,8 +390,8 @@ TEST_F(LocomotionControllerTest, TheDiagRecordsTheContactAnchorsAndTheJointBox) 
   EXPECT_EQ(f.jbox_cut, -1);
 }
 
-// Hard contact rows and the one-tick joint box (the keys' absence), as the
-// log records them: no soft residual and no viability count.
+// Hard contact rows and the one-tick joint box (keys absent): no soft residual,
+// no viability count.
 TEST_F(LocomotionControllerTest, TheDiagRecordsNoSoftResidualOrViabilityWithoutTheKeys) {
   YAML::Node cfg = ShippedConfig();
   YAML::Node qp = cfg["whole_body_qp"];
@@ -434,7 +423,7 @@ TEST_F(LocomotionControllerTest, ActivationWithTheCauseStillThereWaitsOnDamping)
   ExpectDamping(out);
 }
 
-// ── E-STOP ──────────────────────────────────────────────────────────────────
+// E-STOP.
 
 TEST_F(LocomotionControllerTest, EstopDampsAndTheClearReLatchesFromWhereTheRobotIs) {
   BringUp();
@@ -449,7 +438,7 @@ TEST_F(LocomotionControllerTest, EstopDampsAndTheClearReLatchesFromWhereTheRobot
   ExpectServoTargetFromMeasurement(out);
 }
 
-// ── Refusals ────────────────────────────────────────────────────────────────
+// Refusals.
 
 TEST(LocomotionControllerConfig, RefusesEachMalformedRuntimeSection) {
   const auto refused = [](const std::function<void(YAML::Node&)>& spoil, const char* what) {
@@ -495,32 +484,26 @@ TEST_F(LocomotionControllerTest, RefusesTopicsOutOfDeviceOrderAndGainsOfTheWrong
     topics["g1"] = YAML::Clone(cfg["topics"]["g1"]);
     cfg["topics"] = topics;
     auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_order");
-    LocomotionController ctrl("");
-    ctrl.SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-    ctrl.SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-    ctrl.SetControlRate(fx::kShippedProfileControlRateHz);
-    EXPECT_NE(ctrl.PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    auto ctrl = MakeController();
+    EXPECT_NE(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
   }
   {
     YAML::Node cfg = YAML::Clone(ShippedConfig());
     cfg["pd_feedforward"]["kp"].push_back(10.0);
     auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_len");
-    LocomotionController ctrl("");
-    ctrl.SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-    ctrl.SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-    ctrl.SetControlRate(fx::kShippedProfileControlRateHz);
-    ASSERT_EQ(ctrl.PreConfigure(node, cfg), CallbackReturn::SUCCESS);
-    ctrl.SetDeviceNameConfigs(ShippedDevices(cfg));
-    EXPECT_EQ(ctrl.on_configure(rclcpp_lifecycle::State{}, node, cfg), CallbackReturn::FAILURE);
-    EXPECT_NE(ctrl.ConfigError().find("one gain per body joint"), std::string::npos)
-        << ctrl.ConfigError();
+    auto ctrl = MakeController();
+    ASSERT_EQ(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl->SetDeviceNameConfigs(ShippedDevices(cfg));
+    EXPECT_EQ(ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg), CallbackReturn::FAILURE);
+    EXPECT_NE(ctrl->ConfigError().find("one gain per body joint"), std::string::npos)
+        << ctrl->ConfigError();
   }
 }
 
 // The IMU sites are read by position, so the list the manager hands over from
-// the body backend (cm_imu_site_names.<group>) has to be model.imu.sites in
-// order. A node that carries no such list (no manager built it) gives nothing
-// to compare — every other test in this file configures that way.
+// the body backend (cm_imu_site_names.<group>) must be model.imu.sites in order.
+// A node without the list (no manager) gives nothing to compare, as in every
+// other test of this file.
 TEST_F(LocomotionControllerTest, RefusesAnImuSiteOrderThatIsNotTheBackends) {
   const YAML::Node shipped = ShippedConfig();
   const auto group = shipped["model"]["body_group"].as<std::string>();
@@ -561,25 +544,29 @@ TEST_F(LocomotionControllerTest, RefusesAnImuSiteOrderThatIsNotTheBackends) {
       << why;
 }
 
-// ── The hand hold's feedforward (#1289) ────────────────────────────────────
-
+// The hand hold's feedforward (#1289).
 class LocomotionHandFeedforwardTest : public LocomotionControllerTest {
  protected:
-  // The hand bent off its seed, the base tilted (the pose guard refuses only
-  // the latch, not the hand's gravity), standing otherwise.
-  void BringUpTilted() {
-    BringUp();
+  // A hand bent off its seed.
+  void BendHand() {
     auto& hand = state_.devices[kHand];
     for (int c = 0; c < hand.num_channels; ++c) {
       hand.positions[static_cast<std::size_t>(c)] = 0.05 + 0.03 * static_cast<double>(c % 3);
     }
-    const Eigen::Quaterniond tilt(Eigen::AngleAxisd(0.2, Eigen::Vector3d::UnitX()) *
-                                  Eigen::AngleAxisd(-0.15, Eigen::Vector3d::UnitY()));
-    auto& pose = state_.devices[kBody].base_pose;
-    pose[3] = tilt.x();
-    pose[4] = tilt.y();
-    pose[5] = tilt.z();
-    pose[6] = tilt.w();
+  }
+
+  // Past one tick's seed increment of the projection.
+  void JumpHand(int num_channels) {
+    for (int c = 0; c < num_channels; ++c) {
+      state_.devices[kHand].positions[static_cast<std::size_t>(c)] += 0.3;
+    }
+  }
+
+  // The hand bent, the base tilted (the pose guard refuses only the latch, not
+  // the hand's gravity), standing otherwise.
+  void BringUpTilted() {
+    BringUp();
+    BendHand();
   }
 
   // Ticks until the hand is in pd_feedforward, then until its projection has
@@ -660,10 +647,7 @@ TEST_F(LocomotionHandFeedforwardTest, TheGainScalesItAndMaxTorqueClampsIt) {
   ConfigureWithDevices(cfg, devices);
   Activate();
   MakeStanding();
-  auto& hand = state_.devices[kHand];
-  for (int c = 0; c < hand.num_channels; ++c) {
-    hand.positions[static_cast<std::size_t>(c)] = 0.05 + 0.03 * static_cast<double>(c % 3);
-  }
+  BendHand();
   ASSERT_TRUE(SettleHand());
   const auto& out = last_out_.devices[kHand];
   const auto expected = ExpectedFeedforward(0.5);
@@ -676,9 +660,9 @@ TEST_F(LocomotionHandFeedforwardTest, TheGainScalesItAndMaxTorqueClampsIt) {
   EXPECT_TRUE(clamped) << "the bound never bit — the case tests nothing";
 }
 
-// Once on its gravity a hand stays in pd_feedforward through an E-STOP edge
-// and a fault reset (each switch would move the simulator's lift on and off);
-// a new activation starts it in the kPosition hold again until its gravity is
+// Once on its gravity a hand stays in pd_feedforward through an E-STOP edge and
+// a fault reset (each switch would move the simulator's lift on and off); a new
+// activation starts it in the kPosition hold again until its gravity is
 // evaluated — here held off by a hand far from where the projection is.
 TEST_F(LocomotionHandFeedforwardTest, OnlyANewActivationReturnsTheHandToPosition) {
   BringUpTilted();
@@ -696,10 +680,7 @@ TEST_F(LocomotionHandFeedforwardTest, OnlyANewActivationReturnsTheHandToPosition
 
   Deactivate();
   Activate();
-  auto& hand = state_.devices[kHand];
-  for (int c = 0; c < hand.num_channels; ++c) {
-    hand.positions[static_cast<std::size_t>(c)] += 0.3;  // past one tick's seed increment
-  }
+  JumpHand(state_.devices[kHand].num_channels);
   EXPECT_EQ(Tick().devices[kHand].command_type, rtc::CommandType::kPosition)
       << "the projection walks in: no gravity yet this session";
   EXPECT_EQ(ctrl_->LastDiag().hand_ff_mask, 0U);
@@ -714,10 +695,7 @@ TEST_F(LocomotionHandFeedforwardTest, ATickWithoutGravityKeepsTheLastFeedforward
   ASSERT_TRUE(SettleHand());
   const auto before = last_out_.devices[kHand].feedforward;
   const int nc = last_out_.devices[kHand].num_channels;
-  auto& hand = state_.devices[kHand];
-  for (int c = 0; c < nc; ++c) {
-    hand.positions[static_cast<std::size_t>(c)] += 0.3;
-  }
+  JumpHand(nc);
   const auto held = Tick();
   ASSERT_EQ(held.devices[kHand].command_type, rtc::CommandType::kPdFeedforward);
   EXPECT_GT(ctrl_->LastDiag().hand_gravity_held, 0U);
@@ -732,8 +710,8 @@ TEST_F(LocomotionHandFeedforwardTest, ATickWithoutGravityKeepsTheLastFeedforward
   EXPECT_EQ(ctrl_->LastDiag().hand_gravity_age, 2U);
 }
 
-// gravity_gain 0: no model — pd_feedforward with no feedforward from the
-// first readable tick (the diagnostic arm of the hand's own servo).
+// gravity_gain 0: no model — pd_feedforward with no feedforward from the first
+// readable tick.
 TEST_F(LocomotionHandFeedforwardTest, AZeroGainSendsPdFeedforwardWithNone) {
   YAML::Node cfg = YAML::Clone(ShippedConfig());
   cfg["hand_feedforward"]["gravity_gain"] = 0.0;
@@ -768,14 +746,11 @@ TEST_F(LocomotionHandFeedforwardTest, RefusesAGainOutOfRangeAndAHandWithoutMaxTo
     auto devices = ShippedDevices(cfg);
     devices.at("p1b").joint_limits->max_torque = std::move(max_torque);
     auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_hand_ff");
-    LocomotionController ctrl("");
-    ctrl.SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-    ctrl.SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-    ctrl.SetControlRate(fx::kShippedProfileControlRateHz);
-    EXPECT_EQ(ctrl.PreConfigure(node, cfg), CallbackReturn::SUCCESS);
-    ctrl.SetDeviceNameConfigs(devices);
-    const auto r = ctrl.on_configure(rclcpp_lifecycle::State{}, node, cfg);
-    *why = ctrl.ConfigError();
+    auto ctrl = MakeController();
+    EXPECT_EQ(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl->SetDeviceNameConfigs(devices);
+    const auto r = ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg);
+    *why = ctrl->ConfigError();
     return r;
   };
   const auto n = ShippedDevices(base).at("p1b").joint_state_names.size();

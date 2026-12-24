@@ -32,13 +32,17 @@ constexpr double kDt = 1.0 / kRateHz;
 const std::vector<std::string> kTipLinks = {"thumb_tip_link", "index_tip_link", "middle_tip_link",
                                             "ring_tip_link"};
 
-// Minimal production-shaped pull_estimator block. The per-contact gate normal
-// is derived per tick from the (signed) plane normal: thumb gets -n, the
-// opposing fingers +n, so an opposing squeeze cancels and f_n is positive for
-// both. With plane_normal [0,0,1] this reproduces the old thumb-below (-z),
-// index/middle-above (+z) convention.
+DemoSharedConfig ParseShared(const std::string& yaml) {
+  DemoSharedConfig cfg;
+  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
+  return cfg;
+}
+
+// Minimal production-shaped pull_estimator block. The gate normal is derived
+// per tick from the signed plane normal (thumb −n, opposing fingers +n), so an
+// opposing squeeze cancels and f_n is positive for both.
 DemoSharedConfig MakeSharedConfig(const std::string& extra_yaml = "") {
-  const std::string yaml = R"(
+  return ParseShared(R"(
 demo_shared:
   pull_estimator:
     enabled: true
@@ -57,10 +61,13 @@ demo_shared:
       middle:
         link: "middle_tip_link"
         force_sign: 1.0
-)" + extra_yaml;
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
-  return cfg;
+)" + extra_yaml);
+}
+
+// Configure and require an enabled estimator.
+void ConfigureEnabled(const DemoSharedConfig& cfg, PullEstimatorWiring& w) {
+  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
+  ASSERT_TRUE(w.enabled());
 }
 
 // Stage a 3-contact opposing pinch: forces are finger-on-object (force_sign
@@ -104,8 +111,7 @@ const rtc::grasp::PullEstimate& SettleTicks(PullEstimatorWiring& w, bool grasp_d
 TEST(PullEstimatorWiring, EstopTickInvalidatesAndDecaysTheEstimate) {
   const DemoSharedConfig cfg = MakeSharedConfig();
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StagePinchInputs(w, Eigen::Vector3d(3.0, 0.0, 0.0));
   const rtc::grasp::PullEstimate& live = SettleTicks(w, /*grasp_detected=*/true, 200);
@@ -114,8 +120,7 @@ TEST(PullEstimatorWiring, EstopTickInvalidatesAndDecaysTheEstimate) {
   ASSERT_GT(live_magnitude, 0.1);
 
   // Inputs stay staged from the last live tick: the E-STOP tick must ignore
-  // them, not re-use them. This is the failure mode the fix exists for — a
-  // frozen valid=1 estimate published under the E-STOP tick's stamp.
+  // them, or a frozen valid=1 estimate is published under its stamp.
   rtc::grasp::PullEstimateData out{};
   integrated_bringup::StageEstopPullTick(w, kDt, out);
 
@@ -142,22 +147,19 @@ TEST(PullEstimatorWiring, EstopTickIsANoOpOnADisabledWiring) {
   out.magnitude = 7.0F;
   out.valid = true;
   integrated_bringup::StageEstopPullTick(w, kDt, out);
-  // A disabled wiring publishes nothing of its own; the caller's field is left
-  // exactly as it found it rather than being zeroed by a channel that is off.
+  // A disabled wiring leaves the caller's field as found, not zeroed.
   EXPECT_TRUE(out.valid);
   EXPECT_FLOAT_EQ(out.magnitude, 7.0F);
 }
 
 TEST(PullEstimatorWiring, EstopTickClearsTheBaselineArmingEdge) {
-  // A grasp that was detected before the E-STOP must not arm a baseline
-  // against the stopped tick's forces: the edge detector is reset, so the
-  // rising edge is re-required after release.
+  // A grasp detected before the E-STOP must not arm a baseline against the
+  // stopped tick's forces: the rising edge is re-required after release.
   const DemoSharedConfig cfg = MakeSharedConfig(R"(
     use_baseline_subtraction: true
 )");
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
   ASSERT_TRUE(w.use_baseline);
 
   StagePinchInputs(w, Eigen::Vector3d(2.0, 0.0, 0.0));
@@ -172,9 +174,7 @@ TEST(PullEstimatorWiring, EstopTickClearsTheBaselineArmingEdge) {
 TEST(PullEstimatorWiring, ConfigureResolvesSlotsAndThumbRole) {
   const DemoSharedConfig cfg = MakeSharedConfig();
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
   EXPECT_EQ(w.num_contacts, 3);
   EXPECT_EQ(w.slot[0], 0);  // thumb → tip_links[0]
   EXPECT_EQ(w.slot[1], 1);
@@ -224,15 +224,13 @@ TEST(PullEstimatorWiring, ConfigureThrowsWithoutThumbRole) {
 TEST(PullEstimatorWiring, DerivesSignedPinchNormalPerContact) {
   const DemoSharedConfig cfg = MakeSharedConfig();  // fixed plane_normal [0,0,1]
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StagePinchInputs(w, Eigen::Vector3d(1.0, 0.0, 0.0));
   (void)UpdatePullEstimator(w, /*grasp_detected=*/true, kDt);
 
-  // Thumb normal = -plane_normal; opposing fingers = +plane_normal. This is the
-  // FK-derived gate normal, independent of the (identity here) fingertip
-  // rotation — the fix that lets it track the grasp axis on hemispherical tips.
+  // Thumb normal = −plane_normal, opposing = +plane_normal: the FK-derived gate
+  // normal, independent of the fingertip rotation (hemispherical tips).
   EXPECT_NEAR((w.inputs[0].contact_normal - Eigen::Vector3d(0.0, 0.0, -1.0)).norm(), 0.0, 1e-9);
   EXPECT_NEAR((w.inputs[1].contact_normal - Eigen::Vector3d(0.0, 0.0, 1.0)).norm(), 0.0, 1e-9);
   EXPECT_NEAR((w.inputs[2].contact_normal - Eigen::Vector3d(0.0, 0.0, 1.0)).norm(), 0.0, 1e-9);
@@ -241,8 +239,7 @@ TEST(PullEstimatorWiring, DerivesSignedPinchNormalPerContact) {
 TEST(PullEstimatorWiring, FixedNormalInPlanePull) {
   const DemoSharedConfig cfg = MakeSharedConfig();
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StagePinchInputs(w, Eigen::Vector3d(1.5, 0.0, 0.0));
   const rtc::grasp::PullEstimate& est = SettleTicks(w, /*grasp_detected=*/true, 1000);
@@ -257,8 +254,7 @@ TEST(PullEstimatorWiring, PinchGeometryNormalMatchesFixed) {
   cfg.pull_plane_normal_source = integrated_bringup::PullPlaneNormalSource::kPinchGeometry;
   cfg.pull_plane_normal = Eigen::Vector3d::UnitX();  // must be ignored
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   // StagePinchInputs geometry: index/middle midpoint (0,0,0.02) − thumb (0,0,0)
   // → normal +z, identical to the fixed-normal test.
@@ -273,8 +269,7 @@ TEST(PullEstimatorWiring, PinchGeometryInvalidWithoutThumbPosition) {
   DemoSharedConfig cfg = MakeSharedConfig();
   cfg.pull_plane_normal_source = integrated_bringup::PullPlaneNormalSource::kPinchGeometry;
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StagePinchInputs(w, Eigen::Vector3d(1.0, 0.0, 0.0));
   w.position_valid[static_cast<std::size_t>(w.thumb_contact)] = false;  // thumb FK dropout
@@ -286,8 +281,7 @@ TEST(PullEstimatorWiring, BaselineArmsOnGraspRisingEdge) {
   DemoSharedConfig cfg = MakeSharedConfig();
   cfg.pull_use_baseline_subtraction = true;
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   // Constant in-plane bias present before the grasp is established.
   StagePinchInputs(w, Eigen::Vector3d(1.0, 0.0, 0.0));
@@ -307,15 +301,12 @@ TEST(PullEstimatorWiring, BaselineArmsOnGraspRisingEdge) {
 }
 
 // ── Observed grasp shape ────────────────────────────────────────────────────
-// The fixture above places index/middle symmetrically about the thumb, so a
-// touch-selected axis and an all-tips centroid coincide — it cannot tell the
-// two apart. These use four *asymmetric* tips, chosen so that no candidate
-// opposing set shares an axis with another (in particular the three-tip
-// centroid is not any single tip's position, which would let the four-finger
-// case pass even with the centroid arithmetic wrong).
+// The symmetric fixture above cannot tell a touch-selected axis from an all-tips
+// centroid. These use four asymmetric tips where no candidate opposing set
+// shares an axis (the three-tip centroid is no single tip's position).
 
-// Enough ticks for the touch hysteresis to latch and the axis to converge; the
-// filtered estimate is not settled to steady state at this count.
+// Enough ticks to latch the touch hysteresis and converge the axis (the
+// filtered estimate is not settled yet).
 constexpr int kShapeSettleTicks = 50;
 // ~1 s at 500 Hz — long enough for the 5 Hz output filter to settle.
 constexpr int kFilterSettleTicks = 500;
@@ -324,6 +315,7 @@ const Eigen::Vector3d kThumbPos(0.0, 0.0, 0.0);
 const Eigen::Vector3d kIndexPos(0.0, 0.03, 0.02);
 const Eigen::Vector3d kMiddlePos(0.0, 0.0, 0.025);
 const Eigen::Vector3d kRingPos(0.0, -0.04, 0.015);
+const std::array<Eigen::Vector3d, 4> kTipPos = {kThumbPos, kIndexPos, kMiddlePos, kRingPos};
 
 // Contact-index bitmask over {thumb=0, index=1, middle=2, ring=3}, matching
 // PullEstimatorWiring::opposing_mask (which never sets the thumb's bit).
@@ -355,19 +347,20 @@ demo_shared:
         link: "ring_tip_link"
         force_sign: 1.0
 )";
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
-  return cfg;
+  return ParseShared(yaml);
+}
+
+bool Touches(std::uint8_t touching, int k) {
+  return (touching & (1U << static_cast<unsigned>(k))) != 0U;
 }
 
 // Un-normalized pinch axis (opposing centroid − thumb) for a touching set.
 Eigen::Vector3d ExpectedAxis(std::uint8_t touching) {
-  const std::array<Eigen::Vector3d, 4> pos = {kThumbPos, kIndexPos, kMiddlePos, kRingPos};
   Eigen::Vector3d sum = Eigen::Vector3d::Zero();
   int n = 0;
   for (int k = 1; k < 4; ++k) {
-    if ((touching & (1U << static_cast<unsigned>(k))) != 0U) {
-      sum += pos[static_cast<std::size_t>(k)];
+    if (Touches(touching, k)) {
+      sum += kTipPos[static_cast<std::size_t>(k)];
       ++n;
     }
   }
@@ -380,25 +373,21 @@ Eigen::Vector3d ExpectedRaw(const Eigen::Vector3d& total, const Eigen::Vector3d&
   return -(total - n * n.dot(total));
 }
 
-// Stage the four tips with FK always valid, but a squeeze force only on the
-// contacts named in `touching`. A non-touching tip keeps a valid *sensor*
-// reading of zero — exactly the case that used to drag the axis: FK-valid but
-// not gripping. The squeeze deliberately does not cancel (thumb +3, each
-// opposing tip -1.5), so the residual is observable and the tests can tell
-// which plane it was projected onto. `pull` is shared over the touching tips so
-// their sum reproduces the external load exactly.
+// FK valid on all four tips, force only on the contacts in `touching`: the
+// others read zero (FK-valid but not gripping). The squeeze deliberately does
+// not cancel (thumb +3, opposing −1.5 each) so the residual shows the projection
+// plane. `pull` is shared over the touching tips, summing to the external load.
 void StageFourTipInputs(PullEstimatorWiring& w, std::uint8_t touching,
                         const Eigen::Vector3d& pull = Eigen::Vector3d::Zero()) {
-  const std::array<Eigen::Vector3d, 4> pos = {kThumbPos, kIndexPos, kMiddlePos, kRingPos};
   int n_touching = 0;
   for (int k = 0; k < 4; ++k) {
-    if ((touching & (1U << static_cast<unsigned>(k))) != 0U) {
+    if (Touches(touching, k)) {
       ++n_touching;
     }
   }
   for (int k = 0; k < w.num_contacts; ++k) {
     const auto ki = static_cast<std::size_t>(k);
-    const bool touches = (touching & (1U << static_cast<unsigned>(k))) != 0U;
+    const bool touches = Touches(touching, k);
     auto& in = w.inputs[ki];
     in.valid = true;  // sensor is healthy either way; only the force differs
     in.rotation = Eigen::Matrix3d::Identity();
@@ -406,7 +395,7 @@ void StageFourTipInputs(PullEstimatorWiring& w, std::uint8_t touching,
     const Eigen::Vector3d share =
         (n_touching > 0) ? Eigen::Vector3d(-pull / static_cast<double>(n_touching)) : pull;
     in.force = touches ? Eigen::Vector3d(share.x(), share.y(), fz) : Eigen::Vector3d::Zero();
-    w.positions[ki] = pos[ki];
+    w.positions[ki] = kTipPos[ki];
     w.position_valid[ki] = true;
   }
 }
@@ -427,8 +416,7 @@ TEST(PullEstimatorWiring, PinchAxisFollowsTheTouchingTipsOnly) {
            4},
   };
 
-  // The fixture must be able to tell the four axes apart, or these assertions
-  // would also pass on a wrong opposing set.
+  // The fixture must tell the four axes apart, or a wrong opposing set passes.
   for (std::size_t a = 0; a < cases.size(); ++a) {
     for (std::size_t b = a + 1; b < cases.size(); ++b) {
       ASSERT_GT((ExpectedAxis(cases[a].touching).normalized() -
@@ -442,23 +430,21 @@ TEST(PullEstimatorWiring, PinchAxisFollowsTheTouchingTipsOnly) {
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
     PullEstimatorWiring w;
-    ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-    ASSERT_TRUE(w.enabled());
+    ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
     StageFourTipInputs(w, c.touching);
     const rtc::grasp::PullEstimate& est =
         SettleTicks(w, /*grasp_detected=*/true, kShapeSettleTicks);
     ASSERT_TRUE(est.valid);
 
-    // The axis is observable through the per-contact gate normal: opposing tips
-    // get +n̂, the thumb -n̂.
+    // The axis is observable through the gate normal: opposing +n̂, thumb −n̂.
     const Eigen::Vector3d expected = ExpectedAxis(c.touching).normalized();
     EXPECT_EQ(w.opposing_mask, c.expected_mask);
     EXPECT_NEAR(
         (w.inputs[static_cast<std::size_t>(w.thumb_contact)].contact_normal + expected).norm(), 0.0,
         1e-9);
     for (int k = 1; k < 4; ++k) {
-      if ((c.expected_mask & (1U << static_cast<unsigned>(k))) != 0U) {
+      if (Touches(c.expected_mask, k)) {
         EXPECT_NEAR((w.inputs[static_cast<std::size_t>(k)].contact_normal - expected).norm(), 0.0,
                     1e-9)
             << "contact " << k;
@@ -470,12 +456,10 @@ TEST(PullEstimatorWiring, PinchAxisFollowsTheTouchingTipsOnly) {
 }
 
 TEST(PullEstimatorWiring, IdleTipDoesNotSkewTheAxisOrTheEstimate) {
-  // Regression: the axis used to be the centroid of every FK-valid non-thumb
-  // tip, so a middle/ring finger merely hovering nearby tilted the pinch plane
-  // — and with it the projection that produces the published force.
+  // Regression: an idle middle/ring finger hovering nearby must not tilt the
+  // pinch plane, and with it the published force.
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
   StageFourTipInputs(w, kThumb | kIndex);
   const rtc::grasp::PullEstimate& est = SettleTicks(w, true, kShapeSettleTicks);
@@ -496,13 +480,10 @@ TEST(PullEstimatorWiring, IdleTipDoesNotSkewTheAxisOrTheEstimate) {
 }
 
 TEST(PullEstimatorWiring, NoAxisIsInventedBeforeTheFirstTouch) {
-  // Selection is axis-independent (touch hysteresis on |f_obj|), so there is no
-  // circular cold start to bootstrap around: the first tick simply has no
-  // opposing set and reports invalid, and the second already has the real axis.
-  // No sample is ever published against a guessed plane.
+  // Touch selection is axis-independent, so there is no circular cold start: the
+  // first tick is invalid, the second has the real axis, none uses a guess.
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
   StageFourTipInputs(w, kThumb | kIndex);
   const rtc::grasp::PullEstimate& first = UpdatePullEstimator(w, true, kDt);
@@ -517,8 +498,7 @@ TEST(PullEstimatorWiring, NoAxisIsInventedBeforeTheFirstTouch) {
 
 TEST(PullEstimatorWiring, ShapeChangeRetargetsTheAxis) {
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
   StageFourTipInputs(w, kThumb | kIndex);
   (void)SettleTicks(w, true, kShapeSettleTicks);
@@ -533,18 +513,13 @@ TEST(PullEstimatorWiring, ShapeChangeRetargetsTheAxis) {
 }
 
 TEST(PullEstimatorWiring, TipParkedInTheHysteresisBandDoesNotChatter) {
-  // Regression: selecting the opposing set from contact_active made the axis a
-  // function of the latch state and the latch a function of the axis. The ON
-  // and OFF tests then saw two different axes, so a marginal tip could flap in
-  // and out of the mask every tick and step the whole in-plane basis with it.
-  // Touch selection is axis-independent, so a tip parked between the two
-  // thresholds is decided once by its own hysteresis and then holds.
+  // Regression: selecting the opposing set from contact_active made axis and
+  // latch depend on each other, so a marginal tip could flap every tick. A tip
+  // parked between the thresholds is decided once by its own hysteresis.
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
-  // index grips firmly; middle sits at |f| = 0.3 N — above contact_off (0.2)
-  // but below contact_on (0.5), i.e. inside the band and never latched.
+  // middle at |f| = 0.3 N: inside the band (off 0.2, on 0.5), never latched.
   StageFourTipInputs(w, kThumb | kIndex | kMiddle);
   w.inputs[2].force = Eigen::Vector3d(0.0, 0.0, -0.3);
   (void)SettleTicks(w, true, kShapeSettleTicks);
@@ -558,35 +533,28 @@ TEST(PullEstimatorWiring, TipParkedInTheHysteresisBandDoesNotChatter) {
 }
 
 TEST(PullEstimatorWiring, BaselineArmsOnTheEdgeAndFollowsTheAxis) {
-  // The baseline stores the *unprojected* reference wrench, so a regrip that
-  // rotates the pinch plane carries the subtraction with it. A pre-projected
-  // snapshot would leave a constant residual in the new plane, and re-arming on
-  // the shape change instead would capture whatever load happened to be present
-  // at that moment.
+  // The baseline stores the UNPROJECTED wrench, so a regrip that rotates the
+  // plane carries the subtraction; a pre-projected snapshot leaves a residual.
   DemoSharedConfig cfg = MakeFourTipPinchConfig();
   cfg.pull_use_baseline_subtraction = true;
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
-  // Tick 1 has no axis yet (nothing latched) so nothing is captured; tick 2 is
-  // the first valid one and takes the snapshot.
+  // Tick 1 has no axis yet; tick 2 is the first valid one and snapshots.
   StageFourTipInputs(w, kThumb | kIndex);
   const rtc::grasp::PullEstimate& armed = SettleTicks(w, /*grasp_detected=*/true, 2);
   ASSERT_TRUE(armed.valid);
   EXPECT_TRUE(armed.baseline_applied);
   EXPECT_NEAR(armed.force_raw.norm(), 0.0, 1e-12);
 
-  // Regrip to a plane ~34 deg away. The staged wrench sum is identical, so any
-  // residual here is purely the baseline failing to follow the plane.
+  // Regrip ~34 deg away, same wrench sum: any residual is the baseline failing.
   StageFourTipInputs(w, kThumb | kMiddle);
   const rtc::grasp::PullEstimate& after = SettleTicks(w, true, kShapeSettleTicks);
   ASSERT_TRUE(after.valid);
   EXPECT_EQ(w.opposing_mask, kMiddle);
   EXPECT_NEAR(after.force_raw.norm(), 0.0, 1e-12);
 
-  // The fixture discriminates: a snapshot captured pre-projected on the old
-  // plane would leave this much residual on the new one.
+  // The fixture discriminates: a pre-projected snapshot would leave this much.
   const Eigen::Vector3d total(0.0, 0.0, 1.5);
   const Eigen::Vector3d stale_residual =
       ExpectedRaw(total, ExpectedAxis(kMiddle)) - ExpectedRaw(total, ExpectedAxis(kIndex));
@@ -597,11 +565,10 @@ TEST(PullEstimatorWiring, PullIsRecoveredUnderAChangingContactSet) {
   // The gate normal is only half the story — the same axis drives the in-plane
   // projection that produces the published number.
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(MakeFourTipPinchConfig(), kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(MakeFourTipPinchConfig(), w));
 
-  // A pull along +x is in-plane for every candidate axis here (they all lie in
-  // the y-z plane), so the same load must be recovered whatever the shape.
+  // +x is in-plane for every candidate axis (all in y-z), so the load must be
+  // recovered whatever the shape.
   const Eigen::Vector3d pull(1.0, 0.0, 0.0);
 
   StageFourTipInputs(w, kThumb | kIndex, pull);
@@ -621,8 +588,7 @@ TEST(PullEstimatorWiring, ResetRtStateDropsTheGraspEdgeAndTheContactSet) {
   DemoSharedConfig cfg = MakeFourTipPinchConfig();
   cfg.pull_use_baseline_subtraction = true;
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StageFourTipInputs(w, kThumb | kIndex);
   const rtc::grasp::PullEstimate& settled = SettleTicks(w, true, kShapeSettleTicks);
@@ -636,9 +602,7 @@ TEST(PullEstimatorWiring, ResetRtStateDropsTheGraspEdgeAndTheContactSet) {
   EXPECT_EQ(w.opposing_mask, 0);
   EXPECT_FALSE(w.estimator->estimate().baseline_applied);
 
-  // Re-activation: grasp_detected is high from the first tick again, and that
-  // must read as a fresh rising edge rather than being swallowed by the state
-  // left over from before the gap.
+  // Re-activation: a grasp_detected high from tick one must read as a fresh edge.
   StageFourTipInputs(w, kThumb | kIndex);
   const rtc::grasp::PullEstimate& first = UpdatePullEstimator(w, true, kDt);
   EXPECT_EQ(w.opposing_mask, 0) << "touch hysteresis must start from cold";
@@ -649,13 +613,9 @@ TEST(PullEstimatorWiring, ResetRtStateDropsTheGraspEdgeAndTheContactSet) {
 }
 
 TEST(PullEstimatorWiring, ConfigureThrowsWithoutAnOpposingTipUnderPinchGeometry) {
-  // A thumb-only pinch_geometry config can never form a pair: the opposing set
-  // is empty forever and every tick decays to invalid. Fail at configure.
-  //
-  // min_valid_contacts is pinned to 1 so this isolates the opposing-tip rule:
-  // leaving it at the default 2 with one tip now trips the earlier
-  // contact-count check in PullForceEstimator::Init instead (#234 P-6), and
-  // the test would pass without exercising the rule it names.
+  // A thumb-only pinch_geometry config can never form a pair: fail at configure.
+  // min_valid_contacts is 1 to isolate this rule from the contact-count check in
+  // PullForceEstimator::Init (#234 P-6).
   const std::string yaml = R"(
 demo_shared:
   pull_estimator:
@@ -667,18 +627,15 @@ demo_shared:
       thumb:
         link: "thumb_tip_link"
 )";
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
+  const DemoSharedConfig cfg = ParseShared(yaml);
   PullEstimatorWiring w;
   EXPECT_THROW(ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w), std::runtime_error);
-  // A throw must leave the wiring disabled — "enabled with zero contacts" would
-  // drive Update() with an empty input span on every tick.
+  // A throw must leave the wiring disabled, not "enabled with zero contacts".
   EXPECT_FALSE(w.enabled());
 }
 
 TEST(PullEstimatorWiring, ConfigureAllowsASingleTipUnderAFixedNormal) {
-  // The fixed normal never consults the opposing set, so the opposing-tip
-  // requirement does not apply to it.
+  // The fixed normal never consults the opposing set.
   const std::string yaml = R"(
 demo_shared:
   pull_estimator:
@@ -691,8 +648,7 @@ demo_shared:
       thumb:
         link: "thumb_tip_link"
 )";
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
+  const DemoSharedConfig cfg = ParseShared(yaml);
   PullEstimatorWiring w;
   ASSERT_NO_THROW(ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w));
   EXPECT_TRUE(w.enabled());
@@ -700,10 +656,8 @@ demo_shared:
 }
 
 TEST(PullEstimatorWiring, ConfigureThrowsOnRepeatedRole) {
-  // Roles key the per-tip config block and pick the thumb, so a repeat resolves
-  // both entries to the same link and slot: the tip is double-counted in the
-  // sum, and a repeated "thumb" leaves the pinch axis identically zero (the
-  // last match wins as the thumb, its twin becomes the opposing tip).
+  // Roles key the tip blocks and pick the thumb: a repeat double-counts a tip,
+  // and a repeated "thumb" leaves the pinch axis identically zero.
   const std::string yaml = R"(
 demo_shared:
   pull_estimator:
@@ -714,8 +668,7 @@ demo_shared:
       thumb:
         link: "thumb_tip_link"
 )";
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
+  const DemoSharedConfig cfg = ParseShared(yaml);
   PullEstimatorWiring w;
   EXPECT_THROW(ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w), std::runtime_error);
   EXPECT_FALSE(w.enabled());
@@ -724,9 +677,7 @@ demo_shared:
 // ── #234: configure-time gates and the mask bit-order record ────────────────
 
 TEST(PullEstimatorWiring, ConfigureThrowsOnADegenerateFixedNormal) {
-  // The fixed normal is divided by its own norm every tick, so a zero vector
-  // makes every estimate permanently invalid with no configure-time signal —
-  // the same silent-misconfiguration class as an unresolvable tip link.
+  // A zero fixed normal would make every estimate invalid with no signal.
   for (const char* normal : {"[0.0, 0.0, 0.0]", "[.nan, 0.0, 1.0]"}) {
     const std::string yaml = std::string(R"(
     plane_normal: )") + normal +
@@ -743,8 +694,7 @@ TEST(PullEstimatorWiring, ConfigureThrowsOnADegenerateFixedNormal) {
 }
 
 TEST(PullEstimatorWiring, ADegenerateFixedNormalIsIgnoredUnderPinchGeometry) {
-  // Pinch geometry derives its own normal, so the fixed one is unused there and
-  // must not fail a config that never reads it.
+  // Pinch geometry derives its own normal, so an unused one must not fail.
   const std::string yaml = R"(
 demo_shared:
   pull_estimator:
@@ -759,24 +709,20 @@ demo_shared:
       index:
         link: "index_tip_link"
 )";
-  DemoSharedConfig cfg;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], cfg);
+  const DemoSharedConfig cfg = ParseShared(yaml);
   PullEstimatorWiring w;
   EXPECT_NO_THROW(ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w));
   EXPECT_TRUE(w.enabled());
 }
 
 TEST(PullEstimatorWiring, PinchDerivedBasisIsReconstructableFromThePublishedFields) {
-  // Same wire contract as the core tests, but through the normal the wiring
-  // actually derives from FK: a consumer holding only plane_normal + basis_x +
-  // force_inplane must recover the in-plane force without knowing that the
-  // axis came from pinch geometry at all (#234 AC-1).
+  // The wire contract through the FK-derived normal: plane_normal + basis_x +
+  // force_inplane must rebuild the in-plane force (#234 AC-1).
   const DemoSharedConfig cfg = MakeSharedConfig(R"(
     plane_normal_source: "pinch_geometry"
 )");
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   StagePinchInputs(w, Eigen::Vector3d(1.2, -0.4, 0.0));
   const rtc::grasp::PullEstimate& est = SettleTicks(w, /*grasp_detected=*/true, 1000);
@@ -798,15 +744,13 @@ TEST(PullEstimatorWiring, ConfigureRecordsTheRoleOrderForTheMaskBits) {
   // record that lets the CSV header name those bits (#234 P-14).
   const DemoSharedConfig cfg = MakeSharedConfig();
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
   EXPECT_EQ(w.roles, (std::vector<std::string>{"thumb", "index", "middle"}));
   EXPECT_EQ(static_cast<int>(w.roles.size()), w.num_contacts);
 }
 
 TEST(PullEstimatorWiring, AFailedConfigureLeavesNoStaleRoleOrder) {
-  // A throw must not leave the previous run's bit order behind — the CSV header
-  // would then name bits that no longer exist.
+  // A throw must not leave the previous run's bit order for the CSV header.
   PullEstimatorWiring w;
   ConfigurePullEstimatorWiring(MakeSharedConfig(), kRateHz, kTipLinks, w);
   ASSERT_FALSE(w.roles.empty());
@@ -823,17 +767,14 @@ demo_shared:
       thumb:
         link: "no_such_link"
 )";
-  DemoSharedConfig bad;
-  integrated_bringup::ApplyDemoSharedConfig(YAML::Load(yaml)["demo_shared"], bad);
+  const DemoSharedConfig bad = ParseShared(yaml);
   EXPECT_THROW(ConfigurePullEstimatorWiring(bad, kRateHz, kTipLinks, w), std::runtime_error);
   EXPECT_FALSE(w.enabled());
   EXPECT_TRUE(w.roles.empty());
 }
 
 TEST(PullEstimatorWiring, StagedInputsAreClearedWhenTheSensorIsInvalid) {
-  // StageFkPullTickAndPublish must not leave last tick's force/rotation behind
-  // on an invalid slot (#234 P-20). Update() checks `valid` first today, so
-  // this pins the contract rather than a live bug.
+  // An invalid slot must not keep last tick's force/rotation (#234 P-20).
   struct FtData {
     bool valid{false};
     std::array<float, 3> force{};
@@ -841,8 +782,7 @@ TEST(PullEstimatorWiring, StagedInputsAreClearedWhenTheSensorIsInvalid) {
 
   const DemoSharedConfig cfg = MakeSharedConfig();
   PullEstimatorWiring w;
-  ConfigurePullEstimatorWiring(cfg, kRateHz, kTipLinks, w);
-  ASSERT_TRUE(w.enabled());
+  ASSERT_NO_FATAL_FAILURE(ConfigureEnabled(cfg, w));
 
   std::array<FtData, 4> ft{};
   std::array<Eigen::Matrix3d, 4> rot{};

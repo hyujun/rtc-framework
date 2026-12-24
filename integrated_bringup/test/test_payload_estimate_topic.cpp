@@ -1,28 +1,14 @@
 // ── #135 D12: the PayloadEstimate wire surface ───────────────────────────────
+// The risk is transcription from the flat POD to the message, not arithmetic
+// (the estimator's tests): a swapped `wrench` half (force-first POD), an
+// off-by-one `residual` bound (width chosen at configure), or dropped
+// `joint_names` (the residual's device order, else paired with a pinocchio-order
+// Jacobian) all give a well-formed, wrong message. Asymmetric values make a
+// transposition fail.
 //
-// Layer 1b deliberately shipped the observer with a CSV lane and no topic, on
-// the grounds that the fields a `PayloadEstimate` message exists to carry did
-// not exist yet. Layer 2A produced them; this file covers the topic that
-// arrived with them.
-//
-// What is actually at risk here is not arithmetic — the estimator's own tests
-// own that — but TRANSCRIPTION. The publish path copies a flat POD into a
-// structured message, and three of those copies are silently reversible:
-//   - `wrench` is force-first in the POD and force/torque-named in the message,
-//     so a swapped half produces a well-formed message that is wrong,
-//   - `residual` is bounded by a width chosen at configure time, so an
-//     off-by-one bound shifts every column after it,
-//   - `joint_names` is what makes the residual's DEVICE order readable at all;
-//     dropping it leaves an anonymous array that a consumer will pair with a
-//     pinocchio-order Jacobian and get a finite, smooth, wrong answer.
-// Each of those is asserted below against asymmetric values, so a transposition
-// cannot pass.
-//
-// The fixture drives the real API (SetupPayloadEstimatePublisher →
-// PublishOwnedTopicsFromSnapshot) on a real LifecycleNode, then reads the
-// handle's own pre-filled message rather than subscribing: the fill is what is
-// under test, and a DDS round trip would add timing without adding evidence.
-// Mock-controller pattern follows test_controller_target_cb_group_invariant.
+// Drives SetupPayloadEstimatePublisher → PublishOwnedTopicsFromSnapshot on a
+// real LifecycleNode and reads the handle's pre-filled message: the fill is what
+// is under test, so no DDS round trip.
 
 #include "integrated_bringup/logging/momentum_observer_log_pod.hpp"
 #include "integrated_bringup/support/owned_topics.hpp"
@@ -43,8 +29,7 @@
 
 namespace integrated_bringup {
 
-// Minimal RTControllerInterface stub — the publisher helpers only need
-// `get_lifecycle_node()`, and the base's `node_` is protected.
+// Minimal stub: the publisher helpers only need `get_lifecycle_node()`.
 class PayloadTopicMockController : public rtc::RTControllerInterface {
  public:
   PayloadTopicMockController() = default;
@@ -113,8 +98,8 @@ class PayloadEstimateTopicTest : public ::testing::Test {
   void SetUp() override {
     rclcpp::NodeOptions opts;
     opts.use_global_arguments(false);
-    node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_payload_estimate_node", "",
-                                                             opts);
+    node_ =
+        std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_payload_estimate_node", "", opts);
     ctrl_ = std::make_unique<PayloadTopicMockController>();
     ctrl_->SetNodeForTest(node_);
   }
@@ -146,8 +131,7 @@ TEST_F(PayloadEstimateTopicTest, PrefillsJointNamesAndSizesTheResidualToMatch) {
 
   ASSERT_TRUE(handles_.payload_pub);
   EXPECT_EQ(handles_.payload_msg.joint_names, ArmJointNames());
-  // The two arrays index the same velocity space; a consumer reads them zipped,
-  // so a length disagreement is not a cosmetic defect.
+  // Consumers read the two arrays zipped.
   EXPECT_EQ(handles_.payload_msg.residual.size(), ArmJointNames().size());
   EXPECT_EQ(handles_.payload_msg.payload_frame, "ee_link");
 }
@@ -159,15 +143,13 @@ TEST_F(PayloadEstimateTopicTest, TruncatesToTheChannelCeilingRatherThanNamingAbs
   }
   Setup(too_many, "ee_link");
 
-  // The POD carries kMaxArmJoints entries, so naming more columns than that
-  // would promise values the row can never supply.
+  // The POD carries kMaxArmJoints entries; more names would promise absent values.
   EXPECT_EQ(handles_.payload_msg.joint_names.size(), MomentumObserverLogPod::kMaxArmJoints);
   EXPECT_EQ(handles_.payload_msg.residual.size(), MomentumObserverLogPod::kMaxArmJoints);
 }
 
 TEST_F(PayloadEstimateTopicTest, PayloadFrameIsEmptyWhenTheEstimatorIsNotConfigured) {
-  // The residual half of the message is still live in this state — that is the
-  // point of gating the publisher on the observer rather than the estimator.
+  // The residual half stays live: the publisher is gated on the observer.
   Setup(ArmJointNames(), "");
 
   ASSERT_TRUE(handles_.payload_pub);
@@ -188,9 +170,8 @@ TEST_F(PayloadEstimateTopicTest, StateFrameIdStampsTheWrenchAxisFrame) {
   Setup(ArmJointNames(), "ee_link");
   SetOwnedStateFrameId(handles_, "base_link");
 
-  // The two frames are not interchangeable: header.frame_id is the axis
-  // convention (LOCAL_WORLD_ALIGNED), payload_frame is the point the wrench
-  // acts at. Losing either makes the moment uninterpretable.
+  // Two different frames: header.frame_id is the axis convention
+  // (LOCAL_WORLD_ALIGNED), payload_frame the point the wrench acts at.
   EXPECT_EQ(handles_.payload_msg.header.frame_id, "base_link");
   EXPECT_EQ(handles_.payload_msg.payload_frame, "ee_link");
 }
@@ -228,9 +209,8 @@ TEST_F(PayloadEstimateTopicTest, WrenchKeepsForceBeforeTorque) {
   const auto pod = DistinctRow();
   Publish(pod);
 
-  // The POD is force-first. A swapped half yields a perfectly well-formed
-  // message whose mass would then be derived from a torque — so this is
-  // asserted element-wise, and the fixture signs the halves oppositely.
+  // A swapped half would derive a mass from a torque; the fixture signs the
+  // halves oppositely.
   const auto& w = handles_.payload_msg.wrench;
   EXPECT_DOUBLE_EQ(w.force.x, pod.payload_wrench[0]);
   EXPECT_DOUBLE_EQ(w.force.y, pod.payload_wrench[1]);
@@ -249,10 +229,8 @@ TEST_F(PayloadEstimateTopicTest, HeldTickIsPublishedCarryingTheFrozenResidual) {
   pod.payload_reason = 2;  // PayloadInvalidReason::kHeld
   Publish(pod);
 
-  // A held tick must not be a gap on the wire: the reason plus the frozen
-  // residual is what distinguishes "the observer stopped looking" from "the
-  // publisher is late". A zeroed residual here would instead assert that
-  // nothing is pushing the arm.
+  // A held tick must not be a gap on the wire: reason + frozen residual tells
+  // "observer stopped" from "publisher late"; zeros would claim nothing pushes.
   const auto& msg = handles_.payload_msg;
   EXPECT_FALSE(msg.residual_valid);
   EXPECT_EQ(msg.residual_reason, 2);
@@ -280,8 +258,7 @@ TEST_F(PayloadEstimateTopicTest, ResetReleasesThePublisher) {
 
   ResetOwnedTopics(handles_);
 
-  // A subsequent on_configure must be able to rebuild the channel; a leaked
-  // handle would make the second Setup a no-op against a stale node.
+  // on_configure must be able to rebuild the channel.
   EXPECT_FALSE(handles_.payload_pub);
 }
 

@@ -1,28 +1,18 @@
-// ── DemoCatchingController RT-1 zero-allocation gate, ARMED modes ─────────────
+// DemoCatchingController RT-1 zero-allocation gate, ARMED modes (the disarmed
+// hold and step paths are test_demo_catching_alloc.cpp, on a model-less
+// fixture): one gated tick in EVERY mode a trial passes through, on the real
+// UR5e+P1b model. Its own binary: alloc_gate.hpp replaces the global
+// `operator new` — one TU per binary (its contract item 1).
 //
-// test_demo_catching_alloc.cpp covers the disarmed hold and step paths on a
-// fixture with no model. This binary covers the armed tick: the
-// joint-space homing, the tracking law, the freeze, the hand sequencer, the
-// decelerating target, the hold, the return and the stop — one gated tick in
-// EVERY mode a trial passes through, on the real UR5e+P1b model.
+// The gate sees global `operator new` across translation units, so the real
+// Compute() in the integrated_bringup library; NOT Eigen's aligned_malloc (the
+// CLIK's allocation-freedom is gated in rtc_tsid). A positive control shows it
+// is armed. Publishing and the executor spin stay OUTSIDE the gate (DDS
+// allocates on publish — a known RT exception, not this tick's).
 //
-// Its own binary because alloc_gate.hpp installs a replacement global
-// `operator new` — one TU per binary (alloc_gate.hpp contract item 1).
-//
-// WHAT THIS GATE SEES. Global `operator new`, across translation units, so it
-// covers the real Compute() in the integrated_bringup library. It does NOT see
-// Eigen's aligned_malloc (the CLIK's own allocation-freedom is gated in
-// rtc_tsid); a positive control shows the gate is armed. The per-tick worst
-// execution time is recorded alongside.
-//
-// The predictions are published OUTSIDE the gate — DDS allocates on publish
-// (a known, accepted RT exception that is not this tick's) — and so is the
-// executor spin that delivers them.
-//
-// TIME IS STEPPED where the case allows: the controller reads
-// FakeSteadyClock (SetClockForTesting), advanced one control period per tick
-// instead of slept through. The fault-latch case keeps the real steady clock,
-// so the production clock read stays inside a gated Compute().
+// Time is stepped: the controller reads FakeSteadyClock (SetClockForTesting),
+// one control period per tick. The fault-latch case keeps the real steady
+// clock, so the production clock read stays inside a gated Compute().
 
 #include "catching_cloud_fixture.hpp"
 #include "catching_segment_fixture.hpp"
@@ -71,6 +61,20 @@ using rtc::catching::Mode;
 
 using namespace std::chrono_literals;
 
+/// The modes in which a case keeps publishing the ball: up to t_c, i.e. through
+/// CLOSING (a lane that went quiet at the freeze would end the trial on
+/// BALL_STALE_LONG).
+bool BallInFlight(Mode mode) {
+  return mode == Mode::kIdle || mode == Mode::kArmed || mode == Mode::kTracking ||
+         mode == Mode::kApproach || mode == Mode::kCommitted || mode == Mode::kClosing;
+}
+
+/// The modes whose tick belongs to the segment lane (TRACKING to the end of HOLD).
+bool InSegmentModes(Mode mode) {
+  return mode == Mode::kTracking || mode == Mode::kApproach || mode == Mode::kCommitted ||
+         mode == Mode::kClosing || mode == Mode::kDecel || mode == Mode::kHold;
+}
+
 TEST(DemoCatchingAllocArmed, TheGateSeesAnAllocation) {
   // Positive control: an allocation inside the gate is counted.
   rtc::testing::ScopedAllocGate gate;
@@ -86,6 +90,52 @@ struct BallLine {
   std::int64_t t_ref_ns{0};
   std::array<double, 3> vel{};
 };
+
+/// Publishes one prediction cloud (a ball at rest at `start`, or on `ball`'s
+/// line, as of the message's origin stamp) and spins it into the controller.
+void PublishBall(std::uint64_t sequence, const pinocchio::SE3& start,
+                 const std::optional<BallLine>& ball, bool twenty_points_on_a_line,
+                 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>& pub,
+                 rclcpp::executors::SingleThreadedExecutor& executor) {
+  integrated_bringup::testing::CloudSpec spec;
+  spec.n = (ball && twenty_points_on_a_line) ? 20 : 16;
+  spec.sequence = sequence;
+  spec.generation = 42;
+  const Eigen::Vector3d p = start.translation();
+  spec.p0 = {p.x(), p.y(), p.z()};
+  spec.vel = {0.0, 0.0, 0.0};
+  if (ball) {
+    const double since =
+        static_cast<double>(FakeSteadyClock::Now() - 5'000'000 - ball->t_ref_ns) * 1e-9;
+    for (std::size_t i = 0; i < 3; ++i) {
+      spec.p0[i] = ball->p_ref[i] + ball->vel[i] * since;
+      spec.vel[i] = ball->vel[i];
+    }
+  }
+  auto msg = integrated_bringup::testing::MakeCloud(spec);
+  const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count() -
+                            5'000'000;
+  msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
+  msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+  pub.publish(msg);
+  for (int i = 0; i < 8; ++i) {
+    executor.spin_some(2ms);
+  }
+}
+
+/// The fixtures' prediction publisher and the executor that delivers it.
+void StartCloudPublisher(const rclcpp_lifecycle::LifecycleNode::SharedPtr& node,
+                         const std::string& topic,
+                         rclcpp::executors::SingleThreadedExecutor::SharedPtr& executor,
+                         rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub) {
+  executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+  executor->add_node(node->get_node_base_interface());
+  rclcpp::QoS qos{rclcpp::KeepLast(1)};
+  qos.best_effort();
+  pub = node->create_publisher<sensor_msgs::msg::PointCloud2>(topic, qos);
+}
 
 class DemoCatchingAllocArmedTest : public ::testing::Test {
  protected:
@@ -155,11 +205,7 @@ class DemoCatchingAllocArmedTest : public ::testing::Test {
     ASSERT_EQ(ctrl_->GetPlannerThread(), nullptr)
         << "precondition: the planner wakes on the real clock (SetClockForTesting)";
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = ControllerState{};
     state_.num_devices = 2;
@@ -178,35 +224,7 @@ class DemoCatchingAllocArmedTest : public ::testing::Test {
   }
 
   void Publish(std::uint64_t sequence) {
-    integrated_bringup::testing::CloudSpec spec;
-    spec.n = 16;
-    spec.sequence = sequence;
-    spec.generation = 42;
-    const Eigen::Vector3d p = start_.translation();
-    spec.p0 = {p.x(), p.y(), p.z()};
-    spec.vel = {0.0, 0.0, 0.0};
-    if (ball_) {
-      // A ball on a straight line (see ball_), as the origin stamp the
-      // message will carry puts it.
-      spec.n = 20;
-      const double since =
-          static_cast<double>(FakeSteadyClock::Now() - 5'000'000 - ball_->t_ref_ns) * 1e-9;
-      for (std::size_t i = 0; i < 3; ++i) {
-        spec.p0[i] = ball_->p_ref[i] + ball_->vel[i] * since;
-        spec.vel[i] = ball_->vel[i];
-      }
-    }
-    auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::system_clock::now().time_since_epoch())
-                                  .count() -
-                              5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-    pub_->publish(msg);
-    for (int i = 0; i < 8; ++i) {
-      executor_->spin_some(2ms);
-    }
+    PublishBall(sequence, start_, ball_, /*twenty_points_on_a_line=*/true, *pub_, *executor_);
   }
 
   /// One tick with a perfect servo on both devices. `gated` wraps ONLY the
@@ -277,9 +295,9 @@ class DemoCatchingAllocArmedTest : public ::testing::Test {
   ControllerState state_{};
 };
 
-/// What the replacement-and-M2 gate needs of a robot's bring-up (the two
-/// fixtures below fill it in): the controller, its node, the independent FK of
-/// the catch frame, and the fixture's own publish / gated tick / clock step.
+/// What the replacement-and-M2 gate needs of a robot's bring-up (filled by the
+/// two fixtures below): controller, node, the independent FK of the catch frame,
+/// and the fixture's publish / gated tick / clock step.
 struct GatedRig {
   DemoCatchingController* ctrl{nullptr};
   rclcpp_lifecycle::LifecycleNode* node{nullptr};
@@ -293,12 +311,11 @@ struct GatedRig {
 };
 
 void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mode) {
-  // TRACKING → pair → following → a replacement pair (the
-  // segment box, then the plan box) → its admission tick, the waiting
-  // ticks, the plan-switch tick → COMMITTED, where a ball that crosses the
-  // close plane after t_c makes RetimeClose solve on every new snapshot and
-  // move the close → HOLD. Every Compute is gated. The box writes (this test
-  // plays the planner) are outside it.
+  // TRACKING → pair → following → a replacement pair (segment box, then plan
+  // box) → admission, waiting and plan-switch ticks → COMMITTED, where a ball
+  // crossing the close plane after t_c makes RetimeClose solve on every new
+  // snapshot and move the close → HOLD. Every Compute is gated; the box writes
+  // (this test plays the planner) are not.
   constexpr double kTcOffsetS = 0.7;  // the oracle's t_c − now
   constexpr double kBump = 0.08;
   constexpr std::int64_t kShiftNs = 20'000'000;  // the replacement's t_c − the first plan's
@@ -366,9 +383,7 @@ void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mod
   double us_worst = 0.0;
   for (int t = 0; t < 4000; ++t) {
     const Mode mode = rig.ctrl->GetMode();
-    if (t % 15 == 0 &&
-        (mode == Mode::kIdle || mode == Mode::kArmed || mode == Mode::kTracking ||
-         mode == Mode::kApproach || mode == Mode::kCommitted || mode == Mode::kClosing)) {
+    if (t % 15 == 0 && BallInFlight(mode)) {
       rig.publish(sequence++);
     }
     if (mode == Mode::kTracking) {
@@ -379,8 +394,7 @@ void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mod
       rig.ctrl->SegmentBoxForTesting().Store(base);
     } else if (!replacement_written && rig.ctrl->IsFollowingSegmentForTesting()) {
       // The replacement pair: the next plan, its catch instant a little later,
-      // and its first segment from the command the RT holds (at rest — the arm
-      // is still in the old segment's first interval).
+      // and its first segment from the RT's held command (at rest).
       new_plan = rig.ctrl->GetFollowedPlanForTesting();
       new_plan.plan_id = rig.ctrl->GetPublishedPlan().plan_id + 1;
       new_plan.t_c_ns += kShiftNs;
@@ -402,10 +416,7 @@ void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mod
     EXPECT_EQ(allocations, 0U) << "mode " << static_cast<int>(mode) << " (the tick's START mode)";
     const auto record = rig.ctrl->GetLastTickRecord();
     events.insert(static_cast<std::uint32_t>(record.segment_event));
-    const bool segment_tick = mode == Mode::kTracking || mode == Mode::kApproach ||
-                              mode == Mode::kCommitted || mode == Mode::kClosing ||
-                              mode == Mode::kDecel || mode == Mode::kHold;
-    if (segment_tick) {
+    if (InSegmentModes(mode)) {
       us_worst = std::max(us_worst, us);
     }
     if (record.segment_event == Event::kPairAdmitted) {
@@ -442,16 +453,14 @@ void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mod
   EXPECT_TRUE(saw_switch_after_pair) << "the plan switch was never gated";
   EXPECT_EQ(rig.ctrl->GetPlanReplacedCount(), 1U);
   // The gate proves nothing about M2 unless the solve ran and moved the close:
-  // the committed instant started at t_c − lead and ended near the ball's
-  // crossing less the lead (under mpc_docking the entrance plane is crossed
-  // earlier than the catch frame's origin).
+  // the instant started at t_c − lead and ended near the ball's crossing less
+  // the lead …
   EXPECT_NE(instant_first, 0);
   EXPECT_GE(retimes, 1) << "the close instant never moved: RetimeClose never solved";
   EXPECT_GT(std::abs(instant_last - (t_c_new - lead_ns)), 4'000'000)
       << "the close moved by less than two ticks";
   // … and stayed inside the solve's window (± one pre-catch interval of the
-  // committed t_c). Where exactly depends on the robot's entrance plane: the
-  // crossing of the plane s_ent moves with it (the leap hand's is 49 mm out).
+  // committed t_c); where exactly depends on the robot's entrance plane.
   EXPECT_LT(std::abs(instant_last - (t_c_new - lead_ns)), kApproachDtPreNs);
   for (const Mode m :
        {Mode::kApproach, Mode::kCommitted, Mode::kClosing, Mode::kDecel, Mode::kHold}) {
@@ -471,11 +480,9 @@ void RunGatedReplacementCase(const GatedRig& rig, const std::string& segment_mod
 
 TEST_F(DemoCatchingAllocArmedTest, EveryModeOfATrialTicksWithoutAllocating) {
   ASSERT_NO_FATAL_FAILURE(BringUp());
-  // Every tick is gated, and a mode counts as measured once a tick STARTED
-  // in it. (ARMED lasts a single tick when a ball is already in view, so
-  // "two ticks per mode" would demand a trial shape the fixture does not
-  // have.) Edge actions — the freeze, DECEL entry, RETREAT's release — run on
-  // the tick that LEAVES a mode, which is gated too.
+  // A mode counts as measured once a tick STARTED in it (ARMED lasts a single
+  // tick when a ball is already in view). Edge actions — freeze, DECEL entry,
+  // release — run on the tick that LEAVES a mode, which is gated too.
   std::set<Mode> measured;
   std::vector<int> path;
   std::vector<int> path_reason;
@@ -483,15 +490,8 @@ TEST_F(DemoCatchingAllocArmedTest, EveryModeOfATrialTicksWithoutAllocating) {
   std::uint64_t sequence = 1;
   Mode prev = ctrl_->GetMode();
   for (int t = 0; t < 4000 && measured.size() < 10; ++t) {
-    // Publish on a fixed cadence while the ball is in flight — up to t_c, i.e.
-    // through CLOSING. A lane that went quiet at the freeze would age past
-    // io.t_stale + stale_committed_max_s before t_c on this plan (COMMITTED +
-    // CLOSING is 0.36 s) and end the trial on BALL_STALE_LONG, which is the
-    // controller being right, not this case measuring anything.
     const Mode mode = ctrl_->GetMode();
-    if (t % 15 == 0 &&
-        (mode == Mode::kIdle || mode == Mode::kArmed || mode == Mode::kTracking ||
-         mode == Mode::kApproach || mode == Mode::kCommitted || mode == Mode::kClosing)) {
+    if (t % 15 == 0 && BallInFlight(mode)) {
       Publish(sequence++);
     }
     std::uint64_t allocations = 0;
@@ -526,10 +526,9 @@ TEST_F(DemoCatchingAllocArmedTest, EveryModeOfATrialTicksWithoutAllocating) {
 }
 
 TEST_F(DemoCatchingAllocArmedTest, TheHandWitnessAndTheReleaseTimeoutTickWithoutAllocating) {
-  // The same trial with the hand-joint witness evaluated on every
-  // Hold tick (a stalled, pushing finger — the full per-joint evaluation, not
-  // its early exit) and a hand that never comes back to q_pre, so RETREAT ends
-  // on the release timeout. Every tick is gated.
+  // The same trial with the hand-joint witness evaluated on every Hold tick (a
+  // stalled, pushing finger: the full per-joint evaluation) and a hand that
+  // never returns to q_pre, so RETREAT ends on the release timeout.
   ASSERT_NO_FATAL_FAILURE(BringUp(/*s8c=*/true));
   stall_in_hold_ = true;
   freeze_hand_in_retreat_ = true;
@@ -539,9 +538,7 @@ TEST_F(DemoCatchingAllocArmedTest, TheHandWitnessAndTheReleaseTimeoutTickWithout
   Mode prev = ctrl_->GetMode();
   for (int t = 0; t < 5000; ++t) {
     const Mode mode = ctrl_->GetMode();
-    if (t % 15 == 0 &&
-        (mode == Mode::kIdle || mode == Mode::kArmed || mode == Mode::kTracking ||
-         mode == Mode::kApproach || mode == Mode::kCommitted || mode == Mode::kClosing)) {
+    if (t % 15 == 0 && BallInFlight(mode)) {
       Publish(sequence++);
     }
     std::uint64_t allocations = 0;
@@ -559,14 +556,14 @@ TEST_F(DemoCatchingAllocArmedTest, TheHandWitnessAndTheReleaseTimeoutTickWithout
   }
   EXPECT_TRUE(blocked_seen) << "the witness never evaluated a stalled joint — not measured";
   EXPECT_TRUE(timed_out) << "RETREAT did not end on the release timeout — not measured";
-  // (No fingertip lane in this fixture: the verdict is Undetermined whatever
-  // the hand says — the scenario suite owns the verdict; this case, the heap.)
+  // (No fingertip lane here, so the verdict is Undetermined: the scenario suite
+  // owns the verdict, this case the heap.)
 }
 
 TEST_F(DemoCatchingAllocArmedTest, TheFaultLatchAndBothFaultResetAnswersTickWithoutAllocating) {
-  // n_qp = 1 and a degenerate axis latch the fault on the first law
-  // tick; FAULT then runs, a reset is refused (the measured arm moves) and one
-  // is accepted. Every tick is gated. On the real clock (file header).
+  // n_qp = 1 and a degenerate axis latch the fault on the first law tick; then
+  // FAULT, a refused reset (the measured arm moves) and an accepted one. On the
+  // real clock (file header).
   real_clock_ = true;
   ASSERT_NO_FATAL_FAILURE(BringUp(false, [](YAML::Node& y) {
     y["diagnostic"]["oracle_plan"]["a_d"] = YAML::Load("[0.0, 0.0, 0.0]");
@@ -600,8 +597,8 @@ TEST_F(DemoCatchingAllocArmedTest, TheFaultLatchAndBothFaultResetAnswersTickWith
 }
 
 TEST_F(DemoCatchingAllocArmedTest, TheJointSpaceStopTicksWithoutAllocating) {
-  // ABORT_SAFE: a degenerate approach axis makes CLIK refuse, and the stop
-  // runs on the carried command without the QP.
+  // ABORT_SAFE: a degenerate axis makes CLIK refuse, and the stop runs on the
+  // carried command without the QP.
   ASSERT_NO_FATAL_FAILURE(BringUp());
   bool approaching = false;
   std::uint64_t sequence = 1;
@@ -630,18 +627,16 @@ TEST_F(DemoCatchingAllocArmedTest, TheJointSpaceStopTicksWithoutAllocating) {
   EXPECT_EQ(allocations, 0U);
 }
 
-/// The segment-following tick under each segment planner: the RT's
-/// lane is one code path for `mpc` and `mpc_docking`, so the gate is run on
-/// both.
+/// The segment-following tick under each segment planner (`mpc`,
+/// `mpc_docking`): one RT code path, gated on both.
 class DemoCatchingAllocArmedSegmentTest : public DemoCatchingAllocArmedTest,
                                           public ::testing::WithParamInterface<const char*> {};
 
 TEST_P(DemoCatchingAllocArmedSegmentTest, TheMpcTicksFromThePairToTheHoldWithoutAllocating) {
-  // planner.segment.mode mpc (and mpc_docking): the segment lane's Load and
-  // judge in TRACKING and from APPROACH on, the stop part's node-wise catch-box FK, the pair's
-  // adoption, the wait before node 0, a same-node-0 replacement, the first switch and two replan
-  // switches with their gates, the segment sample and the posture feedforward in every mode that
-  // follows — every tick gated. The box writes (this test plays the planner) are outside the gate.
+  // Covers: the lane's Load and judge (TRACKING, APPROACH on), the stop part's
+  // catch-box FK, pair adoption, the wait before node 0, a same-node-0
+  // replacement, the first and two replan switches with their gates, segment
+  // sample and posture feedforward. Box writes (the planner's role) are ungated.
   constexpr double kTcOffsetS = 0.7;  // BringUp's oracle t_c − now
   constexpr double kBump = 0.08;      // rad/s: 1.6 rad/s² at the stop, inside the acceleration box
   using integrated_bringup::testfx::kApproachDtPreNs;
@@ -686,8 +681,7 @@ TEST_P(DemoCatchingAllocArmedSegmentTest, TheMpcTicksFromThePairToTheHoldWithout
   std::set<Mode> followed_in;
   std::uint64_t sequence = 1;
   Mode prev = ctrl_->GetMode();
-  // Reported, not judged: the worst tick of each kind on this host. The v1
-  // trial above records its own worst tick (worst_tick_us).
+  // Reported, not judged: the worst tick of each kind on this host.
   double us_pair = 0.0;    // the tick that took the plan and its segment (+ the stop part's FK)
   double us_wait = 0.0;    // APPROACH ticks holding the command before node 0
   double us_admit = 0.0;   // ticks that admitted or replaced a segment (+ the FK)
@@ -696,9 +690,7 @@ TEST_P(DemoCatchingAllocArmedSegmentTest, TheMpcTicksFromThePairToTheHoldWithout
   double us_worst = 0.0;   // every mpc tick from TRACKING to the end of HOLD
   for (int t = 0; t < 4000; ++t) {
     const Mode mode = ctrl_->GetMode();
-    if (t % 15 == 0 &&
-        (mode == Mode::kIdle || mode == Mode::kArmed || mode == Mode::kTracking ||
-         mode == Mode::kApproach || mode == Mode::kCommitted || mode == Mode::kClosing)) {
+    if (t % 15 == 0 && BallInFlight(mode)) {
       Publish(sequence++);
     }
     if (mode == Mode::kTracking) {
@@ -732,10 +724,7 @@ TEST_P(DemoCatchingAllocArmedSegmentTest, TheMpcTicksFromThePairToTheHoldWithout
     Tick(/*gated=*/true, allocations, us);
     EXPECT_EQ(allocations, 0U) << "mode " << static_cast<int>(mode) << " (the tick's START mode)";
     const auto record = ctrl_->GetLastTickRecord();
-    const bool mpc_tick = mode == Mode::kTracking || mode == Mode::kApproach ||
-                          mode == Mode::kCommitted || mode == Mode::kClosing ||
-                          mode == Mode::kDecel || mode == Mode::kHold;
-    if (mpc_tick) {
+    if (InSegmentModes(mode)) {
       us_worst = std::max(us_worst, us);
     }
     if (mode == Mode::kTracking && ctrl_->GetMode() == Mode::kApproach) {
@@ -818,11 +807,10 @@ INSTANTIATE_TEST_SUITE_P(SegmentPlanners, DemoCatchingAllocArmedSegmentTest,
                                                                                  : "Mpc";
                          });
 
-/// The second robot of the replacement-and-M2 gate: the shipped
-/// iiwa7_leap profile on the sim axis, brought up as the CM brings it up
-/// (shipped_catching_bringup_fixture.hpp), with the planner off and the oracle
-/// plan on — the oracle writes the plan of a catch point at the hand's start
-/// pose, this test the segment box. A 7-joint arm, a 16-joint hand.
+/// The second robot of the replacement-and-M2 gate: the shipped iiwa7_leap
+/// profile on the sim axis, brought up as the CM does it, planner off and the
+/// oracle plan on (the catch point at the hand's start pose); this test writes
+/// the segment box. A 7-joint arm, a 16-joint hand.
 class DemoCatchingAllocArmedLeapTest : public ::testing::TestWithParam<const char*> {
  protected:
   static constexpr const char* kProfile = "iiwa7_leap";
@@ -874,12 +862,10 @@ class DemoCatchingAllocArmedLeapTest : public ::testing::TestWithParam<const cha
     yaml["catching"]["io"]["traj_topic"] = topic_;
     ctrl_ = std::make_unique<DemoCatchingController>("");
     ctrl_->SetClockForTesting(&FakeSteadyClock::Now);
-    // This test writes its ball in the MODEL frame (the catch frame's own FK),
-    // so the vision world has to be that frame: the shipped scene_world is the
-    // shipped SCENE's (the arm on a pedestal), and through it the ball this
-    // test aims at the hand would arrive that much lower and never cross the
-    // close plane. The model root here is the arm root, so scene_world at its
-    // origin is the model world.
+    // This test writes its ball in the MODEL frame (the catch frame's FK), so
+    // the vision world must be that frame: the shipped scene_world (the SCENE's
+    // pedestal) would drop the ball below the close plane. The model root is the
+    // arm root, so scene_world at its origin is the model world.
     integrated_bringup::testfx::BringUpShipped(*ctrl_, kProfile, configs,
                                                [](rtc_urdf_bridge::ModelConfig& cfg) {
                                                  for (auto& ef : cfg.extra_frames) {
@@ -897,11 +883,7 @@ class DemoCatchingAllocArmedLeapTest : public ::testing::TestWithParam<const cha
     ASSERT_TRUE(ctrl_->AreTrialsEnabled());
     ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = ControllerState{};
     state_.num_devices = 2;
@@ -921,32 +903,7 @@ class DemoCatchingAllocArmedLeapTest : public ::testing::TestWithParam<const cha
   }
 
   void Publish(std::uint64_t sequence) {
-    integrated_bringup::testing::CloudSpec spec;
-    spec.n = 16;
-    spec.sequence = sequence;
-    spec.generation = 42;
-    const Eigen::Vector3d p = start_.translation();
-    spec.p0 = {p.x(), p.y(), p.z()};
-    spec.vel = {0.0, 0.0, 0.0};
-    if (ball_) {
-      const double since =
-          static_cast<double>(FakeSteadyClock::Now() - 5'000'000 - ball_->t_ref_ns) * 1e-9;
-      for (std::size_t i = 0; i < 3; ++i) {
-        spec.p0[i] = ball_->p_ref[i] + ball_->vel[i] * since;
-        spec.vel[i] = ball_->vel[i];
-      }
-    }
-    auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::system_clock::now().time_since_epoch())
-                                  .count() -
-                              5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-    pub_->publish(msg);
-    for (int i = 0; i < 8; ++i) {
-      executor_->spin_some(2ms);
-    }
+    PublishBall(sequence, start_, ball_, /*twenty_points_on_a_line=*/false, *pub_, *executor_);
   }
 
   /// One GATED tick with a perfect servo on both devices.

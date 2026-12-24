@@ -1,6 +1,6 @@
-// ClosedChainGravity (#1289): the loop-consistent gravity of a closed-chain
-// group at a measured free-flyer root, on the g1_loco test model (the public
-// G1 with a synthetic hand of the real hand's loop topology).
+// ClosedChainGravity (#1289): loop-consistent gravity of a closed-chain group at
+// a measured free-flyer root, on the g1_loco test model (public G1 with a
+// synthetic hand of the real hand's loop topology).
 #include "closed_chain_gravity_oracle.hpp"
 #include "integrated_bringup/support/closed_chain_gravity.hpp"
 #include "max_abs.hpp"
@@ -92,8 +92,7 @@ class ClosedChainGravityTest : public ::testing::Test {
     return q;
   }
 
-  // Evaluate until the projection has walked in and converged; returns the
-  // last status.
+  // Evaluate until the projection has walked in and converged; last status.
   static ClosedChainGravity::Status Settle(ClosedChainGravity& g, const std::vector<double>& q,
                                            std::uint32_t refresh = 1U) {
     ClosedChainGravity::Status st;
@@ -117,8 +116,8 @@ class ClosedChainGravityTest : public ::testing::Test {
 
 using fx::MaxAbsDiff;
 
-// The contract: at a tilted, translated root with the body moved, the group's
-// gravity is ∂V/∂q_a of the loop-consistent configuration — the oracle's.
+// The contract: at a tilted, translated root with the body moved, the gravity is
+// the oracle's ∂V/∂q_a of the loop-consistent configuration.
 TEST_F(ClosedChainGravityTest, ATiltedRootGivesThePotentialGradient) {
   ClosedChainGravity g;
   Configure(g);
@@ -136,8 +135,8 @@ TEST_F(ClosedChainGravityTest, ATiltedRootGivesThePotentialGradient) {
   EXPECT_GT(largest, 10.0 * kTauTol) << "a gravity this small cannot tell the cases apart";
 }
 
-// The root enters: the same joints under an upright root give another torque —
-// the reason the handle's own reduced gravity (root at the seed) is not used.
+// The root enters — why the handle's own reduced gravity (root at the seed) is
+// not used.
 TEST_F(ClosedChainGravityTest, TheRootTiltChangesTheGravity) {
   ClosedChainGravity g;
   Configure(g);
@@ -157,8 +156,8 @@ TEST_F(ClosedChainGravityTest, YawAndTranslationDoNotChangeIt) {
   EXPECT_LT(MaxAbsDiff(a, Copy(g)), 1e-9);
 }
 
-// With the root at the identity (the handle's own seed root) the result is the
-// handle's reduced gravity G_aᵀ g — two routes to the same number.
+// Root at the identity (the handle's seed root): the handle's reduced gravity
+// G_aᵀ g, a second route to the number.
 TEST_F(ClosedChainGravityTest, AnUprightRootMatchesTheHandlesReducedGravity) {
   ClosedChainGravity g;
   Configure(g);
@@ -189,8 +188,8 @@ TEST_F(ClosedChainGravityTest, AnUprightRootMatchesTheHandlesReducedGravity) {
   }
 }
 
-// Before the first committed tick there is no gravity: a far hand walks in
-// (held ticks) and the result stays zero until the projection commits.
+// No gravity before the first committed tick: a far hand walks in (held) and the
+// result stays zero.
 TEST_F(ClosedChainGravityTest, NothingIsCommittedWhileTheProjectionWalksIn) {
   for (auto& name : hand_) {
     q_[name] += 0.3;  // well past one tick's seed increment
@@ -207,9 +206,8 @@ TEST_F(ClosedChainGravityTest, NothingIsCommittedWhileTheProjectionWalksIn) {
   EXPECT_TRUE(Settle(g, q).fresh);
 }
 
-// A group that is not refreshed keeps its place in the projection: its input
-// may move (a stale hand's held value) without moving its gravity — while the
-// root, which is not a group's, still does.
+// A group not refreshed keeps its place in the projection: a moved (stale) hand
+// input leaves its gravity, while the root, not a group's, still applies.
 TEST_F(ClosedChainGravityTest, AGroupNotRefreshedKeepsItsPlace) {
   ClosedChainGravity g;
   Configure(g);

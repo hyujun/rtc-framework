@@ -1,18 +1,11 @@
-// locomotion_controller.mpc.kinodynamic weights through a sim overlay (g1_loco): the overlay
-// files tools weight_overlay (rtc_tools) writes — fixtures in test/data/weight_overlay/, kept equal
-// to the generator's output by rtc_tools test_weight_overlay.py — are loaded as a ROS params file,
-// their parameters are written over the controller's YAML tree by
-// ApplyControllerParamOverrides, and the tree goes through rtc_mpc's kinodynamic OCP config
-// loader. Two claims:
-//   - an overlay that writes EVERY weight leaf at its theta = 0 value (the shipped number, as a
-//     float) yields a config equal, bit for bit, to the shipped YAML's, for every weight vector;
-//   - an overlay with one group at theta != 0 yields shipped × 10^theta on exactly that group's
-//     entries and the shipped value everywhere else.
-//
-// The write is the controller manager's own: rtc::ApplyControllerParamOverrides on a lifecycle
-// node that read the overlay as its params file — the parameter typing (a YAML float is a double,
-// a list of floats a double array), the parameter names, the path judgement and the write are the
-// node's, and so is the loader. No ROS node is spun up beyond that parameter holder.
+// locomotion_controller.mpc.kinodynamic weights through a sim overlay (g1_loco). The fixtures in
+// test/data/weight_overlay/ are what tools weight_overlay (rtc_tools) writes (kept equal by
+// test_weight_overlay.py); they are loaded as a ROS params file, written over the controller's
+// YAML tree by rtc::ApplyControllerParamOverrides (the CM's own typing, path judgement and
+// write), and loaded by rtc_mpc's kinodynamic OCP config loader. Two claims:
+//   - EVERY weight leaf at its theta = 0 value (the shipped number, as a float) yields a config
+//     bit-equal to the shipped YAML's;
+//   - one group at theta != 0 yields shipped × 10^theta on exactly that group's entries.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
@@ -64,8 +57,7 @@ YAML::Node InstalledLocomotionConfig() {
   const std::string main = ament_index_cpp::get_package_share_directory("integrated_bringup") +
                            "/config/" + kProfile + "/controllers/locomotion_controller.yaml";
   YAML::Node root = rtc::LoadControllerConfig(main, kController);
-  // The loader reads the capsule spec by an absolute path: the controller resolves the
-  // profile's share-relative one at configure, so the fixture does the same (setup).
+  // The loader needs an absolute capsule spec path; resolve it as the controller does.
   if (root["mpc"].IsMap()) {
     root["mpc"] = integrated_bringup::WithResolvedSelfCollisionPath(root["mpc"]);
   }
@@ -78,9 +70,8 @@ bool BitEqual(const Eigen::Ref<const Eigen::VectorXd>& a,
          std::memcmp(a.data(), b.data(), sizeof(double) * static_cast<std::size_t>(a.size())) == 0;
 }
 
-// The overlay file as the ROS parameters its node receives, written into @p root (the
-// controller's YAML tree) by the controller manager's own override function. Returns the number
-// of leaves the overlay names under the controller.
+// Loads the overlay as its node's ROS params and writes them into @p root through the CM's
+// override function. Returns the number of leaves the overlay names under the controller.
 std::size_t ApplyOverlay(YAML::Node root, const std::string& overlay_path) {
   auto context = std::make_shared<rclcpp::Context>();
   context->init(0, nullptr);
@@ -93,8 +84,7 @@ std::size_t ApplyOverlay(YAML::Node root, const std::string& overlay_path) {
   std::size_t written = 0;
   {
     rclcpp_lifecycle::LifecycleNode node(kNodeName, options);
-    // The overlay's leaves, counted and typed before the write (the weight overlay writes only
-    // doubles and double arrays: an int where the controller reads a double is a wrong overlay).
+    // The weight overlay writes only doubles and double arrays.
     const std::string prefix = std::string(kController) + ".";
     for (const auto& pname : node.list_parameters({kController}, 20).names) {
       if (pname.rfind(prefix, 0) != 0) {
@@ -117,8 +107,8 @@ class LocomotionMpcWeightOverlay : public ::testing::Test {
   void SetUp() override {
     root_ = InstalledLocomotionConfig();
     ASSERT_TRUE(root_["mpc"]["kinodynamic"].IsMap());
-    // The MPC model: the CM's floating model with every joint outside the body roster (the hand)
-    // locked at its neutral value — as test_locomotion_mpc_config.cpp builds it.
+    // The MPC model: every joint outside the body roster (the hand) locked at neutral, as
+    // test_locomotion_mpc_config.cpp builds it.
     const auto full = fx::ShippedModelBuilder(kProfile)->GetFullModel();
     ASSERT_NE(full, nullptr);
     const YAML::Node roster = fx::ShippedSimParams(kProfile)["devices"]["g1"]["joint_state_names"];
@@ -182,11 +172,8 @@ struct ScaledGroup {
   std::vector<std::vector<std::string>> paths;
 };
 
-// One group at theta != 0: its entries are shipped × 10^theta, every other entry the shipped value.
-// The expected tree scales the group's entries in the YAML with std::pow(10.0, theta); the
-// generator computes 10.0 ** theta in Python, which calls the same libm pow but is not promised to
-// agree to the last bit, so the scaled entries are compared to a relative 1e-15 (a few ulp) and
-// the entries that are NOT scaled bit for bit.
+// One group at theta != 0. Python's 10.0 ** theta and std::pow are not promised to agree to the
+// last bit, so scaled entries compare to a relative 1e-15, the others bit for bit.
 TEST_F(LocomotionMpcWeightOverlay, OneGroupAtThetaScalesExactlyThatGroup) {
   const std::vector<ScaledGroup> cases = {
       {"joint_position_m0p5.yaml",

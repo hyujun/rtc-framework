@@ -1,32 +1,17 @@
 // ── #135 Layer 1b: the momentum observer inside the production controllers ───
 //
-// Layer 1 proved the residual math and the coordinate contract against a real
-// arm sub-model (test_momentum_observer / test_momentum_observer_wiring). What
-// is new here is EMBEDDING: each controller builds one wiring from a
+// The residual math is covered by test_momentum_observer(_wiring). This file
+// covers EMBEDDING: each controller builds one wiring from a
 // `momentum_observer` YAML block, ticks it before its control law, holds it on
-// E-STOP, and pushes a row to momentum_observer.csv every tick.
+// E-STOP, and pushes a row to momentum_observer.csv every tick. Controller
+// cases register through RegisterControllerLogs and read the file back: a
+// row-count assertion against an unbound handle passes with the push deleted.
 //
-// The CSV is the surface these cases exercise, and every controller-level case
-// below goes through a real RegisterControllerLogs registration and reads the
-// file back. Asserting on the wiring alone would leave the whole
-// push/registration path untested, and a row-count assertion against an unbound
-// handle passes with the push deleted outright.
-//
-// The residual has a second observable — `rtc_msgs/PayloadEstimate`, added with
-// Layer 2A (#135 D12). Its FILL is owned by test_payload_estimate_topic.cpp and
-// the shared row by test_momentum_observer_wiring.cpp §MomentumObserverChannels.
-// What belongs here instead is the lifecycle GATE that decides whether that
-// publisher is built at all — `if (momentum_wiring_.enabled())` in each
-// controller's on_configure. That is an embedding property, not a wire property,
-// and it had no observable on either side: with the observer off nothing is
-// created, and the CSV lane binds through a different path, so a gate that
-// leaked or over-gated looked identical from every other fixture (#454, from
-// #135's non-AC residue).
-//
-// So the CSV cases stop at SetDeviceNameConfigs — the hook that builds the
-// wiring — with no ROS node, and the §MomentumObserverLifecycleGate cases at the
-// bottom go one step further and run on_configure on a real LifecycleNode. Only
-// those need DDS, which is why this target claims the package ROS_DOMAIN_ID.
+// `rtc_msgs/PayloadEstimate` (#135 D12): its fill is owned by
+// test_payload_estimate_topic.cpp; here only the on_configure gate that decides
+// whether the publisher is built (#454). Those §MomentumObserverLifecycleGate
+// cases need DDS, hence the package ROS_DOMAIN_ID; the CSV cases stop at
+// SetDeviceNameConfigs (which builds the wiring), with no node.
 
 #include "csv_log_fixture.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
@@ -73,8 +58,7 @@ using integrated_bringup::testfx::MakeIiwa7LeapState;
 using integrated_bringup::testfx::SharedIiwa7LeapBuilder;
 using integrated_bringup::testfx::SharedIiwa7LeapModelConfig;
 
-/// The arm device's joint order, exactly as MakeIiwa7LeapDeviceConfigs states
-/// it — which is what the controllers hand the wiring.
+/// The arm device's joint order — what the controllers hand the wiring.
 std::vector<std::string> ArmJointNames() {
   return MakeIiwa7LeapDeviceConfigs().at("iiwa7").joint_state_names;
 }
@@ -92,7 +76,7 @@ MomentumObserverWiring BuildFrom(const MomentumObserverParams& p) {
 }
 
 TEST(MomentumObserverBuild, StaysDisabledWithoutAnEnabledBlock) {
-  // No block at all — the shipped state of any variant that did not opt in.
+  // No block — the shipped state of a variant that did not opt in.
   EXPECT_FALSE(BuildFrom(MomentumObserverParams{}).enabled());
 
   MomentumObserverParams off;
@@ -100,8 +84,7 @@ TEST(MomentumObserverBuild, StaysDisabledWithoutAnEnabledBlock) {
   off.enabled = false;
   EXPECT_FALSE(BuildFrom(off).enabled());
 
-  // Block present and on, but nothing to observe: disabled rather than thrown,
-  // because a caller with no arm sub-model is not misconfigured.
+  // Block on but nothing to observe: disabled, not thrown (not a misconfiguration).
   MomentumObserverParams on;
   on.has_block = true;
   {
@@ -134,9 +117,8 @@ TEST(MomentumObserverBuild, ExpandsGainsAndRejectsAWrongLengthList) {
   p.gains.assign(static_cast<std::size_t>(kArmDof), 25.0);
   EXPECT_TRUE(BuildFrom(p).enabled());
 
-  // Anything else is refused rather than padded or truncated: either would put
-  // the tail joints on a gain no config asked for, and the residual it produces
-  // looks perfectly reasonable.
+  // Anything else is refused: padding or truncating would put the tail joints on a
+  // gain nobody asked for, with a plausible-looking residual.
   p.gains.assign(static_cast<std::size_t>(kArmDof) - 1, 25.0);
   EXPECT_THROW(BuildFrom(p), std::invalid_argument);
   p.gains.assign(static_cast<std::size_t>(kArmDof) + 1, 25.0);
@@ -154,10 +136,8 @@ using integrated_bringup::testfx::CsvFile;
 using integrated_bringup::testfx::ReadCsv;
 using rtc::testing::ScopedSessionDir;
 
-/// g(q) for the arm sub-model, in the arm DEVICE order — what a resting arm's
-/// joint torque sensor reads while holding this posture with nothing in its
-/// hand. Feeding this into the effort lane is the no-load oracle: the observer
-/// must then report ~nothing.
+/// g(q) for the arm sub-model, in the arm DEVICE order — the no-load oracle: fed
+/// into the effort lane, the observer must report ~nothing.
 std::vector<double> ArmGravityInDeviceOrder(std::span<const double> q_dev) {
   rub::RtModelHandle h(ArmModel());
   const auto names = ArmJointNames();
@@ -168,8 +148,7 @@ std::vector<double> ArmGravityInDeviceOrder(std::span<const double> q_dev) {
   return g;
 }
 
-/// Give the arm device a clean, fully-readable state holding kArmHome against
-/// gravity. Velocities stay zero: this is the quasi-static no-load case.
+/// Arm device holding kArmHome against gravity, velocities zero (quasi-static).
 void StageNoLoadArmState(rtc::ControllerState& state) {
   auto& dev = state.devices[0];
   dev.valid = true;
@@ -186,9 +165,8 @@ void StageNoLoadArmState(rtc::ControllerState& state) {
   }
 }
 
-/// Register the momentum channel exactly the way on_configure does — through
-/// RegisterControllerLogs, so the msg_type dispatch, the enable gate and the
-/// shared header/row column count are all on the tested path.
+/// Register the momentum channel the way on_configure does, so msg_type dispatch,
+/// enable gate and header/row column count are all on the tested path.
 struct MomentumChannel {
   rtc::LogHandle<integrated_bringup::MomentumObserverLogPod> handle;
   fs::path path;
@@ -223,11 +201,8 @@ MomentumChannel BindMomentumChannel(rtc::ControllerLogSet& log_set, bool enabled
 
 // ── Part B: each production controller, end to end ───────────────────────────
 
-// Required keys only, plus the momentum_observer block. The block rides the
-// CONTROLLER yaml rather than demo_shared.yaml because ApplyDemoSharedConfig
-// overlays the controller node onto the shared defaults — the same path the
-// shipped per-variant demo_shared.yaml takes, minus the file lookup a
-// node-less fixture cannot do.
+// Required keys only, plus the momentum_observer block — on the CONTROLLER yaml,
+// which ApplyDemoSharedConfig overlays onto the shared defaults.
 const char* const kMomentumBlock = R"(
 momentum_observer:
   enabled: true
@@ -290,14 +265,10 @@ topics:
         role: "target"
 )";
 
-// demo_compliance's config is demo_task's plus the blocks it owns outright, so
-// it is DERIVED rather than transcribed: what this file asserts is the observer
-// embedding, and two hand-maintained YAMLs would eventually differ in the arm
-// posture instead — which surfaces here as a residual that will not settle.
-// The task gains are also RESPELLED: demo_compliance reads the §7 schema's
-// names (#469 D-A13), so an inherited `kp_translation:` line would be parsed by
-// nobody and the binding would quietly run the schema default instead of the
-// posture this fixture set up.
+// demo_task's config plus the block demo_compliance owns, DERIVED so the two
+// cannot drift in arm posture (which would show as an unsettled residual). Gain
+// names are respelled to the §7 schema (#469 D-A13): an inherited
+// `kp_translation:` would be read by nobody.
 std::string WithSevenSchemaGainNames(std::string yaml) {
   for (const auto& [from, to] :
        {std::pair<const char*, const char*>{"kp_translation:", "ik_kp_pos:"},
@@ -360,12 +331,9 @@ topics:
         role: "target"
 )";
 
-/// Bring one controller up the way CM does, short of the node: system model →
-/// shared builder → control rate → LoadConfig → SetDeviceNameConfigs (the hook
-/// that builds the observer wiring).
-/// DemoTaskController and DemoComplianceController (its #469 rename-copy) are
-/// the ones whose constructor also takes a Gains struct; the default-constructed
-/// one is what their own URDF fixtures use.
+/// Bring a controller up as CM does, short of the node; SetDeviceNameConfigs is
+/// the hook that builds the observer wiring. Task and compliance constructors also
+/// take a Gains struct.
 template <class Ctrl>
 std::unique_ptr<Ctrl> MakeController() {
   return std::make_unique<Ctrl>("");
@@ -396,6 +364,15 @@ std::unique_ptr<Ctrl> BringUp(const std::string& yaml) {
   return ctrl;
 }
 
+template <class Ctrl>
+void TickTimes(Ctrl& ctrl, rtc::ControllerState& state, int n) {
+  for (int k = 0; k < n; ++k) {
+    state.iteration += 1;
+    state.t_relative_s = static_cast<double>(state.iteration) * kDt;
+    (void)ctrl.Compute(state);
+  }
+}
+
 /// Drive `ctrl` through `n_normal` no-load ticks, then `n_estop` E-STOP ticks,
 /// and hand back the parsed CSV. `ctrl` must already have the channel bound.
 template <class Ctrl>
@@ -403,17 +380,9 @@ CsvFile RunAndRead(Ctrl& ctrl, rtc::ControllerLogSet& log_set, const fs::path& p
                    int n_estop) {
   rtc::ControllerState state = MakeIiwa7LeapState();
   StageNoLoadArmState(state);
-  for (int k = 0; k < n_normal; ++k) {
-    state.iteration += 1;
-    state.t_relative_s = static_cast<double>(state.iteration) * kDt;
-    (void)ctrl.Compute(state);
-  }
+  TickTimes(ctrl, state, n_normal);
   ctrl.TriggerEstop();
-  for (int k = 0; k < n_estop; ++k) {
-    state.iteration += 1;
-    state.t_relative_s = static_cast<double>(state.iteration) * kDt;
-    (void)ctrl.Compute(state);
-  }
+  TickTimes(ctrl, state, n_estop);
   log_set.DrainAll();
   return ReadCsv(path);
 }
@@ -441,10 +410,8 @@ std::vector<double> ResidualRow(const CsvFile& csv, std::size_t row) {
   return out;
 }
 
-/// The shared body of the per-controller cases. Everything asserted here is
-/// a property of the EMBEDDING, not of the observer math (that has its own
-/// file): a row per tick, convergence to ~zero under no load, and an E-STOP
-/// tick that freezes rather than zeroes.
+/// Shared body of the per-controller cases, asserting EMBEDDING only: a row per
+/// tick, ~zero under no load, and an E-STOP tick that freezes rather than zeroes.
 template <class Ctrl>
 void CheckEmbedding(const std::string& yaml, const char* who) {
   ScopedSessionDir session{"momentum_observer"};
@@ -462,8 +429,7 @@ void CheckEmbedding(const std::string& yaml, const char* who) {
   constexpr int kEstop = 5;
   const CsvFile csv = RunAndRead(*ctrl, log_set, ch.path, kNormal, kEstop);
 
-  // One row per tick, header and row the same width — the failure mode a
-  // separately-sized header and row produced once already (#440).
+  // One row per tick, header and row the same width (#440).
   ASSERT_EQ(csv.rows.size(), static_cast<std::size_t>(kNormal + kEstop)) << who;
   for (const auto& row : csv.rows) {
     ASSERT_EQ(row.size(), csv.header.size()) << who << ": row/header width mismatch";
@@ -473,16 +439,15 @@ void CheckEmbedding(const std::string& yaml, const char* who) {
     EXPECT_LT(csv.Column("r_" + name), csv.header.size()) << who << ": missing r_" << name;
   }
 
-  // The last steady tick: the arm holds its own weight and nothing else, so the
-  // residual must be ~0. g(q) at this posture is tens of N·m, so a dropped or
-  // sign-flipped term cannot hide inside this bound.
+  // Last steady tick: only self-weight, so the residual is ~0 (g(q) is tens of
+  // N·m here — a dropped or sign-flipped term cannot hide).
   const std::size_t last_normal = static_cast<std::size_t>(kNormal) - 1;
   EXPECT_EQ(ValidFlag(csv, last_normal), 1) << who << ": steady no-load tick was not valid";
   EXPECT_LT(InfNorm(csv, last_normal), 1e-6)
       << who << ": no-load residual did not settle (" << InfNorm(csv, last_normal) << " N.m)";
 
-  // E-STOP holds: valid goes false and the residual is FROZEN, not zeroed. A
-  // zero would assert "no external torque" on a tick nobody measured.
+  // E-STOP holds: valid false and residual FROZEN — a zero would claim "no
+  // external torque" on an unmeasured tick.
   const std::vector<double> frozen = ResidualRow(csv, last_normal);
   for (std::size_t k = 0; k < static_cast<std::size_t>(kEstop); ++k) {
     const std::size_t row = static_cast<std::size_t>(kNormal) + k;
@@ -503,19 +468,16 @@ TEST(MomentumObserverEmbedding, WbcControllerLogsAConvergedResidualAndHoldsOnEst
   CheckEmbedding<integrated_bringup::DemoWbcController>(kWbcYaml, "wbc");
 }
 
-// demo_compliance began as a rename-copy of demo_task (#469 S2), so this
-// asserts what the task case above does. It is enumerated by hand because the
-// §7 admittance law sits between the model and the arm command, and the observer's
-// residual is computed from the commanded torque — a lane that stops being the
-// task binding's is a lane this case is the only one watching.
+// Enumerated separately from the task case (#469 S2 rename-copy): the §7
+// admittance law sits between model and arm command, and the residual is computed
+// from the commanded torque.
 TEST(MomentumObserverEmbedding, ComplianceControllerLogsAConvergedResidualAndHoldsOnEstop) {
   CheckEmbedding<integrated_bringup::DemoComplianceController>(kComplianceYaml, "compliance");
 }
 
-// The gate the whole layer rests on (#446 / AC5): a torque lane with a hole in
-// it must HOLD, not read the missing slot as 0 N·m. Driven through the
-// controller so the tick's gate call is the one under test, and observed on the
-// CSV so a deleted gate shows up as valid=1 rows instead of nothing.
+// #446 / AC5: a torque lane with a hole must HOLD, not read the slot as 0 N·m.
+// Driven through the controller and observed on the CSV, so a deleted gate shows
+// up as valid=1 rows.
 TEST(MomentumObserverEmbedding, AHoledEffortLaneHoldsTheResidualThroughTheController) {
   ScopedSessionDir session{"momentum_observer"};
   rtc::ControllerLogSet log_set{"momentum_embed_gate"};
@@ -529,8 +491,7 @@ TEST(MomentumObserverEmbedding, AHoledEffortLaneHoldsTheResidualThroughTheContro
 
   rtc::ControllerState state = MakeIiwa7LeapState();
   StageNoLoadArmState(state);
-  // Load the arm so the residual is unmistakably non-zero before the gate
-  // closes — freezing a zero would prove nothing.
+  // Load the arm so the residual is non-zero — freezing a zero proves nothing.
   const std::vector<double> tau_ext{2.0, -3.0, 1.5, 0.5, -0.25, 0.75, -0.5};
   for (int i = 0; i < kArmDof; ++i) {
     state.devices[0].efforts[static_cast<std::size_t>(i)] -= tau_ext[static_cast<std::size_t>(i)];
@@ -538,18 +499,10 @@ TEST(MomentumObserverEmbedding, AHoledEffortLaneHoldsTheResidualThroughTheContro
 
   constexpr int kOpen = 400;
   constexpr int kClosed = 20;
-  for (int k = 0; k < kOpen; ++k) {
-    state.iteration += 1;
-    state.t_relative_s = static_cast<double>(state.iteration) * kDt;
-    (void)ctrl->Compute(state);
-  }
+  TickTimes(*ctrl, state, kOpen);
   // One slot of the effort lane goes missing — everything else stays perfect.
   state.devices[0].effort_hole_mask = 1ULL << 3;
-  for (int k = 0; k < kClosed; ++k) {
-    state.iteration += 1;
-    state.t_relative_s = static_cast<double>(state.iteration) * kDt;
-    (void)ctrl->Compute(state);
-  }
+  TickTimes(*ctrl, state, kClosed);
   log_set.DrainAll();
 
   const CsvFile csv = ReadCsv(ch.path);
@@ -572,10 +525,8 @@ TEST(MomentumObserverEmbedding, AHoledEffortLaneHoldsTheResidualThroughTheContro
   }
 }
 
-// A controller whose variant carries no `momentum_observer` block must not pay
-// for the observer, and must not produce the file either. The registration is
-// asked with the SAME enable gate on_configure uses, so a block-less variant
-// that somehow registered would show up here.
+// A variant with no `momentum_observer` block gets neither observer nor file;
+// registration is asked with the same enable gate on_configure uses.
 TEST(MomentumObserverEmbedding, NoBlockMeansNoObserverAndNoFile) {
   ScopedSessionDir session{"momentum_observer"};
   rtc::ControllerLogSet log_set{"momentum_embed_off"};
@@ -596,9 +547,8 @@ TEST(MomentumObserverEmbedding, NoBlockMeansNoObserverAndNoFile) {
   }
 }
 
-// A gain list the arm's dof cannot accept must FAIL the configure rather than
-// leave an observer that silently never runs. OnDeviceConfigsSet cannot throw
-// through CM, so the error is latched and on_configure is what refuses.
+// A gain list the arm's dof cannot accept must FAIL the configure; OnDeviceConfigsSet
+// cannot throw through CM, so the error is latched for on_configure to refuse.
 TEST(MomentumObserverEmbedding, ABadGainListIsLatchedAsAConfigureError) {
   auto ctrl = BringUp<integrated_bringup::DemoJointController>(std::string(kJointYaml) + R"(
 momentum_observer:
@@ -616,15 +566,10 @@ momentum_observer:
 
 // ── §MomentumObserverLifecycleGate — the on_configure branch (#454, from #135) ─
 //
-// `if (momentum_wiring_.enabled()) SetupPayloadEstimatePublisher(...)` decides
-// whether the residual reaches the wire. Both sides matter and neither had an
-// observable: a gate stuck OPEN publishes an all-zero estimate that a consumer
-// cannot distinguish from "no external wrench", and a gate stuck CLOSED takes
-// the residual off the wire while every CSV assertion in this file still passes.
-//
-// These run the full production bring-up plus on_configure on a real
-// LifecycleNode — that call is where the branch lives, and the fixtures above
-// deliberately stop before it.
+// `if (momentum_wiring_.enabled()) SetupPayloadEstimatePublisher(...)`: stuck
+// OPEN publishes an all-zero estimate indistinguishable from "no external
+// wrench"; stuck CLOSED drops the residual from the wire while every CSV
+// assertion still passes.
 namespace {
 
 /// BringUp + on_configure on a real node. Returns the controller; the node is
@@ -658,11 +603,8 @@ class MomentumObserverLifecycleGate : public ::testing::Test {
     }
   }
 
-  /// Both sides of the branch for one controller, in one case: the same
-  /// bring-up, differing only in the `momentum_observer` block. Asserting them
-  /// together is what makes each meaningful — a publisher that is always absent
-  /// would satisfy the disabled case alone, and one that is always present would
-  /// satisfy the enabled case alone.
+  /// Both sides of the branch in one case, differing only in the block: either
+  /// side alone is satisfied by a publisher that is always absent / present.
   template <class Ctrl>
   void CheckGate(const std::string& yaml, const char* who) {
     rclcpp_lifecycle::LifecycleNode::SharedPtr on_node;

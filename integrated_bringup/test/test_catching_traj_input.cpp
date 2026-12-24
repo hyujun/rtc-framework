@@ -1,16 +1,12 @@
-// ── Vision ingress: PointCloud2 decode and refusal ──────────────────────────
+// Vision ingress: PointCloud2 decode and refusal.
 //
-// The layout under test is ball_perception's, reproduced here from its own
-// `trajectory_layout` constants (384 B per point). That duplication is the
-// point: this suite is the thing that fails when the publisher's layout moves
-// under us, and a fixture that imported the publisher's header would move with
-// it silently. The parser finds fields BY NAME, so an offset-only change is
-// expected to be ACCEPTED — there is a case for that below, and it is what
-// makes the duplication safe rather than brittle.
+// The layout under test is ball_perception's, deliberately duplicated from its
+// `trajectory_layout` constants (384 B per point): this suite is what fails when
+// the publisher's layout moves. The parser finds fields BY NAME, so an
+// offset-only change is ACCEPTED (a case below).
 //
-// Every refusal has its own case. They are not interchangeable: a lane that is
-// being refused is indistinguishable from a silent lane on the RT side, so the
-// counter that says WHICH refusal is the only diagnostic there is.
+// Every refusal has its own case: on the RT side a refused lane looks like a
+// silent one, so the counter saying WHICH refusal is the only diagnostic.
 
 #include "catching_cloud_fixture.hpp"
 #include "integrated_bringup/controllers/catching/traj_input.hpp"
@@ -63,6 +59,21 @@ CloudReject Feed(CatchingTrajInput& in, const sensor_msgs::msg::PointCloud2& msg
   return in.OnCloud(msg, recv_steady, kRecvWall, kActivation, snap, cov);
 }
 
+/// A default CloudSpec with `edit` applied.
+template <class Edit>
+CloudSpec Spec(Edit edit) {
+  CloudSpec s;
+  edit(s);
+  return s;
+}
+
+/// One refused message and the verdict it must get.
+struct RefusalCase {
+  const char* what;
+  CloudSpec spec;
+  CloudReject expect;
+};
+
 class TrajInputTest : public ::testing::Test {
  protected:
   void SetUp() override { input_.Configure(MakeConfig()); }
@@ -71,8 +82,6 @@ class TrajInputTest : public ::testing::Test {
   TrajectorySnapshot snap_{};
   CovarianceSnapshot cov_{};
 };
-
-// ── Acceptance ──────────────────────────────────────────────────────────────
 
 TEST_F(TrajInputTest, DecodesAWellFormedMessage) {
   const auto msg = MakeCloud({});
@@ -85,9 +94,8 @@ TEST_F(TrajInputTest, DecodesAWellFormedMessage) {
   EXPECT_EQ(snap_.token.activation_generation, kActivation);
   EXPECT_EQ(snap_.token.traj_recv_ns, kRecvSteady);
 
-  // The first sample's ball instant is (recv_steady − origin_delay) plus
-  // that point's horizon offset. Asserted as an equality rather than a range
-  // because every deadline downstream is derived from it.
+  // The ball instant is (recv_steady − origin_delay) + the point's horizon
+  // offset, exactly: every downstream deadline is derived from it.
   const std::int64_t t_ref = kRecvSteady - 30 * kMs;
   EXPECT_EQ(snap_.s[0].t_ns, t_ref + 50 * kMs);
   EXPECT_EQ(snap_.s[7].t_ns, t_ref + 400 * kMs);
@@ -97,9 +105,8 @@ TEST_F(TrajInputTest, DecodesAWellFormedMessage) {
   EXPECT_DOUBLE_EQ(snap_.s[0].v[2], 3.0);
   EXPECT_DOUBLE_EQ(snap_.s[0].a[2], -9.81);
 
-  // The covariance rides its own snapshot with the SAME token, and an
-  // unknown element stays unknown rather than becoming a zero that reads as
-  // certainty.
+  // The covariance has the SAME token; an unknown element stays unknown (NaN),
+  // not a zero that reads as certainty.
   EXPECT_EQ(cov_.token.snapshot_sequence, snap_.token.snapshot_sequence);
   EXPECT_DOUBLE_EQ(cov_.c[0][0], 2.5e-5);
   EXPECT_TRUE(std::isnan(cov_.c[0][CovarianceSnapshot::kElems - 1]));
@@ -112,8 +119,8 @@ TEST_F(TrajInputTest, DecodesAWellFormedMessage) {
 
 TEST_F(TrajInputTest, TheVisionFrameIsTakenIntoTheModelWorld) {
   // 90° about z plus a translation: a swapped axis, a wrong sign and a missing
-  // offset each show (a 180° turn would not catch a swapped axis). The oracle
-  // is the SAME message decoded with the identity, rotated here by hand.
+  // offset each show. The oracle is the same message decoded with the identity,
+  // rotated here by hand.
   CloudSpec spec;
   spec.cov_diag = {1e-4, 4e-4, 9e-4, 1.6e-3, 2.5e-3, 3.6e-3};
   const auto msg = MakeCloud(spec);
@@ -148,17 +155,16 @@ TEST_F(TrajInputTest, TheVisionFrameIsTakenIntoTheModelWorld) {
   EXPECT_DOUBLE_EQ(c[3 * 6 + 3], 2.5e-3);
   EXPECT_DOUBLE_EQ(c[4 * 6 + 4], 1.6e-3);
   EXPECT_DOUBLE_EQ(c[0 * 6 + 1], 0.0);
-  // Point 0 carries an unknown vz variance: it stays unknown, and it does not
-  // leak into the vx / vy entries a z-rotation never mixes it with.
+  // Point 0's unknown vz variance stays unknown and does not leak into the vx / vy
+  // entries a z-rotation never mixes it with.
   EXPECT_TRUE(std::isnan(cov_.c[0][5 * 6 + 5]));
   EXPECT_DOUBLE_EQ(cov_.c[0][3 * 6 + 3], 2.5e-3);
   EXPECT_DOUBLE_EQ(cov_.c[0][4 * 6 + 4], 1.6e-3);
 }
 
 TEST_F(TrajInputTest, AnOffsetOnlyLayoutChangeIsFollowed) {
-  // The whole reason fields are found by name. The publisher is a debug topic
-  // with no stable ABI; a parser that assumed offsets would keep decoding and
-  // every number would stay plausible.
+  // The publisher is a debug topic with no stable ABI; a parser assuming offsets
+  // would keep decoding plausible numbers.
   const auto original = MakeCloud({});
   ASSERT_EQ(Feed(input_, original, snap_, cov_), CloudReject::kNone);
   const double x_before = snap_.s[0].p[0];
@@ -173,9 +179,8 @@ TEST_F(TrajInputTest, AnOffsetOnlyLayoutChangeIsFollowed) {
 }
 
 TEST_F(TrajInputTest, AShortHorizonIsDiagnosedNotRefused) {
-  // The message is well-formed and the ball is real; the prediction
-  // simply does not reach far enough to commit on. Refusing it would hide a
-  // vision-configuration problem behind a rejection counter.
+  // Well-formed, just not reaching far enough to commit on: refusing it would hide
+  // a vision-configuration problem behind a rejection counter.
   CloudSpec spec;
   spec.n = 4;  // 4 x 50 ms spans 150 ms, below the 300 ms requirement
   const auto msg = MakeCloud(spec);
@@ -183,54 +188,21 @@ TEST_F(TrajInputTest, AShortHorizonIsDiagnosedNotRefused) {
   EXPECT_TRUE(input_.LastDiagnostics().horizon_short);
 }
 
-// ── Shape and layout refusals ───────────────────────────────────────────────
-
 TEST_F(TrajInputTest, RefusesShapeAndSizeDefects) {
-  struct Case {
-    const char* what;
-    CloudSpec spec;
-    CloudReject expect;
+  const std::vector<RefusalCase> cases = {
+      {"big endian", Spec([](CloudSpec& s) { s.big_endian = true; }), CloudReject::kBigEndian},
+      {"height != 1", Spec([](CloudSpec& s) { s.height = 2; }), CloudReject::kShape},
+      // below n_min = 4
+      {"too few points", Spec([](CloudSpec& s) { s.n = 2; }), CloudReject::kShape},
+      // above n_max = 20
+      {"above n_max", Spec([](CloudSpec& s) { s.n = 21; }), CloudReject::kShape},
+      // Above the snapshot capacity too: refused BEFORE any point is indexed
+      // (indexing first read past the end, found by ASan).
+      {"above kCap", Spec([](CloudSpec& s) { s.n = 100; }), CloudReject::kShape},
+      {"truncated data", Spec([](CloudSpec& s) { s.size_delta = -8; }), CloudReject::kSize},
+      {"wrong frame", Spec([](CloudSpec& s) { s.frame_id = "camera_optical"; }),
+       CloudReject::kFrameId},
   };
-
-  std::vector<Case> cases;
-  {
-    CloudSpec s;
-    s.big_endian = true;
-    cases.push_back({"big endian", s, CloudReject::kBigEndian});
-  }
-  {
-    CloudSpec s;
-    s.height = 2;
-    cases.push_back({"height != 1", s, CloudReject::kShape});
-  }
-  {
-    CloudSpec s;
-    s.n = 2;  // below n_min = 4
-    cases.push_back({"too few points", s, CloudReject::kShape});
-  }
-  {
-    CloudSpec s;
-    s.n = 21;  // above n_max = 20
-    cases.push_back({"above n_max", s, CloudReject::kShape});
-  }
-  {
-    CloudSpec s;
-    // Above the snapshot capacity as well. The refusal must happen BEFORE any
-    // point is indexed — the reference implementation indexed first and
-    // range-checked afterwards, which read past the end (found by ASan).
-    s.n = 100;
-    cases.push_back({"above kCap", s, CloudReject::kShape});
-  }
-  {
-    CloudSpec s;
-    s.size_delta = -8;
-    cases.push_back({"truncated data", s, CloudReject::kSize});
-  }
-  {
-    CloudSpec s;
-    s.frame_id = "camera_optical";
-    cases.push_back({"wrong frame", s, CloudReject::kFrameId});
-  }
 
   for (const auto& c : cases) {
     CatchingTrajInput in;
@@ -244,14 +216,10 @@ TEST_F(TrajInputTest, RefusesShapeAndSizeDefects) {
   }
 }
 
-// ── No track ────────────────────────────────────────────────────────────────
-
 TEST_F(TrajInputTest, AnEmptyCloudIsNoTrackNotAShapeDefect) {
-  // What the publisher sends while it has no ball: one row, zero points, the
-  // layout and frame of a real prediction. It arrives at the publisher's full
-  // rate between throws, so filing it under `shape` makes that counter — the
-  // one that says the publisher's profile and n_min disagree — climb on every
-  // healthy run.
+  // The publisher's "no ball": one row, zero points, real layout and frame, at
+  // full rate between throws. Counting it as `shape` would make the
+  // profile-vs-n_min counter climb on every healthy run.
   CloudSpec spec;
   spec.n = 0;
   const auto msg = MakeCloud(spec);
@@ -267,8 +235,7 @@ TEST_F(TrajInputTest, AnEmptyCloudIsNoTrackNotAShapeDefect) {
 }
 
 TEST_F(TrajInputTest, AShortCloudIsStillAShapeDefect) {
-  // The boundary of the case above: ONE point is a publisher that tried to
-  // predict and produced less than this controller can use.
+  // The boundary: ONE point is a publisher that tried and produced too little.
   CloudSpec spec;
   spec.n = 1;
   EXPECT_EQ(Feed(input_, MakeCloud(spec), snap_, cov_), CloudReject::kShape);
@@ -276,40 +243,30 @@ TEST_F(TrajInputTest, AShortCloudIsStillAShapeDefect) {
 }
 
 TEST_F(TrajInputTest, AnEmptyCloudDoesNotExcuseADefectInItsEnvelope) {
-  // "No track" is a statement by a publisher we recognise. An empty message
-  // from the wrong frame, in the wrong byte order or with rows is still the
-  // defect it would be with points in it.
-  struct Case {
-    const char* what;
-    CloudSpec spec;
-    CloudReject expect;
+  // "No track" is a statement by a publisher we recognise: an empty message with a
+  // wrong frame, byte order or rows is still that defect.
+  const std::vector<RefusalCase> cases = {
+      {"wrong frame", Spec([](CloudSpec& s) {
+         s.n = 0;
+         s.frame_id = "camera_optical";
+       }),
+       CloudReject::kFrameId},
+      {"big endian", Spec([](CloudSpec& s) {
+         s.n = 0;
+         s.big_endian = true;
+       }),
+       CloudReject::kBigEndian},
+      {"height != 1", Spec([](CloudSpec& s) {
+         s.n = 0;
+         s.height = 2;
+       }),
+       CloudReject::kShape},
+      {"height 0", Spec([](CloudSpec& s) {
+         s.n = 0;
+         s.height = 0;
+       }),
+       CloudReject::kShape},
   };
-
-  std::vector<Case> cases;
-  {
-    CloudSpec s;
-    s.n = 0;
-    s.frame_id = "camera_optical";
-    cases.push_back({"wrong frame", s, CloudReject::kFrameId});
-  }
-  {
-    CloudSpec s;
-    s.n = 0;
-    s.big_endian = true;
-    cases.push_back({"big endian", s, CloudReject::kBigEndian});
-  }
-  {
-    CloudSpec s;
-    s.n = 0;
-    s.height = 2;
-    cases.push_back({"height != 1", s, CloudReject::kShape});
-  }
-  {
-    CloudSpec s;
-    s.n = 0;
-    s.height = 0;
-    cases.push_back({"height 0", s, CloudReject::kShape});
-  }
   for (const auto& c : cases) {
     CatchingTrajInput in;
     in.Configure(MakeConfig());
@@ -321,9 +278,8 @@ TEST_F(TrajInputTest, AnEmptyCloudDoesNotExcuseADefectInItsEnvelope) {
 }
 
 TEST_F(TrajInputTest, AZeroWidthCloudThatCarriesBytesIsASizeDefectNotNoTrack) {
-  // #611: "no track" is the publisher's empty row — no bytes, row_step 0. A
-  // width of 0 over a payload is a malformed message, and filing it under
-  // no_track would hide it: that bucket neither warns nor shows in the GUI.
+  // #611: "no track" is no bytes, row_step 0. A width of 0 over a payload is
+  // malformed, and no_track would hide it (that bucket neither warns nor shows).
   struct Case {
     const char* what;
     std::function<void(sensor_msgs::msg::PointCloud2&)> spoil;
@@ -350,9 +306,8 @@ TEST_F(TrajInputTest, AZeroWidthCloudThatCarriesBytesIsASizeDefectNotNoTrack) {
 }
 
 TEST_F(TrajInputTest, NoTrackLeavesTheAcceptedPredictionAndItsMemoryAlone) {
-  // The stale / expiry judgement downstream runs on the age of the last
-  // ACCEPTED prediction. An empty cloud must not refresh it, replace it or
-  // reopen the sequence memory — the ball it described is as old as it was.
+  // Stale / expiry is judged on the age of the last ACCEPTED prediction: an empty
+  // cloud must not refresh or replace it, or reopen the sequence memory.
   const auto first = MakeCloud({});
   ASSERT_EQ(Feed(input_, first, snap_, cov_), CloudReject::kNone);
   const auto before = input_.Snapshot();
@@ -435,11 +390,8 @@ TEST_F(TrajInputTest, RefusesFieldDefects) {
   }
 }
 
-// ── Identity, validity and order ────────────────────────────────────────────
-
 TEST_F(TrajInputTest, RefusesAMessageWithAnyPointNotEvaluated) {
-  // C-1. One unevaluated point refuses the whole message: the points are one
-  // prediction, and half of one is not a shorter prediction.
+  // C-1: the points are one prediction; half of one is not a shorter prediction.
   CloudSpec spec;
   spec.invalid_point = 5;
   const auto msg = MakeCloud(spec);
@@ -448,9 +400,8 @@ TEST_F(TrajInputTest, RefusesAMessageWithAnyPointNotEvaluated) {
 }
 
 TEST_F(TrajInputTest, RefusesAMessageWhosePointsDisagreeAboutIdentity) {
-  // The identity fields are per-point on the wire but describe the MESSAGE.
-  // Points that disagree leave it unattributable, and accepting it would file
-  // one track's points under another's.
+  // Identity fields are per-point on the wire but describe the MESSAGE; accepting
+  // disagreement would file one track's points under another's.
   CloudSpec spec;
   spec.differing_id_point = 3;
   const auto msg = MakeCloud(spec);
@@ -469,14 +420,12 @@ TEST_F(TrajInputTest, RefusesADuplicateOrOvertakenSnapshot) {
   EXPECT_EQ(Feed(input_, overtaken, snap_, cov_), CloudReject::kStaleSequence);
   EXPECT_EQ(input_.RejectCount(CloudReject::kStaleSequence), 2U);
 
-  // The accepted snapshot is untouched by the refusals — a caller that
-  // published it to its SeqLock still holds the one it published.
+  // The accepted snapshot is untouched by the refusals.
   EXPECT_EQ(snap_.token.snapshot_sequence, 7U);
 }
 
 TEST_F(TrajInputTest, ANewTrackMayRestartItsNumbering) {
-  // The silent failure this rule removes is blindness after a vision
-  // restart, where every message of the new track is below the old track's
+  // Without it a vision restart goes blind: the new track is below the old one's
   // high-water mark.
   const auto first = MakeCloud({});
   ASSERT_EQ(Feed(input_, first, snap_, cov_), CloudReject::kNone);
@@ -489,26 +438,20 @@ TEST_F(TrajInputTest, ANewTrackMayRestartItsNumbering) {
   EXPECT_EQ(snap_.token.generation, 43U);
 }
 
-// ── Stamp and content ───────────────────────────────────────────────────────
-
 TEST_F(TrajInputTest, RefusesAStampFromTheFuture) {
-  // The conversion subtracts the origin delay; a stamp ahead of receipt by
-  // more than the tolerance means the two clocks disagree, and every deadline
-  // derived from the conversion would inherit that disagreement.
+  // A stamp ahead of receipt beyond the tolerance means the clocks disagree, and
+  // every derived deadline would inherit it.
   CloudSpec spec;
   spec.origin_delay_ns = -5 * kMs;  // tolerance is 1 ms
   const auto msg = MakeCloud(spec);
   EXPECT_EQ(Feed(input_, msg, snap_, cov_), CloudReject::kFutureStamp);
-  // The delay is recorded even on the refusal path: its distribution is the
-  // diagnostic that shows a clock drifting before it crosses the threshold.
+  // Recorded on refusal too: its distribution shows a drifting clock early.
   EXPECT_EQ(input_.LastDiagnostics().origin_delay_ns, -5 * kMs);
 }
 
 TEST_F(TrajInputTest, RefusesNonFiniteAndNonMonotonicContent) {
-  // Distinct sequences, because the order check runs BEFORE the content check
-  // and records what it accepted: two content defects sharing one sequence
-  // would have the second refused as a duplicate and this test would pass
-  // while proving only half of what it says.
+  // Distinct sequences: the order check runs BEFORE the content check and records
+  // what it accepted, so a shared sequence would refuse the second as a duplicate.
   {
     CloudSpec s;
     s.sequence = 10;
@@ -526,9 +469,8 @@ TEST_F(TrajInputTest, RefusesNonFiniteAndNonMonotonicContent) {
 }
 
 TEST_F(TrajInputTest, ResetForgetsTheSequenceMemory) {
-  // Called on re-activation: the previous activation's accepted sequence is
-  // not a claim about this one, and holding it would refuse the first message
-  // of the new activation.
+  // Called on re-activation: holding the previous activation's sequence would
+  // refuse the new one's first message.
   const auto msg = MakeCloud({});
   ASSERT_EQ(Feed(input_, msg, snap_, cov_), CloudReject::kNone);
   ASSERT_EQ(Feed(input_, msg, snap_, cov_), CloudReject::kStaleSequence);

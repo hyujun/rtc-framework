@@ -1,28 +1,22 @@
 // The iteration caps of the installed g1_loco whole_body_qp.solver, read from
-// the installed file (no value is asserted here): what a solve needs against
-// what the caps allow, and what a tick that cannot be solved costs.
+// the installed file (no value asserted): what a solve needs against what the
+// caps allow, and what an unsolvable tick costs.
 //
-//   - standing, one foot released, both again, the other released, both again:
-//     every tick solves with half the caps to spare (outer steps against
-//     max_iter, a solve's inner iterations against max_iter_in) — caps set
-//     near the need would pass the trace and miss on the first harder tick;
-//   - one forced miss: the next tick starts from the equality-constrained
-//     solution and must solve inside the same caps, or one miss becomes a run
-//     of them and the solve health faults. Under caps no cold start fits in
-//     (1 × 1) the same sequence never solves and faults — a cold start is the
-//     first tick's start too, so no caps separate the two;
-//   - a contradictory QP every tick: no solution is taken, it ends inside the
-//     caps, and the health reaches Fault after health.max_invalid_ticks + 1 of
-//     them. Whether ProxQP refuses it before the caps depends on the form of
-//     the constraints (with friction_cone.zero_torsion_equality it runs to
-//     them) — the time it costs is in the YAML's header;
-//   - 300 states off the nominal trace: every tick that solves under caps of
-//     200 × 500 solves under the installed ones.
+//   - stand / release each foot / stand: every tick solves with half the caps to
+//     spare; caps near the need would pass here and miss on a harder tick;
+//   - one forced miss: the next tick (equality-constrained start) must solve
+//     inside the caps, else one miss becomes a run and the health faults. Under
+//     1 × 1 caps the same sequence never solves (a cold start is also the first
+//     tick's start, so no caps separate the two);
+//   - a contradictory QP every tick: no solution taken, ends inside the caps,
+//     Fault after health.max_invalid_ticks + 1. Whether ProxQP refuses it before
+//     the caps depends on the constraint form (the YAML header has the cost);
+//   - 300 states off the nominal trace: whatever solves under 200 × 500 caps
+//     solves under the installed ones.
 //
-// The QP is the controller's: LocomotionFormulationBuilder on the CM's model
-// with the hand group's joints locked, the contact set and torso frame of
-// model.*. The state is held (no integration): the references are consistent
-// with it only while both feet stand, which is the harder case for the solver.
+// The QP is the controller's: LocomotionFormulationBuilder on the CM model with
+// the hand joints locked. The state is held (no integration): references are
+// consistent with it only with both feet standing, the harder case otherwise.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_tsid/controller/solve_health.hpp"
@@ -71,11 +65,10 @@ double ControlPeriod() {
   return 1.0 / fx::ShippedSimParams(kProfile)["control_rate"].as<double>();
 }
 
-// A row the dynamics cannot meet: the base accelerating upward at 1000 m/s²
-// or more, which the torque limits and the friction cones leave no force for.
-// The contradiction runs through the equations of motion, so ProxQP finds no
-// two-row certificate, and has to work for the one it returns. Inactive it
-// adds one unbounded row.
+// A row the dynamics cannot meet: base accelerating up at >= 1000 m/s², which
+// torque limits and friction cones leave no force for. It runs through the
+// equations of motion, so ProxQP finds no two-row certificate. Inactive it adds
+// one unbounded row.
 class Contradiction final : public rtc::tsid::ConstraintBase {
  public:
   [[nodiscard]] std::string_view Name() const noexcept override { return "contradiction"; }
@@ -173,7 +166,7 @@ struct Rig {
     contradiction->SetActive(false);
     Formulation().AddConstraint(std::move(con));
 
-    // Knees bent a little, the base lowered so the lower sole touches z = 0.
+    // Knees slightly bent, base lowered so the lower sole touches z = 0.
     Eigen::VectorXd q = pinocchio::neutral(*model);
     for (const char* side : {"left", "right"}) {
       SetJoint(q, std::string(side) + "_hip_pitch_joint", -0.1);
@@ -248,8 +241,8 @@ TEST(G1LocoQpIterationBudget, AStandReleaseReturnLeavesHalfTheCaps) {
   RecordProperty("inner_iterations_max", inner_max);
   EXPECT_GT(outer_max, 0) << "premise: the solver was asked to work";
   EXPECT_LE(2 * outer_max, rig.max_iter);
-  // All the inner iterations of a solve against ONE outer step's cap: the sum
-  // over the caps' product would follow from the line above.
+  // All inner iterations of a solve against ONE outer step's cap (the sum over
+  // the product would follow from the line above).
   EXPECT_LE(2 * inner_max, rig.max_iter_in);
   EXPECT_EQ(rig.builder.Health().State(), SolveHealthState::kNominal);
 }
@@ -343,11 +336,9 @@ TEST(G1LocoQpIterationBudget, AContradictoryQpEndsInsideTheCapsAndFaults) {
   RecordProperty("contradictory_solve_us_max", std::to_string(cost.solve_us));
 }
 
-// Off the nominal trace: joints thrown about the stand pose (some into their
-// limits' margins), the body moving, the force reference left at the standing
-// one — each state solved from a cold start and again warm, on both feet and
-// on one. A tick that solves at all (under caps of 200 × 500) must solve
-// under the installed caps; the most outer steps any of them took is recorded.
+// Off the nominal trace (joints thrown about the stand pose, body moving,
+// standing force reference), each state cold then warm: a tick that solves under
+// 200 × 500 caps must solve under the installed ones.
 TEST(G1LocoQpIterationBudget, OffNominalTicksThatSolveAtAllSolveInsideTheCaps) {
   Rig rig;
   const std::pair<int, int> loose{200, 500};

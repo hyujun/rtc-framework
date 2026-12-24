@@ -1,28 +1,18 @@
-// NLP catch search on the SHIPPED catch sub-models: what one wake costs
-// (#740).
+// NLP catch search on the SHIPPED catch sub-models (`ur5e_catch`, `iiwa7_catch`, shipped catch
+// frame and joint ratings, real clock): what one wake costs (#740). rtc_controllers' suite pins
+// WHAT the search decides on a synthetic 6R; how LONG it takes depends on the arm.
 //
-// rtc_controllers' own suite runs the search on a synthetic 6R, with a clock
-// that steps on every read, to pin WHAT it decides. How LONG it takes depends
-// on the arm — joint count, and the hand's mass in the torque rows — so it is
-// recorded here, on `ur5e_catch` and `iiwa7_catch` with their shipped catch
-// frame and joint ratings, against the real clock.
+// RECORDED, not judged: the capture-set parameters are synthetic and the host is arbitrary.
+// ASSERTED only: the search configures, the timed wakes ran solves of the named kind, a wake
+// returns.
 //
-// RECORDED, not judged. The capture-set parameters are the docking fixture's
-// synthetic ones (the identified values are not shipped) and the host is whatever
-// this runs on, so a threshold here would be a verdict on made-up numbers on an
-// arbitrary machine. What IS asserted is only that the search configures on
-// the shipped models, that the wakes that are timed did the work they are
-// named for (solves ran, of the named kind), and that a wake returns.
-//
-// What is recorded, per arm (gtest properties, integers):
-//   • Configure: wall time, resident memory it added.
+// Recorded per arm (gtest properties, integers):
+//   • Configure: wall time, resident memory added.
 //   • one candidate's screening (catch-pose IK included) and the IK alone.
-//   • a COLD solve (no memory: from the IK pose) and a WARM one (the same
-//     candidate's previous solution), by the number of pre-catch intervals —
-//     the QP grows with the node count.
+//   • COLD (from the IK pose) and WARM (same candidate's previous solution) solves, by the
+//     number of pre-catch intervals: the QP grows with the node count.
 //   • a whole wake with the solves capped at 1, 2, 4 and 8.
-//   • how far past its share a solve runs when the share is short: the core
-//     reads its deadline before each QP, and does not interrupt one.
+//   • how far past a short share a solve runs: the deadline is read before each QP only.
 #include "rtc_controllers/catching/nlp_catch_search.hpp"
 #include "rtc_controllers/testing/grid_catch_search_fixture.hpp"
 #include "rtc_controllers/testing/mpc_docking_fixture.hpp"
@@ -116,12 +106,9 @@ struct Rig {
     constants.t_arm_s = 0.0;
     constants.control_dt = 0.002;
 
-    // One candidate per vision period; the segment grid these timings were
-    // recorded on (the one shipped until #745 shortened the
-    // stop part to 4 × 0.0875 s) — 0.1 s pre-catch intervals, a 7 × 0.05 s
-    // stop in blocks 1, 1, 2, 3 — with as
-    // many pre-catch intervals as the grid search's shipped horizon (0.95 s)
-    // needs, so that the node count's effect is visible up to it.
+    // One candidate per vision period. The segment grid these timings were recorded on
+    // (shipped until #745): 0.1 s pre-catch intervals, a 7 × 0.05 s stop in blocks 1, 1, 2, 3,
+    // and pre-catch intervals up to the grid search's shipped horizon (0.95 s).
     params.cand_dt = 1.0 / 30.0;
     params.dt_pre = 0.1;
     params.n_pre_min = 2;
@@ -135,9 +122,8 @@ struct Rig {
     params.stop_block_sizes = {1, 1, 2, 3};
     params.wait_pose_n = nv;
     std::copy(home_device.begin(), home_device.begin() + nv, params.wait_pose.begin());
-    // A budget that cuts nothing — nine shares of 0.2 s: the timings below are
-    // of the work. The wake's start instant t_0 = now + budget is then 2 s
-    // ahead, which the prediction below reaches.
+    // A budget that cuts nothing (nine shares of 0.2 s), so the timings are of the work.
+    // t_0 = now + budget is then 2 s ahead, which the prediction reaches.
     params.budget_s = kBudgetS;
     params.solve_budget_s = 0.2;
     params.start_lead_s = 0.004;
@@ -231,9 +217,8 @@ TEST(NlpSearchShipped, RecordsConfigureAndSolveTimesByNodeCount) {
     std::map<std::string, int> reasons;
     constexpr int kTrials = 6;
     constexpr int kWakes = 6;
-    // Three throws — the ball on the capture axis early, in the middle and
-    // late in the candidate window — so that the solves the rank picks (the
-    // candidates nearest the home pose) fall on short, medium and long grids.
+    // Three throws (on the axis early, middle and late in the window) so the solves the rank
+    // picks fall on short, medium and long grids.
     const std::array<Throw, 3> balls{AxisThrow(rig, kBudgetS + 0.30),
                                      AxisThrow(rig, kBudgetS + kStarAfterT0S),
                                      AxisThrow(rig, kBudgetS + 0.85)};
@@ -241,8 +226,7 @@ TEST(NlpSearchShipped, RecordsConfigureAndSolveTimesByNodeCount) {
       const Throw& ball = balls[static_cast<std::size_t>(trial) % balls.size()];
       rig.search->ResetTrial();
       for (int wake = 0; wake < kWakes; ++wake) {
-        // Each trial starts a few ms later, so that the candidates fall on
-        // other phases of the grid and every core is used.
+        // Shift the grid phase per trial so every core is used.
         const std::int64_t now = kNow + (trial * 7 + wake * 33) * kMs;
         SearchStats stats;
         const PlanSnapshot plan = rig.search->Plan(ball.traj, ball.cov, true, rig.RestingRt(now),
@@ -360,9 +344,7 @@ TEST(NlpSearchShipped, RecordsAWholeWakeByTheNumberOfSolves) {
 }
 
 TEST(NlpSearchShipped, RecordsHowFarASolveRunsPastAShortShare) {
-  // A share far below what a cold solve takes. The core reads its deadline
-  // before each QP, so a solve ends one QP after its share ran out at the
-  // latest — by how much is that QP's cost, and the evaluations around it.
+  // A share far below a cold solve: the solve ends at most one QP after its share ran out.
   constexpr std::int64_t kShareNs = 2 * kMs;
   for (ShippedArm& shipped : ShippedArms()) {
     ASSERT_TRUE(shipped.rig.arm.model);
@@ -395,9 +377,8 @@ TEST(NlpSearchShipped, RecordsHowFarASolveRunsPastAShortShare) {
   }
 }
 
-// The catch instant free inside a candidate's cell (`continuous_tc`): what the second solve of a
-// candidate costs beside the first, by the number of pre-catch intervals, and what a whole wake
-// costs with it. Recorded, not judged — as everything in this file.
+// The catch instant free inside a candidate's cell (`continuous_tc`): the second solve's cost
+// beside the first, by pre-catch intervals, and a whole wake's. Recorded, not judged.
 TEST(NlpSearchShipped, RecordsTheContinuousSolveBesideTheFixedOne) {
   for (ShippedArm& shipped : ShippedArms()) {
     ASSERT_TRUE(shipped.rig.arm.model);
@@ -405,8 +386,7 @@ TEST(NlpSearchShipped, RecordsTheContinuousSolveBesideTheFixedOne) {
     SCOPED_TRACE(tag);
     Rig rig(std::move(shipped));
     rig.params.continuous_tc = true;
-    // A candidate takes two shares: four candidates' worth of 0.2 s shares
-    // inside the budget.
+    // A candidate takes two shares: four fit inside the budget.
     rig.params.max_solves = 4;
     const long rss_before = ResidentKb();
     const std::int64_t t0 = SteadyNs();

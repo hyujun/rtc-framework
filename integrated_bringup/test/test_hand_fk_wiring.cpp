@@ -1,44 +1,25 @@
-// ── Hand fingertip FK: the device's joint order, and the mount on the arm tip ──
-//
-// A fingertip pose is a product of three things that come from three places:
+// Hand fingertip FK: the device's joint order, and the mount on the arm tip.
 //
 //   T_root_fingertip = T_root_armtip · T_tip_mount · T_handroot_fingertip
 //
-// the arm tip from the arm's model, the fingertip from the hand's tree model
-// (expressed in that tree's root link), and the constant transform between the
-// two links. Two of them can be wrong with nothing else out of place:
+// Two factors can be wrong with a finite, smooth result nothing downstream can
+// catch: the hand model fed the device's positions in the model's order, and the
+// hand FK composed on the arm tip where the hand root is another link.
 //
-//   - the hand model is fed the device's positions as they arrive. A device
-//     that lists its joints in another order than the model's puts every value
-//     on another joint;
-//   - the hand's root link is not the arm's tip link. Composing the hand FK
-//     directly on the arm tip is right only where the two coincide.
+//   Part A — support/hand_fk_wiring on a synthetic model: the map, the mount, the
+//            refusals.
+//   Part B — the controllers that publish fingertip poses, on a real arm + hand
+//            whose device order is not the model's and whose hand root is not the
+//            arm tip: fingertips, fingertip-based virtual TCP, configure refusals.
 //
-// Either one gives a pose that is finite, smooth and wrong by centimetres, on
-// every tick, and nothing downstream can tell. What this file pins:
+// The oracle is FK on the full model addressed by joint name (no shared joint
+// order, reduced model or frame id). Every hand joint has its own value, or a
+// permuted read would be the same read.
 //
-//   Part A — support/hand_fk_wiring: the map it installs, the mount it resolves
-//            and what it refuses, on a synthetic model.
-//   Part B — the controllers that publish fingertip poses, on a real
-//            arm + hand whose device order is not the model's and whose hand
-//            root is not the arm tip: the fingertips they report, the control
-//            point a fingertip-based virtual TCP lands on, and the configure
-//            they refuse.
-//
-// The oracle everywhere is forward kinematics on the FULL model, addressed by
-// joint NAME. It shares no joint order, no reduced model and no frame id with
-// the code under test.
-//
-// Every hand joint is given its own value. With the hand at zero, or all joints
-// at one value, a permuted read is the same read.
-//
-// Part B runs both bring-up orders. They differ in where the hand handle is
-// built relative to the device configs, and a joint order installed in one
-// place only survives one of them:
-//   - the controller manager's: PreConfigure (node + LoadConfig), device
-//     configs, on_configure;
-//   - a caller that skips PreConfigure: LoadConfig, device configs, then an
-//     on_configure that loads the config a second time and rebuilds the handle.
+// Part B runs both bring-up orders (controller manager: PreConfigure, device
+// configs, on_configure; or LoadConfig, device configs, on_configure that
+// reloads and rebuilds the handle): a joint order installed in one place only
+// survives one of them.
 
 #include "iiwa7_leap_controller_yamls.hpp"
 #include "iiwa7_leap_hand_fk_oracle.hpp"
@@ -82,17 +63,13 @@ using integrated_bringup::InstallHandJointOrder;
 using integrated_bringup::VirtualTcpMode;
 using integrated_bringup::WireHandFk;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Part A — support/hand_fk_wiring on the synthetic tree fixture
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// rtc_urdf_bridge/test/urdf/dual_arm_tree_hand.urdf: a five-joint hand built on
-// `hand_base`, which is fixed to `right_wrist` through a mount that is not the
-// identity. The model orders the fingers a..d.
+// ── Part A: support/hand_fk_wiring on the synthetic tree fixture ────────────
+// rtc_urdf_bridge/test/urdf/dual_arm_tree_hand.urdf: a five-joint hand on
+// `hand_base`, fixed to `right_wrist` through a non-identity mount. The model
+// orders the fingers a..d.
 
 const std::vector<std::string> kSynTips = {"tip_a", "tip_b", "tip_c", "tip_d"};
-// Not the model's order (finger_a_1, finger_a_2, finger_b_1, finger_c_1,
-// finger_d_1), and no joint in its model slot.
+// Not the model's order, and no joint in its model slot.
 const std::vector<std::string> kSynDeviceOrder = {"finger_c_1", "finger_a_1", "finger_d_1",
                                                   "finger_b_1", "finger_a_2"};
 const std::vector<double> kSynDeviceQ = {0.50, 0.30, -0.25, 0.20, -0.40};
@@ -146,8 +123,7 @@ TEST(HandFkWiringSupport, InstallsADeviceOrderThatIsNotTheModels) {
     return FullModelPose(full, ByName(kSynDeviceOrder, kSynDeviceQ), "hand_base", tip);
   };
 
-  // Canary: fed positionally, this order and these values put a fingertip
-  // somewhere else — the assertion below can fail.
+  // Canary: fed positionally, this order puts a fingertip somewhere else.
   rub::RtModelHandle positional(SynBuilder()->GetTreeModel("hand"));
   ASSERT_EQ(positional.nq(), static_cast<int>(kSynDeviceOrder.size()));
   for (const auto& tip : kSynTips) {
@@ -179,9 +155,8 @@ TEST(HandFkWiringSupport, ANameTheHandModelDoesNotCarryIsRefused) {
   EXPECT_FALSE(handle.HasJointReorder()) << "a refused order must not leave a map behind";
 }
 
-// RtModelHandle::SetJointOrder asks only that every name exists, so a list that
-// covers a strict subset of the hand's joints maps — and leaves the rest of q
-// at whatever the buffer holds.
+// SetJointOrder only asks that every name exists, so a strict subset maps and
+// leaves the rest of q at whatever the buffer holds.
 TEST(HandFkWiringSupport, AListThatLeavesAHandJointUnfedIsRefused) {
   auto names = kSynDeviceOrder;
   names.erase(std::find(names.begin(), names.end(), "finger_b_1"));
@@ -209,9 +184,8 @@ TEST(HandFkWiringSupport, AJointListedTwiceIsRefused) {
   EXPECT_FALSE(handle.HasJointReorder());
 }
 
-// A device slot carries one position. A joint that takes another number of them
-// would leave the handle's map out of step with the device list from there on;
-// the model's own root joint (no position at all) is the one every model has.
+// A device slot carries one position: a joint taking another number (the model's
+// root joint takes none) would put the map out of step.
 TEST(HandFkWiringSupport, AJointThatDoesNotTakeOnePositionIsRefused) {
   auto names = kSynDeviceOrder;
   names.push_back("universe");
@@ -225,8 +199,8 @@ TEST(HandFkWiringSupport, AJointThatDoesNotTakeOnePositionIsRefused) {
   EXPECT_FALSE(handle.HasJointReorder());
 }
 
-// No hand, no device config, no names yet, or a closed-chain hand whose serial
-// handle is never read: nothing to install and nothing to refuse.
+// Nothing to install, so nothing to refuse (including a closed-chain hand, whose
+// serial handle is never read).
 TEST(HandFkWiringSupport, NothingToInstallIsNotAnError) {
   rub::RtModelHandle handle(SynBuilder()->GetTreeModel("hand"));
   const auto good = SynHandDevice(kSynDeviceOrder);
@@ -248,8 +222,7 @@ TEST(HandFkWiringSupport, NothingToInstallIsNotAnError) {
 /// `hand_root` empty stands for "no tree model declared for the hand".
 HandFkWiring WireSyn(rub::RtModelHandle* handle, const rtc::DeviceNameConfig* device,
                      const std::string& arm_tip, const std::string& hand_root) {
-  // The arm chain's model keeps every link of the robot as a frame, so any of
-  // the links used below resolves on it — as it does on a controller's.
+  // The arm chain's model keeps every link of the robot as a frame.
   const rub::RtModelHandle arm(SynBuilder()->GetReducedModel("body"));
   const rub::TreeModelConfig hand_tree{"hand", hand_root, kSynTips};
   return WireHandFk({
@@ -268,8 +241,8 @@ TEST(HandFkWiringSupport, TheMountIsThePlacementOfTheHandRootInTheArmTip) {
   rub::RtModelHandle handle(SynBuilder()->GetTreeModel("hand"));
   const auto device = SynHandDevice(kSynDeviceOrder);
 
-  // Read off an FK at a configuration that moves every joint: a constant has to
-  // come out the same wherever it is measured.
+  // FK at a configuration that moves every joint: a constant reads the same
+  // wherever it is measured.
   std::map<std::string, double> q = ByName(kSynDeviceOrder, kSynDeviceQ);
   q["waist_yaw"] = 0.35;
   q["right_shoulder"] = -0.50;
@@ -289,15 +262,15 @@ TEST(HandFkWiringSupport, TheMountIsThePlacementOfTheHandRootInTheArmTip) {
   ExpectSamePose(same.T_tip_mount, pinocchio::SE3::Identity(), 0.0, "self mount");
 }
 
-// The mount is a constant only when no joint moves between the two links. The
-// check has to be made on the full model: the arm's own model has every hand
-// joint locked, and there even a fingertip hangs off the arm's last joint.
+// The mount is constant only with no joint between the links. It must be checked
+// on the full model: the arm model locks every hand joint, so there even a
+// fingertip hangs off the arm's last joint.
 TEST(HandFkWiringSupport, AHandRootAJointSeparatesFromTheArmTipIsRefused) {
   rub::RtModelHandle handle(SynBuilder()->GetTreeModel("hand"));
   const auto device = SynHandDevice(kSynDeviceOrder);
 
-  // Canary for the comment above: on the arm chain's reduced model the
-  // fingertip and the arm tip share a parent joint.
+  // Canary for the above: on the reduced arm model fingertip and arm tip share a
+  // parent joint.
   const auto arm = SynBuilder()->GetReducedModel("body");
   ASSERT_TRUE(arm->existFrame("tip_a"));
   ASSERT_EQ(arm->frames[arm->getFrameId("tip_a")].parentJoint,
@@ -326,8 +299,7 @@ TEST(HandFkWiringSupport, AHandRootThatIsNotOnTheModelIsRefused) {
       << undeclared.mount_error;
 }
 
-// What is not this wiring's to refuse: a config with no hand model at all, and
-// an arm tip that did not resolve (there is then nothing to mount on).
+// Not this wiring's to refuse: no hand model, or an arm tip that did not resolve.
 TEST(HandFkWiringSupport, NoHandModelOrNoArmTipLeavesTheMountAlone) {
   const auto device = SynHandDevice(kSynDeviceOrder);
   const HandFkWiring no_hand = WireSyn(nullptr, &device, "right_wrist", "no_such_link");
@@ -357,8 +329,7 @@ TEST(HandFkWiringSupport, NoHandModelOrNoArmTipLeavesTheMountAlone) {
   EXPECT_EQ(no_arm.Error(), "");
 }
 
-// The joint-order verdict wins when both fail: it is the one a config author
-// can act on first, and Error() is what on_configure prints.
+// Error() is what on_configure prints: the joint-order verdict wins.
 TEST(HandFkWiringSupport, ErrorReportsTheJointOrderBeforeTheMount) {
   rub::RtModelHandle handle(SynBuilder()->GetTreeModel("hand"));
   auto names = kSynDeviceOrder;
@@ -370,9 +341,7 @@ TEST(HandFkWiringSupport, ErrorReportsTheJointOrderBeforeTheMount) {
   EXPECT_EQ(both.Error(), both.joint_order_error);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Part B — the four controllers on iiwa7 + LEAP
-// ═══════════════════════════════════════════════════════════════════════════
+// ── Part B: the four controllers on iiwa7 + LEAP ────────────────────────────
 
 /// Where the full model puts `frame`, in the arm root, at the test state.
 pinocchio::SE3 Oracle(const std::string& frame) {
@@ -453,9 +422,8 @@ class HandFkWiringControllers : public ::testing::Test {
     }
   }
 
-  // A fingertip-based virtual TCP is built from the same hand FK: its centroid
-  // mode is the mean of the fingertip positions. (The constant-offset mode
-  // reads no fingertip and is measured from the arm tip.)
+  // Centroid mode is the mean of the fingertip positions from the same hand FK
+  // (the constant-offset mode reads no fingertip).
   template <class Ctrl>
   static void ExpectCentroidVirtualTcpIsTheFullModels(BringUp order) {
     const std::string who = std::string(fx::ControllerFixture<Ctrl>::kName) + "/" + Name(order);
@@ -480,8 +448,8 @@ class HandFkWiringControllers : public ::testing::Test {
         << who << ": centroid virtual TCP off by " << (got - centroid).norm() << " m";
   }
 
-  /// One refused device config next to the accepted one, on the same rig: the
-  /// refusal is about that config, and for the stated reason.
+  /// The refused device config next to the accepted one on the same rig: the
+  /// refusal is about that config, for the stated reason.
   template <class Ctrl>
   static void ExpectRefused(const std::map<std::string, rtc::DeviceNameConfig>& devices,
                             const std::string& tag, const std::string& reason) {

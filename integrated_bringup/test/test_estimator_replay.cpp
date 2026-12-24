@@ -1,14 +1,9 @@
 // The estimator replay (controllers/locomotion/estimator_replay.hpp) on the
-// installed g1_loco model:
-//   - the shared model pieces: BuildBodyModel is the controller's dynamics model
-//     bit for bit, and the profile's `urdf` block reads into its ModelConfig;
-//   - one tick rebuilt: the receipts from the logged ages and skew;
-//   - in-process equivalence: the inputs a log records, handed back unrounded,
-//     give the online source's outputs bit for bit, twice over;
-//   - the rig's own CSV: a controller run on the inekf source writes its logs
-//     through the real writers, and the replay of those files reproduces the
-//     logged estimate (discrete telemetry exactly, the base within bounds the
-//     log's 9 digits allow).
+// installed g1_loco model: the shared model pieces (BuildBodyModel is the
+// controller's dynamics model bit for bit, the profile's `urdf` block), one tick
+// rebuilt from the logged ages and skew, in-process equivalence with the online
+// source (unrounded inputs, bit for bit), and the replay of the rig's own CSV
+// (discrete telemetry exactly, the base within what 9 log digits allow).
 #include "csv_log_fixture.hpp"
 #include "integrated_bringup/controllers/locomotion/estimator_replay.hpp"
 #include "integrated_bringup/logging/joint_feedforward_log_pod.hpp"
@@ -205,8 +200,7 @@ TEST(ProfileParams, TheUrdfBlockReadsIntoTheModelConfigAndRefusesMalformedOnes) 
 
 namespace {
 
-// A tree's content regardless of its emitter style (flow or block): a merged
-// section and the file it came from print differently but hold the same keys.
+// A tree's content regardless of emitter style (flow or block).
 std::string Content(const YAML::Node& n) {
   if (n.IsMap()) {
     std::string s = "{";
@@ -323,10 +317,8 @@ TEST(RebuildState, TheReceiptsComeFromTheAgesAndTheSkew) {
 }
 
 // ── reading the logs ────────────────────────────────────────────────────────
-//
-// Files written by the real writers: two sims in one folder (tick restarts),
-// a joint_ff row lost (an unmatched diag row), a diag row lost, a CRLF blank
-// line — the joins, the counts and the kept run.
+// Real writers: two sims in one folder (tick restarts), a lost joint_ff row (an
+// unmatched diag row), a lost diag row, a CRLF blank line.
 
 void WriteLogs(const fs::path& dir, bool second_joint_run) {
   const std::vector<std::string> contacts{"l", "r"};
@@ -523,12 +515,10 @@ TEST(RebuildState, TheEffortLaneIsTheTorquesOrUnreadable) {
 }
 
 // ── in-process equivalence (i) ──────────────────────────────────────────────
-//
-// The online source steps a synthetic run; each tick is recorded the way the
-// logs record it — the same fields, unrounded — and the replay of those
-// records gives the online outputs bit for bit. Every path the rebuild has is
-// in it: a held sample, missed samples, an invalid IMU, the joints before and
-// after the IMU, the prior switching.
+// A synthetic run through the online source, each tick recorded as the logs
+// record it (unrounded), must replay bit for bit. It covers every rebuild path:
+// held and missed samples, an invalid IMU, joints before and after the IMU, the
+// prior switching.
 
 TEST_F(EstimatorReplayTest, TheReplayOfTheRecordedInputsIsTheOnlineSourceBitForBit) {
   Configure(loco_rig::ShippedConfig());
@@ -644,9 +634,9 @@ TEST_F(EstimatorReplayTest, TheReplayOfTheRecordedInputsIsTheOnlineSourceBitForB
     }
   }
 
-  // Joint noise reaches the source's input only: the truth contact
-  // velocity is the recorded joints', bit for bit; the estimate moves; the
-  // same seed replays the same estimate.
+  // Joint noise reaches the source's input only: the truth contact velocity
+  // stays the recorded joints', bit for bit; the estimate moves; the same seed
+  // replays the same estimate.
   ReplayTruth truth;
   truth.base_valid = true;
   truth.base_q = {0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 1.0};
@@ -794,9 +784,9 @@ TEST_F(EstimatorReplayCsvTest, TheReplayOfTheRigsLogsReproducesTheLoggedEstimate
   EXPECT_LE(worst_w, 1e-6);
 }
 
-// The residual observer replayed from the rig's logs (the body's torques from
-// its state log) gives the online observer's reading: the same verdicts and
-// seed ticks, the same normal forces to the logs' precision.
+// The residual observer replayed from the rig's logs (torques from its state
+// log) reads as online: same verdicts and seed ticks, same normal forces to the
+// logs' precision.
 TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
   YAML::Node cfg = loco_rig::MpcConfig();
   cfg["estimator"]["source"] = "inekf";
@@ -840,9 +830,9 @@ TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
     return !until;
   };
   using Source = integrated_bringup::LocomotionController::ReferenceSource;
-  // The observer's resets the replay takes from the diag: an E-STOP's edges
-  // (a restarted MPC stream, before the tick's reading) and a lost plan
-  // re-latched on a still stand (after it).
+  // The observer resets the replay reads from the diag: an E-STOP's edges (MPC
+  // stream restart, before the tick's reading) and a lost plan re-latched on a
+  // still stand (after it).
   run(150, nullptr);
   ctrl_->TriggerEstop();
   run(20, nullptr);

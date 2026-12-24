@@ -1,51 +1,28 @@
-// ── DemoInferenceController on the REAL policy and ONNX Runtime (local only) ──
+// DemoInferenceController on the REAL policy and ONNX Runtime (local only).
 //
-// Every other inference suite injects a fake engine, so none of them has seen
-// the shipped config meet the model it was written for. This one does, which
-// needs the policy file — and the file stays out of the repo (public: the model,
-// its exports and anything computed from them are never committed). It is found
-// the way production finds it: the shipped `model_path` expands
-// `${RTC_POLICY_DIR}`, and nothing here edits that key.
+// Every other inference suite injects a fake engine; this one meets the shipped
+// config with the model it was written for. The policy file stays out of the
+// repo (public: the model, its exports and anything computed from them are never
+// committed) and is found as in production, through `${RTC_POLICY_DIR}`.
 //
 //   RTC_POLICY_DIR unset → every model case SKIPS. A skip is UNVERIFIED, not
-//                          passed: CI never has the file, so in CI this suite
-//                          proves nothing and says so.
-//   RTC_POLICY_DIR set   → the file must load. A wrong directory FAILS rather
-//                          than skips, as production refuses a path that is set
-//                          but broken.
+//                          passed: CI never has the file.
+//   RTC_POLICY_DIR set   → the file must load; a wrong directory FAILS.
 //
-// What it pins:
-//   * configure: the shipped YAML against the real .onnx through the real
-//     engine, every tensor bound by name; one misspelled input name fails
-//     configure and the engine's table names both spellings.
-//   * the first real actions, from the training pregrasp: finite; the arm
-//     within one step of the graph's slew of the MEASURED arm (a zero seed
-//     would put it within one step of zero); the hand at the measured hand
-//     (the synergy starts at 0); then, every step, both integrators inside
-//     their per-step bound.
+// Pins: configure binds every tensor by name (a misspelled input fails, and the
+// engine's table names both spellings); the first real actions from the training
+// pregrasp; and ORT Run()'s RT-1 exception (agent_docs/invariants.md), under
+// rtc::ConfigureRtHeap: condition 2 — steady-state Run()s neither grow nor trim
+// the heap; condition 3 — a policy tick allocates exactly what Run() does.
 //
-// And the conditions of ORT Run()'s recorded RT-1 exception that a test can
-// check (agent_docs/invariants.md, RT 절), under the same heap policy the RT
-// processes set at start (rtc::ConfigureRtHeap, applied here once per process):
-//   * condition 2 — steady-state Run()s neither grow nor trim the heap;
-//   * condition 3 — a policy tick allocates exactly what Run() does, i.e. the
-//     controller's own share of the tick is zero.
+// Recorded, never asserted: a parity dump (RTC_INFERENCE_DUMP_DIR: inputs and
+// outputs of several evaluations for an offline Python ORT run; a directory
+// inside the repo is refused), latency and operator-new counts. Not gates: this
+// box is not the control PC.
 //
-// What it only produces or measures — recorded, never asserted:
-//   * a parity dump (RTC_INFERENCE_DUMP_DIR): the exact input tensors of
-//     several evaluations and the outputs this engine produced, raw float32 +
-//     a manifest, for an offline run of the Python ORT of the same version.
-//     The dump is a derivative of the policy, so a directory inside the repo
-//     is refused.
-//   * Run() and policy-tick latency, and the global operator-new count of
-//     Run() and of a policy tick, as RecordProperty entries in the test XML.
-//     Not gates: this box is not the control PC and this process is not
-//     SCHED_FIFO on a shielded core. The numbers inform a decision.
-//
-// The operator-new count is a LOWER bound on what Run() allocates. The gate
-// replaces the plain `operator new` (libstdc++ routes the nothrow form through
-// it); the aligned form and ORT's own malloc / posix_memalign (its arena) go
-// around it. A non-zero count is therefore conclusive, a zero is not.
+// The operator-new count is a LOWER bound on Run()'s allocations: the aligned
+// form and ORT's arena (malloc / posix_memalign) go around the gate. A non-zero
+// count is conclusive, a zero is not.
 
 #include "inference_shipped_fixture.hpp"
 #include "integrated_bringup/controllers/demo_inference_controller.hpp"
@@ -91,8 +68,7 @@ using rtc::ControllerState;
 using CR = rtc::RTControllerInterface::CallbackReturn;
 using Clock = std::chrono::steady_clock;
 
-/// The graph's per-step bound on both of its integrators (arm target and
-/// synergy): `x_out = x_in + clamp(target − x_in, ±0.005)`.
+/// The graph's per-step bound on both integrators (arm target and synergy).
 constexpr double kPolicySlew = 0.005;
 /// float32 round-off on values of order 1–3.
 constexpr double kFloatTol = 1e-5;
@@ -104,14 +80,10 @@ std::string EnvOrEmpty(const char* name) {
   return (v != nullptr) ? std::string(v) : std::string();
 }
 
-// ── The recording seam ──────────────────────────────────────────────────────
-//
-// The real engine behind a pass-through. While `recording` is on, Run()
-// snapshots the inputs it is about to evaluate and the outputs it produced. The
-// snapshot has to be taken HERE: right after Run() the controller writes the
-// recurrent outputs back into the input buffers, so reading the engine after
-// Compute() shows the NEXT step's state, not the one the model saw. The
-// snapshot buffers are sized at Init, so recording copies without allocating.
+// The real engine behind a pass-through that snapshots Run()'s inputs and
+// outputs while `recording`. It has to be HERE: after Run() the controller
+// writes the recurrent outputs back into the inputs. Buffers are sized at Init,
+// so recording does not allocate.
 class RecordingEngine final : public rtc::InferenceEngine {
  public:
   explicit RecordingEngine(std::unique_ptr<rtc::OnnxEngine> inner) : inner_(std::move(inner)) {}
@@ -185,13 +157,9 @@ class RecordingEngine final : public rtc::InferenceEngine {
   std::unique_ptr<rtc::OnnxEngine> inner_;
 };
 
-// ── ERROR-line capture ──────────────────────────────────────────────────────
-//
-// The engine's I/O table is the observable of a misspelled name, and it
-// reaches the operator only as the text of one RCLCPP_ERROR — so that is where
-// the assertion goes. Full length (the table for 25 tensors is several KiB, past
-// any fixed buffer), and chained to the previous handler so a local run still
-// shows the controller's log.
+// ERROR-line capture: a misspelled name reaches the operator only as the text of
+// one RCLCPP_ERROR (several KiB, past any fixed buffer). Chains to the previous
+// handler, so a local run still shows the log.
 class ErrorLog {
  public:
   static void Install() {
@@ -314,12 +282,11 @@ class RclcppEnv : public ::testing::Environment {
 
 const auto* const kEnv = ::testing::AddGlobalTestEnvironment(new RclcppEnv);
 
-// The shipped config opens its CSV logs at configure; the package-wide
-// IsolatedSessionDir (rtc_base/testing/isolated_session_dir.hpp) keeps them
-// out of the workspace's real session tree.
+// The shipped config opens CSV logs at configure; the package-wide
+// IsolatedSessionDir keeps them out of the workspace's session tree.
 
-/// The production bring-up order on the real model, the SHIPPED controller
-/// config untouched, and the real engine behind the recording seam.
+/// The production bring-up on the real model: shipped controller config, real
+/// engine behind the recording seam.
 class RealPolicy : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -369,26 +336,23 @@ class RealPolicy : public ::testing::Test {
     return ::testing::AssertionSuccess();
   }
 
-  [[nodiscard]] std::size_t In(const std::string& name) const {
-    const auto& ins = ctrl_->IoParamsForTesting().inputs;
-    for (std::size_t t = 0; t < ins.size(); ++t) {
-      if (ins[t].name == name) {
+  template <class Specs>
+  static std::size_t IndexOf(const Specs& specs, const std::string& name, const char* kind) {
+    for (std::size_t t = 0; t < specs.size(); ++t) {
+      if (specs[t].name == name) {
         return t;
       }
     }
-    ADD_FAILURE() << "no input tensor '" << name << "'";
-    return ins.size();
+    ADD_FAILURE() << "no " << kind << " tensor '" << name << "'";
+    return specs.size();
+  }
+
+  [[nodiscard]] std::size_t In(const std::string& name) const {
+    return IndexOf(ctrl_->IoParamsForTesting().inputs, name, "input");
   }
 
   [[nodiscard]] std::size_t Out(const std::string& name) const {
-    const auto& outs = ctrl_->IoParamsForTesting().outputs;
-    for (std::size_t t = 0; t < outs.size(); ++t) {
-      if (outs[t].name == name) {
-        return t;
-      }
-    }
-    ADD_FAILURE() << "no output tensor '" << name << "'";
-    return outs.size();
+    return IndexOf(ctrl_->IoParamsForTesting().outputs, name, "output");
   }
 
   /// What the model saw / produced on the last recorded evaluation.
@@ -400,9 +364,8 @@ class RealPolicy : public ::testing::Test {
     return engine_->produced_outputs[Out(name)];
   }
 
-  /// The shipped lane reads poses published in `world`, which on this robot is
-  /// the policy frame itself (URDF `base`) — so a pose given here is the pose
-  /// the policy is shown, unconverted.
+  /// The shipped lane reads poses in `world`, which here is the policy frame
+  /// (URDF `base`): the pose given is the pose the policy is shown.
   void InjectObject(const Eigen::Vector3d& p_pf, const Eigen::Quaterniond& q_pf) {
     object_msg_ = fx::MakeObjectTf(p_pf, q_pf);
     Republish();
@@ -453,10 +416,9 @@ class RealPolicy : public ::testing::Test {
   tf2_msgs::msg::TFMessage object_msg_;
 };
 
-/// The trained nominal object: the pole standing on the floor, its z axis
-/// down, in the policy frame (URDF `base`, which is also the sim world). The
-/// same pole read in `base_link` sits at (0.5, 0.05, 0.075) — half a turn about
-/// z away, and just as ordinary-looking.
+/// The trained nominal object: the pole standing on the floor, z axis down, in
+/// the policy frame (URDF `base`, the sim world) — NOT `base_link`, half a turn
+/// about z away and just as ordinary-looking.
 const Eigen::Vector3d kNominalObject(-0.5, -0.05, 0.075);
 
 Eigen::Quaterniond NominalObjectOrientation() {
@@ -465,7 +427,7 @@ Eigen::Quaterniond NominalObjectOrientation() {
 
 }  // namespace
 
-// ── §5 criterion 1: the shipped config loads the real model ────────────────
+// §5 criterion 1: the shipped config loads the real model.
 
 TEST_F(RealPolicy, TheShippedConfigLoadsTheRealModel) {
   ASSERT_TRUE(BringUp());
@@ -488,9 +450,9 @@ TEST_F(RealPolicy, TheShippedConfigLoadsTheRealModel) {
 }
 
 TEST_F(RealPolicy, OneMisspelledInputNameFailsConfigureAndTheTableNamesBoth) {
-  // Same shape, different name: only a by-name binding can tell. The row this
-  // renames is not a recurrent input, so the schema accepts it and the refusal
-  // has to come from the engine's comparison against the model itself.
+  // Same shape, different name: only a by-name binding can tell. The renamed row
+  // is not a recurrent input, so the schema accepts it and the refusal has to come
+  // from the engine's comparison against the model.
   YAML::Node cfg = YAML::Clone(cfg_);
   bool renamed = false;
   for (auto t : cfg["inference"]["inputs"]) {
@@ -525,8 +487,6 @@ TEST_F(RealPolicy, OneMisspelledInputNameFailsConfigureAndTheTableNamesBoth) {
   EXPECT_EQ(undeclared_rows, 1) << log;
 }
 
-// ── The first real actions, from the training pregrasp ─────────────────────
-
 TEST_F(RealPolicy, TheFirstRealActionsStartFromTheMeasuredRobot) {
   ASSERT_TRUE(BringUp());
   const auto state = fx::MakePregraspState();
@@ -547,10 +507,9 @@ TEST_F(RealPolicy, TheFirstRealActionsStartFromTheMeasuredRobot) {
     }
   }
 
-  // No jump at engagement. The arm target moves at most one slew step from its
-  // integrator, which was seeded with the measured arm; the hand command is
-  // C20 + synergy · C19 with the synergy one step from zero, i.e. the measured
-  // hand to within 0.005 · max|C19| ≈ 0.3 mrad.
+  // No jump at engagement: the arm integrator was seeded with the measured arm,
+  // and the synergy one step from zero leaves the hand at the measured hand
+  // (within 0.005 · max|C19| ≈ 0.3 mrad).
   for (std::size_t i = 0; i < fx::kC18.size(); ++i) {
     EXPECT_LE(std::abs(last_out_.devices[0].target_positions[i] - fx::kC18[i]),
               kPolicySlew + kFloatTol)
@@ -592,7 +551,7 @@ TEST_F(RealPolicy, TheFirstRealActionsStartFromTheMeasuredRobot) {
   RecordValue("max_arm_excursion_from_c18_rad", max_arm_excursion);
 }
 
-// ── §5 criterion 9: tensors for the offline Python ORT comparison ──────────
+// §5 criterion 9: tensors for the offline Python ORT comparison.
 
 TEST_F(RealPolicy, DumpsTheTensorsOfSeveralEvaluationsForAnOfflineComparison) {
   namespace fs = std::filesystem;
@@ -611,11 +570,9 @@ TEST_F(RealPolicy, DumpsTheTensorsOfSeveralEvaluationsForAnOfflineComparison) {
   ASSERT_TRUE(BringUp());
   engine_->recording = true;
 
-  // A robot that moves and touches, so every lane carries something the model
-  // reads: joints on slow sines with matching velocities, the object drifting a
-  // centimetre, and after the first steps a grasp by force — thumb plus two
-  // more, which is what latches the reach hold and so moves the synergy (thumb
-  // plus ONE leaves the whole synergy branch at zero, untested).
+  // A robot that moves and touches, so every lane carries something: joints on
+  // slow sines, the object drifting, and later a grasp by force — thumb plus TWO
+  // more, which latches the reach hold and moves the synergy.
   constexpr double kW = 2.0 * M_PI * 0.5;
   const auto state_at = [&](int tick) {
     auto s = fx::MakePregraspState();
@@ -701,7 +658,7 @@ TEST_F(RealPolicy, DumpsTheTensorsOfSeveralEvaluationsForAnOfflineComparison) {
   RecordProperty("dump_dir", dir.string());
 }
 
-// ── Measurements: latency and heap traffic of the real engine ──────────────
+// Measurements: latency and heap traffic of the real engine.
 
 TEST_F(RealPolicy, MeasuresTheLatencyOfTheRealModel) {
   ASSERT_TRUE(BringUp());
@@ -732,9 +689,8 @@ TEST_F(RealPolicy, MeasuresTheLatencyOfTheRealModel) {
   RecordLatency("run_iobinding", binding_us);
   RecordLatency("run_direct", direct_us);
 
-  // The whole tick, which is what has to fit in one control period: Run()
-  // executes synchronously inside the tick that owns the policy step, so the
-  // budget is that one tick, not `decimation` of them.
+  // The whole tick has to fit in one control period: Run() executes synchronously
+  // inside the tick that owns the policy step.
   std::vector<double> policy_tick_us;
   std::vector<double> other_tick_us;
   for (int t = 0; t < 5 * kRuns; ++t) {
@@ -752,10 +708,9 @@ TEST_F(RealPolicy, MeasuresTheLatencyOfTheRealModel) {
 }
 
 TEST(RealPolicyAllocGate, GatePositiveControl) {
-  // Without this every count below could be zero because the gate was inert.
-  // A new-EXPRESSION is elidable and the optimiser elides it (a first draft
-  // here read zero); `::operator new` is a plain call, and `volatile` keeps the
-  // result from being reasoned away — the form test_demo_inference_alloc uses.
+  // Without this every count below could be zero because the gate was inert. A
+  // new-EXPRESSION is elidable; `::operator new` is a plain call, and `volatile`
+  // keeps the result from being reasoned away.
   std::size_t seen = 0;
   {
     const rtc::testing::ScopedAllocGate gate;
@@ -815,26 +770,20 @@ TEST_F(RealPolicy, CountsTheHeapAllocationsOfTheRealEngine) {
   RecordValue("operator_new_per_run_direct", static_cast<double>(direct) / kCalls);
   RecordValue("operator_new_per_policy_step_tick", static_cast<double>(ticks) / kCalls);
 
-  // D6 condition 3: everything a policy tick allocates is Run()'s. Any extra
-  // allocation is the controller's own and breaks RT-1 outright — the
-  // exception covers ORT and nothing around it.
+  // D6 condition 3: any allocation beyond Run()'s is the controller's own and
+  // breaks RT-1 — the exception covers ORT and nothing around it.
   EXPECT_EQ(ticks, binding) << "the policy tick allocates beyond Run(): the controller's share "
                                "must be zero";
 }
 
 TEST_F(RealPolicy, SteadyStateRunsNeitherGrowNorTrimTheHeap) {
-  // D6 condition 2: under the RT heap policy, what ORT allocates inside Run()
-  // is recycled from the process's own free lists once warm — the heap the
-  // process holds stays the same size, so no Run() on the tick reaches the
-  // kernel. mallinfo2 sums every arena: `arena` is the heap held, `hblkhd`
-  // the mmapped blocks.
+  // D6 condition 2: once warm, what ORT allocates inside Run() is recycled, so no
+  // Run() on the tick reaches the kernel. mallinfo2 sums every arena: `arena` is
+  // the heap held, `hblkhd` the mmapped blocks.
   //
-  // What this does NOT prove: that the policy is what keeps the heap flat.
-  // Measured 2026-09-12 (ORT 1.30.0, glibc 2.39): 2000 Runs leave both deltas
-  // at zero WITHOUT ConfigureRtHeap too — ORT's per-Run blocks are small and
-  // come straight back off the free lists. So this is the invariant's sensor,
-  // and the policy is insurance for the tail this run length does not reach;
-  // the policy's own effect is pinned by rtc_base's test_rt_heap.
+  // NOT proven here: that ConfigureRtHeap is what keeps the heap flat (the deltas
+  // are zero without it at this run length). This is the invariant's sensor; the
+  // policy's own effect is pinned by rtc_base's test_rt_heap.
   ASSERT_TRUE(g_rt_heap_configured) << "the RT heap policy is not in effect in this process";
   ASSERT_TRUE(BringUp());
   const auto state = fx::MakePregraspState();

@@ -1,24 +1,11 @@
-// ── LocomotionController — the MPC lock-step (mpc.sync.mode: lockstep) ──────
-//
-// The RT tick requests a solve every N ticks (the MPC period in control
-// ticks) and waits for it L ticks later, so every plan is taken at exactly L
-// ticks of age however long the solve took; the simulator's real-time factor
-// follows (#1168). Pinned here, on the stub handler (locomotion_mpc_stub.hpp)
-// through the rig's immediate ticks:
-//   * the mode is refused without a sim-synced controller manager
-//     (cm_sim_time_sync, fail-closed) and the sync keys are checked;
-//   * a new plan's first row has policy_age_us == L · tick exactly, triggers
-//     are N ticks apart, a slow solve changes the wait, not the timing;
-//   * a wait past wait_timeout_s latches the fault mpc_wait;
-//   * a deactivation releases a tick waiting on the channel within a few ms;
-//   * a tick whose state source failed on a grid tick skips the trigger and
-//     keeps the grid;
-//   * the control: free_run plans do not arrive at that age;
-//   * free_run writes its states on the same grid and the MPC thread polls
-//     for them on its own timer (no channel): every plan's observation is a
-//     grid tick, the tick never waits, and a solve still running when the
-//     next grid states are written misses them (the overrun);
-//   * sync.poll_period_s is checked (free_run), not read under lockstep.
+// LocomotionController — the MPC lock-step (mpc.sync.mode: lockstep, #1168).
+// The RT tick requests a solve every N ticks and waits for it L ticks later, so
+// every plan is taken at exactly L ticks of age however long the solve took.
+// Pinned on the stub handler through the rig's immediate ticks: the sim-synced
+// refusal (cm_sim_time_sync) and sync keys; plan age and trigger spacing; the
+// wait timeout fault (mpc_wait); deactivation releasing a waiting tick; a stale
+// grid tick; and free_run (the control: not that age; same state grid, its own
+// poll timer, no wait, overruns as missed states; poll_period_s).
 
 #include "locomotion_mpc_stub.hpp"
 
@@ -54,6 +41,12 @@ YAML::Node LockstepConfig(double wait_timeout_s = 2.0, int delivery_ticks = 0) {
   cfg["mpc"]["sync"]["mode"] = "lockstep";
   cfg["mpc"]["sync"]["delivery_ticks"] = delivery_ticks;
   cfg["mpc"]["sync"]["wait_timeout_s"] = wait_timeout_s;
+  return cfg;
+}
+
+YAML::Node FreeRunConfig() {
+  YAML::Node cfg = MpcConfig();
+  cfg["mpc"]["sync"]["mode"] = "free_run";
   return cfg;
 }
 
@@ -94,8 +87,7 @@ class LocomotionMpcLockstepTest : public LocomotionControllerTest {
     return Row{d.tick, d.plan_id, d.policy_age_us, d.mpc_trigger_tick, d.mpc_wait_us};
   }
 
-  /// @p count rows; the plan active before the first is remembered for
-  /// ExpectLockstepInvariants.
+  /// @p count rows; remembers the plan active before for ExpectLockstepInvariants.
   std::vector<Row> Ticks(int count) {
     plan_before_ = ctrl_->LastDiag().plan_id;
     std::vector<Row> rows;
@@ -105,9 +97,8 @@ class LocomotionMpcLockstepTest : public LocomotionControllerTest {
     return rows;
   }
 
-  /// Every plan that first appears in @p rows has the delivery age on its
-  /// first row (the plan active before the recording is not judged: its first
-  /// row is not in the recording), and the triggers are a period apart.
+  /// Every plan that first appears in @p rows has the delivery age on its first
+  /// row (the pre-recording plan is not judged), and triggers are a period apart.
   void ExpectLockstepInvariants(const std::vector<Row>& rows) const {
     std::uint64_t last_plan = plan_before_;
     std::uint64_t last_trigger = 0;
@@ -127,6 +118,24 @@ class LocomotionMpcLockstepTest : public LocomotionControllerTest {
       }
     }
     EXPECT_GE(plans, 2) << "too few plans to judge";
+  }
+
+  /// Stand, walk to the tick before a grid tick, fail the source on it: that
+  /// trigger is skipped and the next one is on the next grid tick.
+  void ExpectAStaleGridTickKeepsTheGrid() {
+    ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+    const std::uint64_t trigger = ctrl_->LastDiag().mpc_trigger_tick;
+    ASSERT_NE(trigger, 0U);
+    while (ctrl_->LastDiag().tick + 1 < trigger + static_cast<std::uint64_t>(n_)) {
+      static_cast<void>(Tick());
+    }
+    static_cast<void>(StaleTick());  // the grid tick with the source failed
+    EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, trigger) << "no state to send: no trigger";
+    const std::uint64_t skipped_grid = ctrl_->LastDiag().tick;
+    // The next trigger is the next grid tick, not the next good tick.
+    ASSERT_TRUE(
+        TickUntil([this, trigger] { return ctrl_->LastDiag().mpc_trigger_tick != trigger; }));
+    EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, skipped_grid + static_cast<std::uint64_t>(n_));
   }
 
   StandingStub* stub_{nullptr};
@@ -151,8 +160,7 @@ TEST_F(LocomotionMpcLockstepTest, LockstepIsRefusedWithoutASimSyncedCm) {
 }
 
 TEST_F(LocomotionMpcLockstepTest, FreeRunNeedsNoSimSyncedCm) {
-  YAML::Node cfg = MpcConfig();
-  cfg["mpc"]["sync"]["mode"] = "free_run";
+  YAML::Node cfg = FreeRunConfig();
   Configure(cfg);  // the rig's plain node
   EXPECT_FALSE(ctrl_->MpcLockstep());
   EXPECT_FALSE(ctrl_->MpcChannel().Opened()) << "a free run's MPC thread polls: no channel";
@@ -161,8 +169,7 @@ TEST_F(LocomotionMpcLockstepTest, FreeRunNeedsNoSimSyncedCm) {
 
 // Absent, the poll period is the control tick.
 TEST_F(LocomotionMpcLockstepTest, AFreeRunWithoutAPollPeriodPollsEveryTick) {
-  YAML::Node cfg = MpcConfig();
-  cfg["mpc"]["sync"]["mode"] = "free_run";
+  YAML::Node cfg = FreeRunConfig();
   cfg["mpc"]["sync"].remove("poll_period_s");
   Configure(cfg);
   EXPECT_DOUBLE_EQ(ctrl_->MpcPollPeriodS(), static_cast<double>(kTickUs) * 1e-6);
@@ -191,10 +198,9 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = 0.0; }, "zero poll period");
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = -0.002; }, "negative poll");
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = "fast"; }, "poll not a number");
-  // The poll period's bound is the MPC period (70 ms), a free run's only:
+  // The poll period is bounded by the MPC period (70 ms), a free run's only:
   // lock-step does not read the key (as free_run does not read the delivery).
-  YAML::Node slow_poll = MpcConfig();
-  slow_poll["mpc"]["sync"]["mode"] = "free_run";
+  YAML::Node slow_poll = FreeRunConfig();
   slow_poll["mpc"]["sync"]["poll_period_s"] = 0.071;
   EXPECT_THROW(MakeController()->LoadConfig(slow_poll), std::invalid_argument)
       << "a poll longer than the MPC period";
@@ -204,8 +210,7 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
   lockstep_poll["mpc"]["sync"]["poll_period_s"] = 0.071;
   EXPECT_NO_THROW(MakeController()->LoadConfig(lockstep_poll)) << "not read under lockstep";
   // free_run writes on the same grid: the whole-tick period holds there too.
-  YAML::Node free_run = MpcConfig();
-  free_run["mpc"]["sync"]["mode"] = "free_run";
+  YAML::Node free_run = FreeRunConfig();
   free_run["mpc"]["period_nodes"] = 1;
   EXPECT_THROW(MakeController()->LoadConfig(free_run), std::invalid_argument)
       << "a free-run period of 17.5 ticks is not whole";
@@ -232,12 +237,9 @@ TEST_F(LocomotionMpcLockstepTest, APlanArrivesExactlyLTicksAfterItsStateAndTrigg
   EXPECT_EQ(ctrl_->MpcManager().SupersededPendingCount(), 0U);
 }
 
-// The delivery tick holds the loop until the plan is there: from the start of
-// a trigger tick to the end of its delivery tick (L ticks later) at least the
-// solve's own time passes, and the delivery tick reports the wait. Wall time
-// on both sides of the bound, so a slower tick (a heavier QP, a loaded host)
-// only lengthens the span; a delivery that did not wait ends it after the L
-// ticks' own compute, far short of the solve.
+// The delivery tick holds the loop until the plan is there, so trigger tick to
+// delivery tick (L later) spans at least the solve's time. Wall time on both
+// sides: a slower tick only lengthens the span; not waiting ends it far short.
 TEST_F(LocomotionMpcLockstepTest, ASlowSolveChangesTheWaitNotTheTiming) {
   BringUpLockstep();
   constexpr int kSolveUs = 30000;  // 15 ticks of solve: the tick waits for it
@@ -282,10 +284,9 @@ TEST_F(LocomotionMpcLockstepTest, AWaitPastTheTimeoutLatchesTheFault) {
   EXPECT_EQ(LastMode(), LocomotionDiagLogPod::Mode::kFault);
 }
 
-// The overrun under lock-step is a wait that held the tick past its period —
-// the controller manager's slow step in sim sync, for the MPC. (The rig ticks
-// without waiting, so even a quick solve may hold a tick on a loaded host: the
-// count is checked against each row's own wait, not against zero.)
+// The overrun under lock-step is a wait that held the tick past its period. (The
+// rig ticks without waiting, so even a quick solve may hold one on a loaded
+// host: count against each row's own wait, not zero.)
 TEST_F(LocomotionMpcLockstepTest, AWaitThatHeldTheTickPastItsPeriodIsTheOverrun) {
   BringUpLockstep();
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
@@ -332,9 +333,9 @@ TEST_F(LocomotionMpcLockstepTest, AWaitTimeoutIsNamedOnceByTheTimerAndForgottenW
 }
 
 TEST_F(LocomotionMpcLockstepTest, ARequestBehindATimedOutSolveAfterAResetIsAnOverrun) {
-  // A timeout clears the outstanding flag while the solve goes on; once the
-  // fault is reset, the next grid tick's request lands behind it and the
-  // channel coalesces it — a request the solve was late for, never waited on.
+  // A timeout clears the outstanding flag while the solve goes on; after the
+  // reset the next grid request lands behind it and is coalesced — late, never
+  // waited on.
   BringUpLockstep(LockstepConfig(/*wait_timeout_s=*/0.05));
   ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
   stub_->sleep_us = 1'500'000;  // outlives the timeout, the reset and a grid period
@@ -374,19 +375,7 @@ TEST_F(LocomotionMpcLockstepTest, ADeactivationReleasesATickWaitingOnTheSolve) {
 
 TEST_F(LocomotionMpcLockstepTest, AStaleTickOnTheGridSkipsTheTriggerAndKeepsTheGrid) {
   BringUpLockstep();
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
-  // Walk to the tick just before a grid tick.
-  std::uint64_t trigger = ctrl_->LastDiag().mpc_trigger_tick;
-  ASSERT_NE(trigger, 0U);
-  while (ctrl_->LastDiag().tick + 1 < trigger + static_cast<std::uint64_t>(n_)) {
-    static_cast<void>(Tick());
-  }
-  static_cast<void>(StaleTick());  // the grid tick with the source failed
-  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, trigger) << "no state to send: no trigger";
-  const std::uint64_t skipped_grid = ctrl_->LastDiag().tick;
-  // The next trigger is the next grid tick, not the next good tick.
-  ASSERT_TRUE(TickUntil([this, trigger] { return ctrl_->LastDiag().mpc_trigger_tick != trigger; }));
-  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, skipped_grid + static_cast<std::uint64_t>(n_));
+  ASSERT_NO_FATAL_FAILURE(ExpectAStaleGridTickKeepsTheGrid());
 }
 
 // ── The command filter on the tick ──────────────────────────────────────────
@@ -398,10 +387,9 @@ void SendTwist(LocomotionController& ctrl, double v_x) {
   integrated_bringup::LocomotionControllerTestAccess::OnTwist(ctrl, twist);
 }
 
-// The filter steps every K = tick rate / sample_rate_hz ticks (5 at 500 Hz /
-// 100 Hz) on the RT tick, its input's age on the tick clock: a command decays
-// to rest after t_stale of TICKS without a message, however fast the ticks
-// run on the wall clock (the free-run timer would still see it as fresh).
+// The filter steps every K = tick rate / sample_rate_hz ticks on the RT tick,
+// its input's age on the tick clock: a command decays after t_stale of ticks
+// without a message, however fast they run on the wall clock.
 TEST_F(LocomotionMpcLockstepTest, TheCommandFilterStepsOnTheTickClock) {
   BringUpLockstep();
   ASSERT_TRUE(ctrl_->VelocityCommandSubscribed());
@@ -423,9 +411,8 @@ TEST_F(LocomotionMpcLockstepTest, TheCommandFilterStepsOnTheTickClock) {
   EXPECT_TRUE(cmd.fresh);
   EXPECT_NEAR(cmd.v_x, 0.3, 0.02) << "the Bessel stage settled on the command";
   EXPECT_EQ(cmd.nonfinite_count, 0U);
-  // The planner read the filter's output on the trigger ticks: the command
-  // sequence it carries is a step's, the latest one no later than the last
-  // trigger (a free-run timer would hand it any step's).
+  // The planner read the filter's output on the trigger ticks: its command
+  // sequence is a step's, no later than the last trigger.
   const auto planner_seq = stub_->horizon_command_sequence.load();
   EXPECT_GT(planner_seq, planner0);
   EXPECT_LE(planner_seq, cmd.sequence);
@@ -450,10 +437,9 @@ TEST_F(LocomotionMpcLockstepTest, TheCommandFilterStepsOnTheTickClock) {
 }
 
 // mpc.activation_height: measured — the activation's first latch puts the
-// command at the height the robot stands at; the planner plans at it.
-// Moving the rig's base moves its soles with it — the height over them is a
-// posture: both legs bent a little further at every joint, the rig standing
-// lower over its soles.
+// command at the height the robot stands at. Moving the base moves the soles
+// with it, so the height over them is posture: both legs bent a little further
+// stands lower.
 void Crouch(rtc::ControllerState& state, double by) {
   auto& body = state.devices[kBody];
   for (int c = 0; c < 12; ++c) {
@@ -555,9 +541,8 @@ TEST_F(LocomotionMpcLockstepTest, EachActivationLatchesItsOwnHeight) {
   EXPECT_NEAR(ctrl_->LastCommand().base_height, second, 1e-12);
 }
 
-// The height is one over the soles: the same posture standing on a surface
-// 0.3 m up (an estimator whose world origin is elsewhere reads the same)
-// latches the same command, not one 0.3 m taller.
+// The height is over the soles: standing on a surface 0.3 m up (or with the
+// estimator's world origin elsewhere) latches the same command.
 TEST_F(LocomotionMpcLockstepTest, AMeasuredActivationHeightIsOverTheSolesNotOverTheWorldOrigin) {
   const YAML::Node cfg = MeasuredHeightConfig();
   BringUpLockstep(cfg);
@@ -580,12 +565,10 @@ TEST_F(LocomotionMpcLockstepTest, ACommandRateOffTheTickGridIsRefusedUnderLockst
   EXPECT_NO_THROW(other->LoadConfig(free_run)) << "the wall timer takes any rate";
 }
 
-// Control: the free-run thread publishes on the wall clock; the rig's ticks
-// are immediate, so a plan's age at its first row is whatever the race gave,
-// not the delivery.
+// Control: free-run publishes on the wall clock and the rig's ticks are
+// immediate, so a plan's age at its first row is whatever the race gave.
 TEST_F(LocomotionMpcLockstepTest, FreeRunPlansDoNotArriveAtTheDeliveryAge) {
-  YAML::Node cfg = MpcConfig();
-  cfg["mpc"]["sync"]["mode"] = "free_run";
+  YAML::Node cfg = FreeRunConfig();
   Configure(cfg, SimSyncedNode(), "test_locomotion_mpc_free_run");
   stub_ = SpawnStandingStub(*ctrl_);
   ASSERT_NE(stub_, nullptr);
@@ -616,8 +599,7 @@ TEST_F(LocomotionMpcLockstepTest, FreeRunPlansDoNotArriveAtTheDeliveryAge) {
 class LocomotionMpcFreeRunGridTest : public LocomotionMpcLockstepTest {
  protected:
   void BringUpFreeRun() {
-    YAML::Node cfg = MpcConfig();
-    cfg["mpc"]["sync"]["mode"] = "free_run";
+    YAML::Node cfg = FreeRunConfig();
     Configure(cfg, SimSyncedNode(), "test_locomotion_mpc_free_run_grid");
     ASSERT_FALSE(ctrl_->MpcLockstep());
     stub_ = SpawnStandingStub(*ctrl_);
@@ -640,11 +622,9 @@ class LocomotionMpcFreeRunGridTest : public LocomotionMpcLockstepTest {
   }
 };
 
-// The MPC thread polls on its own timer (no channel is open, so nothing else
-// can have produced a plan). A solve that starts at once reads the state of
-// its own grid tick whatever the ticks after it write; the slow half (solves
-// longer than a period, so the thread picks the next state up mid-period) is
-// what tells a grid-only write from a write on every tick.
+// The MPC thread polls on its own timer (no channel, so nothing else can have
+// produced a plan). The slow half (solves longer than a period) is what tells a
+// grid-only write from a write on every tick.
 TEST_F(LocomotionMpcFreeRunGridTest, EveryPlanIsObservedOnAGridTickAndTheTickNeverWaits) {
   BringUpFreeRun();
   EXPECT_FALSE(ctrl_->MpcChannel().Opened()) << "a free run has no trigger channel";
@@ -717,17 +697,7 @@ TEST_F(LocomotionMpcFreeRunGridTest, ASolveLongerThanThePeriodMissesTheStatesBeh
 
 TEST_F(LocomotionMpcFreeRunGridTest, AStaleTickOnTheGridSkipsTheTriggerAndKeepsTheGrid) {
   BringUpFreeRun();
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
-  std::uint64_t trigger = ctrl_->LastDiag().mpc_trigger_tick;
-  ASSERT_NE(trigger, 0U);
-  while (ctrl_->LastDiag().tick + 1 < trigger + static_cast<std::uint64_t>(n_)) {
-    static_cast<void>(Tick());
-  }
-  static_cast<void>(StaleTick());  // the grid tick with the source failed
-  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, trigger) << "no state to send: no trigger";
-  const std::uint64_t skipped_grid = ctrl_->LastDiag().tick;
-  ASSERT_TRUE(TickUntil([this, trigger] { return ctrl_->LastDiag().mpc_trigger_tick != trigger; }));
-  EXPECT_EQ(ctrl_->LastDiag().mpc_trigger_tick, skipped_grid + static_cast<std::uint64_t>(n_));
+  ASSERT_NO_FATAL_FAILURE(ExpectAStaleGridTickKeepsTheGrid());
 }
 
 }  // namespace

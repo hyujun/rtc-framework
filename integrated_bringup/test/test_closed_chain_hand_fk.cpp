@@ -1,8 +1,8 @@
-// ── test_closed_chain_hand_fk — 컨트롤러용 closed-chain hand FK 래퍼 (#121 2c) ─
-//   ClosedChainHandFk 의 신규 로직 검증: closure 감지·topology 게이트·이름 브릿지(frame+q_a)·
-//   fingertip hand-root 상대 FK 가 fully-converged ClosedChainHandle oracle 과 일치, 그리고
-//   리뷰 수정(#1 혼합 손 서비스, #2 생성 실패 graceful, #3 hand_root 필수, #4/#5 status/validity
-//   소비→hold). (내부 RtClosedChainHandle 의 사영 정확도 자체는 rtc_urdf_bridge 에서 검증.)
+// ── test_closed_chain_hand_fk — the controllers' closed-chain hand FK (#121 2c)
+// ClosedChainHandFk: closure detection, topology gate, name bridge (frame + q_a),
+// hand-root-relative fingertip FK against a converged ClosedChainHandle oracle,
+// mixed hands, construction failure, the hand_root requirement and hold on
+// status/validity. (RtClosedChainHandle's projection is rtc_urdf_bridge's test.)
 #include "closure_test_fixtures.hpp"  // rtc_urdf_bridge/test (include dir via CMake)
 #include "integrated_bringup/support/closed_chain_hand_fk.hpp"
 #include "rtc_urdf_bridge/closed_chain_handle.hpp"
@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ib = integrated_bringup;
@@ -21,10 +22,10 @@ namespace rub = rtc_urdf_bridge;
 
 namespace {
 
-// crank-rocker: 독립 = j_crank (device0/ch0). base_link 을 hand-root 로 사용(활성 필수 조건).
+// crank-rocker: independent = j_crank (device0/ch0); base_link is the hand root.
 constexpr const char* kHandRoot = "base_link";
 
-// 1-device ControllerState 로 device0.positions[0]=q 를 채운다.
+// 1-device state with device0.positions[0] = q.
 rtc::ControllerState MakeState(double q, bool valid = true) {
   rtc::ControllerState state;
   state.num_devices = 1;
@@ -34,7 +35,7 @@ rtc::ControllerState MakeState(double q, bool valid = true) {
   return state;
 }
 
-// warm-start seed = 비특이 crank 중심 수렴 형상.
+// Warm-start seed: the converged configuration at a non-singular crank angle.
 Eigen::VectorXd ConvergedSeed(const rub::ClosedChainModel& ccm,
                               const std::shared_ptr<pinocchio::Model>& model) {
   rub::ClosedChainHandle h(model, ccm.constraints, ccm.actuated_joint_ids, {});
@@ -42,13 +43,24 @@ Eigen::VectorXd ConvergedSeed(const rub::ClosedChainModel& ccm,
   return h.GetFullConfiguration();
 }
 
+struct Rig {
+  rub::ClosedChainModel ccm;
+  std::shared_ptr<pinocchio::Model> model;
+  Eigen::VectorXd seed;
+};
+
+Rig MakeRig() {
+  rub::ClosedChainModel ccm = rtc::test::CrankRocker();
+  auto model = std::make_shared<pinocchio::Model>(ccm.model);
+  Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  return {std::move(ccm), std::move(model), std::move(seed)};
+}
+
 }  // namespace
 
-// ── 활성 경로: fingertip(c1) hand-root 상대 FK == converged oracle (<1mm) ────────
+// ── Active path: fingertip c1 relative to the hand root == converged oracle ──
 TEST(ClosedChainHandFk, ActiveFingertipMatchesConvergedOracle) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   rub::ClosedChainHandle oracle(model, ccm.constraints, ccm.actuated_joint_ids, {});
   oracle.Update(std::vector<double>{0.2});
@@ -79,7 +91,7 @@ TEST(ClosedChainHandFk, ActiveFingertipMatchesConvergedOracle) {
     }
     pinocchio::SE3 T_ft;
     ASSERT_TRUE(fk.GetFingertipHandRootPose(0, T_ft));
-    // oracle 도 hand-root(base_link) 상대로 비교.
+    // The oracle is compared relative to the hand root (base_link) too.
     const pinocchio::SE3 ref =
         oracle.GetFramePlacement(fid_root).actInv(oracle.GetFramePlacement(fid_c1));
     max_err = std::max(max_err, (T_ft.translation() - ref.translation()).norm());
@@ -89,25 +101,23 @@ TEST(ClosedChainHandFk, ActiveFingertipMatchesConvergedOracle) {
   EXPECT_LT(max_err, 1e-3);
 }
 
-// ── 브릿지는 device index 로 읽는다 — 독립 관절이 세 번째 lane 에 있어도 (#715) ────
-// 한 sidecar 가 모델 전체를 닫으므로 두 손 로봇에서는 두 번째 손의 actuated 관절도 독립
-// 관절이다. 그 관절은 device 2 (손 lane 1) 에 실려 오고, 브릿지는 그 (device, channel) 을
-// 읽어야 한다 — device 0 · 1 만 주면 kInactiveBridgeIncomplete 로 serial 경로에 떨어진다.
+// ── The bridge reads by device index, independent joint on a third lane (#715)
+// One sidecar closes the whole model, so on a two-hand robot the second hand's
+// actuated joint is independent too and arrives on device 2: with only devices
+// 0 and 1 the result is kInactiveBridgeIncomplete (serial path).
 TEST(ClosedChainHandFk, IndependentJointOnAThirdLaneIsBridged) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
   rub::ClosedChainHandle oracle(model, ccm.constraints, ccm.actuated_joint_ids, {});
 
   ib::ClosedChainHandFk fk;
-  // device 0 · 1 의 roster 에는 없고 device 2 의 channel 1 에만 있다.
+  // Absent from device 0 · 1's rosters, on channel 1 of device 2 only.
   const std::vector<std::vector<std::string>> lanes{
       {"body_a"}, {"other_hand"}, {"filler", "j_crank"}};
   ASSERT_EQ(fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, lanes,
                          std::vector<std::string>{"c1"}, kHandRoot),
             ib::HandFkWiringResult::kActive);
 
-  // 두 lane 만 주면 (옛 배선) 브릿지가 미완성이다 — 이 테스트가 지키는 경계.
+  // With two lanes only the bridge is incomplete — the boundary pinned here.
   ib::ClosedChainHandFk two_lanes;
   EXPECT_EQ(
       two_lanes.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed,
@@ -138,16 +148,14 @@ TEST(ClosedChainHandFk, IndependentJointOnAThirdLaneIsBridged) {
   EXPECT_LT((T_ft.translation() - ref.translation()).norm(), 1e-3);
 }
 
-// ── #1: 활성 시 혼합 손 — loop-상류 fingertip 도 (serial 등가로) 서비스된다 ──────
+// ── #1: a mixed hand also serves the loop-upstream fingertip ─────────────────
 TEST(ClosedChainHandFk, MixedHandServesUpstreamFingertip) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
   rub::ClosedChainHandle oracle(model, ccm.constraints, ccm.actuated_joint_ids, {});
   oracle.Update(std::vector<double>{0.2});
 
   ib::ClosedChainHandFk fk;
-  // c1 = loop 하류, crank_link = actuated 상류(비하류) — 둘 다 서비스돼야 한다.
+  // c1 is downstream of the loop, crank_link upstream: both are served.
   const auto res = fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
                                 std::vector<std::string>{"c1", "crank_link"}, kHandRoot);
   ASSERT_EQ(res, ib::HandFkWiringResult::kActive);
@@ -166,39 +174,33 @@ TEST(ClosedChainHandFk, MixedHandServesUpstreamFingertip) {
       << "비하류 fingertip 은 full-model FK(serial 등가)";
 }
 
-// ── #4/#5: 신뢰 불가 tick(소스 device invalid)은 직전 유효 pose 를 hold ──────────
+// ── #4/#5: an untrustworthy tick (source device invalid) holds the last pose ─
 TEST(ClosedChainHandFk, UntrustworthyTickHoldsLastGood) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   ib::ClosedChainHandFk fk;
   ASSERT_EQ(fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
                          std::vector<std::string>{"c1"}, kHandRoot),
             ib::HandFkWiringResult::kActive);
 
-  fk.Update(MakeState(0.2));  // 신뢰 tick → 캐시 채움
+  fk.Update(MakeState(0.2));  // trusted tick fills the cache
   pinocchio::SE3 good;
   ASSERT_TRUE(fk.GetFingertipHandRootPose(0, good));
 
-  // 소스 device invalid → 신뢰 불가 → 직전 pose 유지.
+  // Source device invalid → untrustworthy → hold.
   fk.Update(MakeState(0.25, /*valid=*/false));
   pinocchio::SE3 held;
   ASSERT_TRUE(fk.GetFingertipHandRootPose(0, held));
   EXPECT_LT((held.translation() - good.translation()).norm(), 1e-15) << "hold 직전 유효 해";
 }
 
-// ── #284 후속: 소스 슬롯이 이번 메시지에 안 써졌으면 그것도 신뢰 불가다 ────────────
-//   위 케이스와 같은 결론을 **다른 축**으로 요구한다. device 는 `valid` 이고 채널 수도 충분해
-//   pre-#284 두 항은 통과하는데, 그 슬롯은 reorder map 이 건드리지 않아 positions[] 에 직전
-//   값이 남아 있다. 그 값은 유한하고 그럴듯하므로 사영은 조용히 성공하고, warm-start seed 가
-//   stale 형상으로 commit 된다 — 이 래퍼가 sources_ok 로 막으려던 바로 그 오염이 새 축으로
-//   들어온 것이다. 값을 0.25 로 *바꿔* 두는 것이 이 테스트의 급소다: hold 가 아니라 갱신이
-//   일어났다면 pose 가 움직이므로 단언이 진다.
+// ── #284: a source slot not written by this message is untrustworthy too ─────
+// The device is `valid` with enough channels, but the reorder map left the slot
+// holding the previous value: finite and plausible, so the projection would
+// succeed and commit a stale warm-start seed. The value is changed to 0.25, so
+// an update instead of a hold moves the pose.
 TEST(ClosedChainHandFk, HoledSourceSlotHoldsLastGood) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   ib::ClosedChainHandFk fk;
   ASSERT_EQ(fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
@@ -210,7 +212,7 @@ TEST(ClosedChainHandFk, HoledSourceSlotHoldsLastGood) {
   ASSERT_TRUE(fk.GetFingertipHandRootPose(0, good));
 
   rtc::ControllerState holed = MakeState(0.25);
-  holed.devices[0].hole_mask = 1ULL << 0;  // 이 tick 에 슬롯 0 은 안 써졌다
+  holed.devices[0].hole_mask = 1ULL << 0;  // slot 0 was not written this tick
   ASSERT_TRUE(holed.devices[0].valid) << "폭·유효성 축은 통과해야 이 테스트가 구멍 축을 잰다";
   ASSERT_GE(holed.devices[0].num_channels, 1);
 
@@ -221,18 +223,16 @@ TEST(ClosedChainHandFk, HoledSourceSlotHoldsLastGood) {
       << "구멍 난 슬롯의 직전 값을 측정값으로 사영했다";
 }
 
-// ── review #3: loop-untrustworthy tick 에도 비하류 fingertip 은 계속 서비스된다 ────
-//   비하류(serial 등가) tip 의 pose 는 actuated q 만의 함수라 loop 미수렴/특이와 무관. threshold=0
-//   으로 모든 tick 을 loop-untrustworthy 로 만들어 하류=hold / 비하류=live 를 확인한다.
+// ── review #3: non-downstream fingertips stay live on an untrustworthy loop ──
+// Their pose depends on the actuated q only. threshold=0 makes every tick
+// loop-untrustworthy: downstream holds, non-downstream is live.
 TEST(ClosedChainHandFk, NonDownstreamServedWhenLoopUntrustworthy) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
   rub::ClosedChainHandle oracle(model, ccm.constraints, ccm.actuated_joint_ids, {});
   oracle.Update(std::vector<double>{0.2});
 
   ib::ClosedChainHandFk fk;
-  // c1 = loop 하류, crank_link = 비하류. closure_error_threshold=0 → loop 은 항상 untrustworthy.
+  // c1 downstream, crank_link not; threshold 0 = loop always untrustworthy.
   ASSERT_EQ(fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
                          std::vector<std::string>{"c1", "crank_link"}, kHandRoot,
                          /*closure_error_threshold=*/0.0),
@@ -250,7 +250,7 @@ TEST(ClosedChainHandFk, NonDownstreamServedWhenLoopUntrustworthy) {
   EXPECT_LT((p_crank.translation() - ref_crank.translation()).norm(), 1e-9);
 }
 
-// ── #3: 유효 closure+하류지만 hand_root 미해결 → 비활성 (serial fallback) ────────
+// ── #3: valid closure and downstream tip, unresolved hand_root → inactive ────
 TEST(ClosedChainHandFk, NoHandRootInactive) {
   const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
   auto model = std::make_shared<pinocchio::Model>(ccm.model);
@@ -265,20 +265,20 @@ TEST(ClosedChainHandFk, NoHandRootInactive) {
             ib::HandFkWiringResult::kInactiveNoHandRoot);
 }
 
-// ── #2: ill-posed closure(actuated 없음 → n_a==0)는 생성 실패를 graceful 처리 ────
+// ── #2: ill-posed closure (no actuated joint): construction fails gracefully ─
 TEST(ClosedChainHandFk, ConstructionFailedInactive) {
   const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
   auto model = std::make_shared<pinocchio::Model>(ccm.model);
 
   ib::ClosedChainHandFk fk;
-  // 구속 有인데 actuated_joint_ids 비움 → RtClosedChainHandle 생성자 throw → catch.
+  // Constraints but no actuated ids → the handle's constructor throws.
   EXPECT_EQ(fk.Configure(model, ccm.constraints, /*actuated=*/{}, ccm.q_ref, {{"j_crank"}},
                          std::vector<std::string>{"c1"}, kHandRoot),
             ib::HandFkWiringResult::kInactiveConstructionFailed);
   EXPECT_FALSE(fk.active());
 }
 
-// ── topology 게이트: 어떤 fingertip 도 loop 하류 아님 → 비활성 ─────────────────
+// ── Topology gate: no fingertip downstream of the loop → inactive ────────────
 TEST(ClosedChainHandFk, NoDownstreamInactive) {
   const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
   auto model = std::make_shared<pinocchio::Model>(ccm.model);
@@ -290,7 +290,7 @@ TEST(ClosedChainHandFk, NoDownstreamInactive) {
   EXPECT_FALSE(fk.active());
 }
 
-// ── 브릿지 미완성: 독립 관절이 device joint_state_names 에 없음 → 비활성 ────────
+// ── Bridge incomplete: independent joint in no joint_state_names → inactive ──
 TEST(ClosedChainHandFk, BridgeIncompleteInactive) {
   const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
   auto model = std::make_shared<pinocchio::Model>(ccm.model);
@@ -303,7 +303,7 @@ TEST(ClosedChainHandFk, BridgeIncompleteInactive) {
   EXPECT_EQ(fk.missing_joint(), "j_crank");
 }
 
-// ── closure 없음(plain URDF): 구속 비면 비활성 → serial 경로 (byte-for-byte) ────
+// ── No closure (plain URDF): inactive, serial path (byte-for-byte) ───────────
 TEST(ClosedChainHandFk, NoClosureInactive) {
   const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
   auto model = std::make_shared<pinocchio::Model>(ccm.model);
@@ -314,23 +314,19 @@ TEST(ClosedChainHandFk, NoClosureInactive) {
   EXPECT_EQ(res, ib::HandFkWiringResult::kInactiveNoClosure);
   EXPECT_FALSE(fk.active());
 
-  // 비활성 Update / query 는 안전한 no-op.
+  // An inactive Update / query is a safe no-op.
   fk.Update(MakeState(0.2));
   pinocchio::SE3 out;
   EXPECT_FALSE(fk.GetFingertipHandRootPose(0, out));
 }
 
-// ── (#175) borrowed 모드 — 사영은 남이 돌리고 이 래퍼는 정책만 적용한다 ──────────
+// ── (#175) borrowed mode: another handle projects, the wrapper applies policy
 
-// 두 모드가 **같은 궤적에서 비트 동일한 fingertip pose** 를 낸다 (#175 exact 항목).
-//   owning 은 자기 핸들을 사영하고 borrowed 는 외부 핸들의 결과를 읽는데, 둘에 같은 q 를 먹이면
-//   결과가 갈릴 이유가 없어야 한다 — 갈린다면 정책 코드가 두 벌로 갈라진 것이다.
-//   ⚠ 이 테스트가 덮지 **못하는** 축: 두 모드의 입력 provenance 차이. 여기서는 같은 q 를 손으로
-//   먹이므로 그 축은 원리적으로 관측되지 않는다 (컨트롤러 레벨 테스트의 몫).
+// Both modes give bit-identical fingertip poses on the same trajectory (#175);
+// a difference means the policy code forked. Not covered: the two modes' input
+// provenance (the same q is fed by hand here; a controller-level test's job).
 TEST(ClosedChainHandFk, BorrowedMatchesOwningBitForBit) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   ib::ClosedChainHandFk owning;
   ASSERT_EQ(owning.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
@@ -338,7 +334,7 @@ TEST(ClosedChainHandFk, BorrowedMatchesOwningBitForBit) {
             ib::HandFkWiringResult::kActive);
   EXPECT_TRUE(owning.owns_projection());
 
-  // borrowed: 사영은 테스트가 소유한 외부 핸들이 돌린다 (프로덕션에서는 provider).
+  // borrowed: a test-owned external handle projects (the provider in production).
   rub::RtClosedChainHandle external(model, ccm.constraints, ccm.actuated_joint_ids, seed);
   ib::ClosedChainHandFk borrowed;
   ASSERT_EQ(
@@ -351,7 +347,7 @@ TEST(ClosedChainHandFk, BorrowedMatchesOwningBitForBit) {
   for (int t = 0; t < kTicks; ++t) {
     const double q = kCenter + kAmp * std::sin(0.05 * t);
     owning.Update(MakeState(q));
-    // 빌려준 쪽이 사영한다 → 그 직후 status 가 운동학 스냅샷이다.
+    // The lender projects; the status right after is the kinematics snapshot.
     const auto kin = external.Update(std::vector<double>{q});
     borrowed.UpdateFromProjection(external, /*projection_fresh=*/true, kin);
 
@@ -364,16 +360,14 @@ TEST(ClosedChainHandFk, BorrowedMatchesOwningBitForBit) {
     }
   }
 
-  // 계측 축(#175): owning 은 tick 마다 사영하고 borrowed 는 한 번도 사영하지 않는다.
+  // #175: owning projects every tick, borrowed never does.
   EXPECT_EQ(owning.projection_count(), static_cast<std::uint32_t>(kTicks));
   EXPECT_EQ(borrowed.projection_count(), 0U) << "borrowed 가 사영하면 2→1 이 무너진다";
 }
 
-// borrowed 모드도 정책은 같다: untrustworthy 사영이면 직전 유효 pose 를 hold ────────
+// borrowed applies the same policy: an untrustworthy projection holds the pose.
 TEST(ClosedChainHandFk, BorrowedHoldsWhenProjectionNotFresh) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   rub::RtClosedChainHandle external(model, ccm.constraints, ccm.actuated_joint_ids, seed);
   ib::ClosedChainHandFk fk;
@@ -385,12 +379,11 @@ TEST(ClosedChainHandFk, BorrowedHoldsWhenProjectionNotFresh) {
   pinocchio::SE3 good;
   ASSERT_TRUE(fk.GetFingertipHandRootPose(0, good));
 
-  // 사영은 정상인데 **입력 provenance 가 아니다** → 캐시 hold. 이것이 컨트롤러가 cache-hold
-  // 블록으로 돌린 사영을 fingertip 이 fresh 로 채택하지 않게 만드는 지점이다 (#175).
-  //
-  // 스텝은 seed clamp(kDefaultActuatedIncrement = 0.05) 안에 둔다 — 넘기면 사영이 walk-in 으로
-  // held 가 되어 아래 "provenance 복귀 = 즉시 반영" 이 held 때문에 통과/실패하게 되고, 재려던
-  // provenance 축이 아니라 클램프 축을 재게 된다.
+  // Projection fine but input provenance not → hold: this is what keeps a
+  // projection fed from the controller's cache-hold block from being taken as
+  // fresh (#175). The step stays inside the seed clamp
+  // (kDefaultActuatedIncrement = 0.05), or the walk-in would mark it held and
+  // the test would measure the clamp instead of provenance.
   constexpr double kStep = 0.23;  // |0.23 - 0.2| = 0.03 < 0.05
   const auto kin1 = external.Update(std::vector<double>{kStep});
   ASSERT_FALSE(kin1.held) << "클램프에 걸리면 이 테스트는 provenance 축을 재지 못한다";
@@ -400,7 +393,7 @@ TEST(ClosedChainHandFk, BorrowedHoldsWhenProjectionNotFresh) {
   EXPECT_EQ(held.translation(), good.translation())
       << "provenance 가 아니면 사영이 신선해도 채택하면 안 된다";
 
-  // provenance 가 돌아오면 즉시 반영된다 (hold 가 latch 되지 않는다).
+  // Provenance back → taken at once (the hold does not latch).
   const auto kin2 = external.Update(std::vector<double>{kStep});
   ASSERT_FALSE(kin2.held);
   fk.UpdateFromProjection(external, true, kin2);
@@ -408,7 +401,7 @@ TEST(ClosedChainHandFk, BorrowedHoldsWhenProjectionNotFresh) {
   ASSERT_TRUE(fk.GetFingertipHandRootPose(0, fresh));
   EXPECT_NE(fresh.translation(), good.translation());
 
-  // 운동학 스냅샷이 held 면 (예: 사영 입력 비유한) 역시 직전 값을 지킨다.
+  // A held kinematics snapshot (e.g. non-finite input) also keeps the last pose.
   const auto kin_held = external.Update(std::vector<double>{std::nan("")});
   ASSERT_TRUE(kin_held.held);
   fk.UpdateFromProjection(external, true, kin_held);
@@ -417,11 +410,9 @@ TEST(ClosedChainHandFk, BorrowedHoldsWhenProjectionNotFresh) {
   EXPECT_EQ(after_nan.translation(), fresh.translation()) << "held 사영은 채택하지 않는다";
 }
 
-// 프레임 해결 실패는 borrowed 에서도 같은 사유로 비활성이 된다 (owning 과 대칭) ──────
+// A frame resolution failure makes borrowed inactive for the same reason.
 TEST(ClosedChainHandFk, BorrowedFrameResolutionFailures) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
   rub::RtClosedChainHandle external(model, ccm.constraints, ccm.actuated_joint_ids, seed);
 
   {
@@ -432,22 +423,19 @@ TEST(ClosedChainHandFk, BorrowedFrameResolutionFailures) {
   }
   {
     ib::ClosedChainHandFk fk;
-    // crank_link 은 loop 비하류 — 하류가 하나도 없으면 serial 이 이미 정확하다.
+    // crank_link is not downstream: serial is already exact.
     EXPECT_EQ(fk.ConfigureBorrowed(external, std::vector<std::string>{"crank_link"}, kHandRoot),
               ib::HandFkWiringResult::kInactiveNoDownstream);
     EXPECT_FALSE(fk.active());
   }
 }
 
-// ── borrowed 래퍼는 공용 dispatch 로 구동되지 않는다 (PR #374 리뷰) ──────────────
-//   `RunHandForwardKinematics` 는 owning 전용이다. borrowed 래퍼를 넘기면 사영할 수단이 없어
-//   `Update(state)` 가 즉시 반환하는데(Release 는 assert 컴파일 아웃), 그런데도 true 를 돌리면
-//   호출측은 FK 가 돈 것으로 알고 **얼어붙은 pose 캐시를 유효한 TF 로 발행**한다. 증상이 "TF 가
-//   안 움직인다" 뿐인 조용한 stale 이므로 withhold(false)로 떨어뜨린다.
+// ── A borrowed wrapper is not driven by the shared dispatch (PR #374) ────────
+// `RunHandForwardKinematics` is owning-only: a borrowed wrapper has no way to
+// project, so returning true would publish a frozen pose cache as a valid TF
+// (silent stale). It must withhold.
 TEST(ClosedChainHandFk, SharedDispatchWithholdsForABorrowedWrapper) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
   rub::RtClosedChainHandle external(model, ccm.constraints, ccm.actuated_joint_ids, seed);
 
   ib::ClosedChainHandFk borrowed;
@@ -456,14 +444,14 @@ TEST(ClosedChainHandFk, SharedDispatchWithholdsForABorrowedWrapper) {
   ASSERT_TRUE(borrowed.active());
   ASSERT_FALSE(borrowed.owns_projection());
 
-  // hand_handle 은 dispatch 진입 조건일 뿐이다 (closed 활성 경로는 그것을 쓰지 않는다).
+  // hand_handle is only the dispatch entry condition (closed path ignores it).
   rub::RtModelHandle hand_handle(model);
   Eigen::VectorXd hand_q = Eigen::VectorXd::Zero(model->nq);
   EXPECT_FALSE(RunHandForwardKinematics(borrowed, &hand_handle, hand_q, MakeState(0.2)))
       << "borrowed 를 공용 dispatch 로 구동하면 조용한 stale 이 된다 — withhold 여야 한다";
   EXPECT_EQ(borrowed.projection_count(), 0U) << "dispatch 가 borrowed 를 사영시켰다";
 
-  // owning 은 같은 dispatch 로 정상 구동된다 (대조군 — 위 단언이 '무조건 false' 가 아님을 고정).
+  // Control: an owning wrapper is driven by the same dispatch.
   ib::ClosedChainHandFk owning;
   ASSERT_EQ(owning.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},
                              std::vector<std::string>{"c1"}, kHandRoot),
@@ -472,13 +460,11 @@ TEST(ClosedChainHandFk, SharedDispatchWithholdsForABorrowedWrapper) {
   EXPECT_EQ(owning.projection_count(), 1U);
 }
 
-// ── 재배선은 계측 카운터도 되돌린다 (PR #374 리뷰) ──────────────────────────────
-//   "borrowed 는 절대 사영하지 않는다"(2→1 의 wrapper 축 증거)가 이전 배선의 잔량 때문에 깨져
-//   보이면 안 된다 — 소비자는 **현재 배선**의 사영 횟수를 묻는다.
+// ── Rewiring resets the projection counter (PR #374) ─────────────────────────
+// Consumers ask about the current wiring: leftovers from a previous one must not
+// make "borrowed never projects" look broken.
 TEST(ClosedChainHandFk, RewiringResetsTheProjectionCounter) {
-  const rub::ClosedChainModel ccm = rtc::test::CrankRocker();
-  auto model = std::make_shared<pinocchio::Model>(ccm.model);
-  const Eigen::VectorXd seed = ConvergedSeed(ccm, model);
+  const auto [ccm, model, seed] = MakeRig();
 
   ib::ClosedChainHandFk fk;
   ASSERT_EQ(fk.Configure(model, ccm.constraints, ccm.actuated_joint_ids, seed, {{"j_crank"}},

@@ -1,66 +1,32 @@
-// ── The CM's two latch services against the catching controller ────────────
+// The CM's two latch services (/rtc_cm/clear_estop, /rtc_cm/reset_fault) called
+// over the wire against the real DemoCatchingController, active on a real
+// RtControllerNode. The CM suites pin the replies against mocks and the catching
+// suites pin the supervisor against direct hook calls; this file pins the seam
+// the operator GUI drives — that a CM-level clear or reset answered "ok" leaves
+// the controller in the state its E-STOP / fault contract promises:
+//   - a CM-latched E-STOP puts it in IDLE (reason Estop), disarmed on the tick
+//     that sees it, while the CM substitutes its hold (Phase 2c);
+//   - clear_estop refuses an empty ack, quoting the reason in an extractable
+//     form; the echoed clear propagates ClearEstop with no automatic resume;
+//   - clear_estop leaves the catching fault latch and says so;
+//   - reset_fault refuses a wrong/missing name, clears to IDLE (FaultReset)
+//     without re-arming or clearing the global E-STOP, and a FAULT is never
+//     promoted to a global E-STOP.
 //
-// WHAT IS UNDER TEST. /rtc_cm/clear_estop and /rtc_cm/reset_fault, called over
-// the wire, on a real RtControllerNode whose ACTIVE controller is the real
-// DemoCatchingController — and what the catching controller does with each.
-// The CM's own suites (rtc_controller_manager/test/test_clear_estop_service,
-// test_reset_fault_service) pin the replies against mocks whose hooks ARE the
-// state; the catching suites (test_catching_supervisor_scenarios) pin the
-// supervisor against direct hook calls. Neither shows the seam between them:
-// that a CM-level clear or reset, answered "ok", leaves the catching
-// controller in the state its E-STOP/fault contract promises. That seam is what the
-// operator GUI drives, so it is what this file pins:
-//   - an E-STOP latched by the CM's own trigger path reaches the catching
-//     controller, which goes to IDLE with reason Estop and is disarmed ON THE
-//     TICK that sees it, while the CM substitutes its hold (Phase 2c);
-//   - clear_estop refuses an empty acknowledgement and the refusal quotes the
-//     latched reason in a form a caller can extract and echo back (the GUI's
-//     two-step); the echoed clear propagates ClearEstop, and the controller
-//     stays IDLE and disarmed — no automatic resume — until the operator
-//     re-arms through `catching.enable`;
-//   - clear_estop does not clear the catching fault latch, and says so;
-//   - reset_fault refuses a wrong or missing name, clears the latch to IDLE
-//     (reason FaultReset) without re-arming, does not clear the global E-STOP
-//     and says so, and a FAULT is never promoted to a global E-STOP.
-// Nothing here changes production code: these are today's behaviours (the
-// service contract) written down before the GUI builds on them.
+// The CM is not brought up via on_configure: the friend
+// rtc::ControllerLifecycleTestAccess (redefined here; each gtest binary is its
+// own program, and ARCH-4 keeps rtc_controller_manager/test/ out of reach) hosts
+// the controller with two position-holding stub backends, and the CM's real tick
+// body (ControlLoop) runs on a test thread. StartRtLoop is avoided because its
+// overrun watchdog can latch an unrelated "consecutive_overrun" E-STOP on a
+// loaded host. The thread ticks at a quarter period, since the services'
+// deadlines are measured in periods.
 //
-// HOW THE CM IS STOOD UP. Not through on_configure: that needs a variant
-// config tree, registry-built device backends and a robot description, none of
-// which is what this file is about. Instead the same friend the CM's own
-// service suites use (`rtc::ControllerLifecycleTestAccess`, redefined here —
-// each gtest binary is its own program, so the redefinition is ODR-safe, and
-// ARCH-4 keeps rtc_controller_manager/test/ out of reach) hosts a catching
-// controller brought up the way test_catching_supervisor_scenarios brings it
-// up, installs two position-holding stub backends, and runs the CM's REAL tick
-// body (ControlLoop: device read → Compute → validation → E-STOP substitution
-// → WriteCommand → tick counter) on a test thread. The services wait on that
-// tick counter, so the replies are the ones a running CM gives.
-//
-// Why a test thread rather than StartRtLoop: the PeriodicRtThread adds the
-// overrun watchdog, which on a loaded CI host would latch a second,
-// unrelated E-STOP ("consecutive_overrun") into the middle of a case about
-// E-STOP reasons. The tick body is the thing under test; its scheduler is not.
-// The thread ticks at a QUARTER period on an absolute schedule for the reason
-// test_reset_fault_service gives: the services' deadlines are measured in
-// periods, and a stand-in slower than its own period would eat their margin.
-//
-// THE ONE INJECTED PRECONDITION — the catching FAULT. The only production
-// cause of the fault latch is three consecutive CLIK-failure trials
-// (QpFailuresAbortAndTheThirdLatchesAFaultThatResetClears), which needs a
-// vision stream, the oracle plan and several full trial cycles — seconds of
-// real time per case, and none of it about the services. So the latch is
-// injected through the controller's test-only friend, in the least invasive
-// form that still exercises the production edge: with the tick thread JOINED
-// (so no tick is in flight), the probe puts the controller exactly where
-// NoteLawVerdict leaves it on the third failure — mode ABORT_SAFE with
-// `fault_latched_` raised — and the NEXT real tick takes the table's own
-// ABORT_SAFE → FAULT edge on kAbortEscalated. Everything after that (the
-// disarm, the reset, the E-STOP interplay) is production code on production
-// ticks.
-//
-// Wall time: under a second for the suite (measured ~0.45 s); the model build
-// is shared by every case.
+// One injected precondition: the catching fault. Its production cause is three
+// consecutive CLIK-failure trials (vision stream, oracle plan, seconds per case),
+// so with the tick thread joined the probe leaves the controller as
+// NoteLawVerdict does on the third (ABORT_SAFE + fault_latched_); the next real
+// tick takes the production ABORT_SAFE → FAULT edge on kAbortEscalated.
 
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
@@ -94,15 +60,12 @@
 
 namespace rtc {
 
-// Friend bridge — the name is fixed by the friend declaration in
-// rt_controller_node.hpp. Only what this file needs: host one controller with
-// its device slots, run one tick, and read the E-STOP latch and counters.
+// Friend bridge; the name is fixed by the friend declaration in
+// rt_controller_node.hpp.
 class ControllerLifecycleTestAccess {
  public:
-  // Mirrors what the CM's bring-up leaves behind for one controller: the
-  // topic config the controller parsed (its group order IS the device order
-  // Compute() indexes), a slot mapping over that order, and the name / key
-  // lookup the services resolve through.
+  // What CM bring-up leaves for one controller: its topic config (group order is
+  // Compute()'s device order), a slot mapping and the name / key lookup.
   static void HostController(RtControllerNode& node, std::unique_ptr<RTControllerInterface> ctrl,
                              const std::string& config_key) {
     const TopicConfig tc = ctrl->GetTopicConfig();
@@ -128,13 +91,11 @@ class ControllerLifecycleTestAccess {
     node.backends_[slot] = std::move(backend);
   }
 
-  // What on_configure does once the backends exist: ask each one which
-  // command types it honours. Without it every slot's mask is empty and the
-  // tick would reject — and eventually E-STOP on — every output.
+  // As on_configure: with an empty mask the tick rejects every output and
+  // eventually E-STOPs.
   static void CacheCommandTypeMasks(RtControllerNode& node) { node.CacheSlotCommandTypeMasks(); }
 
-  // What ActivateController leaves behind for the CM (the controller's own
-  // on_activate is driven by the fixture, as in the catching suites).
+  // What ActivateController leaves for the CM (the fixture drives on_activate).
   static void MarkActive(RtControllerNode& node, int idx) {
     node.active_controller_idx_.store(idx, std::memory_order_release);
     node.controller_states_[static_cast<std::size_t>(idx)].store(1, std::memory_order_release);
@@ -148,12 +109,10 @@ class ControllerLifecycleTestAccess {
     node.CreateServices();
   }
 
-  // One full CM tick — the production body, including the tick counter the
-  // services wait on.
+  // The production tick, including the counter the services wait on.
   static void Tick(RtControllerNode& node) { node.ControlLoop(); }
 
-  // The CM's own trigger path: latch, reason, and propagation to every
-  // controller's TriggerEstop / SetHandEstop.
+  // The CM's own trigger path (latch, reason, propagation).
   static void TriggerGlobalEstop(RtControllerNode& node, std::string_view reason) {
     static_cast<void>(node.TriggerGlobalEstop(reason));
   }
@@ -183,10 +142,8 @@ class ControllerLifecycleTestAccess {
 
 namespace integrated_bringup {
 
-/// The controller's test-only friend (declared in its header; the reset-table
-/// suite defines its own in its own binary). Here it does ONE thing: put the
-/// controller where the third CLIK failure leaves it — see the file header.
-/// Call only with no tick in flight.
+/// The controller's test-only friend: leaves it as the third CLIK failure does
+/// (file header). Call only with no tick in flight.
 class DemoCatchingControllerResetProbe {
  public:
   static void LeaveAsAfterThirdClikFailure(DemoCatchingController& c) {
@@ -213,16 +170,13 @@ using Access = rtc::ControllerLifecycleTestAccess;
 
 using namespace std::chrono_literals;
 
-// A quote INSIDE the reason on purpose: that is where "the text between the
-// last two quotes" and the GUI's prefix rule disagree, so it keeps the parse
-// below honest about which contract it pins.
+// The inner quotes are where "text between the last two quotes" and the GUI's
+// prefix rule disagree, so the parse below pins the latter.
 constexpr const char* kEstopReason = "s9a 'operator' stop";
 constexpr const char* kConfigKey = "demo_catching_controller";
 
-// A device that has always just reported the same pose: the arm at the
-// fixture's home (which the profile also names as the wait pose, so arming
-// takes the homing skip), the hand at q_pre. Commands are counted, not obeyed —
-// the cases are about latches, not about motion.
+// Always reports the same pose: arm at the fixture home (also the profile's wait
+// pose, so arming skips homing), hand at q_pre. Commands are only counted.
 class HeldPoseBackend : public rtc::DeviceBackend {
  public:
   HeldPoseBackend(const double* q, int n) : n_(n) { std::copy(q, q + n, q_.begin()); }
@@ -281,13 +235,9 @@ std::string Describe(const TickObs& o) {
   return os.str();
 }
 
-/// The latched reason, lifted out of clear_estop's empty-ack refusal by the
-/// SAME rule the operator GUI uses (demo_gui/latch_clear.py,
-/// parse_estop_reason): the refusal is this fixed prefix, the reason, and a
-/// closing quote with nothing after it. Empty when the message is not that
-/// refusal. Kept identical on purpose — this seam test is only worth having if
-/// it pins the contract the GUI actually relies on, so a reworded refusal
-/// breaks here as well as in the GUI's own tests.
+/// The reason in clear_estop's empty-ack refusal, parsed by the same rule as the
+/// GUI (demo_gui/latch_clear.py parse_estop_reason): fixed prefix, reason,
+/// closing quote. Empty otherwise, so a reworded refusal breaks here too.
 std::string ParseEstopReason(const std::string& msg) {
   static const std::string kPrefix =
       "reason_ack is required \u2014 echo the latched reason to confirm: '";
@@ -315,15 +265,14 @@ class CatchingCmServicesTest : public ::testing::Test {
   }
 
   void SetUp() override {
-    // ── The catching controller, as the scenario suite brings it up ──
+    // The catching controller, as the scenario suite brings it up.
     ctrl_node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_cm_services_ctrl");
     auto ctrl = std::make_unique<DemoCatchingController>("");
     ctrl->SetSystemModelConfig(MakeConfigWithCatchFrame());
     ctrl->SetSharedModelBuilder(builder_);
     const auto configs = integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs();
     ctrl->SetDeviceNameConfigs(configs);
-    // A catch point beside the start pose; no ball is ever published, so it
-    // only has to be a value the profile validates, not one a trial reaches.
+    // No ball is ever published: the catch point only has to validate.
     integrated_bringup::testfx::CatchFrameOracle oracle(*builder_);
     std::array<double, 64> home{};
     std::copy(kUr5eHome.begin(), kUr5eHome.end(), home.begin());
@@ -340,7 +289,7 @@ class CatchingCmServicesTest : public ::testing::Test {
     ASSERT_TRUE(ctrl->AreTrialsEnabled()) << "precondition: the supervisor is not wired";
     ctrl_ = ctrl.get();
 
-    // ── The CM hosting it ──
+    // The CM hosting it.
     node_ = std::make_shared<RtControllerNode>("test_catching_cm_services_node");
     Access::HostController(*node_, std::move(ctrl), kConfigKey);
     const std::array<double, kP1bHandDof> hand_q_pre{};
@@ -381,9 +330,8 @@ class CatchingCmServicesTest : public ::testing::Test {
       executor_->remove_node(node_->get_node_base_interface());
     }
     if (node_) {
-      // Fixture sanity, checked last: a controller output the CM rejected
-      // would have been held — and escalated to its own E-STOP — for a reason
-      // no case here is about.
+      // Fixture sanity: a rejected output would be held, and escalated to an
+      // E-STOP unrelated to any case here.
       EXPECT_EQ(Access::RejectedOutputs(*node_), 0U);
       EXPECT_EQ(Access::RejectedCommandTypes(*node_), 0U);
     }
@@ -393,7 +341,7 @@ class CatchingCmServicesTest : public ::testing::Test {
     ctrl_node_.reset();
   }
 
-  // ── The stand-in RT thread ────────────────────────────────────────────────
+  // The stand-in RT thread.
 
   void StartTicking() {
     ticking_.store(true, std::memory_order_release);
@@ -453,8 +401,6 @@ class CatchingCmServicesTest : public ::testing::Test {
     return WaitFor([this, target] { return Access::RtTickCount(*node_) >= target; });
   }
 
-  // ── Operator actions ──────────────────────────────────────────────────────
-
   void SetArmed(bool on) {
     ctrl_node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, on));
   }
@@ -463,8 +409,7 @@ class CatchingCmServicesTest : public ::testing::Test {
     return ctrl_node_->get_parameter(integrated_bringup::kCatchingEnableParam).as_bool();
   }
 
-  // The clear_estop deadline is tens of periods; the client's has to outlast
-  // it or a slow reply would read as a hung service.
+  // The client deadline must outlast the service's (tens of periods).
   rtc_msgs::srv::ClearEstop::Response::SharedPtr CallClear(const std::string& ack) {
     auto req = std::make_shared<rtc_msgs::srv::ClearEstop::Request>();
     req->reason_ack = ack;
@@ -493,8 +438,8 @@ class CatchingCmServicesTest : public ::testing::Test {
         << ")";
   }
 
-  /// The injected precondition (file header): the third CLIK failure's state,
-  /// then the production ABORT_SAFE → FAULT edge on a real tick.
+  /// Injected precondition (file header), then the production ABORT_SAFE → FAULT
+  /// edge on a real tick.
   void LatchCatchingFault() {
     StopTicking();  // joined: no tick is in flight while the probe writes
     const std::size_t mark = HistorySize();
@@ -504,8 +449,7 @@ class CatchingCmServicesTest : public ::testing::Test {
         << "the latched fault did not escalate to FAULT (mode "
         << static_cast<int>(ctrl_->GetMode()) << ")";
     ASSERT_TRUE(ctrl_->HasLatchedFault());
-    // Read off the EDGE tick, not the getter: FAULT answers kNone on every
-    // later tick (it holds), so the escalation reason is one tick wide.
+    // Read the edge tick: FAULT reports kNone on every later tick.
     const auto after = HistoryFrom(mark);
     ASSERT_FALSE(after.empty());
     EXPECT_EQ(after.front().mode, Mode::kFault) << Describe(after.front());
@@ -531,29 +475,23 @@ class CatchingCmServicesTest : public ::testing::Test {
   std::vector<TickObs> history_;
 };
 
-// ── clear_estop ─────────────────────────────────────────────────────────────
-
-// The GUI's whole E-STOP recovery, end to end: the stop reaches the catching
-// controller through the CM, the first clear call hands back the reason, the
-// second clears with it — and the catching controller does not resume.
+// The GUI's E-STOP recovery end to end: stop, refused clear returns the reason,
+// echoed clear succeeds, and catching does not resume.
 TEST_F(CatchingCmServicesTest, ClearEstopNeedsTheEchoedReasonAndDoesNotResumeCatching) {
   ASSERT_NO_FATAL_FAILURE(ArmAndWaitForArmed());
   ASSERT_TRUE(ctrl_->IsArmRequested());
   const std::uint64_t estop_ticks_before = ctrl_->GetEstopTickCount();
 
-  // ── The stop, through the CM's own trigger path ──
   const std::size_t trig = HistorySize();
   Access::TriggerGlobalEstop(*node_, kEstopReason);
-  // The hook only raised a request — the flag is up at once, and
-  // nothing else has moved until a tick acts on it.
+  // The hook only raises a request: the flag is up at once.
   EXPECT_TRUE(ctrl_->IsEstopped()) << "the CM did not propagate TriggerEstop";
   ASSERT_TRUE(WaitFor(
       [this, estop_ticks_before] { return ctrl_->GetEstopTickCount() > estop_ticks_before; }));
   ASSERT_TRUE(WaitTicks(20));
 
-  // The FIRST tick that ran with the stop raised already shows IDLE / Estop /
-  // disarmed — the stop and the disarm land on that tick, not later (the
-  // service contract). Every tick after it, while the latch is up, says the same.
+  // The first tick that saw the stop already shows IDLE / Estop / disarmed, as
+  // does every later one while latched.
   const auto during = HistoryFrom(trig);
   const auto first = std::find_if(during.begin(), during.end(), [&](const TickObs& o) {
     return o.estop_ticks > estop_ticks_before;
@@ -564,20 +502,19 @@ TEST_F(CatchingCmServicesTest, ClearEstopNeedsTheEchoedReasonAndDoesNotResumeCat
     ASSERT_EQ(it->reason, Reason::kEstop) << Describe(*it);
     ASSERT_FALSE(it->armed) << "a stopped controller is still armed: " << Describe(*it);
   }
-  // And the CM, not the controller, is what the actuators obey meanwhile.
+  // The CM, not the controller, is what the actuators obey meanwhile.
   EXPECT_GT(Access::EstopSubstituted(*node_), 0U) << "Phase 2c never substituted the hold";
 
-  // ── First call: no acknowledgement → refused, and told what to echo ──
+  // Empty acknowledgement → refused, told what to echo.
   const auto refused = CallClear("");
   ASSERT_NE(refused, nullptr);
   EXPECT_FALSE(refused->ok) << refused->message;
-  // The GUI's two-step depends on this being EXTRACTABLE, not just present.
+  // The reason must be extractable, not merely present.
   const std::string echoed = ParseEstopReason(refused->message);
   EXPECT_EQ(echoed, kEstopReason) << "reason not extractable from: " << refused->message;
   EXPECT_TRUE(Access::IsEstopped(*node_)) << "a refused clear lowered the latch";
   EXPECT_TRUE(ctrl_->IsEstopped()) << "a refused clear reached the controller";
 
-  // ── Second call: the echoed reason clears ──
   const auto cleared = CallClear(echoed);
   ASSERT_NE(cleared, nullptr);
   EXPECT_TRUE(cleared->ok) << cleared->message;
@@ -587,7 +524,7 @@ TEST_F(CatchingCmServicesTest, ClearEstopNeedsTheEchoedReasonAndDoesNotResumeCat
   EXPECT_FALSE(Access::IsEstopped(*node_));
   EXPECT_FALSE(ctrl_->IsEstopped()) << "the CM did not propagate ClearEstop";
 
-  // ── No automatic resume ───────────────────────────────────────────────────
+  // No automatic resume.
   const std::size_t after_clear = HistorySize();
   const std::uint64_t substituted = Access::EstopSubstituted(*node_);
   ASSERT_TRUE(WaitTicks(100));
@@ -598,19 +535,17 @@ TEST_F(CatchingCmServicesTest, ClearEstopNeedsTheEchoedReasonAndDoesNotResumeCat
   }
   EXPECT_EQ(Access::EstopSubstituted(*node_), substituted)
       << "the CM kept substituting after the clear";
-  // The tick lowered the arm LATCH, not the parameter: the two disagree now,
-  // which is exactly the "disarmed out from under the operator" state the
-  // header documents for IsArmRequested().
+  // The tick lowered the arm latch, not the parameter (IsArmRequested()'s
+  // documented disagreement).
   EXPECT_TRUE(ArmParameter());
   EXPECT_FALSE(ctrl_->IsArmRequested());
 
-  // ── Only a deliberate re-arm resumes ──
+  // Only a deliberate re-arm resumes.
   ASSERT_NO_FATAL_FAILURE(ArmAndWaitForArmed());
 }
 
-// Seen from the CM: clearing the global latch must not launder the
-// catching controller's own, and the operator has to be told the arm is still
-// held for another reason.
+// Clearing the global latch must not launder the catching fault latch, and the
+// operator must be told.
 TEST_F(CatchingCmServicesTest, ClearEstopLeavesTheCatchingFaultLatchedAndSaysSo) {
   ASSERT_NO_FATAL_FAILURE(LatchCatchingFault());
   Access::TriggerGlobalEstop(*node_, kEstopReason);
@@ -636,10 +571,7 @@ TEST_F(CatchingCmServicesTest, ClearEstopLeavesTheCatchingFaultLatchedAndSaysSo)
   }
 }
 
-// ── reset_fault ─────────────────────────────────────────────────────────────
-
-// The name is the operator confirmation (ResetFault.srv): a missing or wrong
-// one is refused and the latch stays up across further ticks.
+// The name is the operator confirmation (ResetFault.srv).
 TEST_F(CatchingCmServicesTest, ResetFaultRefusesAWrongOrMissingNameAndKeepsTheLatch) {
   ASSERT_NO_FATAL_FAILURE(LatchCatchingFault());
   const std::string name(ctrl_->Name());
@@ -664,10 +596,8 @@ TEST_F(CatchingCmServicesTest, ResetFaultRefusesAWrongOrMissingNameAndKeepsTheLa
   }
 }
 
-// The happy path, and the two "no" rules around it: the reset does not re-arm
-// (an operator who set `catching.enable` while faulted must not find the
-// controller armed the moment the fault clears), and a FAULT never became a
-// global E-STOP in the first place.
+// The reset does not re-arm (even with `catching.enable` set while faulted), and
+// a FAULT never became a global E-STOP.
 TEST_F(CatchingCmServicesTest, ResetFaultReturnsTheCatchingControllerToIdleDisarmed) {
   ASSERT_NO_FATAL_FAILURE(ArmAndWaitForArmed());
   ASSERT_NO_FATAL_FAILURE(LatchCatchingFault());
@@ -679,8 +609,7 @@ TEST_F(CatchingCmServicesTest, ResetFaultReturnsTheCatchingControllerToIdleDisar
       << "a faulted controller accepted the arm request";
   ASSERT_TRUE(WaitTicks(20));
 
-  // FAULT is controller-local: nothing escalated it to the CM's latch, so the
-  // CM never substituted a hold for it.
+  // FAULT is controller-local: no CM latch, no substituted hold.
   EXPECT_FALSE(Access::IsEstopped(*node_)) << "a catching FAULT raised the global E-STOP";
   EXPECT_EQ(Access::EstopSubstituted(*node_), 0U);
 
@@ -695,9 +624,7 @@ TEST_F(CatchingCmServicesTest, ResetFaultReturnsTheCatchingControllerToIdleDisar
 
   ASSERT_TRUE(WaitTicks(50));
   const auto after = HistoryFrom(mark);
-  // The tick that cleared the latch is the tick that left FAULT, on FaultReset
-  // — the one tick that reason is visible; every later tick reports why IDLE
-  // is staying IDLE (not armed) instead.
+  // kFaultReset is visible only on the tick that leaves FAULT.
   const auto edge =
       std::find_if(after.begin(), after.end(), [](const TickObs& o) { return !o.fault_latched; });
   ASSERT_NE(edge, after.end());
@@ -712,10 +639,9 @@ TEST_F(CatchingCmServicesTest, ResetFaultReturnsTheCatchingControllerToIdleDisar
   EXPECT_FALSE(Access::IsEstopped(*node_));
 }
 
-// The other half of E-8 separation: the fault reset goes through during a
-// global E-STOP, clears only the controller's latch, and the reply says the
-// arm is still stopped. The reset is not lost to the stop either — once the
-// E-STOP clears, the controller leaves FAULT on FaultReset, still disarmed.
+// E-8 separation: during a global E-STOP the reset clears only the controller's
+// latch and says the arm is still stopped; once the E-STOP clears, FAULT is left
+// on FaultReset, still disarmed.
 TEST_F(CatchingCmServicesTest, ResetFaultDuringAGlobalEstopClearsOnlyTheFaultLatch) {
   ASSERT_NO_FATAL_FAILURE(LatchCatchingFault());
   Access::TriggerGlobalEstop(*node_, kEstopReason);
@@ -729,7 +655,7 @@ TEST_F(CatchingCmServicesTest, ResetFaultDuringAGlobalEstopClearsOnlyTheFaultLat
       << "the reply did not say the arm is still stopped: " << resp->message;
   EXPECT_FALSE(ctrl_->HasLatchedFault()) << "the fault latch was not cleared";
 
-  // The global latch — and the CM's hold — are untouched.
+  // The global latch and the CM's hold are untouched.
   const std::uint64_t substituted = Access::EstopSubstituted(*node_);
   ASSERT_TRUE(WaitTicks(20));
   EXPECT_TRUE(Access::IsEstopped(*node_)) << "reset_fault cleared the global E-STOP";
@@ -737,8 +663,7 @@ TEST_F(CatchingCmServicesTest, ResetFaultDuringAGlobalEstopClearsOnlyTheFaultLat
   EXPECT_GT(Access::EstopSubstituted(*node_), substituted) << "the CM stopped holding the arm";
   EXPECT_FALSE(ctrl_->IsArmRequested());
 
-  // Now clear the stop: nothing is latched any more, so the reply has no
-  // fault note, and the deferred FaultReset edge lands.
+  // Clearing the stop now lets the deferred FaultReset edge land.
   const std::size_t clear_mark = HistorySize();
   const auto cleared = CallClear(kEstopReason);
   ASSERT_NE(cleared, nullptr);

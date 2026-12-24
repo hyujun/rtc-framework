@@ -1,31 +1,16 @@
-// ── DemoWbcController TSID-path unit tests (#189) ────────────────────────────
-//
-// Why this file exists: every pre-existing DemoWbcController test runs with
-// `tsid_initialized_ == false` — none of them calls LoadConfig with a `tsid:`
-// section — so the entire TSID routing subtree of src/controllers/wbc/compute.cpp
+// DemoWbcController TSID-path unit tests (#189): the only DemoWbcController
+// tests with `tsid_initialized_` true, so the TSID routing of wbc/compute.cpp
 // (ComputeTSIDPosition → ComputeWbcCommon / ComputeKinematicWbc /
-// ComputeDynamicWbc) and everything downstream of it (FillTaskPosePods,
-// ComputeHandFingertipFk, the TSID branches of UpdatePullEstimate /
-// FillPublishOutput / FillDeviceWbcLogPod / FillWbcDiagLogPod) was never
-// executed. This file drives the real bring-up on the iiwa7_leap serial profile
-// with a full TSID stack so those paths run.
+// ComputeDynamicWbc) and its downstream (task pose pods, hand FK, pull estimate,
+// publish / log pods) run, on the real bring-up of the iiwa7_leap serial profile.
 //
-// Two things distinguish it from test_demo_task_controller's URDF fixture:
+// They call on_configure() on a LifecycleNode: InitClik() lives there
+// (wbc/lifecycle.cpp), not in LoadConfig, and without it the CLIK backbone, TCP
+// pose pods and fingertip FK are unreachable. That touches DDS, so the binary
+// runs under its own ROS_DOMAIN_ID (CMakeLists).
 //
-//   1. It builds a LifecycleNode and calls on_configure(). InitClik() lives
-//      there (wbc/lifecycle.cpp), NOT in LoadConfig — without it
-//      clik_tcp_frame_idx_ stays -1 and the CLIK position backbone, the arm-TCP
-//      pose pods and the fingertip FK are all unreachable. The base
-//      RTControllerInterface::on_configure explicitly supports this entry
-//      ("Direct callers (unit tests, legacy paths) skip PreConfigure").
-//   2. It therefore touches DDS, so the binary runs under a dedicated
-//      ROS_DOMAIN_ID (CMakeLists) — the isolation idiom
-//      rtc_controller_manager's full-pipeline tests use.
-//
-// Numerics are deliberately loose: the QP solve is not bit-reproducible across
-// solver builds, so the assertions pin BRANCHES and CONTRACTS (which phase ran,
-// which flags/shapes/valid-bits came out, whether the command stayed finite and
-// inside the joint box) rather than solved values.
+// Numerics are loose (the QP is not bit-reproducible across solver builds):
+// assertions pin branches and contracts, not solved values.
 
 #include "iiwa7_leap_hand_fk_oracle.hpp"
 #include "iiwa7_leap_test_fixture.hpp"
@@ -66,14 +51,9 @@ using integrated_bringup::testfx::SetFingertipForce;
 using integrated_bringup::testfx::SharedIiwa7LeapBuilder;
 using integrated_bringup::testfx::SharedIiwa7LeapModelConfig;
 
-// ── Controller YAML ─────────────────────────────────────────────────────────
-// Structurally the shipped config/iiwa7_leap/controllers/demo_wbc_controller.yaml
-// (same task/constraint/contact/preset set, same frame names), trimmed to the
-// keys the compute path reads and with the shared `pull_estimator` block folded
-// in: node_ carries no `config_variant` parameter here, so
-// LoadDemoSharedYamlFile finds no demo_shared.yaml and the per-controller cfg is
-// the only route to a wired pull estimator (ApplyDemoSharedConfig(cfg, shared)).
-// MPC stays disabled.
+// The shipped config/iiwa7_leap demo_wbc_controller.yaml trimmed to the keys the
+// compute path reads, with the shared `pull_estimator` block folded in: node_
+// has no `config_variant`, so no demo_shared.yaml is found. MPC stays disabled.
 const char* const kWbcYaml = R"(
 arm_dof: 7
 command_type: "position"
@@ -348,7 +328,12 @@ mpc:
   enabled: false
 )";
 
-// ── Fixture ─────────────────────────────────────────────────────────────────
+/// What a controller needs before its YAML: the CM's model, builder and rate.
+void PrepareController(DemoWbcController& ctrl) {
+  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
+  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
+  ctrl.SetControlRate(1.0 / kDt);
+}
 
 class WbcTsidPathTest : public ::testing::Test {
  protected:
@@ -359,13 +344,9 @@ class WbcTsidPathTest : public ::testing::Test {
     ctrl_ = std::make_unique<DemoWbcController>("");
     node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("wbc_tsid_path_test");
 
-    // Production bring-up sequence (rt_controller_node_params.cpp), then the
-    // lifecycle transition. on_configure is where InitClik() runs, and CLIK is
-    // the sole position backbone — a controller configured without it would
-    // hold last forever and cover none of ComputeKinematicWbc.
-    ctrl_->SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-    ctrl_->SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-    ctrl_->SetControlRate(1.0 / kDt);
+    // Production bring-up order (rt_controller_node_params.cpp), then
+    // on_configure (InitClik: without CLIK the controller would hold last).
+    PrepareController(*ctrl_);
     const YAML::Node cfg = YAML::Load(ControllerYaml());
     ctrl_->LoadConfig(cfg);
     ctrl_->SetDeviceNameConfigs(MakeIiwa7LeapDeviceConfigs());
@@ -381,10 +362,8 @@ class WbcTsidPathTest : public ::testing::Test {
     node_.reset();
   }
 
-  /// Closed-loop tick: the plant is a perfect position tracker on both axes,
-  /// so the measured state follows the command and the model cache stays
-  /// consistent with what the controller believes it commanded. `feedback_hand`
-  /// off pins the fingers (an object blocking closure).
+  /// Closed-loop tick: the plant tracks position perfectly. `feedback_hand` off
+  /// pins the fingers (an object blocking closure).
   ControllerOutput RunTicks(int n, bool feedback_hand = true) {
     for (int i = 0; i < n; ++i) {
       state_.iteration += 1;
@@ -404,30 +383,17 @@ class WbcTsidPathTest : public ::testing::Test {
     return last_out_;
   }
 
-  /// Per-tip sensor-frame sign: the thumb opposes the other three, because a
-  /// pinch is fingers pressing against each other rather than four fingers
-  /// shoving the same way. NOTE this is not enough to satisfy the estimator's
-  /// signed contact gate at the fixture's open-hand configuration — see
-  /// PullEstimateAssemblyDeliversEveryActiveContact for why that gate is the
-  /// estimator's business and not this file's.
+  /// Per-tip sensor-frame sign: the thumb opposes the other three (a pinch). Not
+  /// enough to pass the estimator's signed contact gate at this open-hand pose
+  /// (see PullEstimateAssemblyDeliversEveryActiveContact).
   static constexpr std::array<float, 4> kPinchSign{-1.0F, 1.0F, 1.0F, 1.0F};
 
-  /// Ramp all four fingertip forces up to `target` newtons, one tick per
-  /// increment, and leave them pressed.
-  ///
-  /// Two things here are load-bearing, both learned from the FSM rejecting the
-  /// obvious shortcut:
-  ///
-  ///   * `num_inference_groups` is what DeriveFingertipCounts actually counts.
-  ///     LEAP is the force-only lane (inference groups populated, sensor
-  ///     channels empty), so without it the per-fingertip payload
-  ///     SetFingertipForce writes is invisible and num_active_fingertips_ stays 0.
-  ///   * The ramp is not politeness. A step injection is 0→target in one 2 ms
-  ///     tick = target·500 N/s raw, and kHold's slip guard
-  ///     (fsm.slip_rate_threshold) trips straight to kFallback on the tick it
-  ///     lands — observed at 135 N/s after EMA smoothing. `per_tick` keeps the
-  ///     steady-state df/dt below that guard, so what this models is a finger
-  ///     closing on an object rather than an object hitting a finger.
+  /// Ramp all four fingertip forces to `target` N, one tick per increment.
+  /// Load-bearing:
+  ///   * DeriveFingertipCounts counts `num_inference_groups` (LEAP is the
+  ///     force-only lane), else SetFingertipForce's payload is invisible.
+  ///   * A step injection is target·500 N/s raw and trips kHold's slip guard
+  ///     (fsm.slip_rate_threshold) to kFallback; `per_tick` stays below it.
   void RampFingertipForce(float target, float per_tick = 0.008F) {
     state_.devices[1].num_inference_groups = 4;
     state_.devices[1].num_sensor_channels = 0;
@@ -441,12 +407,10 @@ class WbcTsidPathTest : public ::testing::Test {
     }
   }
 
-  /// Drive the real FSM: grasp command + a joint target puts kIdle→kApproach,
-  /// and the TCP hold goal is already at the measured pose so the pregrasp
-  /// epsilon is met immediately → kClosure. The fingertip ramp then crosses
-  /// fsm.force_contact_threshold on ≥2 tips → kHold, and keeps going to 2 N so
-  /// the grasp gate (grasp_force_threshold, 1 N) is cleared too. No phase is
-  /// forced — every transition here is the production one.
+  /// Drive the real FSM, no phase forced: grasp command + joint target takes
+  /// kIdle→kApproach, the pregrasp epsilon is met at once → kClosure, and the
+  /// ramp crosses fsm.force_contact_threshold on ≥2 tips → kHold, then to 2 N so
+  /// the grasp gate (1 N) is cleared too.
   void DriveToHold() {
     std::array<double, kArmDof> arm_target{};
     for (std::size_t i = 0; i < static_cast<std::size_t>(kArmDof); ++i) {
@@ -458,6 +422,12 @@ class WbcTsidPathTest : public ::testing::Test {
     RampFingertipForce(2.0F);
   }
 
+  void EnableHandTauff() {
+    auto g = ctrl_->get_gains();
+    g.hand_tauff_enable = true;
+    ctrl_->set_gains(g);
+  }
+
   std::unique_ptr<DemoWbcController> ctrl_;
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
   ControllerState state_;
@@ -465,26 +435,20 @@ class WbcTsidPathTest : public ::testing::Test {
   bool configured_{false};
 };
 
-// ── Bring-up ────────────────────────────────────────────────────────────────
-
-// The whole file rests on this: if on_configure did not succeed, TSID and CLIK
-// are both off and every test below would pass vacuously against the fallback
-// path. DEC-1 ⓐ makes the two inseparable — on_configure FAILS a
-// TSID-initialised controller that could not enable CLIK — so a successful
-// transition is itself the proof that both are live.
+// The whole file rests on this: without on_configure success TSID and CLIK are
+// off and every test below passes vacuously on the fallback path. DEC-1 ⓐ:
+// on_configure FAILS a TSID controller that could not enable CLIK.
 TEST_F(WbcTsidPathTest, ConfiguresTsidAndClikStack) {
   ASSERT_TRUE(configured_) << "on_configure must succeed — TSID + CLIK bring-up";
   EXPECT_TRUE(last_out_.valid);
   EXPECT_EQ(last_out_.num_devices, 2);
   EXPECT_EQ(ctrl_->GetPhaseForTesting(), WbcPhase::kIdle);
-  // clik_tcp_frame_idx_ >= 0 is not directly observable; the arm-tip pose is
-  // filled only under that gate, so a valid one is the observable proxy.
+  // The arm-tip pose is filled only when CLIK's TCP frame resolved.
   EXPECT_TRUE(last_out_.arm_tip_pose_valid);
 }
 
-// kIdle regulates toward the seeded hold snapshot through the full TSID stack
-// (ComputeWbcCommon → ComputeKinematicWbc → ComputeDynamicWbc). With the plant
-// tracking perfectly the arm must stay where it started rather than drift.
+// kIdle regulates toward the seeded hold through the full TSID stack; with
+// perfect tracking the arm must not drift.
 TEST_F(WbcTsidPathTest, IdleHoldsMeasuredPoseThroughTsidStack) {
   ASSERT_TRUE(configured_);
   auto out = RunTicks(50);
@@ -498,9 +462,8 @@ TEST_F(WbcTsidPathTest, IdleHoldsMeasuredPoseThroughTsidStack) {
   EXPECT_EQ(ctrl_->GetPhaseForTesting(), WbcPhase::kIdle);
 }
 
-// The TSID solve health is reported through WbcState. n_lambda_active_ is 0 in
-// idle (no contacts activated), which is the "grasp cache empty, Rank()=0"
-// branch of ComputeWbcCommon — the counterpart of the closure case below.
+// TSID solve health via WbcState; idle has no contacts, the empty grasp-cache
+// branch of ComputeWbcCommon.
 TEST_F(WbcTsidPathTest, IdleReportsSolvedTsidWithNoActiveContacts) {
   ASSERT_TRUE(configured_);
   RunTicks(10);
@@ -508,16 +471,12 @@ TEST_F(WbcTsidPathTest, IdleReportsSolvedTsidWithNoActiveContacts) {
   EXPECT_TRUE(ws.tsid_solver_ok) << "idle TSID solve must converge";
   EXPECT_EQ(ws.qp_fail_count, 0);
   EXPECT_EQ(ws.num_active_contacts, 0);
-  // The staged body and the SeqLock body must agree on a normal tick.
+  // The staged body and the SeqLock body agree on a normal tick.
   EXPECT_EQ(ctrl_->GetPublishedWbcStateForTesting().phase, ws.phase);
 }
 
-// ── FSM through the TSID stack ──────────────────────────────────────────────
-
-// The production transition chain with TSID live. This is what activates the
-// contacts, so it is the only route to ComputeWbcCommon's n_lambda_active_ > 0
-// branch (grasp matrix + GraspCache::Compute) and to the ForceReferenceUpdater
-// tick that pushes λ_des into the ForceTask.
+// The production transition chain with TSID live: the only route to
+// ComputeWbcCommon's n_lambda_active_ > 0 branch and the ForceReferenceUpdater.
 TEST_F(WbcTsidPathTest, GraspCommandDrivesIdleToHoldWithContactsActive) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -532,10 +491,8 @@ TEST_F(WbcTsidPathTest, GraspCommandDrivesIdleToHoldWithContactsActive) {
   EXPECT_TRUE(last_out_.valid);
 }
 
-// A held grasp must keep producing a finite, in-box command on every device
-// while the friction-cone / object-level tasks are active. Values are not
-// pinned (solver non-determinism); the contract is that the QP stayed feasible
-// and the command lane stayed honest.
+// A held grasp keeps a finite, in-box command on every device with the
+// friction-cone / object tasks active.
 TEST_F(WbcTsidPathTest, HoldPhaseKeepsCommandsFiniteAndBounded) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -546,8 +503,7 @@ TEST_F(WbcTsidPathTest, HoldPhaseKeepsCommandsFiniteAndBounded) {
   ASSERT_EQ(out.devices[0].num_channels, kArmDof);
   for (std::size_t i = 0; i < static_cast<std::size_t>(kArmDof); ++i) {
     EXPECT_TRUE(std::isfinite(out.devices[0].commands[i])) << "arm joint " << i;
-    // iiwa7 position limits from the fixture's device config, with the
-    // configured 0.02 rad margin folded in generously.
+    // iiwa7 position limits, with the 0.02 rad margin folded in generously.
     EXPECT_LT(std::abs(out.devices[0].commands[i]), 3.1) << "arm joint " << i;
   }
   ASSERT_EQ(out.devices[1].num_channels, kHandDof);
@@ -557,10 +513,8 @@ TEST_F(WbcTsidPathTest, HoldPhaseKeepsCommandsFiniteAndBounded) {
   EXPECT_EQ(ctrl_->GetWbcStateForTesting().qp_fail_count, 0);
 }
 
-// kRelease under a live TSID stack takes the ComputeReleaseMode branch that
-// calls ComputeTSIDPosition (the arm stays on SE3 hold) rather than the
-// model-less fresh-hold branch the existing tests exercise, then overlays the
-// finger-open ramp once the contact-deactivation window elapses.
+// kRelease under live TSID calls ComputeTSIDPosition (arm stays on SE3 hold),
+// then overlays the finger-open ramp after the contact-deactivation window.
 TEST_F(WbcTsidPathTest, ReleaseRunsTsidArmHoldAndOpensFingers) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -581,11 +535,8 @@ TEST_F(WbcTsidPathTest, ReleaseRunsTsidArmHoldAndOpensFingers) {
   }
 }
 
-// ── Publish / log surface fed by the TSID tick ──────────────────────────────
-
-// FillTaskPosePods + ComputeHandFingertipFk: with the arm TCP taken from the
-// shared cache oMf and the hand FK composed onto it, the arm tip and all four
-// fingertip TFs must be published, and the task pods must carry a real pose.
+// FillTaskPosePods + ComputeHandFingertipFk: arm tip and all four fingertip TFs
+// are published and the task pods carry a real pose.
 TEST_F(WbcTsidPathTest, PublishSurfaceCarriesArmTcpAndFingertipPoses) {
   ASSERT_TRUE(configured_);
   auto out = RunTicks(5);
@@ -596,8 +547,7 @@ TEST_F(WbcTsidPathTest, PublishSurfaceCarriesArmTcpAndFingertipPoses) {
   // A serial iiwa7 at the fixture home pose has a TCP well away from its base.
   EXPECT_GT(std::hypot(std::hypot(p[0], p[1]), p[2]), 0.1);
 
-  // actual_task_positions comes from the same oMf; with no commanded SE3 the
-  // goal pods mirror the actual pose (tcp_goal_ seeded from measured FK).
+  // Same oMf; with no commanded SE3 the goal pods mirror the actual pose.
   for (std::size_t i = 0; i < 6; ++i) {
     EXPECT_TRUE(std::isfinite(out.actual_task_positions[i])) << "task pod " << i;
     EXPECT_TRUE(std::isfinite(out.task_goal_positions[i])) << "goal pod " << i;
@@ -610,9 +560,7 @@ TEST_F(WbcTsidPathTest, PublishSurfaceCarriesArmTcpAndFingertipPoses) {
   }
 }
 
-// The WBC CSV pods are only meaningful on a tick that actually solved. The
-// device pod carries the TSID a_opt slice and the SE3 ramp setpoint; assert it
-// fills without NaN and reports the per-device command type.
+// The WBC CSV device pod fills without NaN on a solved tick.
 TEST_F(WbcTsidPathTest, DeviceWbcLogPodReflectsSolvedTick) {
   ASSERT_TRUE(configured_);
   auto out = RunTicks(10);
@@ -626,8 +574,7 @@ TEST_F(WbcTsidPathTest, DeviceWbcLogPodReflectsSolvedTick) {
     EXPECT_TRUE(std::isfinite(arm_pod.commands[idx])) << "arm pod command " << i;
     EXPECT_TRUE(std::isfinite(arm_pod.accelerations[idx])) << "arm pod a_opt " << i;
   }
-  // Arm role carries the task-space block from the same cache oMf the publish
-  // path used, so the two must agree on this tick.
+  // The arm role's task-space block is the publish path's cache oMf.
   for (std::size_t i = 0; i < 6; ++i) {
     EXPECT_NEAR(arm_pod.actual_task_positions[i], out.actual_task_positions[i], 1e-9)
         << "task pod " << i << " disagrees with the publish surface";
@@ -643,24 +590,12 @@ TEST_F(WbcTsidPathTest, DeviceWbcLogPodReflectsSolvedTick) {
   }
 }
 
-// ── Pull estimate on a TSID tick ────────────────────────────────────────────
-
-// What wbc/compute.cpp owns here is the HAND-OFF, not the verdict: gate on
-// contact_geometry_fresh_ (set only by ComputeWbcCommon, i.e. only on a
-// TSID-routing tick) and the per-contact active flag, then copy each contact
-// frame's oMf rotation + the measured fingertip force into the wiring and mirror
-// the estimator's answer back through FillPullEstimateData.
-//
-// touch_mask is the observable for exactly that hand-off: bit k is set from
-// |f_obj| for contact k, so all four bits can only be reached by way of this
-// function's assembly. The signed contact gate (f_n = n̂·f_obj vs
-// contact_on_threshold) and therefore contact_mask / valid_contact_count are the
-// ESTIMATOR's judgement, and they are deliberately not asserted here: those live
-// in rtc_controllers and have their own targeted tests (#231/#234) that build
-// pinch geometry under control. A uniform sensor-frame push — with or without an
-// opposing thumb — is not a pinch at the fixture's open-hand configuration, and
-// making it one would mean encoding the estimator's sign convention in a file
-// whose subject is a different translation unit.
+// wbc/compute.cpp owns the HAND-OFF to the pull estimator, not the verdict: gate
+// on contact_geometry_fresh_ (set only by ComputeWbcCommon) and the active flag,
+// copy each contact's oMf rotation + measured force in, mirror the answer back.
+// touch_mask (from |f_obj|) observes exactly that. contact_mask /
+// valid_contact_count are the estimator's judgement (rtc_controllers, #231/#234),
+// deliberately not asserted: a uniform push is not a pinch at this pose.
 TEST_F(WbcTsidPathTest, PullEstimateAssemblyDeliversEveryActiveContact) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -670,9 +605,8 @@ TEST_F(WbcTsidPathTest, PullEstimateAssemblyDeliversEveryActiveContact) {
   const auto& pull = ctrl_->GetWbcStateForTesting().pull;
   EXPECT_EQ(pull.touch_mask, 0b1111)
       << "all four active contacts must reach the estimator with a live force";
-  // Whatever the estimator decides, it decided it on real input: these two
-  // reasons mean it never received wiring or never had a well-formed plane —
-  // i.e. that the hand-off above silently did nothing.
+  // Whatever it decides, it was on real input: these two reasons mean the
+  // hand-off silently did nothing.
   EXPECT_NE(pull.invalid_reason, 1) << "kNotInitialized — wiring never reached the estimator";
   EXPECT_NE(pull.invalid_reason, 2) << "kDegenerateNormal — no usable plane from the geometry";
   EXPECT_TRUE(std::isfinite(pull.magnitude));
@@ -681,12 +615,9 @@ TEST_F(WbcTsidPathTest, PullEstimateAssemblyDeliversEveryActiveContact) {
   EXPECT_TRUE(std::isfinite(pull.friction_utilization));
 }
 
-// The negative control for the gate above, and the reason contact_geometry_fresh_
-// exists: a non-TSID tick refreshes contact_frames[].oMf just the same (the
-// Stage-1 cache Update runs every tick), so oMf freshness cannot be what decides.
-// Only ComputeWbcCommon sets the flag, so kFallback — which routes to
-// ComputeFallback and never reaches it — must starve the estimator even though
-// the fingertips are still pressed and the frames are still fresh.
+// Negative control: a non-TSID tick refreshes contact_frames[].oMf too, so
+// freshness cannot decide. kFallback never reaches ComputeWbcCommon and must
+// starve the estimator although the fingertips are still pressed.
 TEST_F(WbcTsidPathTest, NonTsidTickWithholdsContactGeometryFromPullEstimate) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -699,16 +630,12 @@ TEST_F(WbcTsidPathTest, NonTsidTickWithholdsContactGeometryFromPullEstimate) {
   EXPECT_EQ(pull.touch_mask, 0) << "kFallback runs no ComputeWbcCommon — geometry is untrusted";
   EXPECT_EQ(pull.contact_mask, 0);
   EXPECT_FALSE(pull.valid);
-  // Still fingertips reporting force — the withholding is the geometry gate,
-  // not a lost sensor stream.
+  // Fingertips still report force: it is the geometry gate, not a lost stream.
   EXPECT_EQ(ctrl_->GetNumActiveFingertipsForTesting(), 4);
 }
 
-// The mirror image: on an E-STOP tick no TSID solve runs, so the same fields
-// must report "not solved" instead of replaying the last good body. This pins
-// the FillUnsolvedPublishState / StageEstopPullTick pair against the TSID-live
-// baseline the rest of this file establishes (the pre-existing E-STOP tests run
-// with no TSID stack at all, so they cannot tell a stale replay from a reset).
+// E-STOP tick: no TSID solve, so the fields must report "not solved" instead of
+// replaying the last good body (FillUnsolvedPublishState / StageEstopPullTick).
 TEST_F(WbcTsidPathTest, EstopAfterTsidTickReportsNotSolvedNotStale) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -723,11 +650,9 @@ TEST_F(WbcTsidPathTest, EstopAfterTsidTickReportsNotSolvedNotStale) {
   EXPECT_FALSE(ws.pull.valid) << "pull estimate must be invalidated under E-STOP";
 }
 
-// PROC-7, the other no-solve tick: ClearEstop (and on_activate) drop
-// target_initialized_, and Compute() then returns before TSID until both
-// devices are readable. That tick must still store a not-solved body — before
-// the fix it stored nothing, so the publish thread re-shipped the last good
-// solve (tsid_solver_ok=true) under the current stamp.
+// PROC-7, the other no-solve tick: ClearEstop / on_activate drop
+// target_initialized_ and Compute() returns before TSID until both devices are
+// readable; that tick must still store a not-solved body.
 TEST_F(WbcTsidPathTest, SeedDeferredTickAfterClearEstopReportsNotSolvedNotStale) {
   ASSERT_TRUE(configured_);
   DriveToHold();
@@ -743,18 +668,11 @@ TEST_F(WbcTsidPathTest, SeedDeferredTickAfterClearEstopReportsNotSolvedNotStale)
   EXPECT_FALSE(ws.pull.valid);
 }
 
-// ── Hand feedforward torque overlay ─────────────────────────────────────────
-
-// ComputeDynamicWbc's τ_ff overlay is opt-in and closure/hold-only. With it on,
-// a held grasp must route the hand device to kPdFeedforward and carry finite,
-// clamped torques — the branch that is dead whenever TSID is not initialised.
+// The τ_ff overlay is opt-in and closure/hold-only: a held grasp must route the
+// hand to kPdFeedforward with finite, clamped torques.
 TEST_F(WbcTsidPathTest, HandTauffOverlayEngagesInHoldAndStaysClamped) {
   ASSERT_TRUE(configured_);
-  {
-    auto g = ctrl_->get_gains();
-    g.hand_tauff_enable = true;
-    ctrl_->set_gains(g);
-  }
+  EnableHandTauff();
   DriveToHold();
   ASSERT_EQ(ctrl_->GetPhaseForTesting(), WbcPhase::kHold);
   auto out = RunTicks(5, /*feedback_hand=*/false);
@@ -769,15 +687,10 @@ TEST_F(WbcTsidPathTest, HandTauffOverlayEngagesInHoldAndStaysClamped) {
   }
 }
 
-// The overlay is phase-scoped: idle must leave the hand on a plain position
-// hold with zero feedforward even while the enable flag is set.
+// Phase-scoped: idle leaves the hand on position hold with zero feedforward.
 TEST_F(WbcTsidPathTest, HandTauffOverlayStaysOffInIdle) {
   ASSERT_TRUE(configured_);
-  {
-    auto g = ctrl_->get_gains();
-    g.hand_tauff_enable = true;
-    ctrl_->set_gains(g);
-  }
+  EnableHandTauff();
   auto out = RunTicks(10);
 
   ASSERT_EQ(ctrl_->GetPhaseForTesting(), WbcPhase::kIdle);
@@ -788,22 +701,14 @@ TEST_F(WbcTsidPathTest, HandTauffOverlayStaysOffInIdle) {
   }
 }
 
-// ── #340: `arm_dof` is the DoF source, and the cross-check is finally live ────
-//
-// arm_dof_ used to BE the length of estop.arm_safe_position, so the two could
-// not disagree and every throw inside ParseArmSafePosition was unreachable from
-// production. Each config below is one the old code accepted in silence.
-//
-// The message is asserted, not just the throw: a LoadConfig this large has many
-// ways to fail, and a bare EXPECT_THROW would go green on any of them.
+// #340: `arm_dof` is the DoF source and is cross-checked against
+// estop.arm_safe_position. The message is asserted, not just the throw: a bare
+// EXPECT_THROW would go green on any of LoadConfig's failures.
 
-// Applies `mutate` to kWbcYaml and returns LoadConfig's error message, or "" on
-// success. Same bring-up order as WbcTsidPathTest::SetUp up to LoadConfig.
+// LoadConfig's error message for kWbcYaml under `mutate`, or "" on success.
 std::string WbcLoadConfigError(const std::function<void(YAML::Node&)>& mutate) {
   DemoWbcController ctrl{""};
-  ctrl.SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-  ctrl.SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-  ctrl.SetControlRate(1.0 / kDt);
+  PrepareController(ctrl);
   YAML::Node cfg = YAML::Load(kWbcYaml);
   mutate(cfg);
   try {
@@ -814,8 +719,8 @@ std::string WbcLoadConfigError(const std::function<void(YAML::Node&)>& mutate) {
   return "";
 }
 
-// Baseline: without this, every assertion below could be green for the wrong
-// reason (a fixture that no longer loads at all).
+// Baseline: every assertion below could otherwise be green on a fixture that no
+// longer loads at all.
 TEST(WbcArmDofSourceTest, UnmutatedFixtureLoads) {
   EXPECT_EQ(WbcLoadConfigError([](YAML::Node&) {}), "");
 }
@@ -846,21 +751,11 @@ TEST(WbcArmDofSourceTest, ArmDofAboveTheControllerCapThrows) {
   EXPECT_NE(msg.find("out of range"), std::string::npos) << msg;
 }
 
-// ── Hand fingertip FK wiring (#685) ─────────────────────────────────────────
-//
-// The fingertip poses this controller publishes are the hand tree's FK — fed
-// the hand device's positions under the DEVICE's joint order — composed onto
-// the arm tip through the constant hand mount. On this robot the device order
-// is not the hand model's and the hand root is not the arm tip, so either one
-// missing moves every fingertip by centimetres with nothing else out of place.
-//
-// The other three controllers answer the same question in
-// test_hand_fk_wiring.cpp. This one is asked here because a wbc controller
-// publishes poses only with TSID up, and this file owns that rig.
-//
-// Both bring-up orders run: they differ in where the hand handle is built
-// relative to the device configs, and a joint order installed in one place only
-// survives one of them.
+// Hand fingertip FK wiring (#685): the published poses are the hand tree's FK,
+// fed in DEVICE joint order and composed through the hand mount onto the arm tip.
+// The other controllers are in test_hand_fk_wiring.cpp; wbc is here because it
+// publishes poses only with TSID up. Both bring-up orders run: the hand handle
+// is built at a different point relative to the device configs.
 
 enum class WbcBringUp {
   kControllerManager,  ///< PreConfigure → device configs → on_configure
@@ -871,9 +766,7 @@ void ExpectWbcFingertipsAreTheFullModels(WbcBringUp order, const char* node_name
   namespace fx = integrated_bringup::testfx;
   auto ctrl = std::make_unique<DemoWbcController>("");
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>(node_name);
-  ctrl->SetSystemModelConfig(SharedIiwa7LeapModelConfig());
-  ctrl->SetSharedModelBuilder(SharedIiwa7LeapBuilder());
-  ctrl->SetControlRate(1.0 / kDt);
+  PrepareController(*ctrl);
   const YAML::Node cfg = YAML::Load(kWbcYaml);
   if (order == WbcBringUp::kControllerManager) {
     ASSERT_EQ(ctrl->PreConfigure(node, cfg), DemoWbcController::CallbackReturn::SUCCESS)
@@ -886,8 +779,7 @@ void ExpectWbcFingertipsAreTheFullModels(WbcBringUp order, const char* node_name
             DemoWbcController::CallbackReturn::SUCCESS)
       << node_name << ": " << ctrl->HandFkWiringErrorForTesting();
 
-  // The measured state is held (no plant feedback): the poses are FK of the
-  // measurement, whatever the controller commands.
+  // No plant feedback: the poses are FK of the measurement.
   ControllerState state = fx::MakeIiwa7LeapStateWithHandPose();
   ControllerOutput out = ctrl->Compute(state);
   for (int i = 0; i < 4; ++i) {

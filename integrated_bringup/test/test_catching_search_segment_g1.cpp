@@ -2,66 +2,36 @@
 // the planner (#640). The model is the profile's test model
 // (p1b_surrogate_models.hpp): the real G1 body, a synthetic hand past the palm.
 //
-// On G1 the catch SEARCH runs on `g1_catch` (pelvis → the right palm: waist 3 +
-// right arm 7, 10 joints, the left arm locked) and the SEGMENTS are planned on
-// `g1` (the whole arm device, 17 joints). rtc_controllers' own suites pin the
-// widening rule on synthetic arms with one joint taken out; this file runs it
-// on the two models the profile declares.
+// The catch SEARCH runs on `g1_catch` (pelvis → right palm: waist 3 + right arm
+// 7, left arm locked), the SEGMENTS are planned on `g1` (the whole arm device,
+// 17 joints). rtc_controllers pins the widening rule on synthetic arms; this
+// file runs it on the two models the profile declares.
 //
-//   pair       G1SearchSegmentPair.* — each of the four combinations (grid, nlp
-//              × mpc, mpc_docking) publishes a plan of the chain's joints and a
-//              17-joint segment in ONE planner wake: the first wake its search
-//              plans on (the grid search settles for `n_settle` snapshots of a
-//              track first and publishes "no plan" meanwhile). The joints the
-//              chain lacks start, and are referenced, on the reported command.
-//   agreement  G1SearchSegmentAgreement.* — "two solves of the same problem at
-//              two widths differ only by solver convergence". With the joints
-//              the chain lacks at rest ON THE POSE THE CHAIN MODEL LOCKS THEM
-//              AT, no torque row active and NO TORQUE COST, the chain's joints
-//              of the 17-joint solution are the 10-joint solution's: 1e-4 rad
-//              at every node and 0.1 mm of the catch frame at the catch node
-//              (the two numbers were fixed before this was run
-//              and are not tuned to it), and the mpc_docking solve that starts
-//              from the widened chain solution ends in one SQP iteration. Two
-//              tests:
-//                MpcOnTheTreeSolvesTheChainsProblem — the mpc planner on each
-//                  model (its cost has no torque term);
-//                WithNoTorqueCostMpcDockingOnTheTreeIsTheChainsProblem — the
-//                  docking cores with their torque cost off, so that no term
-//                  reads a joint the chain lacks.
-//              "No torque cost" is part of the premise, not a convenience
-//              (user decision, 2026-10-14): a torque cost on the tree weighs
-//              the torque of the joints the chain lacks, and the chain's own
-//              torque depends on where those joints are, so the tree's
-//              optimum moves them and the two problems differ. Measured
-//              (2026-10-14, on the shipped model with the real hand, before
-//              the test model replaced it) with the docking fixture's cost
-//              (`r_tau` 1e-4 on every joint of each model) on this scene: the
-//              joints the chain lacks move 5e-2 rad,
-//              the chain's 3e-3 rad against 1e-4, three SQP iterations against
-//              one — the torque rows inactive all the while. Where G1's torque
-//              cost goes is open (#641).
-//              With no torque row active and no torque cost, the dynamics is in
-//              neither problem: that the chain model IS the tree with its other
-//              joints on the locked pose is checked directly, by the two
-//              models' inverse dynamics (ChainTorqueGap), not by a solve.
-//   times      G1SearchSegmentTimes.* — one candidate of the nlp search on the
-//              chain, and the first solve of each segment planner on the tree,
-//              against the real clock. RECORDED, not judged: G1 has no budget
-//              yet, and the host is whatever this runs on.
+//   pair       each of grid, nlp × mpc, mpc_docking publishes a plan of the
+//              chain's joints and a 17-joint segment in ONE planner wake; the
+//              joints the chain lacks start, and are referenced, on the reported
+//              command.
+//   agreement  two solves of one problem at two widths differ only by solver
+//              convergence. Premise: the joints the chain lacks rest ON THE POSE
+//              THE CHAIN MODEL LOCKS THEM AT, no torque row active, NO TORQUE
+//              COST. A torque cost on the tree weighs the torque of the joints
+//              the chain lacks, and the chain's torque depends on where they
+//              are, so the two problems would differ (user decision; where G1's
+//              torque cost goes is open, #641). The dynamics is then in neither
+//              problem: that the chain model IS the tree with its other joints
+//              locked is checked by inverse dynamics (ChainTorqueGap).
+//   times      solve times against the real clock. RECORDED, not judged: G1 has
+//              no budget yet, and the host is whatever this runs on.
 //
-// WHAT IS BORROWED. g1_p1b ships no catching configuration (the wait pose, the
-// budgets and the hand's docking values are not shipped). The wait pose is the
-// fixture's (kG1Home); the docking cores take the docking fixture's synthetic
-// capture set (mpc_docking::BaseParams); the grid search's and the mpc
-// planner's values, the nlp search's lattice and the two planners' grids are
-// read from the shipped ur5e_p1b catching profile — the same hand on another
-// arm. The search's cores judge kinematics only (`torque_rows` false): the
-// chain's inverse dynamics is not the robot's when the left arm is elsewhere.
+// BORROWED. g1_p1b ships no catching configuration. The wait pose is the
+// fixture's (kG1Home), the docking cores take the docking fixture's synthetic
+// capture set, and the grid/mpc values, the nlp lattice and the grids are read
+// from the shipped ur5e_p1b catching profile (the same hand). The search's cores
+// judge kinematics only (`torque_rows` false): the chain's inverse dynamics is
+// not the robot's when the left arm is elsewhere.
 //
-// CLOCK. The pair and the agreement run on a PINNED clock: a solve takes none
-// of the test's time, so no budget or lead decides a value. The times run on
-// the real steady clock, with budgets that cut nothing.
+// CLOCK. Pair and agreement run on a PINNED clock, so no budget or lead decides
+// a value; the times run on the real steady clock with budgets that cut nothing.
 #include "g1_p1b_test_fixture.hpp"
 #include "rtc_base/threading/seqlock.hpp"
 #include "rtc_base/types/types.hpp"
@@ -172,27 +142,22 @@ constexpr std::int64_t kWakePeriodNs = 33 * kMs;
 constexpr double kAgreeJointRad = 1e-4;  // chain joints, every node [rad]
 constexpr double kAgreeCatchM = 1e-4;    // catch frame at the catch node [m]
 
-// The ball: 0.8 m/s (the docking fixture's reference closing speed) down the
-// capture axis of the AIM posture below, on that posture's entrance plane
-// kStarAfterT0S after the nlp search's earliest start instant — mid-window for
-// the nlp lattice and inside the grid search's lead window.
+// The ball: the docking fixture's reference closing speed, down the capture
+// axis of the AIM posture, on its entrance plane kStarAfterT0S after the nlp
+// search's earliest start (mid-window for both searches).
 constexpr double kBallSpeed = 0.8;
 constexpr double kBallSigma = 0.002;
 constexpr double kStarAfterT0S = 0.65;
 
-// The aim posture: the wait pose with the chain's joints moved by these
-// (DEVICE order; the left arm, which the chain lacks, by nothing). The throw
-// is aimed at ITS capture axis, so that catching it moves the arm — a ball
-// down the wait pose's own axis is caught by standing still, and two solves
-// that both stand still agree whatever the model.
+// The aim posture: the wait pose with the chain's joints moved by these (DEVICE
+// order). Aiming at ITS axis makes the catch move the arm — two solves that both
+// stand still agree whatever the model.
 constexpr DevicePose kAimOffset = {0.12,  0.0,   0.06,  // waist yaw, roll, pitch
                                    0.0,   0.0,   0.0,  0.0,  0.0, 0.0,  0.0,   // left arm
                                    -0.20, -0.10, 0.10, 0.25, 0.0, 0.10, 0.0};  // right arm
-// How far the chosen catch pose has to be from the wait pose for the scene to
-// show anything [rad, the largest chain joint].
+// Least distance of the chosen catch pose from the wait pose for the scene to
+// show anything [rad, largest chain joint].
 constexpr double kMinReachRad = 0.05;
-
-// ── The clock ────────────────────────────────────────────────────────────────
 
 std::atomic<std::int64_t> g_pinned_now{0};  // 0 = the real steady clock
 
@@ -211,8 +176,6 @@ struct PinnedClock {
   PinnedClock(const PinnedClock&) = delete;
   PinnedClock& operator=(const PinnedClock&) = delete;
 };
-
-// ── What is borrowed from the shipped ur5e_p1b catching profile ──────────────
 
 struct Borrowed {
   PlannerParams planner;                   // the grid search and the mpc planner
@@ -252,14 +215,11 @@ Borrowed LoadBorrowed() {
   return b;
 }
 
-// Budgets. kShipped: the borrowed profile's — on the pinned clock they cut
-// nothing. kGenerous: for the real clock, so that a loaded host times the
-// work and not a deadline.
+// kShipped cuts nothing on the pinned clock; kGenerous is for the real clock, so
+// that a loaded host times the work and not a deadline.
 enum class Budget { kShipped, kGenerous };
 constexpr double kGenerousSearchS = 2.0;
 constexpr double kGenerousSolveS = 1.0;
-
-// ── The scene: the two models, the command the arm rests on ──────────────────
 
 struct Throw {
   TrajectorySnapshot traj;
@@ -275,16 +235,16 @@ struct Scene {
   JointSet chain{0};          // the search model's joints, as device indices
   std::vector<int> outside;   // the device joints the chain lacks
   std::vector<int> slot_map;  // search model joint m → its column in a chain solution
-  // The tree's segment planners built with planner.groups declared
-  // (waist, left arm, right arm — device order) and no key of a group's own.
+  // planner.groups declared to the tree's planners (waist, left arm, right arm),
+  // with no key of a group's own.
   bool groups_declared{false};
-  // ... and, with the groups, the whole-body terms of the tree's mpc planner:
-  // the left arm's rest weight and the angular-momentum rate (s = 10 N·m).
+  // With the groups: the tree planners' left-arm rest weight and angular-momentum
+  // rate (s = 10 N·m).
   double wb_rest_left{0.0};
   double wb_ang_pre{0.0};
   double wb_ang_post{0.0};
-  // ... and the left arm's own move blocking: two pre-catch intervals per
-  // block (the mpc planner's stop part in [2, 2, 3] too).
+  // ... and the left arm's own move blocking: two pre-catch intervals per block
+  // (the mpc planner's stop part in [2, 2, 3] too).
   bool wb_coarse_left{false};
 
   [[nodiscard]] rtc::catching::JointGroups DeclaredGroups() const {
@@ -374,6 +334,12 @@ struct Scene {
                      std::llround((borrowed.t_arm_s + budget_s + borrowed.nlp.start_lead_s) * 1e9));
   }
 
+  // The instant the ball of a wake at `now` reaches the aim posture's entrance.
+  [[nodiscard]] std::int64_t StarNs(std::int64_t now, Budget budget,
+                                    double after_s = kStarAfterT0S) const {
+    return SearchStartNs(now, budget) + static_cast<std::int64_t>(std::llround(after_s * 1e9));
+  }
+
   // The aim posture, search-model order.
   [[nodiscard]] Eigen::VectorXd AimPosture() const {
     Eigen::VectorXd q(SearchNv());
@@ -402,8 +368,8 @@ struct Scene {
     return t;
   }
 
-  // How far the aim posture's capture axis passes from the wait pose's catch
-  // frame [m]: the least the catch frame has to travel to be on the ball's line.
+  // Distance of the wait pose's catch frame from the aim posture's capture axis
+  // [m]: the least it has to travel to be on the ball's line.
   [[nodiscard]] double AimLineOffsetM() const {
     const Eigen::VectorXd zero = Eigen::VectorXd::Zero(SearchNv());
     const dk::HandState aim = dk::HandAt(search.rig, AimPosture(), zero);
@@ -422,8 +388,6 @@ const ReportedSegments& NoSegments() {
   static const ReportedSegments none{};
   return none;
 }
-
-// ── The four objects, each on its model ──────────────────────────────────────
 
 std::unique_ptr<GridCatchSearch> MakeGrid(const Scene& s, Budget budget) {
   const fx::ShippedArm& arm = s.search;
@@ -600,8 +564,6 @@ std::unique_ptr<MpcDockingSegmentPlanner> MakeDocking(
   return rtc::catching::MakeMpcDockingSegmentPlanner(model, consts, params, &SuiteClock, error);
 }
 
-// ── Reading segments ─────────────────────────────────────────────────────────
-
 [[nodiscard]] std::size_t Entry(int k, int column) {
   return static_cast<std::size_t>(k * kMaxSegmentNv + column);
 }
@@ -723,8 +685,6 @@ void RecordGap(const std::string& tag, const ChainGap& g) {
   return os.str();
 }
 
-// ── (3) The four combinations: a pair in one wake ────────────────────────────
-
 enum class SearchKind { kGrid, kNlp };
 enum class SegmentKindOf { kMpc, kMpcDocking };
 
@@ -781,14 +741,12 @@ void ExpectAPairInOneWake(SearchKind search_kind, SegmentKindOf segment_kind) {
     w->cycle.InstallSegmentPlanner(std::move(planner));
   }
 
-  // The RT stand-in: the arm at rest on the wait pose, 17 joints reported. The
-  // ball is one throw, and each wake reads a newer snapshot of it. The grid
-  // search plans nothing until it has seen `n_settle` snapshots of a track
-  // (the borrowed profile's value): those wakes publish "no plan" and no
-  // segment. The nlp search has no such rule and plans on the first.
+  // The RT stand-in: the arm at rest on the wait pose. One throw, each wake
+  // reading a newer snapshot of it. The grid search publishes "no plan" and no
+  // segment until it has seen `n_settle` snapshots of a track; the nlp search
+  // plans on the first.
   const int settle_wakes = search_kind == SearchKind::kGrid ? s->borrowed.planner.n_settle : 0;
-  const std::int64_t star = s->SearchStartNs(kPinnedNow, Budget::kShipped) +
-                            static_cast<std::int64_t>(std::llround(kStarAfterT0S * 1e9));
+  const std::int64_t star = s->StarNs(kPinnedNow, Budget::kShipped);
   PlannerRtState rt{};
   auto rec = std::make_unique<PlannerCycleRecord>();
   for (int wake = 0; wake <= settle_wakes; ++wake) {
@@ -973,14 +931,9 @@ TEST(G1SearchSegmentPair, NlpAndMpcDockingPublishADeviceSegmentInOneWake) {
   ExpectAPairInOneWake(SearchKind::kNlp, SegmentKindOf::kMpcDocking);
 }
 
-// ── (4) The agreement ────────────────────────────────────────────────────────
-
-// The pose the chain model has the joints it lacks locked at: the builder's
-// reference configuration (PinocchioModelBuilder::MakeReferenceConfig — the
-// model's neutral pose, and the fixture's ModelConfig sets no
-// lock_reference_config), which for these revolute joints is zero.
-// ChainTorqueGap below checks it against the two models rather than trusting
-// that reading.
+// The pose the chain model locks the joints it lacks at: the model's neutral
+// pose (the fixture's ModelConfig sets no lock_reference_config), zero for these
+// revolute joints. ChainTorqueGap checks it against the two models.
 [[nodiscard]] DevicePose LockedOutsidePose() {
   constexpr int kLeftArmFirst = 3;  // the device is (waist 3, left arm 7, right arm 7)
   constexpr int kLeftArmJoints = 7;
@@ -1031,9 +984,9 @@ TEST(G1SearchSegmentPair, NlpAndMpcDockingPublishADeviceSegmentInOneWake) {
   return gap;
 }
 
-// The scene of the agreement, checked: the joints the chain lacks rest where
-// the chain model locks them, so that the two models are one mechanism for as
-// long as those joints stand still.
+// The scene of the agreement, checked: the joints the chain lacks rest where the
+// chain model locks them, so the two models are one mechanism while they stand
+// still.
 void BuildAgreementScene(Scene& s) {
   ASSERT_NO_FATAL_FAILURE(s.Build(LockedOutsidePose()));
   ASSERT_GT(s.AimLineOffsetM(), 0.05);
@@ -1070,10 +1023,10 @@ void ExpectWithinD10(const ChainGap& gap, const char* what) {
   EXPECT_LE(gap.catch_m, kAgreeCatchM) << what;
 }
 
-// mpc_docking at the two widths, with no torque cost in either: the nlp
-// search's solve of its one candidate on the chain (10 joints, no torque rows),
-// and the planner's solves of that plan on the tree (17 joints, torque rows
-// on) — started from the chain's solution widened, and from the plan alone.
+// mpc_docking at the two widths, no torque cost in either: the nlp search's one
+// candidate on the chain (no torque rows), and the planner's solves of that plan
+// on the tree (torque rows on) — from the chain's solution widened, and from the
+// plan alone.
 struct DockingAtBothWidths {
   int chain_iterations{-1};    // the search's solve
   SegmentRecord from_chain{};  // the tree's solve started from the widened chain solution
@@ -1092,8 +1045,7 @@ void SolveDockingAtBothWidths(const Scene& s, DockingAtBothWidths& out) {
   const std::unique_ptr<NlpCatchSearch> search = MakeNlp(s, Budget::kShipped, &err, torque_cost);
   ASSERT_NE(search, nullptr) << err;
   const PlannerRtState rt = s.RestingRt(kPinnedNow);
-  const std::int64_t star = s.SearchStartNs(kPinnedNow, Budget::kShipped) +
-                            static_cast<std::int64_t>(std::llround(kStarAfterT0S * 1e9));
+  const std::int64_t star = s.StarNs(kPinnedNow, Budget::kShipped);
   const std::unique_ptr<Throw> ball = s.AimedThrow(kPinnedNow, star, 50 * kMs);
   auto stats = std::make_unique<SearchStats>();
   PlanSnapshot plan =
@@ -1175,13 +1127,11 @@ void ExpectTheChainsProblem(const DockingAtBothWidths& r) {
   ExpectWithinD10(r.from_plan_gap, "the tree's solve from the plan alone");
 }
 
-// The premise: the joints the chain lacks at rest on the locked pose, the
-// chain's torque rows off, the tree's on and inactive, and NO torque cost in
-// either model. Then no term of the tree's problem reads a joint the chain
-// lacks — its own torque, or the chain's torque through it — and the two
-// problems are one: this is what says the widening and the joint maps are
-// right. (With a torque cost they are not one — the file's header has the
-// measurement.)
+// Premise: the joints the chain lacks rest on the locked pose, the chain's torque
+// rows off, the tree's on and inactive, NO torque cost. Then no term of the
+// tree's problem reads a joint the chain lacks, the two problems are one, and
+// this pins the widening and the joint maps (the file header says why a torque
+// cost breaks it).
 TEST(G1SearchSegmentAgreement, WithNoTorqueCostMpcDockingOnTheTreeIsTheChainsProblem) {
   const PinnedClock pin(kPinnedNow);
   // With planner.groups declared (no weights) the tree's problem is
@@ -1200,10 +1150,9 @@ TEST(G1SearchSegmentAgreement, WithNoTorqueCostMpcDockingOnTheTreeIsTheChainsPro
   }
 }
 
-// mpc: the same plan handed to the planner on the chain (10 joints, a device of
-// its own ten) and to the planner on the tree (17).
-// `groups`: the tree's planner with planner.groups declared (no
-// weights) — the same problem, so the same agreement.
+// mpc: the same plan handed to the planner on the chain (a device of its own ten
+// joints) and to the one on the tree. `groups`: planner.groups declared on the
+// tree's planner (no weights) — the same problem, so the same agreement.
 void RunMpcAgreement(bool groups) {
   auto s = std::make_unique<Scene>();
   ASSERT_NO_FATAL_FAILURE(BuildAgreementScene(*s));
@@ -1215,8 +1164,7 @@ void RunMpcAgreement(bool groups) {
   const std::unique_ptr<GridCatchSearch> search = MakeGrid(*s, Budget::kShipped);
   ASSERT_NE(search, nullptr);
   const PlannerRtState rt = s->RestingRt(kPinnedNow);
-  const std::int64_t star = s->SearchStartNs(kPinnedNow, Budget::kShipped) +
-                            static_cast<std::int64_t>(std::llround(kStarAfterT0S * 1e9));
+  const std::int64_t star = s->StarNs(kPinnedNow, Budget::kShipped);
   const std::unique_ptr<Throw> ball = s->AimedThrow(kPinnedNow, star, 50 * kMs);
   auto stats = std::make_unique<SearchStats>();
   PlanSnapshot plan{};
@@ -1300,8 +1248,6 @@ TEST(G1SearchSegmentAgreement, MpcOnTheTreeSolvesTheChainsProblem) {
   }
 }
 
-// ── (5) Solve times: recorded, not judged ────────────────────────────────────
-
 // Median and largest of a set of durations, as integer properties [µs].
 void RecordUs(const std::string& name, std::vector<std::int64_t> ns) {
   ::testing::Test::RecordProperty(name + "_n", static_cast<int>(ns.size()));
@@ -1321,12 +1267,11 @@ void RecordUs(const std::string& name, std::vector<std::int64_t> ns) {
   return v[v.size() / 2];
 }
 
-// ── Whole catches with the whole-body terms (#641; a check) ─────────────────
-// The grid search on the chain, the mpc planner on the tree with the groups
-// declared, the left arm's rest weight and the angular rate;
-// an RT stand-in that follows the first plan and takes every segment of it.
-// The judging logic is the synthetic tree's (rtc_controllers
-// test_catching_wholebody_cycle.cpp); this runs it on the G1 model.
+// Whole catches with the whole-body terms (#641): the grid search on the chain,
+// the mpc planner on the tree with the groups, the left arm's rest weight and the
+// angular rate; an RT stand-in follows the first plan and takes every segment of
+// it. The judging logic is test_catching_wholebody_cycle.cpp's (rtc_controllers),
+// run here on the G1 model.
 
 struct WholeBodyWake {
   double rate_max{0.0};  // max ‖k̇_G‖ over the segment's nodes 1..N [N·m]
@@ -1385,8 +1330,7 @@ struct WholeBodyWake {
     return out;
   }
   w->cycle.InstallSegmentPlanner(std::move(planner));
-  const std::int64_t star = s->SearchStartNs(kPinnedNow, Budget::kShipped) +
-                            static_cast<std::int64_t>(std::llround(kStarAfterT0S * 1e9));
+  const std::int64_t star = s->StarNs(kPinnedNow, Budget::kShipped);
   // The RT stand-in's following state.
   bool following = false;
   std::uint32_t plan_id = 0;
@@ -1549,8 +1493,7 @@ TEST(G1SearchSegmentTimes, RecordsTheSearchsCandidateAndTheFirstSolvesOnTheTree)
       // A new throw and a new trial each time: every search solve is its
       // candidate's first (no memory), on the real clock.
       const std::int64_t now = rtc::SteadyNowNs();
-      const std::int64_t star = s->SearchStartNs(now, Budget::kGenerous) +
-                                static_cast<std::int64_t>(std::llround(kStarAfterT0S * 1e9));
+      const std::int64_t star = s->StarNs(now, Budget::kGenerous);
       const std::unique_ptr<Throw> ball = s->AimedThrow(now, star, 100 * kMs);
       PlannerRtState rt = s->RestingRt(now, 500 + static_cast<std::uint64_t>(3 * repeat + which));
       search->ResetTrial();
@@ -1620,15 +1563,11 @@ TEST(G1SearchSegmentTimes, RecordsTheSearchsCandidateAndTheFirstSolvesOnTheTree)
 #endif
 }
 
-// ── The 17-joint time baseline (#641; a record, not a verdict) ───────────────
-// Run only with RTC_WHOLEBODY_TIMING set, alone (ctest -j1). Four variants of
-// the tree's planners — the whole-body terms off / on × no own blocking / the
-// left arm's — solve the same plan and the same chain solution, in turns
-// (ABCD, DCBA, …), on three throws (the catch 0.55, 0.65, 0.75 s past the
-// search's earliest start), 1 + 20 times each (the first is warm-up). Per
-// variant and solve: the median and the max of the solve time, the
-// iterations, the time per QP iteration, the QP's dimensions, the cold
-// retries, and the same wake's search + first solve.
+// The 17-joint time baseline (#641; a record, not a verdict). Run only with
+// RTC_WHOLEBODY_TIMING set, alone (ctest -j1). Four variants of the tree's
+// planners (whole-body terms off/on × no own blocking/the left arm's) solve the
+// same plan and chain solution in turns (ABCD, DCBA, …) on three throws, 1 + 20
+// times each (the first is warm-up).
 
 struct TimingColumn {
   std::vector<std::int64_t> ns;
@@ -1728,8 +1667,7 @@ TEST(G1WholeBodyTimes, RecordsTheBaselineWithAndWithoutTheTerms) {
         // A new throw on the real clock, the search's one candidate, then
         // the variant's four solves on that plan.
         const std::int64_t now = rtc::SteadyNowNs();
-        const std::int64_t star = s0.SearchStartNs(now, Budget::kGenerous) +
-                                  static_cast<std::int64_t>(std::llround(star_after * 1e9));
+        const std::int64_t star = s0.StarNs(now, Budget::kGenerous, star_after);
         const std::unique_ptr<Throw> ball = s0.AimedThrow(now, star, 100 * kMs);
         PlannerRtState rt = s0.RestingRt(now, 500);
         search->ResetTrial();

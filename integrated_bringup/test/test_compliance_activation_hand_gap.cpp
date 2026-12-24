@@ -1,53 +1,28 @@
-// ── Activation vs. a standing hand gap (#504) ────────────────────────────────
+// Activation vs. a standing hand gap (#504).
 //
-// On a hand driven by POSITION commands and no grasp servo — which is what
-// `grasp_controller_type: "none"` ships on both p1b and iiwa7_leap — the grip
-// force IS the gap between the commanded finger pose and the measured one. The
-// fingers are commanded THROUGH the object; what the object refuses to let them
-// reach is what it feels.
+// On a position-commanded hand with no grasp servo (p1b, iiwa7_leap ship
+// `grasp_controller_type: "none"`) the grip force is the gap between commanded
+// and measured finger pose. ResetTargetInitialization() re-seeds the hand target
+// from the measurement on every activation, so that gap collapses: the object is
+// silently released across a controller switch.
 //
-// `ResetTargetInitialization()` re-seeds the hand target from the MEASURED pose
-// on every activation, so that gap collapses to zero the moment a controller is
-// activated. On the arm that is the whole point (an activation must not inherit
-// the previous session's goal). On the hand it silently drops whatever was being
-// held: 2026-09-04 on p1b hardware the fingertip forces fell from ~1.5 N to
-// 0.3-0.9 N across a joint -> compliance switch, the pull estimator went invalid
-// for the entire activation, and the symptom sixteen seconds later was "the arm
-// does not move". The sim reproduction measured the same collapse: sum |f| 18.5
-// N -> 0.000 N, both fingertips under `contact_on_threshold` within 238 ms.
+// #504 decided (a): the contract stays, and the supported procedure is "activate
+// compliance first, then send the closing hand target". This pins the property
+// that procedure rests on, in both orders:
 //
-// #504 decided direction (a): the contract is NOT changed. `on_activate` keeps
-// re-seeding the hand, and the supported procedure is instead
+//     activate -> target   the gap stands
+//     target -> activate   the gap collapses
 //
-//     activate compliance FIRST, then send the hand target that closes on the
-//     object
+// Both in one test: the second is the positive control for the first (a
+// controller that never re-seeds would pass "stands"), and they share target,
+// measured pose and helpers.
 //
-// — a path that exists in the shipped code already (the hand target arrives on
-// device 1 of the same mailbox as the arm's, and the hand control law is the one
-// DemoJointController uses). So what has to be pinned is not a fix but the
-// PROPERTY THE PROCEDURE RESTS ON, in both directions at once:
+// Unlike test_activation_generation_gate.cpp (#196 §3), which pins that a target
+// that arrived while inactive is dropped, this target was consumed and is erased
+// by the re-seed.
 //
-//     supported order   (activate -> target)  -> the gap stands
-//     unsupported order (target -> activate)  -> the gap collapses
-//
-// BOTH IN ONE TEST, deliberately. There is no pre-fix revision to produce a red,
-// so the second half is the positive control for the first: without it, "the gap
-// stands" could pass on a controller that never re-seeds at all, and the whole
-// reason the procedure exists would go unobserved. They share one target, one
-// measured pose and one helper so the two cannot drift into measuring different
-// things.
-//
-// NOT THE SAME AS test_activation_generation_gate.cpp (#196 §3). That one pins
-// that a target which arrived while INACTIVE is DROPPED — a target that was
-// never consumed. This one is about a target that WAS consumed, is standing as a
-// commanded gap, and is erased by the re-seed. The #196 gate would be satisfied
-// by a controller that kept the gap; the property here is the opposite one.
-//
-// iiwa7_leap, not p1b, because it is the profile the URDF fixture models and
-// DemoComplianceController will not run its non-E-STOP path model-less. The
-// re-seed is robot-agnostic — it is `hand_target_initialized_` and the device-1
-// hold seed, neither of which knows how many fingers it has.
-// ─────────────────────────────────────────────────────────────────────────────
+// iiwa7_leap because the URDF fixture models it and DemoComplianceController
+// will not run its non-E-STOP path model-less; the re-seed is robot-agnostic.
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
 #include "max_abs.hpp"
@@ -92,20 +67,16 @@ using integrated_bringup::testfx::ShippedControllerNode;
 const rclcpp_lifecycle::State kInactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
                                         "inactive");
 
-// Where the fingers are. Every joint a different value: a measured pose of all
-// zeros (the fixture default) would let a command that ignored the measurement
-// entirely still read back as "seeded at the measurement".
+// Every joint differs: an all-zero measured pose would let a command that
+// ignored the measurement read back as seeded from it.
 constexpr double kFingerRestBase = 0.11;
 constexpr double kFingerRestStep = 0.017;
 
-// How far past the measurement the target closes. Signs and magnitudes are the
-// shape of the p1b hardware table in #504 (+0.0025 / -0.0393 / -0.0917): a
-// single uniform delta would pass on a controller that mixed up joint order or
-// dropped the sign, which is exactly the kind of drift the gap is made of.
+// Target minus measurement, shaped like #504's hardware table. Not uniform, so a
+// mixed-up joint order or dropped sign fails.
 constexpr std::array<double, 4> kCloseDelta = {0.0025, -0.0393, -0.0917, 0.0461};
 
-// > the hand trajectory duration for these deltas, so the "stands" half is the
-// converged gap and not a ramp caught in the middle.
+// Longer than the hand trajectory, so the gap is converged.
 constexpr int kSettleTicks = 600;  // 600 x 2 ms = 1.2 s
 constexpr double kTolerance = 1e-6;
 
@@ -117,7 +88,7 @@ double FingerTarget(std::size_t i) {
   return FingerRest(i) + kCloseDelta[i % kCloseDelta.size()];
 }
 
-// The fixture state with the hand parked at the rest pose above.
+// Hand parked at the rest pose.
 ControllerState MakeGraspingState() {
   ControllerState state = MakeIiwa7LeapState();
   for (std::size_t i = 0; i < static_cast<std::size_t>(kHandDof); ++i) {
@@ -140,7 +111,7 @@ std::unique_ptr<DemoComplianceController> BringUp() {
   return ctrl;
 }
 
-// commanded - measured, per finger. This is the quantity the object feels.
+// commanded - measured per finger: what the object feels.
 using HandGap = std::array<double, static_cast<std::size_t>(kHandDof)>;
 
 HandGap GapOf(const ControllerOutput& out, const ControllerState& state) {
@@ -178,7 +149,7 @@ void SendCloseTarget(DemoComplianceController& ctrl) {
 // The whole of #504's acceptance in one place: the same close command, applied
 // on either side of the activation boundary, is a grasp or is nothing.
 TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
-  // ── Supported order: activate FIRST, then close ───────────────────────────
+  // Supported order: activate, then close.
   HandGap supported{};
   {
     auto ctrl = BringUp();
@@ -187,8 +158,7 @@ TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
 
     ASSERT_EQ(ctrl->on_activate(kInactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
 
-    // Two ticks: the device-1 hold seed is deferred until the hand is first
-    // readable, so the first tick may still be commanding the zero-init.
+    // Two ticks: the device-1 hold seed waits until the hand is first readable.
     const ControllerOutput seeded = TickFor(*ctrl, state, 2, iteration);
     ASSERT_GT(seeded.num_devices, 1);
     EXPECT_NEAR(MaxAbs(GapOf(seeded, state)), 0.0, kTolerance)
@@ -200,7 +170,7 @@ TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
     supported = GapOf(closed, state);
   }
 
-  // ── Unsupported order: close FIRST, then activate ─────────────────────────
+  // Unsupported order: close, then activate.
   HandGap unsupported{};
   double before_reactivation = 0.0;
   {
@@ -215,10 +185,8 @@ TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
     const ControllerOutput closed = TickFor(*ctrl, state, kSettleTicks, iteration);
     before_reactivation = MaxAbs(GapOf(closed, state));
 
-    // The switch. On hardware the gap was built by DemoJointController and this
-    // is compliance coming up; here one instance stands for both, because the
-    // re-seed is per-activation and reads only the measurement — it cannot tell
-    // which controller commanded the pose it is replacing.
+    // The switch. One instance stands for both controllers: the re-seed reads
+    // only the measurement.
     ASSERT_EQ(ctrl->on_deactivate(kInactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
     ASSERT_EQ(ctrl->on_activate(kInactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
 
@@ -226,8 +194,7 @@ TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
     unsupported = GapOf(after, state);
   }
 
-  // Positive control first: if the close command never opened a gap in the
-  // second sequence either, "the unsupported order collapses it" is vacuous.
+  // Positive control: without an opened gap the collapse below is vacuous.
   EXPECT_GT(before_reactivation, 0.01)
       << "the close command never opened a gap, so the collapse below proves nothing";
 
@@ -245,9 +212,7 @@ TEST(ComplianceActivationHandGap, ReSeedDecidesWhetherTheCloseCommandSurvives) {
          "#504 documents, but the shipped procedure (activate compliance, THEN close) was chosen "
          "because it does — re-open #504 before relaxing this.";
 
-  // And the two orders must actually differ, which is the sentence #504's
-  // procedure is: neither assertion above catches a fixture that made both
-  // sequences identical.
+  // The orders must differ: neither check above catches identical sequences.
   EXPECT_GT(MaxAbs(supported), MaxAbs(unsupported) + 0.01)
       << "both orders produced the same hand gap — the activation boundary is not being crossed";
 }

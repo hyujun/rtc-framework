@@ -1,4 +1,4 @@
-// ── DemoDualArmController: allocation on the RT tick (RT-1) ─────────────────
+// DemoDualArmController: allocation on the RT tick (RT-1).
 //
 // Compute() is the control tick. Two gates, in this one translation unit:
 //   - the operator-new gate sees every C++ allocation of the process;
@@ -65,6 +65,13 @@ pinocchio::SE3 Shifted(const pinocchio::SE3& pose, const Eigen::Vector3d& delta)
   return {pose.rotation(), pose.translation() + delta};
 }
 
+/// `frame`'s pose at rest, shifted by `delta` in `base`, stated in "world".
+pinocchio::SE3 ShiftedGoalInWorld(const char* base, const char* frame,
+                                  const Eigen::Vector3d& delta) {
+  return FramePose(kBodyQ, kHandQ, "world", base)
+      .act(Shifted(FramePose(kBodyQ, kHandQ, base, frame), delta));
+}
+
 TEST(DualArmAlloc, TheGatesSeeAnAllocationMadeInsideALibrary) {
   const pinocchio::Model& model = *Builder()->GetFullModel();
   std::size_t op_new = 0;
@@ -103,9 +110,7 @@ TEST(DualArmAlloc, TicksThatSolveMakeNoOperatorNewAllocation) {
   }
   // The tick that takes a goal in ANOTHER frame than the task's base frame
   // (the conversion path), and the motion after it — both tasks moving.
-  const pinocchio::SE3 right_in_world =
-      FramePose(kBodyQ, kHandQ, "world", kRoot)
-          .act(Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.04, 0.0, 0.03}));
+  const pinocchio::SE3 right_in_world = ShiftedGoalInWorld(kRoot, kRightFrame, {0.04, 0.0, 0.03});
   const pinocchio::SE3 left_goal =
       Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {0.0, 0.03, 0.0});
   ASSERT_EQ(h.ctrl->DeliverTaskGoal(0, TaskGoalMsg(right_in_world, "world")),
@@ -215,12 +220,8 @@ TEST(DualArmAlloc, ApplyingAGoalAllocatesNothing) {
   // so it is measured on its own here.
   Harness h;
   h.Run(20);  // the cache now holds the command state the conversion reads
-  const pinocchio::SE3 right_in_world =
-      FramePose(kBodyQ, kHandQ, "world", kRoot)
-          .act(Shifted(FramePose(kBodyQ, kHandQ, kRoot, kRightFrame), {0.04, 0.0, 0.03}));
-  const pinocchio::SE3 left_in_world =
-      FramePose(kBodyQ, kHandQ, "world", kLeftBase)
-          .act(Shifted(FramePose(kBodyQ, kHandQ, kLeftBase, kLeftFrame), {0.0, 0.03, 0.0}));
+  const pinocchio::SE3 right_in_world = ShiftedGoalInWorld(kRoot, kRightFrame, {0.04, 0.0, 0.03});
+  const pinocchio::SE3 left_in_world = ShiftedGoalInWorld(kLeftBase, kLeftFrame, {0.0, 0.03, 0.0});
   TaskGoal goals[2];
   for (std::size_t k = 0; k < 2; ++k) {
     const auto msg = TaskGoalMsg(k == 0 ? right_in_world : left_in_world, "world");
