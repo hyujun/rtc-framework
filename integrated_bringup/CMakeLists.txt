@@ -1492,6 +1492,36 @@ if(BUILD_TESTING)
   )
   target_compile_options(test_hand_joint_alloc PRIVATE -Wno-mismatched-new-delete)
 
+  # demo_joint / task / compliance / wbc allocation gate (RT-1), on the shipped
+  # iiwa7_leap configs. Own binary for the same reason as above; the WBC case
+  # runs on_configure on a real LifecycleNode, hence the domain.
+  ament_add_gtest(test_demo_arm_controllers_alloc test/test_demo_arm_controllers_alloc.cpp
+    TIMEOUT 180
+    ENV ROS_DOMAIN_ID=52)
+  target_include_directories(test_demo_arm_controllers_alloc PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/test"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include")
+  rtc_base_add_test_includes(test_demo_arm_controllers_alloc)
+  target_link_libraries(test_demo_arm_controllers_alloc
+    ${PROJECT_NAME}_demo_controllers
+    yaml-cpp
+  )
+  target_compile_definitions(test_demo_arm_controllers_alloc PRIVATE
+    RTC_DEMO_SHARED_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  ament_target_dependencies(test_demo_arm_controllers_alloc
+    ament_index_cpp
+    rclcpp
+    rclcpp_lifecycle
+    rtc_urdf_bridge
+    rtc_controllers
+    rtc_controller_interface
+    rtc_base
+    rtc_tsid
+    pinocchio
+    Eigen3
+  )
+  target_compile_options(test_demo_arm_controllers_alloc PRIVATE -Wno-mismatched-new-delete)
+
   # Hand fingertip FK wiring (#685): the device's joint order on the serial
   # hand handle and the constant arm tip → hand root mount, as
   # support/hand_fk_wiring resolves them (synthetic fixture, reached through the
@@ -2936,6 +2966,7 @@ if(BUILD_TESTING)
   set_tests_properties(
     test_registered_controllers_have_shipped_config
     test_demo_inference_alloc
+    test_demo_arm_controllers_alloc
     test_demo_inference_controller
     test_demo_inference_urdf
     test_demo_inference_real_model
