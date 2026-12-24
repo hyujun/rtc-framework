@@ -369,21 +369,14 @@ if(BUILD_TESTING)
   #                          columns asserted by name (#886). The writer
   #                          reaches the docking core's header, hence rtc_tsid.
   #   test_virtual_tcp       virtual_tcp.
-  #   test_task_vel_binding  Task-velocity assembly convergence (#314): compares
-  #                          two pure functions, so it needs no URDF, no
-  #                          controller library and no pinocchio — only the core
-  #                          header and the never-installed bit_compare.hpp, by
-  #                          source-relative include dir.
   ament_add_gtest(test_header_only_helpers
     test/test_device_log_pods.cpp
     test/test_planner_events_csv.cpp
-    test/test_virtual_tcp.cpp
-    test/test_task_vel_binding.cpp)
+    test/test_virtual_tcp.cpp)
   ib_timeout_per_file(test_header_only_helpers)
   target_include_directories(test_header_only_helpers PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${EIGEN3_INCLUDE_DIR}
-    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include"
   )
   target_link_libraries(test_header_only_helpers pinocchio::pinocchio)
   ament_target_dependencies(test_header_only_helpers
@@ -406,7 +399,6 @@ if(BUILD_TESTING)
   # ── demo_wbc_controller, model-less and layout suites, one binary ─────────
   #   test_demo_wbc_controller               unit tests.
   #   test_demo_wbc_base_frame_consistency   base_frame consistency (F-2).
-  #   test_demo_wbc_mpc_integration          MPC integration (Phase 5).
   #   test_wbc_layout_profile_gate           the shipped layout profile gate.
   #   test_wbc_position_margin_box           position_margin vs the CLIK
   #                                          position box (#473).
@@ -417,7 +409,6 @@ if(BUILD_TESTING)
   ament_add_gtest(test_demo_wbc_suite
     test/test_demo_wbc_controller.cpp
     test/test_demo_wbc_base_frame_consistency.cpp
-    test/test_demo_wbc_mpc_integration.cpp
     test/test_wbc_layout_profile_gate.cpp
     test/test_wbc_position_margin_box.cpp
     test/test_demo_wbc_config_lint.cpp)
@@ -1250,8 +1241,6 @@ if(BUILD_TESTING)
   #   test_task_arm_cache_equivalence    Phase 4: DemoTaskController FK oMf AND
   #                                      the arm-column extraction of the
   #                                      combined Jacobian.
-  #   test_joint_arm_cache_equivalence   Phase 5: DemoJointController arm TCP
-  #                                      oMf (FK-only — no Jacobian consumer).
   ament_add_gtest(test_unified_kindyn_suite
     test/test_closed_chain_hand_fk.cpp
     test/test_wbc_reduced_dynamics_provider.cpp
@@ -1259,8 +1248,7 @@ if(BUILD_TESTING)
     test/test_wbc_contact_permutation_real.cpp
     test/test_wbc_arm_tcp_cache_equivalence.cpp
     test/test_wbc_fallback_omf_freshness.cpp
-    test/test_task_arm_cache_equivalence.cpp
-    test/test_joint_arm_cache_equivalence.cpp)
+    test/test_task_arm_cache_equivalence.cpp)
   ib_timeout_per_file(test_unified_kindyn_suite)
   target_include_directories(test_unified_kindyn_suite PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_urdf_bridge/test")

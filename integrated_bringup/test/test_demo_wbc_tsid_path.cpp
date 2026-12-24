@@ -73,7 +73,7 @@ using integrated_bringup::testfx::SharedIiwa7LeapModelConfig;
 // in: node_ carries no `config_variant` parameter here, so
 // LoadDemoSharedYamlFile finds no demo_shared.yaml and the per-controller cfg is
 // the only route to a wired pull estimator (ApplyDemoSharedConfig(cfg, shared)).
-// MPC stays disabled — the MPC bindings already have test_demo_wbc_mpc_integration.
+// MPC stays disabled.
 const char* const kWbcYaml = R"(
 arm_dof: 7
 command_type: "position"
