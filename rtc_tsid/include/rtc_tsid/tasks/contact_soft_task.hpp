@@ -27,7 +27,20 @@ namespace rtc::tsid {
 // finds the same state). Without a constraint, while the constraint is off,
 // or without soft axes the task has no rows.
 //
-// YAML keys: weight (double, > 0 and finite), priority (int, default 0).
+// YAML keys: weight (double, > 0 and finite), priority (int, default 0),
+// axis_weights (optional, six doubles in the contact's axis order [lin; ang],
+// each > 0 and finite): the weight of that axis's rows in place of `weight`
+// (cost = Σ w_k · ‖row‖²); the entries of hard axes are read and not used.
+// Absent = `weight` on every soft row, the same doubles as before the key.
+//
+// With axis_weights the rows this task hands out are scaled by
+// √(w_k / Weight()), so that Weight() stays the one factor the formulation
+// applies. The scale follows the CURRENT Weight(): after SetWeight (a phase
+// preset) the cost of an axis is still w_k, not a multiple of it. A set of
+// values whose scale is not finite and > 0 is refused at Init (the ratio
+// under- or overflows); a Weight() set later that makes it so — 0 switches the
+// cost off — leaves the rows unscaled, and the task then weighs as one
+// without the key. ResidualNorm is the unweighted residual either way.
 // Wired by its owner (SetContactConstraint after both are built); it is not
 // a task_factory type, since a task without its constraint means nothing.
 // ────────────────────────────────────────────────
@@ -66,6 +79,14 @@ class ContactSoftTask final : public TaskBase {
   int nv_{0};
   int current_residual_dim_{0};
   ContactConstraint* constraint_{nullptr};
+  // √(axis_weights_(k) / weight_) into row_scale_, for the weight_ of now;
+  // false (and ones) when a scale is not finite and > 0. RT-safe.
+  [[nodiscard]] bool RefreshRowScale() noexcept;
+
+  bool scaled_{false};  // axis_weights given
+  Eigen::Matrix<double, 6, 1> axis_weights_{Eigen::Matrix<double, 6, 1>::Ones()};
+  Eigen::Matrix<double, 6, 1> row_scale_{Eigen::Matrix<double, 6, 1>::Ones()};
+  double scale_weight_{0.0};  // the weight_ row_scale_ was taken with
 };
 
 }  // namespace rtc::tsid

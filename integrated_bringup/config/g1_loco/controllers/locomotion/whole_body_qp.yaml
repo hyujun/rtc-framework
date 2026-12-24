@@ -106,7 +106,21 @@ locomotion_controller:
       # The contact rows constraints.contact.soft_axes moves out of the hard
       # equality (#1300). 1e3 leaves them about 0.004 m/s² off on flat ground
       # and small objects (1e2: 0.035); 1e2 and 1e3 completed the same.
-      contact_soft: {weight: 1000.0}
+      # axis_weights (optional, six values [lin; ang]): the weight per axis in
+      # place of `weight`; the entries of hard axes are not used.
+      # Roll is at 10 (#1330): where a stance ankle's roll joint brakes at its
+      # limit (the joint_limit viability rows), a heavy roll row leaves the
+      # pelvis as the only thing that can give, and the QP turned it in yaw by
+      # 190 rad/s² (median of 68 such ticks) — after an outward push, far
+      # enough from the plan within 0.4 – 0.6 s for the plan check to refuse it
+      # (plan loss). Sim (lock-step, 6 push cells × 2 seeds; #1330 8031573836):
+      # stood 0 → 12 of 12 with roll at 10, pitch kept at 1e3 (both at 10: 11);
+      # both at 100 stood 3, kp 0 on these axes changed nothing. The cost on
+      # flat ground: the soft rows' residual 99 % goes 0.002 → 0.15 rad/s², and
+      # side steps show about 60 rad/s² for 10 ms at each of the same braking
+      # events, which before went to the pelvis whole (137 → 89 rad/s² in roll).
+      # Not checked on hardware.
+      contact_soft: {weight: 1000.0, axis_weights: [1000.0, 1000.0, 1000.0, 10.0, 1000.0, 1000.0]}
     constraints:
       eom: {}
       contact:                         # Baumgarte on the stance feet, [lin; ang]

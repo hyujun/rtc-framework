@@ -132,6 +132,84 @@ TEST(ContactSoft, ASoftAxisLeavesAZeroRowAndTheTaskCarriesTheSameTarget) {
   EXPECT_GT(soft.b.ContactRows()->TargetAcceleration(0).tail<3>().norm(), 1.0);
 }
 
+// axis_weights replaces `weight` per axis: the cost of a row is w_k · ‖row‖²,
+// which the task poses as the plain row scaled by √(w_k / weight). The same
+// weight on every axis is the QP without the key; a lighter roll axis gives
+// that axis, and no other, up.
+TEST(ContactSoft, AxisWeightsWeighEachSoftAxisOnItsOwn) {
+  auto with_axes = [](const char* axis_weights) {
+    YAML::Node n = WithSoftAxes(kRotation, 1.0e3);
+    n["tasks"]["contact_soft"]["axis_weights"] = YAML::Load(axis_weights);
+    return n;
+  };
+  LocoRig plain(WithSoftAxes(kRotation, 1.0e3));
+  LocoRig same(with_axes("[1.0e3, 1.0e3, 1.0e3, 1.0e3, 1.0e3, 1.0e3]"));
+  LocoRig roll(with_axes("[1.0e3, 1.0e3, 1.0e3, 10.0, 1.0e3, 1.0e3]"));
+  const Eigen::VectorXd a_plain = SolveDisturbed(plain, 0.04, 0.5).a_opt;
+  const Eigen::VectorXd a_same = SolveDisturbed(same, 0.04, 0.5).a_opt;
+  (void)SolveDisturbed(roll, 0.04, 0.5);
+  EXPECT_TRUE(SameBits(a_plain, a_same));
+
+  const int n_vars = plain.info.nv + plain.b.Contacts().max_contact_vars;
+  auto rows = [&](LocoRig& r, Eigen::MatrixXd& J, Eigen::VectorXd& res) {
+    J = Eigen::MatrixXd::Zero(4, n_vars);
+    res = Eigen::VectorXd::Zero(4);
+    r.b.ContactSoft()->UpdateResidualDim(r.contacts);
+    ASSERT_EQ(r.b.ContactSoft()->ResidualDim(), 4);
+    r.b.ContactSoft()->ComputeResidual(r.cache, r.ref, r.contacts, n_vars, J, res);
+  };
+  Eigen::MatrixXd J_plain;
+  Eigen::MatrixXd J_roll;
+  Eigen::VectorXd r_plain;
+  Eigen::VectorXd r_roll;
+  rows(plain, J_plain, r_plain);
+  rows(roll, J_roll, r_roll);
+  EXPECT_EQ(roll.b.ContactSoft()->Weight(), 1.0e3);
+  for (int t = 0; t < 4; ++t) {  // per foot: roll, pitch
+    const double scale = (t % 2 == 0) ? std::sqrt(10.0 / 1.0e3) : 1.0;
+    EXPECT_TRUE(J_roll.row(t).isApprox(scale * J_plain.row(t), 1e-14)) << t;
+    EXPECT_NEAR(r_roll(t), scale * r_plain(t), 1e-12 * (1.0 + std::abs(r_plain(t)))) << t;
+  }
+  EXPECT_GT(std::abs(r_plain(0)), 1.0);  // the rolled ankle's target is not zero
+
+  auto refused = [&](const char* axis_weights) {
+    EXPECT_THROW(LocoRig{with_axes(axis_weights)}, std::invalid_argument) << axis_weights;
+  };
+  refused("[1.0e3, 1.0e3, 1.0e3, 10.0, 1.0e3]");        // five values
+  refused("[1.0e3, 1.0e3, 1.0e3, 0.0, 1.0e3, 1.0e3]");  // not > 0
+  refused("[1.0e3, 1.0e3, 1.0e3, .nan, 1.0e3, 1.0e3]");
+  refused("10.0");
+  // Every value is finite and > 0; the row scale √(w_k / weight) is not.
+  auto extreme = [&](double weight, const char* axis_weights) {
+    YAML::Node n = with_axes(axis_weights);
+    n["tasks"]["contact_soft"]["weight"] = weight;
+    EXPECT_THROW(LocoRig{n}, std::invalid_argument) << axis_weights;
+  };
+  extreme(1.0e-200, "[1.0, 1.0, 1.0, 1.0e200, 1.0, 1.0]");  // overflow: inf
+  extreme(1.0e200, "[1.0, 1.0, 1.0, 1.0e-200, 1.0, 1.0]");  // underflow: 0
+
+  // SetWeight after Init (a phase preset): the cost of an axis is still its
+  // axis weight — Weight() · scale² = w_k — and a weight that has no scale
+  // (0 switches the cost off) leaves the plain rows, never inf or NaN.
+  ContactSoftTask& task = *roll.b.ContactSoft();
+  task.SetWeight(100.0);
+  rows(roll, J_roll, r_roll);
+  for (int t = 0; t < 4; ++t) {
+    const double w_k = (t % 2 == 0) ? 10.0 : 1.0e3;
+    const double scale = std::sqrt(w_k / 100.0);
+    EXPECT_TRUE(J_roll.row(t).isApprox(scale * J_plain.row(t), 1e-14)) << t;
+    EXPECT_NEAR(r_roll(t), scale * r_plain(t), 1e-12 * (1.0 + std::abs(r_plain(t)))) << t;
+  }
+  task.SetWeight(0.0);
+  rows(roll, J_roll, r_roll);
+  EXPECT_TRUE(J_roll.allFinite());
+  EXPECT_TRUE(SameBits(r_roll, r_plain));
+  task.SetWeight(1.0e3);
+  rows(roll, J_roll, r_roll);
+  EXPECT_NEAR(r_roll(0), std::sqrt(10.0 / 1.0e3) * r_plain(0),
+              1e-12 * (1.0 + std::abs(r_plain(0))));
+}
+
 // For exact minimisers the soft rows' residual cannot grow with the weight;
 // the distance to the hard solution need not shrink monotonically, but it
 // vanishes in the limit (the hard QP is feasible here).
