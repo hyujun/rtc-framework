@@ -24,7 +24,7 @@
 
 ## 헌법 구조의 출처
 
-[AGENTS.md](../../AGENTS.md) §2 의 조직은 **Agent = Model + Harness** 라는 프레이밍을 따른다 — 모델 바깥의 guides · sensors · orchestration · escalation · enforcement 가 모델 교체와 무관하게 누적되는 자산이다. 구조 결정과 그 출처:
+[AGENTS.md](../../AGENTS.md) 의 절 구성은 **Agent = Model + Harness** 라는 프레이밍을 따른다 — 모델 바깥의 guides · sensors · orchestration · escalation · enforcement 가 모델 교체와 무관하게 누적되는 자산이다. 구조 결정과 그 출처:
 
 - AGENTS.md 단일 헌법 + CLAUDE.md 의 `@AGENTS.md` import — "create a CLAUDE.md that imports it so both tools read the same instructions without duplicating them" ([memory docs](https://code.claude.com/docs/en/memory)). `@import` 는 launch 시 전부 로드되어 컨텍스트를 줄이지 않으므로 크기 예산은 import 되는 AGENTS.md 에도 걸린다.
 - rule 의 `paths:` 필수 — "An unscoped rule is mechanically identical to putting the content in CLAUDE.md: always loaded, always costing tokens." ([Steering Claude Code](https://claude.com/blog/steering-claude-code-skills-hooks-rules-subagents-and-more))

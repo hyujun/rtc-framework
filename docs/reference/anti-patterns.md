@@ -89,6 +89,10 @@
 
 - 규범은 invariants.md §Anti-pattern 규범 AP-PROC-5 행. 증상: `ParameterUninitializedException`, Jazzy 의 `namespace='/'` 거부, CycloneDDS domain 실패 — Humble→Jazzy 전환 때 파라미터 선언 API 변경을 반영하지 않은 결과다
 
+### AP-PROC-10: launch 의 LifecycleNode namespace
+
+- 규범은 invariants.md §Anti-pattern 규범 AP-PROC-10 행 (AP-PROC-5 에서 분리). 증상: Jazzy 가 `namespace='/'` 를 거부한다
+
 ### AP-PROC-6: BT coordinator 등록 누락
 
 - 규범은 invariants.md §Anti-pattern 규범 AP-PROC-6 행. 증상: 런타임 BT 노드 not found, 테스트 중복 등록, validation fail. 탐지: 프로덕션 코드의 `registerNodeType` 호출이 `bt_node_registration.cpp` (`rtc_bt::RegisterBtNodes`) 밖에 있는지
