@@ -7,7 +7,7 @@
 - **탐지 sensor 의 blocking 여부와 위반의 severity 는 다른 축이다** — sensor 가 경고만 내거나 (ARCH-6) 차단해도 (ARCH-7) 위반·예외의 severity 는 규칙 행이 정하고, 규칙 자체를 바꾸려면 E-1 컨펌이 필요하다. [design-principles.md](design-principles.md) 의 원칙 위반은 대응 ARCH 행을, 행이 없으면 Warning 을 따른다.
 - **ID 는 재사용하지 않는다** — 은퇴한 번호는 비워 둔다.
 
-이유·실측은 헌법 밖 [invariants-rationale.md](../docs/reference/invariants-rationale.md), 재발 사례는 헌법 밖 [anti-patterns.md](../docs/reference/anti-patterns.md), ARCH 의 판정 세부는 [design-principles.md](design-principles.md) 가 갖는다.
+이유·실측은 헌법 밖 [invariants-rationale.md](../docs/reference/invariants-rationale.md), 사례는 헌법 밖 [anti-patterns.md](../docs/reference/anti-patterns.md), ARCH 의 판정 세부는 [design-principles.md](design-principles.md) 가 갖는다.
 
 ## RT Path Invariants
 
@@ -272,7 +272,7 @@ RT controller 가 운영·배포 모드로 돌 때 host 가 만족시켜야 하�
 
 ## Anti-pattern 규범
 
-대응하는 invariant 행이 없는 재발 패턴의 규범이다. ID 정의·사례·복구는 [anti-patterns.md](../docs/reference/anti-patterns.md).
+대응하는 invariant 행이 없는 재발 패턴의 규범이다. ID 별 사례는 헌법 밖 [anti-patterns.md](../docs/reference/anti-patterns.md).
 
 | # | Severity | 규범 |
 |---|---|------|
@@ -285,7 +285,7 @@ RT controller 가 운영·배포 모드로 돌 때 host 가 만족시켜야 하�
 | AP-CTRL-5 | **Critical** | joint reorder map 은 config 로드 시 1회 계산하고 **identity fallback 을 두지 않는다**. 인덱싱이 device 순서인지 config 순서인지 명시하고, position limit 과 velocity limit 은 따로 적용한다 |
 | AP-PROC-1 | Warning | 완료를 주장하기 전에 대상 파일 목록을 명시하고 **전수** grep 한다 (예상치 vs 실측) |
 | AP-PROC-5 | Warning | ROS 2 parameter 는 타입과 `ParameterDescriptor` 를 명시해 선언한다 (`declare_parameter<T>(name, default, descriptor)`) |
-| AP-PROC-10 | Warning | launch 의 LifecycleNode 는 `namespace=''` (빈 문자열) 로 둔다 — `'/'` 는 거부된다 |
+| AP-PROC-11 | Warning | launch 의 LifecycleNode 는 `namespace=''` (빈 문자열) 로 둔다 — `'/'` 는 거부된다 |
 | AP-PROC-6 | Warning | BT 노드의 등록 경로는 `rtc_bt::RegisterBtNodes` 하나다 — coordinator 와 `validate_tree` 가 같은 함수를 부르므로 신설 노드는 거기 한 곳에 추가한다 (노드 단위 테스트의 개별 등록은 대상이 아니다) |
 | AP-PROC-7 | Warning | **추가** 변경에서 "회귀 0 fail" 은 커버리지가 아니다. 추가한 이름으로 grep 해 테스트가 그 이름을 아는지 본다 (하드카운트 단언은 추가만으로 안 깨진다). 모르면 목록을 늘리거나 기존 형제와의 등가성 테스트로 합성하고, 신규 쪽에만 건 mutation 이 red 를 내는지 확인한다 |
 | AP-PROC-8 | Warning | 컨트롤러 픽스처는 `on_activate` 뒤에 target 을 넣는다 (Inactive 중의 target 은 버려진다). target 경로를 검사하는 테스트는 **이동량 단언** 을 비교·판정 앞에 둔다. 기존 테스트에 `on_activate` 를 넣는 것은 PROC-6 이 아니다 |

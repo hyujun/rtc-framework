@@ -1,11 +1,12 @@
 # Architecture
 
-구조에 대한 **규범**이다 — 어떤 코드가 RT 인가, 누가 무엇을 소유하는가, 어느 방향으로 의존하는가. layout 이력 · 결정 근거 · 기록 시점의 priority / core 값은 헌법 밖 [architecture-rationale.md](../docs/reference/architecture-rationale.md) 가 갖는다.
+구조에 대한 **규범**이다 — 어떤 코드가 RT 인가, 누가 무엇을 소유하는가, 어느 방향으로 의존하는가. 결정 근거는 헌법 밖 [architecture-rationale.md](../docs/reference/architecture-rationale.md) 가 갖는다.
 
 ## Core Data Types
 
 - `rtc_base/types/types.hpp` 가 framework-wide RT POD (`DeviceState` / `ControllerState` / `ControllerOutput`) 의 SSoT 다. 필드 목록·capacity 값은 코드가 진실이며 문서에 적지 않는다 (AP-DOC-1).
 - **controller 고유 state 는 `ControllerOutput` 에 넣지 않는다** — 그 state 를 쓰는 컨트롤러가 자기 POD 와 controller-owned SeqLock 을 소유한다 (`GraspStateData`, `WbcStateData`, `ToFSnapshotData`).
+- `DeviceStateCache` → `DeviceState` 복사에 필드를 더하면 그 seam 테스트에 같은 모양의 단언 (그룹 1 을 읽고, lane 마다 다른 값) 을 함께 넣는다.
 - **도메인 상수는 그 도메인 패키지가 소유한다** — hand 상수는 `udp_hand_driver/udp_hand_constants.hpp` 다. `rtc_base` 에 두면 ARCH-1 위반이다.
 
 **`efforts` lane 계약**: `DeviceState::efforts` 는 **관절 토크 [N·m]** 다. 실기 backend 가 모터 전류를 받으면 backend 경계에서 변환해 넣고 raw 는 `motor_efforts` lane 에 남긴다. effort 의미가 backend 별로 갈려 보일 때의 처방은 둘이다:
@@ -21,6 +22,7 @@
 - **priority 순서는 `rt_control` > `rt_callback` > `mpc_main`** 이다 — sensor callback 이 긴 MPC solve 를 항상 선점한다.
 - **Core 0 는 OS / DDS / IRQ 전용이다.** 구체 cpu 집합은 머신 · tier · profile 종속이므로 `get_cm_shield_cpus <profile>` 출력이 SSoT 다 ([repo_scripts/README.md](../repo_scripts/README.md) "RT/MPC 코어 레이아웃 함수").
 - **actuator command 는 `rt_control` 이 tick 안에서 `DeviceBackend.WriteCommand` 를 inline 호출해 내보낸다** (RT-safe contract). 별도 outbound thread 를 두지 않는다.
+- 외부 라이브러리 thread 를 RT layout 아래 priority 에 끼우려면 layout 에서 가장 낮은 RT priority (`mpc_main`) 부터 확인한다.
 - `rt_callback` 은 DDS receive thread (CFS) 와 같은 코어를 쓴다 — launch 가 controller process 의 비-RT thread 만 그 코어로 다시 핀한다.
 
 **MPC**:
@@ -47,30 +49,15 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 
 ## Lock-Free Rules
 
-- **SeqLock<T>**: single-writer/multi-reader, requires `is_trivially_copyable_v<T>`
-- **SpscQueue<T,N> / SpscPublishBuffer<N>**: wait-free push (drops on full), power-of-2
-- **try_lock only** on RT path (never block); `lock_guard` 는 lifecycle 콜백 / nrt_callback thread / 파라미터 콜백 등 non-RT 경로에서만
-- **jthread + stop_token** for cooperative cancellation
+- **SeqLock<T>** 는 single-writer / multi-reader 이고 `T` 는 trivially copyable 이다. **SpscQueue / SpscPublishBuffer** 는 가득 차면 drop 한다 (wait-free push).
+- RT path 는 **`try_lock` 만** 쓴다 (block 금지). `lock_guard` 는 lifecycle 콜백 · nrt thread · 파라미터 콜백 같은 non-RT 경로에서만 쓴다.
+- 스레드 종료는 `jthread` + `stop_token` 의 cooperative cancellation 으로 한다.
 
 ## RtControllerNode
 
-| Callback | Tier | Resources |
-|----------|------|-----------|
-| `on_configure` | 1 | Callback groups, parameters, controllers, publishers/subscribers, timers, eventfd |
-| `on_activate` | 2 | `SelectThreadConfigs()` -> `StartRtLoop()` + `StartNrtPublishLoop()` |
-| `on_deactivate` | -- | Stop RT / nrt_publish threads, clear E-STOP, reset init state |
-| `on_cleanup` | -- | Reverse of `on_configure`; backend state lanes drain before the backend goes, their eventfds close after |
-| `on_error` | -- | `TriggerGlobalEstop("lifecycle_error")`, stop threads, full cleanup -> SUCCESS |
-
-**callback_group → executor binding**:
-
-| Executor | Scheduler | Callback groups |
-|---|---|---|
-| `rt_callback_executor` | SCHED_FIFO (`cfgs.rt_callback`) | `cb_group_rt_callback_` — DeviceBackend state subs. MutuallyExclusive (SeqLock single-writer 보호). **state-ready 콜백은 mailbox 전용** — slot 별 dirty bit + eventfd write 만 한다 |
-| `nrt_logging_executor` | SCHED_OTHER (`cfgs.nrt_logging`) | `cb_group_nrt_logging_` — timing CSV drain + deferred E-STOP log 와 `/system/estop_status` publish (RT loop 에서 도달 가능한 `TriggerGlobalEstop` / `ClearGlobalEstop` 은 atomic flag 만 세운다) |
-| `nrt_callback_executor` | SCHED_OTHER (`cfgs.nrt_callback`) | `cb_group_nrt_callback_` (lifecycle services) + 모든 controller LifecycleNode 의 default group (controller-owned RobotTarget subs, `grasp_command` services) |
-
-`nrt_publish` 는 executor 콜백이 아니라 별도 `std::jthread` + eventfd (`NrtPublishLoopEntry`) 이고, 검증기 기대표에서 자기 이름의 행을 갖는다.
+- `on_cleanup` 은 `on_configure` 의 역순이다 — backend 의 state lane 을 닫고 drain 한 뒤 backend 를 내리고, 그 lane 이 쓰는 eventfd 는 그 뒤에 닫는다.
+- `on_error` 는 `TriggerGlobalEstop("lifecycle_error")` 를 건 뒤 정리한다.
+- callback group 이 어느 executor (스케줄러) 에 붙는지는 `rt_controller_node` 의 executor 구성이 원본이고, 그 결과로 무엇이 RT 인지는 아래 표가 판정한다.
 
 ### Execution Contexts (RT 판정 SSoT)
 
@@ -78,24 +65,31 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 
 | Execution context | Scheduler | RT? | 허용 연산 |
 |---|---|---|---|
-| `rt_control` loop (`ControlLoop`, `Compute`, `ObserveStandby`, mailbox drain, inline `WriteCommand`) | SCHED_FIFO | **RT** | RT-1~10 전면 구속. alloc/throw/log/lock 금지. 예외 하나: sim lock-step (`cm_sim_time_sync` CM 만) 의 `Compute` 는 eventfd `poll` 로 MPC solve 를 `wait_timeout_s` 까지 기다린다 (E-7 승인, #1168) |
-| MPC thread (`MPCThread::OnTick` → `HandlerMPCThread::Solve`), 포구 계획기 (`CatchingPlannerThread::OnTick` → `PlannerCycle::Run`, 같은 `mpc` role), `HandCommLoop::OnTick` 이하 | SCHED_FIFO, dedicated core (`mpc_main` 은 4-core fallback tier 에서 SCHED_OTHER 로 강등 — 구속은 같다) | **RT** | 동일. MPC thread 의 trigger (`SolveTriggerChannel`; loco 는 lock-step 만) 대기는 eventfd `poll`, 계획기는 자기 timer |
+| `rt_control` loop (`ControlLoop`, `Compute`, `ObserveStandby`, mailbox drain, inline `WriteCommand`) | SCHED_FIFO | **RT** | RT-1~10 전면 구속. alloc/throw/log/lock 금지 (승인된 예외 ①) |
+| MPC thread (`MPCThread::OnTick` → `HandlerMPCThread::Solve`), 포구 계획기 (`CatchingPlannerThread::OnTick` → `PlannerCycle::Run`, 같은 `mpc` role), `HandCommLoop::OnTick` 이하 | SCHED_FIFO, dedicated core | **RT** | 동일 (승인된 예외 ② · ③) |
 | MPC OpenMP worker (`mpc_worker_<i>`, worker profile) | mpc_main 상속 | **RT** | MPC thread 와 동일. 병렬 영역 안 throw 는 terminate |
 | DeviceBackend state/motor/sensor 구독 콜백 (`cb_group_rt_callback_`) | SCHED_FIFO | **RT** | **mailbox-only** — SeqLock/atomic store, memcpy, steady_clock 캡처까지 |
-| `nrt_publish_thread` (`NrtPublishLoopEntry` → `PublishNonRtSnapshot`) | SCHED_OTHER | 비-RT | ROS publish 포함 자유. executor 콜백이 **아님** (std::jthread + eventfd) |
+| `nrt_publish_thread` (`NrtPublishLoopEntry` → `PublishNonRtSnapshot`) | SCHED_OTHER | 비-RT | ROS publish 포함 자유. executor 콜백이 **아니다** (std::jthread + eventfd) — 검증기 기대표에서 자기 이름의 행을 갖는다 |
 | Controller-owned RobotTarget 구독, `grasp_command` 서비스, **`SetDeviceTarget` marshal** (base `DeliverTargetMessage` 경유) (controller LifecycleNode default group) | SCHED_OTHER | 비-RT | 자유. 단 RT loop 와 공유하는 상태는 SeqLock/SPSC 경유 — target 은 base mailbox (`PushPendingTarget`) 가 그 경유를 소유하고, RT tick 의 `DrainPendingTargets()` 가 유일한 소비자다 |
 | Lifecycle 콜백 (`on_configure`/`on_activate`/`on_deactivate`/`on_cleanup`), 파라미터 콜백 | SCHED_OTHER | 비-RT | 자유 — 여기서의 `push_back`·`new`·로깅은 정상이며 RT-1 위반이 아니다 |
 | `DrainLog()` / CSV drain / 1 Hz aux 타이머 (`cb_group_nrt_logging_`) | SCHED_OTHER | 비-RT | 자유. RT 가 SPSC 로 넘긴 것을 여기서 포맷·기록 |
 
+**승인된 예외** (E-7 컨펌을 받은 RT 대기 · 강등 — 새 대기의 근거가 아니다):
+
+- ① sim lock-step (`cm_sim_time_sync` CM 만) 의 `Compute` 는 eventfd `poll` 로 MPC solve 를 `wait_timeout_s` 까지 기다린다.
+- ② MPC thread 의 trigger (`SolveTriggerChannel`; loco 는 lock-step 만) 대기는 eventfd `poll` 이고, 포구 계획기는 자기 timer 로 돈다.
+- ③ `mpc_main` 은 4-core fallback tier 에서 SCHED_OTHER 로 강등된다 — RT 규칙의 구속은 같다.
+
 - **controller-owned target sub 은 default group 에 붙는다** — 의도된 계약이고 테스트가 잠근다. `SubscriptionOptions.callback_group` 을 명시하면 이 lane 이 조용히 옮겨간다.
-- **DeviceBackend cb_group injection 의무**: 모든 backend 구현은 `Configure(node, cfg, state_cb_group)` 가 받은 `state_cb_group` 을 자신이 만드는 모든 state/motor/sensor subscription 에 적용한다 (default-group fallback 금지 — integration test 가 assert). Reentrant cb_group 금지 — SeqLock writer 가 단일 thread 여야 한다.
+- **DeviceBackend cb_group injection 의무**: 모든 backend 구현은 `Configure(node, cfg, state_cb_group)` 가 받은 `state_cb_group` 을 자신이 만드는 모든 state/motor/sensor subscription 에 적용한다 (default-group fallback 금지 — integration test 가 assert). state group 은 MutuallyExclusive 다 (Reentrant 금지) — SeqLock writer 가 단일 thread 여야 한다. state-ready 콜백은 slot 별 dirty bit + eventfd write 만 한다.
 
 **ControlLoop** (rate 는 `control_rate`): device-readiness gate → assemble `ControllerState` → `Compute()` → output validation → E-STOP substitution → inline `DeviceBackend.WriteCommand` + SPSC push (nrt-publish lane) + log → standby 관측.
 
 - **E-STOP latch 가 서면 controller output 은 `BuildHoldOutput()` 으로 치환돼 backend 에 도달하지 않는다** — actuator 안전이 controller 의 E-STOP hook 구현에 의존하지 않게 하는 manager 측 방어선이다. 치환은 validation 을 우회하지 않고 그 뒤에 합성된다.
 - **CheckTimeouts** (50 Hz): per-group device timeout → `TriggerGlobalEstop("{group}_timeout")`
 - **E-STOP triggers**: group timeout, init timeout, >= 10 consecutive RT overruns, sim sync timeout, invalid controller output 이 `invalid_output_estop_ticks` 연속이거나 hold 를 못 채울 때, lifecycle `on_error` (`lifecycle_error`), operator service `/rtc_cm/trigger_estop`, a failed post-clear switch (`estop_on_clear: initial_controller`)
-- **TriggerGlobalEstop**: idempotent (`compare_exchange_strong`, PROC-4), propagates to all controllers
+- invalid output 의 노출 창 (`invalid_output_estop_ticks`) 은 hold 가 그 사이를 안전하게 만든다는 전제 위에 있고 설정으로 줄일 수 없다 — 창을 줄이거나 hold 전제를 바꾸는 것은 래치 시점을 바꾸므로 **E-8** 결정이다.
+- **TriggerGlobalEstop**: idempotent (`compare_exchange_strong`, PROC-4), propagates to all controllers. RT loop 에서 도달 가능하므로 `TriggerGlobalEstop` / `ClearGlobalEstop` 은 **atomic flag 만 세운다** — 로그와 `/system/estop_status` publish 는 `nrt_logging` 이 뒤에 한다 (RT-10)
 
 ## Data Flow
 
@@ -114,7 +108,7 @@ CM RT loop · MPC thread · hand comm thread · rt_callback 이 **같은** gener
 [BT coordinator]: subscribes grasp_state + /rtc_cm/<group>/joint_states + `<config_key>/transforms` (self-feed), publishes goals
 ```
 
-- **외부 world 는 모델 frame 하나다** (#779): `scene_world` (`urdf.extra_frames`, mode 파일이 정의). task 목표의 `frame_id`, catching vision, inference object lane, demo GUI, `rtc_tools` 가 같은 정의를 읽고, 소비자가 자기 world 사본을 두지 않는다. 상태·배치 규칙: [integrated_bringup README](../integrated_bringup/README.md#task-목표의-기준-frame-779)
+- **외부 world 는 모델 frame 하나다**: `scene_world` (`urdf.extra_frames`, mode 파일이 정의). task 목표의 `frame_id`, catching vision, inference object lane, demo GUI, `rtc_tools` 가 같은 정의를 읽고, 소비자가 자기 world 사본을 두지 않는다. 상태·배치 규칙: [integrated_bringup README](../integrated_bringup/README.md#task-목표의-기준-frame-779)
 
 ## RT vs non-RT Topic Ownership
 
@@ -134,29 +128,20 @@ RT loop 가 per-tick 으로 controller 의 SeqLock writer 에 push 하고 non-RT
 
 ## Dependency Graph
 
-**이 그래프는 ARCH-2 (상향 의존 금지) 판정에 필요한 층위 요약이다 — 전체 엣지의 SSoT 는 각 패키지의 `package.xml`** 이며 여기 전수 적지 않는다 (AP-DOC-1).
+**ARCH-2 (상향 의존 금지) 의 판정표다.** 위 층은 아래 층만 `<depend>` 한다. 허용 엣지의 전수는 각 패키지의 `package.xml` 이 원본이며 여기 적지 않는다 (AP-DOC-1).
 
-```
-rtc_msgs, rtc_base (independent)
-  +-- rtc_communication, rtc_inference <-- rtc_base
-  +-- rtc_controller_interface <-- rtc_base, rtc_msgs, rtc_urdf_bridge
-  +-- rtc_controllers <-- rtc_base, rtc_msgs, rtc_math, rtc_urdf_bridge, rtc_tsid
-  |     (sibling of rtc_controller_interface -- does NOT depend on it)
-  +-- rtc_controller_manager <-- rtc_controller_interface, rtc_controllers,
-  |         rtc_base, rtc_msgs, rtc_communication, rtc_urdf_bridge
-  +-- rtc_tsid <-- rtc_math, rtc_urdf_bridge, Pinocchio, ProxSuite, Eigen3, yaml-cpp
-  +-- rtc_mpc  <-- rtc_base, rtc_urdf_bridge, Eigen3, yaml-cpp, Pinocchio (+ CMake-only: fmt, aligator)
-  |         (rtc_urdf_bridge also serves the capsule self-collision barrier)
-  +-- rtc_mujoco_sim <-- rtc_base, rtc_msgs, MuJoCo 3.x (optional) (+ exec: rtc_tools; test-only: rtc_controllers)
-rtc_math (independent) <-- Eigen3 (Pinocchio adapter optional, test-only rtc_base)
-rtc_urdf_bridge <-- Pinocchio, coal, tinyxml2, yaml-cpp
-udp_hand_driver <-- rtc_communication, rtc_inference, rtc_base, rtc_msgs
-robot_descriptions (data-only, no code deps)
-integrated_bringup <-- rtc_controller_manager, rtc_controller_interface, rtc_controllers,
-                 rtc_tsid, rtc_mpc, rtc_inference, rtc_base, rtc_msgs, rtc_math, rtc_urdf_bridge
-                 + <exec_depend> udp_hand_driver, robot_descriptions, rtc_tools, repo_scripts,
-                   rtc_teleop_input
-rtc_tools (analysis tools, top of stack) <-- <exec_depend> rtc_msgs, pinocchio, xacro,
-                 rtc_controllers (exec 전용 — rtc_controllers 는 rtc_tools 를 의존하지 않는다)
-rtc_teleop_input (operator input tool, top of stack) <-- <exec_depend> rtc_msgs, joy
-```
+| 층 | 패키지 |
+|---|---|
+| 0 — leaf (서로 독립) | `rtc_msgs` · `rtc_base` · `rtc_math` · `rtc_urdf_bridge` · `shape_estimation_msgs` · `robot_descriptions` (data-only, ARCH-5) |
+| 1 — 층 0 위의 라이브러리 | `rtc_communication` · `rtc_inference` · `rtc_tsid` · `rtc_mpc` · `rtc_controller_interface` |
+| 2 — 법칙 · 드라이버 · sim | `rtc_controllers` · `udp_hand_driver` · `rtc_mujoco_sim` · `shape_estimation` |
+| 3 — runtime | `rtc_controller_manager` |
+| 4 — integration | `integrated_bringup` · `ur5e_bt_coordinator` |
+| 도구 (stack 꼭대기, `<exec_depend>` 만) | `rtc_tools` · `rtc_teleop_input` · `rtc_digital_twin` · `repo_scripts` |
+
+**금지 엣지** (층 규칙만으로는 안 보이는 것):
+
+- `rtc_controllers` 는 `rtc_controller_interface` 의 sibling 이다 — 서로 의존하지 **않는다** (법칙은 프레임워크 계약을 모른다).
+- `rtc_controllers` 는 `rtc_tools` 를 의존하지 않는다 — 반대 방향 (`rtc_tools` → `rtc_controllers`) 만 있고 exec 전용이다.
+- `rtc_*` 는 integration 패키지와 도구를 `<depend>` 하지 않는다. 도구를 향한 엣지는 `<exec_depend>` (`rtc_mujoco_sim` → `rtc_tools`), sibling 을 향한 test 결합은 `<test_depend>` (`rtc_mujoco_sim` → `rtc_controllers`) 다.
+- `robot_descriptions` 를 향한 엣지는 `<exec_depend>` / `<test_depend>` 뿐이다 (ARCH-5).

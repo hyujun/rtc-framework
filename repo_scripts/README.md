@@ -222,7 +222,7 @@ source setup_env.sh
 
 #### RT/MPC 코어 레이아웃 함수
 
-값의 SSoT 는 [config/thread_layout.yaml](config/thread_layout.yaml) 이고 tier 의존 헬퍼는 그 manifest 에서 [thread_layout_generated.sh](scripts/lib/thread_layout_generated.sh) 로 **생성**된다 (직접 고치면 `gen_thread_layout.py --check` 가 막는다). 모두 `$1` 로 물리 코어 수를 받아 이 머신에 없는 tier 도 출력할 수 있고, 반환값은 kernel logical CPU 가 아니라 **slot** 이다 (`slot_to_logical_cpu` 로 변환). launch profile 의 이력은 [architecture-rationale.md](../docs/reference/architecture-rationale.md).
+값의 SSoT 는 [config/thread_layout.yaml](config/thread_layout.yaml) 이고 tier 의존 헬퍼는 그 manifest 에서 [thread_layout_generated.sh](scripts/lib/thread_layout_generated.sh) 로 **생성**된다 (직접 고치면 `gen_thread_layout.py --check` 가 막는다). 모두 `$1` 로 물리 코어 수를 받아 이 머신에 없는 tier 도 출력할 수 있고, 반환값은 kernel logical CPU 가 아니라 **slot** 이다 (`slot_to_logical_cpu` 로 변환). launch profile 의 근거는 [architecture-rationale.md](../docs/reference/architecture-rationale.md).
 
 | 함수 | 설명 |
 |------|------|
@@ -275,7 +275,7 @@ CPU 레이아웃의 선언형 manifest ([config/thread_layout.yaml](config/threa
 
 - `build.sh` · `build_deps.sh` 는 빌드를 `MemoryMax` 가 걸린 systemd user scope 안에서 돌려, 한도를 넘으면 호스트가 아니라 **그 빌드만** 끝난다. 상한을 걸 수 없는 호스트는 이유를 알리고 상한 없이 빌드한다.
 - plain `colcon` 에는 상한이 없다: `systemd-run --user --scope -p MemoryMax=75% -p MemorySwapMax=8G colcon build …` (`MemorySwapMax` 의 % 는 swap 크기 대비라 크기로 적는다). 실제 값은 `build.sh` 의 `Parallelism:` · `Memory cap:` 줄, plain `colcon` 은 `echo $MAKEFLAGS` 로 본다.
-- 기본값의 근거 (실측 표 · job 당 4 GB · OOM 판정) 는 [build-rationale.md](../docs/reference/build-rationale.md).
+- 기본값의 근거 (job 당 4 GB · OOM 판정) 는 [build-rationale.md](../docs/reference/build-rationale.md).
 
 ### 빌드 시간 줄이기
 

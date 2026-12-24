@@ -1,6 +1,6 @@
 # Controllers
 
-컨트롤러가 지켜야 하는 **계약**이다. 코어 위치 · 배선된 컨트롤러 · 게인 / 토픽 / 설정 사용법은 헌법 밖 [docs/controllers.md](../docs/controllers.md), 결정 근거와 실측은 [controllers-rationale.md](../docs/reference/controllers-rationale.md) 가 갖는다.
+컨트롤러가 지켜야 하는 **계약**이다. 코어 위치 · 배선된 컨트롤러 · 게인 / 토픽 / 설정 사용법은 사용자용 [docs/controllers.md](../docs/controllers.md), 결정 근거는 헌법 밖 [controllers-rationale.md](../docs/reference/controllers-rationale.md) 가 갖는다.
 
 ## Controller Table
 
@@ -22,7 +22,7 @@
 
 - 게인 채널은 **ROS 2 parameter API** 다. 각 컨트롤러가 자기 LifecycleNode 에서 `declare_parameter` 로 노출하고, `add_on_set_parameters_callback` 이 SeqLock writer 쪽으로 mutate → Store 한다. RT 경로는 `gains_lock_.Load()` 스냅샷만 본다 (AP-CTRL-1). 게인용 토픽이나 base interface 의 게인 virtual 을 다시 만들지 않는다.
 - 컨트롤러 LifecycleNode 는 이름과 namespace 가 둘 다 `config_key` 다 — FQN 은 `/<config_key>/<config_key>`.
-- 읽기 전용 cap parameter 는 `ParameterDescriptor::read_only=true` 로 선언한다.
+- 읽기 전용 cap parameter 는 `ParameterDescriptor::read_only=true` 로 선언한다. 단 YAML override 로 이미 선언된 키는 `read_only` 로 재선언 못 한다 — "configure 뒤 읽기 전용" 은 declare **뒤에** 등록한 on-set callback 이 그 이름을 거부하는 것으로 만들고, 테스트는 `set_parameter(...).successful == false` 를 단언한다.
 - one-shot 이벤트 (Force-PI grasp) 는 parameter 가 아니라 `grasp_command` srv 다. **상대 이름** 으로 advertise 한다 (`~/` 를 쓰면 이름이 한 번 더 중첩된다). Active controller 만 server 를 띄우고, Inactive 컨트롤러에서 거부한다.
 - `mpc_enable` (런타임) 은 YAML `mpc.enabled` 와 AND 다 — YAML 이 false 면 런타임 값은 무시된다.
 - `rtc_controllers` 는 게인 채널을 노출하지 않는다 — 노드를 만들지 않는 패키지이고, 코어가 보는 것은 바인딩이 넘긴 `Params` 스냅샷뿐이다.
@@ -56,11 +56,10 @@
 
 ## ROS2 Topics
 
-- **Controller Manager**: `/rtc_cm/switch_controller` (srv, sync, single-active), `/rtc_cm/list_controllers` (srv), `/rtc_cm/reset_fault` (srv — controller-local fault latch 해제. active 한정 · 이름 명시 필수이며 global E-STOP 과 **분리된** latch 다), `/rtc_cm/active_controller_name` (latched, `RtControllerNode` 가 쓰는 절대 토픽명), `/system/estop_status`.
+- 토픽 · 서비스 이름 목록은 [docs/controllers.md](../docs/controllers.md#ros2-topics) 가 갖는다. 계약 둘: controller 전환은 sync · single-active 이고, `/rtc_cm/reset_fault` 는 controller-local fault latch 만 푼다 (active 한정 · 이름 명시 필수) — global E-STOP 과 **분리된** latch 다.
 - 누가 어느 토픽을 소유하는가 (controller-owned / DeviceBackend-owned / CM fixed) 는 [architecture.md](architecture.md) §RT vs non-RT Topic Ownership 이 갖는다. device-wire 토픽 (`state_topic` / `command_topic` 등) 은 controller YAML 이 아니라 `devices.<group>.backend:` 에서 선언한다.
 - **YAML role** 은 `kRobotTransforms` 하나다. publisher 가 없는 role 을 선언하지 않는다 (조용히 죽은 토픽이 된다). `GraspState` / `WbcState` / `ToFSnapshot` / `PayloadEstimate` 는 role 없이 `Setup*Publisher` 헬퍼로 만들며, `GraspState` 와 `WbcState` 는 상호 배타다.
 - **매 tick Store 계약** 은 PROC-7 이 갖는다. CSV 도 같은 규약이다 — gap 이 아니라 `valid=0` 행을 남긴다.
-- **CM per-group JointState**: `/rtc_cm/{group}/joint_states` (RELIABLE, depth 1).
 
 **자기기술 계약** — 소비자가 다른 메시지나 시간 정렬 없이 해석할 수 있어야 한다:
 
@@ -79,12 +78,12 @@
 
 배선된 컨트롤러 목록은 [docs/controllers.md](../docs/controllers.md#배선된-컨트롤러). 아래는 그중 **깨면 조용히 틀리는** 것이다.
 
-**DemoJointController** (joint trajectory, 몸통 1 군 + 손 ≤ `kDemoJointMaxHands` 군 — #715):
+**DemoJointController** (joint trajectory, 몸통 1 군 + 손 ≤ `kDemoJointMaxHands` 군):
 
 - `topics:` 의 두 번째 이후 군은 전부 **손 lane** 이다 (lane h = device h + 1). lane 마다 hold seed · target row · 궤적 · F5 게이트 · E-STOP hold · `<group>_state` 로그가 따로 있고 게인은 공유한다. 손 수가 `kDemoJointMaxHands` 를 넘는 `topics:` 는 configure 거부다 — 소유만 하고 명령하지 않는 군은 sim 을 첫 step 에 영원히 세운다.
-- seed 는 **그 lane 의** readable 로만 연다. 다른 lane 의 플래그나 `valid` 로 열면 아직 안 올라온 손이 0 으로 seed 되어 래치된다 (#291 유형 — 공유 플래그 하나가 그 결함이었다).
+- seed 는 **그 lane 의** readable 로만 연다. 다른 lane 의 플래그나 `valid` 로 열면 아직 안 올라온 손이 0 으로 seed 되어 래치된다.
 - **비대칭**: 손끝 FK · TF slot · GraspState · contact-stop · Force-PI · 결합 arm+hand 모델은 **첫 손 (lane 0) 뿐**이다. 두 번째 손은 위치 지령 lane 만 있다. 단 closed-chain 손 FK 의 q_a 브릿지는 **모든 lane** 을 본다 — sidecar 하나가 모델 전체를 닫으므로 두 번째 손의 actuated 관절도 독립 관절이고, 그 lane 을 빼면 브릿지 미완성으로 serial FK 에 떨어진다.
-- E-STOP 손 블록은 readable 을 보지 않고 측정값을 hold 한다 — #715 이전 device 1 의 계약을 두 번째 손에 그대로 복제했다 (바꾸려면 E-8).
+- E-STOP 손 블록은 readable 을 보지 않고 측정값을 hold 한다 — 모든 손 lane 이 같다 (바꾸려면 E-8).
 
 **DemoComplianceController** (task-space admittance):
 
@@ -93,7 +92,7 @@
 - E-STOP · device-invalid · cold-cache 리셋은 **하강 에지** 에서 한다 (매 tick 리셋은 bias 평균을 끝내지 못한다). 하강 에지는 ComputeControl 중간에서 반환하는 홀드 (제어 프레임 대기 · 비유한 Jacobian) 에서도 돌아야 한다 — 그렇지 않으면 렌치 age 가 홀드 내내 멈춘다.
 - X_d 를 측정에서 재시드하는 경로는 편차 x̃ 도 함께 붕괴시킨다. 프레임 종류가 바뀐 재시드는 wrench 샘플까지 버린다.
 - 램프 재무장은 **쓸 수 있는 wrench 가 생긴 rising edge** (`valid && !stale`) 에서 한다 — bias 재진입 edge 가 아니다.
-- **파지한 채로 이 컨트롤러로 전환하지 않는다** — 활성화가 hand target 을 측정값에서 재시드하므로 위치 지령 손은 물체를 놓는다. compliance 를 먼저 활성화하고 그 다음에 손을 닫는다 (#504).
+- **파지한 채로 이 컨트롤러로 전환하지 않는다** — 활성화가 hand target 을 측정값에서 재시드하므로 위치 지령 손은 물체를 놓는다. compliance 를 먼저 활성화하고 그 다음에 손을 닫는다.
 - `external_wrench.source` 는 기본값 없는 필수 키다. 그 블록은 코어 파서와 공유하므로 "코어가 안 읽는 잔재" 로 보고 지우지 않는다. 스칼라 `damping` 은 configure 거부다 (여기서 `damping` 은 K_d 6-벡터다).
 - 팔의 응답을 정하는 admittance 키는 출하 YAML 에 **명시 등록** 한다 — 코어 default 가 조용히 실기를 재튜닝하지 못하게 한다.
 - arm 명령은 관절 tail (`compliance/joint_command_tail.hpp`) 로 바운드한다: clamp 다음에 적분 base 기준 rate 재바운드. 밴드를 뒤집는 margin 은 `on_configure` 가 거부한다 (AP-PROC-9). `command_divergence` 는 이 바인딩에 배선하지 않는다 (근거는 fault 블록 옆 주석이 소유).
@@ -121,7 +120,7 @@
 
 **HandJointController** (손 1 군, `pd_feedforward` = 관절 reference + 모델 feedforward — 중력 + 관성 `M(q)·q̈_ref`):
 
-- 관성항은 `dynamics_feedforward.inertia_gain` (키 생략 = 0, p2 출하 1) 이고 q̈_ref 는 진행 중 궤적에서만 0 이 아니다 — 정지 자세는 중력만.
+- 관성항은 `dynamics_feedforward.inertia_gain` (키 생략 = 0) 이고 q̈_ref 는 진행 중 궤적에서만 0 이 아니다 — 정지 자세는 중력만.
 - feedforward hold: 첫 유효 모델항 전 0, held · singular · unreadable tick 은 **모델항 (g · M) 을 직전 유효값으로** (walk-in 마다 0 으로 떨어뜨리면 활성화마다 손이 처진다), q̈_ref 는 reference 의 것 (동결된 unreadable 이면 0), 비유한이면 전 관절 0, E-STOP 0.
 - A/B 스위치는 `dynamics_feedforward.enabled` 다 — command type 을 position 으로 바꾸면 sim 이 자기 중력 보상을 다시 켜 plant 가 달라진다. 토크 상한 (항의 합) 은 `max_abs` (필수) 와 device `max_torque` 의 min.
 - 폐쇄 체인의 독립 관절은 **전부 이 군의 관절**이어야 한다 (이름 브릿지) — 팔까지 닫는 sidecar 의 손만 떼면 거부. 핑거팁 FK 는 같은 사영을 빌린다 (tick 당 1 회).

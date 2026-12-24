@@ -105,11 +105,11 @@ The backend ↔ controller boundary is governed by **responsibility**, not by da
 - **Controller command output stops at the actuation quantity, never the electrical quantity.** A controller emits position, velocity, or effort (torque) only; it never emits motor current. If a drive is current-controlled, the backend converts τ → I using the motor constants it owns. `rtc_msgs` / `rtc_base` carry no current-goal field.
 - A new behavior signal is added in the controller, not the backend. A backend that fills only a subset of the layout is a legitimate sparse backend.
 
-Crossing the layering boundary in code (a controller computing what the backend should have packed, or a backend computing a derived value the controller should own) is a `[CONCERN] Severity: Warning`.
+Crossing the layering boundary in code (a controller computing what the backend should have packed, or a backend computing a derived value the controller should own) is a **Warning** — 착수 전 `[CONCERN]` (E-1).
 
 ## 게이트에 접을 것인가 — fold 는 방향이 두 개다
 
-강한 답을 공용 게이트에 접으면 모든 소비자에 도달한다. 판정 기준은 **"도달 범위" 가 아니라 "그 강한 답이 이 소비자에게도 옳은가"** 다 — 아니면 접지 말고 소비자별로 남긴다 (일부 소비자만 필요로 하는 조건을 접으면 나머지에게 과잉거부다).
+공용 게이트에 접은 조건은 모든 소비자에 도달한다. 판정 기준은 **"그 조건이 이 소비자에게도 옳은가"** 다 — 아니면 소비자별로 남긴다.
 
 ## 배치를 정하는 것이 예산이 아니라 좌표계일 수 있다
 
@@ -119,6 +119,6 @@ Crossing the layering boundary in code (a controller computing what the backend 
 
 If you cannot satisfy all five principles with a local edit, STOP and:
 
-1. Report a `[CONCERN] Severity: Warning` ([AGENTS.md](../AGENTS.md) §6 포맷)
+1. Report a `[CONCERN]` (severity: 머리말)
 2. Propose an interface refactor or dependency inversion as a separate task
 3. Do NOT embed robot-specific logic in `rtc_*` "for now"

@@ -75,6 +75,17 @@ colcon test-result --verbose
 
 `colcon` 은 colcon workspace root (`~/ros2_ws/rtc_ws`) 에서 실행한다 ([AGENTS.md](../AGENTS.md) §9.1). `rtc_base` / `rtc_msgs` 를 바꿨으면 downstream 전체를 빌드·테스트한다 (PROC-3).
 
+결과를 읽는 명령 (판정 기준은 [testing-debug.md](../agent_docs/testing-debug.md) §Test 측정):
+
+- 재측정 전에 `build/<pkg>/test_results` 의 누적 XML 을 지운다. 같은 출력에 `colcon test` 의 `Summary: … packages finished` 줄이 있을 때만 `colcon test-result` 의 총계를 쓴다.
+- `colcon test-result` 에는 `--packages-select` 가 없다 — 패키지 하나는 `--test-result-base build/<pkg>` 로 본다. `--test-result-base` 를 기본값이 아닌 곳으로 옮기지 않는다 (gtest XML 경로는 configure 시점에 박힌다).
+- 전체 검증은 `--base-paths src/rtc-framework` 로 범위를 준다.
+- flake 는 재현하기 전에 `build/<pkg>/Testing/Temporary/` 의 `LastTest_*.log` 부터 연다. 쓰는 중인 XML 은 루트의 `tests` 속성으로도 가린다.
+- 한 gtest 바이너리가 ctest 에 여러 번 등록될 수 있다 — ctest 밖에서 돌릴 때는 `ctest -N` 으로 등록을 확인하고 `GTEST_FILTER` 를 등록대로 준다.
+- 신규 테스트 개수는 총계 차이가 아니라 `grep -c '^TEST(' <파일>` 또는 per-target XML 의 `tests="N"` 으로 교차검증한다.
+- 반복 실행은 `GTEST_REPEAT=N colcon test …` 다 (env 가 gtest 까지 간다). 판정은 `<ws>/log/test_<timestamp>/<pkg>/stdout_stderr.log` 에서 센다.
+- TSan 바이너리가 "unexpected memory mapping" 으로 죽으면 `setarch -R <binary>` 로 돌린다.
+
 ### 테스트 단언을 바꾸는 commit 쌍 (PROC-6)
 
 규범은 [invariants.md](../agent_docs/invariants.md) PROC-6 · E-6 이고, 여기는 순서만 갖는다.

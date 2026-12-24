@@ -602,7 +602,7 @@ rtc_mujoco_sim/
 
 ## 더 읽기
 
-- [docs/reference/sim-rationale.md](../docs/reference/sim-rationale.md) — 동기 루프 · tick, effort 정의, 외력 CoM 보정, contact wrench 부호, 공 preset 근거, stamp 실측, lane 설계
+- [docs/reference/sim-rationale.md](../docs/reference/sim-rationale.md) — 동기 루프 · tick, effort 정의, 외력 CoM 보정, contact wrench 부호, 공 preset 근거, lane 설계
 - [rtc_msgs/srv/SetExternalWrench.srv](../rtc_msgs/srv/SetExternalWrench.srv) · [LaunchBall.srv](../rtc_msgs/srv/LaunchBall.srv) — 서비스 계약
 - [include/rtc_mujoco_sim/mujoco_simulator.hpp](include/rtc_mujoco_sim/mujoco_simulator.hpp) — C++ API Doxygen
 - [docs/testing.md](../docs/testing.md) — 테스트 명령 · sensor matrix. 이 패키지는 `colcon test --packages-select rtc_mujoco_sim` (GLFW 렌더링 자체는 헤드리스 제약으로 테스트하지 않는다)
