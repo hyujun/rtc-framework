@@ -562,6 +562,11 @@ void DemoJointController::ComputeControl(const ControllerState& state, double dt
       // mid-tick cannot drop the latch either.
       // The goal goes with it: left alone it is still the PRE-CONTACT goal, and
       // while no contact is sensed the trajectory would resume closing on it.
+      // While the flag stays up the re-seed repeats on every latched tick, so a
+      // goal that arrives during a hand-only stop is replaced by the hold.
+      // rtc_controller_manager raises and lowers both flags together, arm
+      // first, so in-tree this runs only on a tick that lands between its two
+      // stores of a clear.
       if (hand_estopped_.load(std::memory_order_acquire) && contact_latched_) {
         ReseedHandGoalToHold();
         contact_latched_ = false;

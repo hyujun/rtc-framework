@@ -788,7 +788,9 @@ class DemoJointController final : public RTControllerInterface {
   /// than snapping back to the trajectory.
   /// @note Contract: a hand E-STOP clears it and re-seeds the hand goal to
   ///       the hold position, so after the clear the hand stays where it was
-  ///       held until a fresh goal arrives — never the pre-contact goal.
+  ///       held until a fresh goal arrives — never the pre-contact goal. A
+  ///       goal that arrives while the hand E-STOP is up and the latch is set
+  ///       is replaced by the hold; send it again after the clear.
   /// @note Contract: an arm E-STOP does NOT clear it. The latch outlives the
   ///       stop, so the first tick after the clear still holds, and a mode
   ///       switch that landed during the stop is still closed by the race
