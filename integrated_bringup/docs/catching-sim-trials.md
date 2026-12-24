@@ -213,11 +213,10 @@ EXPECT_KV='prediction.dt_expected=<dt 열>;io.n_min=<n_min 열>;planner.search.g
 workspace 환경을 source 한 python 으로 실행한다.
 
 ```bash
-python3 integrated_bringup/tools/catch_frame/verify_catch_frame.py <ur5e_p1b|iiwa7_leap> [--samples 12] [--seed 0]
 python3 integrated_bringup/tools/catch_frame/show_catch_frame.py <ur5e_p1b|iiwa7_leap> --out <png> [--viewer] [--settle 6.0]
 ```
 
-`verify_catch_frame.py` 는 MJCF 의 palm body frame 과 URDF 의 palm link frame 이 같은지 관절 표본 위에서 대조하고, 스크립트에 적힌 pocket 점을 부모 link offset 으로 옮긴 값 (`proposed_xyz_parent_frame_m`) 을 JSON 으로 낸다. 출하 YAML 의 `urdf.extra_frames.catch_frame` · `robot.hand.q_pre` 는 읽지 않으므로 출하 값과의 일치는 JSON 과 YAML 을 직접 대조한다. `show_catch_frame.py` 는 출하 catch frame 을 preshape 손 위에 그린다 (`--viewer` 는 육안 확인용 viewer).
+`show_catch_frame.py` 는 출하 catch frame 을 preshape 손 위에 그린다 (`--viewer` 는 육안 확인용 viewer).
 
 ### `tools/docking_ident/` — `mpc_docking` 의 손 · 포획 입력 식별
 
