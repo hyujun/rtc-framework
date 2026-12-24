@@ -33,7 +33,7 @@ git clone --recursive https://github.com/hyujun/rtc-framework.git ~/ros2_ws/rtc_
 cd ~/ros2_ws/rtc_ws/src/rtc-framework
 ./install.sh sim
 ./build.sh sim
-source ~/ros2_ws/rtc_ws/install/setup.bash
+source ~/ros2_ws/rtc_ws/src/rtc-framework/repo_scripts/scripts/setup_env.sh
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py
 ```
 
@@ -46,6 +46,8 @@ git submodule update --init --recursive
 ```
 
 ### 설치
+
+전제: Ubuntu 24.04 (Jazzy) 또는 22.04 (Humble), `sudo` 권한, C++20 컴파일러 (GCC 10+ / Clang 13+). ROS 2 가 없으면 `install.sh` 가 설치한다.
 
 ```bash
 ./install.sh sim          # 시뮬레이션 (MuJoCo 포함, RT 권한 없음)
@@ -99,6 +101,12 @@ venv 의 base 는 배포판 python **경로**로 고정한다 — `--python 3.12
 
 ### 실행
 
+새 쉘마다 `setup_env.sh` 를 먼저 source 한다 — `install/setup.bash` 만으로는 의존성 경로가 빠져 컨트롤러가 configure 에서 거부된다 (`libmimalloc … cannot be preloaded`, URDF `XML 파싱 실패`).
+
+```bash
+source ~/ros2_ws/rtc_ws/src/rtc-framework/repo_scripts/scripts/setup_env.sh
+```
+
 ```bash
 # MuJoCo 시뮬레이션 (로봇별 launch: sim_ur5e_p1a · sim_ur5e_p1b · sim_iiwa7_leap · sim_g1_p1b · sim_g1_loco · sim_b7_loco · sim_p2)
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py
@@ -114,6 +122,7 @@ ros2 launch integrated_bringup robot_ur5e_p1a.launch.py use_mock_hardware:=true
 ros2 launch udp_hand_driver udp_hand.launch.py target_ip:=192.168.1.2
 ```
 
+- sim 이 뜨면 `RtControllerNode reached Active state` 가 찍히고 `Simulator running=true … rtf=1.0x` 가 매초 나온다. `cpu_shield.sh` 의 passwordless sudo · `No CPU isolation detected` 경고는 sim 에서 정상이다
 - `sim_b7_loco` · `sim_p2` 는 로봇 모델이 비공개 패키지에 있어 그 패키지 없이는 뜨지 않는다
 - 멈출 때는 `Ctrl-C` 다 — `kill -9` 는 세션 CSV 의 끝을 날리고 노드를 남긴다 ([docs/testing.md](docs/testing.md#debugging))
 
