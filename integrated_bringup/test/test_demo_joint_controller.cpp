@@ -469,6 +469,16 @@ TEST_F(JointContactStopWithPiBuiltTest, AHandEstopDropsTheLatch) {
       ctrl_, state_, [&] { ctrl_.SetHandEstop(true); }, [&] { ctrl_.SetHandEstop(false); }));
 }
 
+// With the latch gone and no contact sensed, the only thing between the hand
+// and the pre-contact goal is the goal itself.
+TEST_F(JointContactStopWithPiBuiltTest, AfterAHandEstopTheHandStaysAtTheHold) {
+  ASSERT_FALSE(LatchedAfterAStop(
+      ctrl_, state_, [&] { ctrl_.SetHandEstop(true); }, [&] { ctrl_.SetHandEstop(false); }));
+  const auto out = RunHandTicks(ctrl_, state_, 300);
+  EXPECT_NEAR(out.devices[1].commands[0], kHandStart, 1e-3) << "resumed toward the old goal";
+  EXPECT_NEAR(out.devices[1].goal_positions[0], kHandStart, 1e-3) << "goal never re-seeded";
+}
+
 // EstopTickDoesNotSwallowTheModeEdge is why: the mode-switch closure re-seeds
 // the hand goal off a latch that is still set after the clear.
 TEST_F(JointContactStopWithPiBuiltTest, AnArmEstopKeepsTheLatch) {

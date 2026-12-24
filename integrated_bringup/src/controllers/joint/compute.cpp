@@ -224,6 +224,34 @@ void DemoJointController::UpdateVirtualTcp(const pinocchio::SE3& T_base_tcp,
 
 // ── Phase 2: Compute control (trajectory + sensor-based logic) ──────────────
 
+// The hand goal, trajectory and this tick's command all become the hold
+// position, so whatever takes over from the latch is already a standing hold.
+// RT-safe — the target slot is this thread's own working copy and the RT tick
+// is the sole writer of target_seqlock_ (DrainTargetSlot Stores it the same way).
+void DemoJointController::ReseedHandGoalToHold() noexcept {
+  trajectory::JointSpaceTrajectory<kDemoJointMaxHandDof>::State hold_state;
+  for (int i = 0; i < hand_dof_[0]; ++i) {
+    const auto idx = static_cast<std::size_t>(i);
+    current_target_slot_.targets[1][idx] = hand_hold_position_[idx];
+    // This tick too, not just the next one: the hand trajectory block ran
+    // earlier in ComputeControl, so hand_computed_ already holds a step
+    // toward the old goal.
+    hand_computed_[0].positions[idx] = hand_hold_position_[idx];
+    hand_computed_[0].velocities[idx] = 0.0;
+    hold_state.positions[idx] = hand_hold_position_[idx];
+    hold_state.velocities[idx] = 0.0;
+    hold_state.accelerations[idx] = 0.0;
+  }
+  target_seqlock_.Store(current_target_slot_);
+  // Duration only has to be non-zero: start state == goal state, so the
+  // quintic is a constant. Same value DrainTargetSlot's hold-seed uses.
+  constexpr double kHoldSeedDuration = 0.01;
+  hand_trajectory_[0].initialize(hold_state, hold_state, kHoldSeedDuration);
+  hand_trajectory_time_[0] = 0.0;
+  // The goal now equals the trajectory, so nothing is left pending.
+  hand_new_target_pending_[0] = false;
+}
+
 void DemoJointController::ComputeControl(const ControllerState& state, double dt) noexcept {
   RTC_TRACE_SCOPE("DemoJointController::ComputeControl");
   grasp_force_pi_ran_ = false;
@@ -463,27 +491,7 @@ void DemoJointController::ComputeControl(const ControllerState& state, double dt
     // than INFO: the message appearing at all is the signal that the gate has a
     // hole, and it is the only evidence that would survive the incident.
     if (grasp_mode_changed && contact_latched_ && !run_contact_stop) {
-      trajectory::JointSpaceTrajectory<kDemoJointMaxHandDof>::State hold_state;
-      for (int i = 0; i < hand_dof_[0]; ++i) {
-        const auto idx = static_cast<std::size_t>(i);
-        current_target_slot_.targets[1][idx] = hand_hold_position_[idx];
-        // This tick too, not just the next one: the hand trajectory block ran
-        // earlier in ComputeControl, so hand_computed_ already holds a step
-        // toward the old goal.
-        hand_computed_[0].positions[idx] = hand_hold_position_[idx];
-        hand_computed_[0].velocities[idx] = 0.0;
-        hold_state.positions[idx] = hand_hold_position_[idx];
-        hold_state.velocities[idx] = 0.0;
-        hold_state.accelerations[idx] = 0.0;
-      }
-      target_seqlock_.Store(current_target_slot_);
-      // Duration only has to be non-zero: start state == goal state, so the
-      // quintic is a constant. Same value DrainTargetSlot's hold-seed uses.
-      constexpr double kHoldSeedDuration = 0.01;
-      hand_trajectory_[0].initialize(hold_state, hold_state, kHoldSeedDuration);
-      hand_trajectory_time_[0] = 0.0;
-      // The goal now equals the trajectory, so nothing is left pending.
-      hand_new_target_pending_[0] = false;
+      ReseedHandGoalToHold();
       contact_latched_ = false;
       RCLCPP_WARN_THROTTLE(logger_, log_clock_, ::integrated_bringup::logging::kThrottleFastMs,
                            "[grasp] mode left contact_stop while LATCHED -> re-seeded hand hold "
@@ -547,11 +555,15 @@ void DemoJointController::ComputeControl(const ControllerState& state, double dt
       //   sign > 0: 각도 증가 = loosening (e.g. thumb CMC_FE) → target > actual
       //   sign < 0: 각도 감소 = loosening (e.g. index/middle MCP_FE) → target < actual
       // A hand E-STOP drops the latch so a post-clear resume honours fresh
-      // trajectory goals instead of an old hold. The filter keeps tracking.
+      // trajectory goals; until one arrives the hand stays at the hold. The
+      // filter keeps tracking.
       // An arm E-STOP does not (contract on contact_latched_): its ticks never
       // reach this function, and estopped_ is not read here so that one landing
       // mid-tick cannot drop the latch either.
-      if (hand_estopped_.load(std::memory_order_acquire)) {
+      // The goal goes with it: left alone it is still the PRE-CONTACT goal, and
+      // while no contact is sensed the trajectory would resume closing on it.
+      if (hand_estopped_.load(std::memory_order_acquire) && contact_latched_) {
+        ReseedHandGoalToHold();
         contact_latched_ = false;
       }
 
