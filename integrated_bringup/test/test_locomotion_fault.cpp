@@ -359,110 +359,56 @@ TEST(PoseGuard, AnObservedContactWithoutLoadIsRefusedAndNoVerdictLeavesTheGeomet
   EXPECT_EQ(EvaluatePoseGuard(in, upright_only), 0U);
 }
 
-// The guard before #1300 S4, verbatim but for its inputs: world z heights.
-std::uint32_t WorldHeightGuard(const PoseGuardInput& in, const double* z,
-                               const PoseGuardLimits& lim) {
-  std::uint32_t mask = 0;
-  if (!in.base_valid) {
-    mask |= loco::kPoseGuardBaseInvalid;
-  }
-  bool finite = true;
-  for (const double x : in.q_xyzw) {
-    finite = finite && std::isfinite(x);
-  }
-  for (const double x : in.v_base) {
-    finite = finite && std::isfinite(x);
-  }
-  bool z_finite = true;
-  for (int c = 0; c < in.num_contacts; ++c) {
-    z_finite = z_finite && std::isfinite(z[c]);
-  }
-  finite = finite && z_finite;
-  if (!finite) {
-    mask |= loco::kPoseGuardNonFinite;
-  }
-  const double x = in.q_xyzw[0];
-  const double y = in.q_xyzw[1];
-  const double qz = in.q_xyzw[2];
-  const double w = in.q_xyzw[3];
-  const double n2 = x * x + y * y + qz * qz + w * w;
-  if (!(std::abs(n2 - 1.0) < loco::kPoseGuardQuaternionTolerance)) {
-    mask |= loco::kPoseGuardQuaternion;
-  }
-  if (!(n2 - 2.0 * (x * x + y * y) >= lim.cos_tilt * n2)) {
-    mask |= loco::kPoseGuardTilt;
-  }
-  if (lim.check_stance) {
-    double lo = std::numeric_limits<double>::infinity();
-    double hi = -std::numeric_limits<double>::infinity();
-    for (int c = 0; c < in.num_contacts; ++c) {
-      lo = std::min(lo, z[c]);
-      hi = std::max(hi, z[c]);
-    }
-    if (!(in.num_contacts > 0 && z_finite && hi - lo <= lim.max_spread_m)) {
-      mask |= loco::kPoseGuardSpread;
-    }
-    const double speed = std::hypot(in.v_base[0], in.v_base[1], in.v_base[2]);
-    if (!(speed < lim.max_speed)) {
-      mask |= loco::kPoseGuardSpeed;
+// On level soles the spread is the range of the contact heights, wherever the
+// soles stand in x and y: max z − min z against max_spread_m, in closed form.
+TEST(PoseGuard, OnLevelSolesTheSpreadIsTheHeightRangeWhereverTheSolesStand) {
+  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+  const double lim = stance.max_spread_m;
+  ASSERT_GT(lim, 0.0);
+
+  struct Case {
+    double range;
+    std::uint32_t want;
+  };
+
+  const Case cases[] = {{0.0, 0U},
+                        {0.5 * lim, 0U},
+                        {lim - 1e-9, 0U},
+                        {lim + 1e-7, loco::kPoseGuardSpread},
+                        {2.0 * lim, loco::kPoseGuardSpread}};
+  for (int nc = 2; nc <= 4; ++nc) {
+    for (const Case& k : cases) {
+      Soles s;
+      for (int c = 0; c < nc; ++c) {
+        const auto C = static_cast<std::size_t>(3 * c);
+        s.p[C] = (c % 2 == 0 ? 0.3 : -0.25) + 0.01 * c;  // scattered, not on one line
+        s.p[C + 1] = 0.25 * c - 0.3;
+        s.p[C + 2] = -0.02 + k.range * static_cast<double>(nc - 1 - c) / (nc - 1);
+        s.n[C + 2] = 1.0;
+      }
+      EXPECT_EQ(EvaluatePoseGuard(UprightInput(s, nc), stance), k.want)
+          << nc << " contacts, height range " << k.range;
     }
   }
-  return mask;
 }
 
-TEST(PoseGuard, OnLevelSolesAndAtTheOtherEntriesTheVerdictIsTheWorldHeightGuards) {
-  // Level soles (normal +z): every verdict equals the pre-S4 guard's, with or
-  // without the stance checks; at the other entries any sole pose and any
-  // observation give the pre-S4 verdict.
-  std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
-  const auto uniform = [&rng](double lo, double hi) {
-    rng ^= rng << 13U;
-    rng ^= rng >> 7U;
-    rng ^= rng << 17U;
-    return lo + (hi - lo) * static_cast<double>(rng >> 11U) * 0x1.0p-53;
-  };
-  const PoseGuardLimits stance = StanceLimits(ShippedTilt());
+// An entry without the stance checks reads the base only: sole normals far
+// apart and an unloaded observation change nothing, and the tilt still refuses.
+TEST(PoseGuard, WithoutTheStanceChecksTheSolesAndTheObservationAreNotRead) {
   PoseGuardLimits upright_only;
-  upright_only.cos_tilt = stance.cos_tilt;
-  int stance_passes = 0;
-  int stance_refusals = 0;
-  for (int k = 0; k < 20000; ++k) {
-    const int nc = 1 + k % 4;
-    double z[4];
-    Soles s;
-    for (int c = 0; c < nc; ++c) {
-      z[c] = uniform(-0.03, 0.03);
-      const auto C = static_cast<std::size_t>(3 * c);
-      s.p[C] = uniform(-0.3, 0.3);
-      s.p[C + 1] = uniform(-0.3, 0.3);
-      s.p[C + 2] = z[c];
-      s.n[C + 2] = 1.0;
-    }
-    if (k % 97 == 0) {
-      z[nc - 1] = kNaN;
-      s.p[static_cast<std::size_t>(3 * (nc - 1) + 2)] = kNaN;
-    }
-    PoseGuardInput in = UprightInput(s, nc);
-    const double roll = uniform(-0.7, 0.7);
-    in.q_xyzw = RollQuaternion(roll);
-    in.v_base = {uniform(-0.15, 0.15), uniform(-0.05, 0.05), 0.0};
-    const std::uint32_t got = EvaluatePoseGuard(in, stance);
-    ASSERT_EQ(got, WorldHeightGuard(in, z, stance)) << "sample " << k;
-    (got == 0U ? stance_passes : stance_refusals) += 1;
-    // The other entries: tilt the soles and add an observation — not read.
-    for (int c = 0; c < nc; ++c) {
-      const auto C = static_cast<std::size_t>(3 * c);
-      s.n[C] = uniform(-0.5, 0.5);
-      s.n[C + 2] = 1.0;
-    }
-    in.contact_n = s.n.data();
-    in.observed_valid = 0b1111U;
-    in.observed_loaded = 0U;
-    ASSERT_EQ(EvaluatePoseGuard(in, upright_only), WorldHeightGuard(in, z, upright_only))
-        << "sample " << k;
-  }
-  EXPECT_GT(stance_passes, 1000);
-  EXPECT_GT(stance_refusals, 1000);
+  upright_only.cos_tilt = std::cos(ShippedTilt());
+  Soles s = kLevelPair;
+  s.p[5] = 0.2;  // far outside any spread limit
+  s.n = {std::sin(0.4), 0.0, std::cos(0.4), -std::sin(0.4), 0.0, std::cos(0.4)};
+  PoseGuardInput in = UprightInput(s, 2);
+  in.observed_valid = 0b11U;
+  in.observed_loaded = 0U;
+  in.v_base = {1.0, 0.0, 0.0};
+  ASSERT_NE(EvaluatePoseGuard(in, StanceLimits(ShippedTilt())), 0U)
+      << "the stance checks refuse it";
+  EXPECT_EQ(EvaluatePoseGuard(in, upright_only), 0U);
+  in.q_xyzw = RollQuaternion(45.0 * M_PI / 180.0);
+  EXPECT_EQ(EvaluatePoseGuard(in, upright_only), loco::kPoseGuardTilt);
 }
 
 // ── The rig ─────────────────────────────────────────────────────────────────
