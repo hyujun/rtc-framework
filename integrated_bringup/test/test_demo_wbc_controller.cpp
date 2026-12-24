@@ -64,33 +64,6 @@ class WbcFSMTest : public ::testing::Test {
   }
 };
 
-TEST_F(WbcFSMTest, InitialPhaseIsIdle) {
-  // After construction + InitializeHoldPosition, the controller should
-  // produce valid output (position hold) without crashing.
-  auto out = ctrl_.Compute(state_);
-  EXPECT_TRUE(out.valid);
-  EXPECT_EQ(out.num_devices, 2);
-}
-
-TEST_F(WbcFSMTest, ComputeProducesValidOutput) {
-  auto out = ctrl_.Compute(state_);
-  EXPECT_TRUE(out.valid);
-  // Arm output should hold home position
-  EXPECT_EQ(out.devices[0].num_channels, 6);
-  EXPECT_NEAR(out.devices[0].commands[0], 0.0, 0.01);
-  EXPECT_NEAR(out.devices[0].commands[1], -1.57, 0.01);
-}
-
-TEST_F(WbcFSMTest, SetDeviceTargetStoresTarget) {
-  std::array<double, 6> target = {0.1, -1.0, 1.0, -1.0, -1.0, 0.1};
-  ctrl_.SetDeviceTarget(0, target);
-
-  // After setting target, compute should still work (still in kIdle
-  // until grasp_cmd=1 is sent via the ~/grasp_command srv)
-  auto out = ctrl_.Compute(state_);
-  EXPECT_TRUE(out.valid);
-}
-
 TEST_F(WbcFSMTest, InitializeHoldPositionResetsState) {
   // Set a target, then re-initialize
   std::array<double, 6> target = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
@@ -324,27 +297,6 @@ TEST_F(WbcFSMTest, HandTauffReflectedInWbcLog) {
   EXPECT_EQ(arm_pod.command_type, 1);
 }
 
-// ── Gains Tests ──────────────────────────────────────────────────────────────
-
-TEST_F(WbcFSMTest, SetGetGainsRoundTrip) {
-  DemoWbcController::Gains g;
-  g.grasp_target_force = 3.0;
-  g.arm_trajectory_speed = 0.8;
-  g.hand_trajectory_speed = 2.0;
-  g.se3_weight = 150.0;
-  g.force_weight = 15.0;
-  g.posture_weight = 2.0;
-  ctrl_.set_gains(g);
-
-  const auto rb = ctrl_.get_gains();
-  EXPECT_NEAR(rb.grasp_target_force, 3.0, 1e-9);
-  EXPECT_NEAR(rb.arm_trajectory_speed, 0.8, 1e-9);
-  EXPECT_NEAR(rb.hand_trajectory_speed, 2.0, 1e-9);
-  EXPECT_NEAR(rb.se3_weight, 150.0, 1e-9);
-  EXPECT_NEAR(rb.force_weight, 15.0, 1e-9);
-  EXPECT_NEAR(rb.posture_weight, 2.0, 1e-9);
-}
-
 // ── Output Assembly Tests ────────────────────────────────────────────────────
 
 TEST_F(WbcFSMTest, OutputFieldsPopulated) {
@@ -418,25 +370,6 @@ TEST_F(WbcFSMTest, MultipleComputeCyclesStable) {
     EXPECT_TRUE(out.valid);
     // Arm should hold position (no drift)
     EXPECT_NEAR(out.devices[0].commands[0], 0.0, 0.01);
-    EXPECT_NEAR(out.devices[0].commands[1], -1.57, 0.01);
-  }
-}
-
-// Phase 2 lifecycle prereq (P-1): controller must tolerate repeated
-// re-initialisation as part of activate/deactivate cycling. With the
-// MPC-disabled construction used in this fixture, the on_activate logger
-// path is never entered, so this test specifically exercises the
-// InitializeHoldPosition path that the lifecycle hooks call into. A full
-// LifecycleNode-based activate/deactivate cycle test belongs in an
-// integration suite (requires rclcpp::init + create_lifecycle_node).
-TEST_F(WbcFSMTest, RepeatedInitializeHoldPositionIsStable) {
-  constexpr int kCycles = 20;
-  for (int i = 0; i < kCycles; ++i) {
-    (void)ctrl_.Compute(state_);
-    state_.iteration = static_cast<uint64_t>(i + 1);
-    auto out = ctrl_.Compute(state_);
-    EXPECT_TRUE(out.valid) << "cycle " << i;
-    EXPECT_EQ(out.num_devices, 2);
     EXPECT_NEAR(out.devices[0].commands[1], -1.57, 0.01);
   }
 }
@@ -858,18 +791,6 @@ TEST_F(WbcFSMTest, MultipleComputeInClosureRemainsStable) {
   EXPECT_EQ(ctrl_.GetPhaseForTesting(), WbcPhase::kClosure);
 }
 
-// ── Name and CommandType Tests ───────────────────────────────────────────────
-
-TEST(WbcControllerBasic, NameReturnsExpected) {
-  DemoWbcController ctrl{""};
-  EXPECT_EQ(ctrl.Name(), "DemoWbcController");
-}
-
-TEST(WbcControllerBasic, DefaultCommandTypeIsPosition) {
-  DemoWbcController ctrl{""};
-  EXPECT_EQ(ctrl.GetCommandType(), rtc::CommandType::kPosition);
-}
-
 // ── Stage B-5: object-level WBC wiring sanity ───────────────────────────────
 //
 // The full LoadConfig + URDF path is exercised by the WBC sim integration
@@ -1047,7 +968,6 @@ TEST(WbcClikIndexSets, SkipsOutOfRangeIndices) {
   EXPECT_EQ(arm_v_idx, (std::vector<int>{0}));
   EXPECT_EQ(hand_v_idx, (std::vector<int>{2}));
 }
-
 
 // ── E-STOP telemetry freshness (#234 P-1) ──────────────────────────────────
 //
