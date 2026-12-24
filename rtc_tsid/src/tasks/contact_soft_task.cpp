@@ -20,7 +20,9 @@ void ContactSoftTask::Init(const pinocchio::Model& /*model*/, const RobotModelIn
     priority_ = task_config["priority"].as<int>();
   }
   scaled_ = false;
+  axis_weights_.setOnes();
   row_scale_.setOnes();
+  scale_weight_ = weight_;
   if (const YAML::Node axis = task_config["axis_weights"]) {
     if (!axis.IsSequence() || axis.size() != 6) {
       throw std::invalid_argument("contact_soft: axis_weights must be six values [lin; ang]");
@@ -30,11 +32,37 @@ void ContactSoftTask::Init(const pinocchio::Model& /*model*/, const RobotModelIn
       if (!(std::isfinite(w_k) && w_k > 0.0)) {
         throw std::invalid_argument("contact_soft: axis_weights must be finite and > 0");
       }
-      row_scale_(static_cast<Eigen::Index>(k)) = std::sqrt(w_k / weight_);
+      axis_weights_(static_cast<Eigen::Index>(k)) = w_k;
+    }
+    // Each value passed, the row scale need not: the ratio to `weight` can
+    // under- or overflow, and a 0 or inf scale drops the row or poisons H.
+    if (!RefreshRowScale()) {
+      throw std::invalid_argument(
+          "contact_soft: axis_weights / weight is out of range (the row scale is not finite and "
+          "> 0)");
     }
     scaled_ = true;
   }
   current_residual_dim_ = 0;
+}
+
+bool ContactSoftTask::RefreshRowScale() noexcept {
+  scale_weight_ = weight_;
+  // The domain of the division and the root (SetWeight is not checked).
+  bool ok = std::isfinite(weight_) && weight_ > 0.0;
+  if (!ok) {
+    row_scale_.setOnes();
+    return false;
+  }
+  for (Eigen::Index k = 0; k < 6; ++k) {
+    const double scale = std::sqrt(axis_weights_(k) / weight_);
+    ok = ok && std::isfinite(scale) && scale > 0.0;
+    row_scale_(k) = scale;
+  }
+  if (!ok) {
+    row_scale_.setOnes();
+  }
+  return ok;
 }
 
 void ContactSoftTask::UpdateResidualDim(const ContactState& contacts) noexcept {
@@ -64,6 +92,11 @@ void ContactSoftTask::ComputeResidual(const PinocchioCache& cache, const Control
     return;
   }
   constraint_->UpdateTargets(cache, contacts);
+  // SetWeight since the last tick (a phase preset): the scale is taken again,
+  // so the axis cost stays axis_weights. A NaN weight takes this every tick.
+  if (scaled_ && weight_ != scale_weight_) {
+    static_cast<void>(RefreshRowScale());
+  }
   const ContactManagerConfig& manager = *constraint_->Manager();
   const Eigen::Matrix<int, 6, 1>& soft = constraint_->SoftAxes();
 
