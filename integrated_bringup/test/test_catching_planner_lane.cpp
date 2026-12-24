@@ -15,9 +15,11 @@
 
 #include "catching_cloud_fixture.hpp"
 #include "catching_planner_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/catching/planner_thread.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
+#include "log_capture_fixture.hpp"
 #include "rtc_base/threading/seqlock.hpp"
 #include "rtc_base/threading/thread_utils.hpp"
 #include "rtc_controllers/catching/planner_cycle.hpp"
@@ -35,14 +37,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -76,71 +76,17 @@ using Return = DemoCatchingController::CallbackReturn;
 
 using namespace std::chrono_literals;
 
-/// Collects the text of every WARN-or-worse log line while alive, chained to the
-/// previous handler so a local run still shows the controller's log. The
+/// Collects the whole text of every WARN-or-worse log line while alive, chained
+/// to the previous handler so a local run still shows the controller's log. The
 /// observable of "configure does not warn about X" — the WARN is only a log.
-class WarnCapture {
+class WarnCapture : public integrated_bringup::testfx::LogCapture {
  public:
-  WarnCapture() {
-    Lines().clear();
-    Previous() = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(&WarnCapture::Handler);
-  }
-
-  ~WarnCapture() { rcutils_logging_set_output_handler(Previous()); }
-
-  WarnCapture(const WarnCapture&) = delete;
-  WarnCapture& operator=(const WarnCapture&) = delete;
+  WarnCapture()
+      : LogCapture(RCUTILS_LOG_SEVERITY_WARN, RCUTILS_LOG_SEVERITY_FATAL, /*forward=*/true,
+                   kWholeLine) {}
 
   /// Whether a captured line contains `needle`.
-  [[nodiscard]] static bool Contains(const std::string& needle) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    return std::any_of(Lines().begin(), Lines().end(), [&](const std::string& line) {
-      return line.find(needle) != std::string::npos;
-    });
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* location, int severity, const char* name,
-                      rcutils_time_point_value_t timestamp, const char* format, va_list* args) {
-    if (severity >= RCUTILS_LOG_SEVERITY_WARN) {
-      va_list sizing;
-      va_copy(sizing, *args);
-      const int n = std::vsnprintf(nullptr, 0, format, sizing);
-      va_end(sizing);
-      if (n > 0) {
-        std::string text(static_cast<std::size_t>(n) + 1, '\0');
-        va_list copy;
-        va_copy(copy, *args);
-        std::vsnprintf(text.data(), text.size(), format, copy);
-        va_end(copy);
-        text.resize(static_cast<std::size_t>(n));
-        const std::lock_guard<std::mutex> lock(Mutex());
-        Lines().push_back(std::move(text));
-      }
-    }
-    if (Previous() != nullptr) {
-      va_list forward;
-      va_copy(forward, *args);
-      Previous()(location, severity, name, timestamp, format, &forward);
-      va_end(forward);
-    }
-  }
-
-  static std::vector<std::string>& Lines() {
-    static std::vector<std::string> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  static rcutils_logging_output_handler_t& Previous() {
-    static rcutils_logging_output_handler_t prev = nullptr;
-    return prev;
-  }
+  [[nodiscard]] static bool Contains(const std::string& needle) { return Said(needle); }
 };
 
 class RclcppScope : public ::testing::Environment {
@@ -767,11 +713,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
     ASSERT_EQ(ctrl_->on_activate(prev), Return::SUCCESS);
     Enable();
     if (!executor_) {
-      executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-      executor_->add_node(node_->get_node_base_interface());
-      rclcpp::QoS qos{rclcpp::KeepLast(1)};
-      qos.best_effort();
-      pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+      integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
     }
     state_ = MakeState();
   }
@@ -790,19 +732,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
   }
 
   static ControllerState MakeState() {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    auto& a = state.devices[0];
-    a.num_channels = kUr5eArmDof;
-    a.valid = true;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      a.positions[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    auto& h = state.devices[1];
-    h.num_channels = kP1bHandDof;
-    h.valid = true;
-    return state;
+    return integrated_bringup::testfx::MakeArmHandState(kUr5eHome, kP1bHandDof, kDt);
   }
 
   /// A fresh controller on `model` and the shared builder.
@@ -868,11 +798,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
       }
     }
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - 5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);

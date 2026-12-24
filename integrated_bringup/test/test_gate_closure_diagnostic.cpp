@@ -23,16 +23,15 @@
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "integrated_bringup/controllers/demo_task_controller.hpp"
 #include "integrated_bringup/controllers/demo_wbc_controller.hpp"
+#include "log_capture_fixture.hpp"
 
 #include <gtest/gtest.h>
 #include <rcutils/logging.h>
 #include <yaml-cpp/yaml.h>
 
-#include <cstdarg>
 #include <cstdint>
-#include <cstdio>
 #include <map>
-#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -156,77 +155,13 @@ std::map<std::string, rtc::DeviceNameConfig> MakeHandDeclaringConfigs() {
 //
 // The log line is the only observable (a counter would put test-only state on the RT path).
 // The handler is process-global, which this single-TU binary can afford.
-class LogSink {
+class LogSink : public integrated_bringup::testfx::LogCapture {
  public:
-  static void Install() {
-    Clear();
-    Previous() = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(&LogSink::Handler);
-  }
-
-  static void Restore() {
-    if (Previous() != nullptr) {
-      rcutils_logging_set_output_handler(Previous());
-      Previous() = nullptr;
-    }
-  }
-
-  static void Clear() {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().clear();
-  }
+  LogSink() : LogCapture(RCUTILS_LOG_SEVERITY_UNSET) {}
 
   // Captured WARN lines containing every needle.
   static std::vector<std::string> WarningsMatching(const std::vector<std::string>& needles) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::vector<std::string> hits;
-    for (const auto& [sev, text] : Lines()) {
-      if (sev != RCUTILS_LOG_SEVERITY_WARN) {
-        continue;
-      }
-      bool all = true;
-      for (const auto& needle : needles) {
-        if (text.find(needle) == std::string::npos) {
-          all = false;
-          break;
-        }
-      }
-      if (all) {
-        hits.push_back(text);
-      }
-    }
-    return hits;
-  }
-
- private:
-  static constexpr std::size_t kBufferSize = 2048;
-
-  static void Handler(const rcutils_log_location_t* /*location*/, int severity,
-                      const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
-                      const char* format, va_list* args) {
-    // Value-initialised: on an encoding failure vsnprintf need not NUL-terminate.
-    char buffer[kBufferSize]{};
-    va_list copy;
-    va_copy(copy, *args);
-    std::vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().emplace_back(severity, std::string(buffer));
-  }
-
-  static std::vector<std::pair<int, std::string>>& Lines() {
-    static std::vector<std::pair<int, std::string>> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  static rcutils_logging_output_handler_t& Previous() {
-    static rcutils_logging_output_handler_t previous = nullptr;
-    return previous;
+    return Matching(RCUTILS_LOG_SEVERITY_WARN, needles);
   }
 };
 
@@ -353,9 +288,11 @@ void ExerciseDeclaredHandWidth(Controller& ctrl) {
 
 class GateDiagnosticTest : public ::testing::Test {
  protected:
-  void SetUp() override { LogSink::Install(); }
+  void SetUp() override { log_.emplace(); }
 
-  void TearDown() override { LogSink::Restore(); }
+  void TearDown() override { log_.reset(); }
+
+  std::optional<LogSink> log_;
 };
 
 TEST_F(GateDiagnosticTest, DemoJointReportsEveryClosureCauseOnBothAxes) {

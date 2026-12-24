@@ -15,6 +15,7 @@
 // clock, so the production clock read stays inside a gated Compute().
 
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_segment_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
@@ -113,28 +114,11 @@ void PublishBall(std::uint64_t sequence, const pinocchio::SE3& start,
     }
   }
   auto msg = integrated_bringup::testing::MakeCloud(spec);
-  const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::system_clock::now().time_since_epoch())
-                                .count() -
-                            5'000'000;
-  msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-  msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+  integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
   pub.publish(msg);
   for (int i = 0; i < 8; ++i) {
     executor.spin_some(2ms);
   }
-}
-
-/// The fixtures' prediction publisher and the executor that delivers it.
-void StartCloudPublisher(const rclcpp_lifecycle::LifecycleNode::SharedPtr& node,
-                         const std::string& topic,
-                         rclcpp::executors::SingleThreadedExecutor::SharedPtr& executor,
-                         rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr& pub) {
-  executor = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-  executor->add_node(node->get_node_base_interface());
-  rclcpp::QoS qos{rclcpp::KeepLast(1)};
-  qos.best_effort();
-  pub = node->create_publisher<sensor_msgs::msg::PointCloud2>(topic, qos);
 }
 
 class DemoCatchingAllocArmedTest : public ::testing::Test {
@@ -205,7 +189,7 @@ class DemoCatchingAllocArmedTest : public ::testing::Test {
     ASSERT_EQ(ctrl_->GetPlannerThread(), nullptr)
         << "precondition: the planner wakes on the real clock (SetClockForTesting)";
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
-    StartCloudPublisher(node_, topic_, executor_, pub_);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = ControllerState{};
     state_.num_devices = 2;
@@ -883,7 +867,7 @@ class DemoCatchingAllocArmedLeapTest : public ::testing::TestWithParam<const cha
     ASSERT_TRUE(ctrl_->AreTrialsEnabled());
     ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
-    StartCloudPublisher(node_, topic_, executor_, pub_);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = ControllerState{};
     state_.num_devices = 2;

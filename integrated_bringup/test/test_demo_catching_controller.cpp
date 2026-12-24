@@ -13,10 +13,12 @@
 // and no momentum observer is registered. Both apply once the controller runs that law.
 
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "csv_log_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 #include "integrated_bringup/support/bringup_logging.hpp"
 #include "integrated_bringup/support/controller_log_registration.hpp"
+#include "log_capture_fixture.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_controllers/catching/catch_pose_ik.hpp"
 #include "rtc_controllers/catching/catch_pose_ik_params.hpp"
@@ -45,15 +47,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdarg>
 #include <cstddef>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -654,11 +653,7 @@ class CatchingVisionTest : public CatchingConfigureTest {
     ASSERT_EQ(ctrl_.on_activate(prev_), kSuccess);
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
 
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
   }
 
   void TearDown() override {
@@ -686,11 +681,7 @@ class CatchingVisionTest : public CatchingConfigureTest {
   void PublishStamped(const integrated_bringup::testing::CloudSpec& spec,
                       std::int64_t origin_delay_ns = 0) {
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - origin_delay_ns;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, origin_delay_ns);
     pub_->publish(msg);
   }
 
@@ -1990,86 +1981,8 @@ std::vector<const char*> AllBut(const std::vector<const char*>& own) {
   return out;
 }
 
-/// The WARN..`max_severity` lines logged while it lives (process-global handler, restored on
-/// destruction).
-class ConfigureLog {
- public:
-  explicit ConfigureLog(int max_severity = RCUTILS_LOG_SEVERITY_FATAL)
-      : previous_(rcutils_logging_get_output_handler()) {
-    MaxSeverity() = max_severity;
-    {
-      const std::lock_guard<std::mutex> lock(Mutex());
-      Lines().clear();
-    }
-    rcutils_logging_set_output_handler(&ConfigureLog::Handler);
-  }
-
-  ~ConfigureLog() { rcutils_logging_set_output_handler(previous_); }
-
-  ConfigureLog(const ConfigureLog&) = delete;
-  ConfigureLog& operator=(const ConfigureLog&) = delete;
-
-  [[nodiscard]] static bool Said(const std::string& needle) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    return std::any_of(Lines().begin(), Lines().end(), [&needle](const std::string& line) {
-      return line.find(needle) != std::string::npos;
-    });
-  }
-
-  [[nodiscard]] static std::vector<std::string> Containing(const std::string& needle) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::vector<std::string> hits;
-    for (const auto& line : Lines()) {
-      if (line.find(needle) != std::string::npos) {
-        hits.push_back(line);
-      }
-    }
-    return hits;
-  }
-
-  [[nodiscard]] static std::string All() {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::string out;
-    for (const auto& line : Lines()) {
-      out += line + "\n";
-    }
-    return out;
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* /*location*/, int severity,
-                      const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
-                      const char* format, va_list* args) {
-    if (severity < RCUTILS_LOG_SEVERITY_WARN || severity > MaxSeverity()) {
-      return;
-    }
-    // Value-initialised: on an encoding failure vsnprintf need not terminate.
-    char buffer[2048]{};
-    va_list copy;
-    va_copy(copy, *args);
-    std::vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().emplace_back(buffer);
-  }
-
-  static std::atomic<int>& MaxSeverity() {
-    static std::atomic<int> severity{RCUTILS_LOG_SEVERITY_FATAL};
-    return severity;
-  }
-
-  static std::vector<std::string>& Lines() {
-    static std::vector<std::string> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  rcutils_logging_output_handler_t previous_;
-};
+/// The WARN..FATAL lines logged while it lives (narrowed by the two arguments).
+using ConfigureLog = integrated_bringup::testfx::LogCapture;
 
 TEST_P(ShippedCatchingProfile, AKeyOfEachFragmentReachesTheControllerThatRunsIt) {
   // Main file plus five `include:` fragments, one per function. One mirrored key per fragment is
@@ -3393,7 +3306,7 @@ TEST_F(CatchingVisionTest, AnEmptyCloudIsCountedAsNoTrackAndWarnsNobody) {
   // out, or "no line" would pass with the warning still there.
   std::this_thread::sleep_for(
       std::chrono::milliseconds(::integrated_bringup::logging::kThrottleSlowMs + 100));
-  const ConfigureLog sink{RCUTILS_LOG_SEVERITY_WARN};
+  const ConfigureLog sink{RCUTILS_LOG_SEVERITY_WARN, RCUTILS_LOG_SEVERITY_WARN};
 
   integrated_bringup::testing::CloudSpec idle;
   idle.n = 0;

@@ -16,9 +16,11 @@
 
 #include "arm_lag_fixture.hpp"
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_segment_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
+#include "log_capture_fixture.hpp"
 #include "rtc_controllers/catching/hand_sequencer.hpp"
 #include "rtc_controllers/catching/joint_stop.hpp"
 #include "rtc_controllers/catching/node_follower.hpp"
@@ -42,13 +44,10 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <cstdarg>
-#include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -376,11 +375,7 @@ class SupervisorScenarioTest : public ::testing::Test {
     if (arm) {
       SetArmed(true);
     }
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = MakeState(start_arm);
     initial_mode_ = ctrl_->GetMode();
@@ -443,17 +438,7 @@ class SupervisorScenarioTest : public ::testing::Test {
   }
 
   static ControllerState MakeState(const std::array<double, kUr5eArmDof>& arm) {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    auto& a = state.devices[0];
-    a.num_channels = kUr5eArmDof;
-    a.valid = true;
-    std::copy(arm.begin(), arm.end(), a.positions.begin());
-    auto& h = state.devices[1];
-    h.num_channels = kP1bHandDof;
-    h.valid = true;  // at q_pre (zeros), at rest
-    return state;
+    return integrated_bringup::testfx::MakeArmHandState(arm, kP1bHandDof, kDt);  // hand: q_pre
   }
 
   void PublishNow() {
@@ -472,11 +457,7 @@ class SupervisorScenarioTest : public ::testing::Test {
       }
     }
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - stamp_age_ns_;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, stamp_age_ns_);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);
@@ -4891,83 +4872,17 @@ TEST_F(FaultExtensionTest, AFaultLatchedIntoIdleByAnEstopIsResetInIdleAndArmsAga
 // What parks a real-arm configuration. The park reason is one enum value for
 // every consumed key, so WHICH value is not cleared is asserted on the configure
 // log (the handler is process-global; a single-TU binary can afford it).
-class LogSink {
- public:
-  static void Install() {
-    Clear();
-    Previous() = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(&LogSink::Handler);
-  }
-
-  static void Restore() {
-    if (Previous() != nullptr) {
-      rcutils_logging_set_output_handler(Previous());
-      Previous() = nullptr;
-    }
-  }
-
-  static void Clear() {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().clear();
-  }
-
-  /// Captured lines of `severity` containing every needle.
-  static std::vector<std::string> Matching(int severity, const std::vector<std::string>& needles) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::vector<std::string> hits;
-    for (const auto& [sev, text] : Lines()) {
-      if (sev != severity) {
-        continue;
-      }
-      const bool all = std::all_of(needles.begin(), needles.end(), [&text](const auto& needle) {
-        return text.find(needle) != std::string::npos;
-      });
-      if (all) {
-        hits.push_back(text);
-      }
-    }
-    return hits;
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* /*location*/, int severity,
-                      const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
-                      const char* format, va_list* args) {
-    // Value-initialised: on an encoding failure vsnprintf need not terminate.
-    char buffer[2048]{};
-    va_list copy;
-    va_copy(copy, *args);
-    std::vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().emplace_back(severity, std::string(buffer));
-  }
-
-  static std::vector<std::pair<int, std::string>>& Lines() {
-    static std::vector<std::pair<int, std::string>> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  static rcutils_logging_output_handler_t& Previous() {
-    static rcutils_logging_output_handler_t previous = nullptr;
-    return previous;
-  }
-};
+using LogSink = integrated_bringup::testfx::LogCapture;
 
 class SafetyGateParkTest : public SupervisorScenarioTest {
  protected:
   void SetUp() override {
     SupervisorScenarioTest::SetUp();
-    LogSink::Install();
+    log_.emplace(RCUTILS_LOG_SEVERITY_UNSET);
   }
 
   void TearDown() override {
-    LogSink::Restore();
+    log_.reset();
     SupervisorScenarioTest::TearDown();
   }
 
@@ -5035,6 +4950,7 @@ class SafetyGateParkTest : public SupervisorScenarioTest {
   }
 
   const rclcpp_lifecycle::State prev_;
+  std::optional<LogSink> log_;
 };
 
 TEST_F(SafetyGateParkTest, TheFixtureProfileWithEveryParkKeyClearedActivatesOnTheRealArm) {
@@ -5517,11 +5433,11 @@ class VelocityLaneReportTest : public SupervisorScenarioTest {
  protected:
   void SetUp() override {
     SupervisorScenarioTest::SetUp();
-    LogSink::Install();
+    log_.emplace(RCUTILS_LOG_SEVERITY_UNSET);
   }
 
   void TearDown() override {
-    LogSink::Restore();
+    log_.reset();
     SupervisorScenarioTest::TearDown();
   }
 
@@ -5536,6 +5452,8 @@ class VelocityLaneReportTest : public SupervisorScenarioTest {
                              {std::string(axis) + " velocity lane UNREADABLE"})
         .size();
   }
+
+  std::optional<LogSink> log_;
 };
 
 TEST_F(VelocityLaneReportTest, AnUnreadableVelocityLaneIsWarnedOncePerAxisAndPerEpisode) {

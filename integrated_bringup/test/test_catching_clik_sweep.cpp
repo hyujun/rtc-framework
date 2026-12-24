@@ -20,6 +20,7 @@
 // reference that could never arrive in time.
 
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 #include "ur5e_p1b_test_fixture.hpp"
@@ -270,38 +271,19 @@ class ClikSweepTest : public ::testing::Test {
   }
 
   void StartPublisher() {
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
   }
 
   // Arm at home, both devices valid.
   static ControllerState HomeState() {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    state.devices[0].num_channels = kUr5eArmDof;
-    state.devices[0].valid = true;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      state.devices[0].positions[static_cast<std::size_t>(i)] =
-          kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    state.devices[1].num_channels = integrated_bringup::testfx::kP1bHandDof;
-    state.devices[1].valid = true;
-    return state;
+    return integrated_bringup::testfx::MakeArmHandState(
+        kUr5eHome, integrated_bringup::testfx::kP1bHandDof, kDt);
   }
 
   // Publishes `spec` stamped 5 ms in the past and lets the subscription drain.
   void PublishCloud(const integrated_bringup::testing::CloudSpec& spec) {
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                  std::chrono::system_clock::now().time_since_epoch())
-                                  .count() -
-                              5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);

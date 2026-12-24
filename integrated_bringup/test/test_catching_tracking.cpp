@@ -14,6 +14,7 @@
 
 #include "arm_lag_fixture.hpp"
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 #include "rtc_controllers/catching/catch_pose_ik_batch.hpp"
@@ -123,30 +124,14 @@ class CatchingTrackingTest : public ::testing::Test {
         << "precondition: the planner wakes on the real clock (SetClockForTesting)";
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
 
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
 
     // The measured state starts at the home posture.
     state_ = MakeState(kUr5eHome);
   }
 
   static ControllerState MakeState(const std::array<double, kUr5eArmDof>& arm) {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    auto& a = state.devices[0];
-    a.num_channels = kUr5eArmDof;
-    a.valid = true;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      a.positions[static_cast<std::size_t>(i)] = arm[static_cast<std::size_t>(i)];
-    }
-    auto& h = state.devices[1];
-    h.num_channels = kP1bHandDof;
-    h.valid = true;
-    return state;
+    return integrated_bringup::testfx::MakeArmHandState(arm, kP1bHandDof, kDt);
   }
 
   void PublishPrediction(std::uint64_t sequence, std::uint64_t generation = 42) {
@@ -157,11 +142,7 @@ class CatchingTrackingTest : public ::testing::Test {
     spec.p0 = ball_p0_;
     spec.vel = ball_vel_;
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - 5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);
