@@ -222,7 +222,23 @@
 # the stance thigh. delta 0.04 is outside the flat walk: on the shipped walk,
 # the turn in place and the slow walk the three pairs stay 0.062 m apart or
 # more on these shapes (0.078 on the links' hulls; sim lock-step, 2026-12-24),
-# so the group costs nothing there.
+# so the group costs nothing there. Against the group off, paired over 28
+# cells in one batch (eight flat walks, eight pushes the walk recovers from,
+# twelve it falls to; sim walk evaluation, lock-step, 2026-12-24, gates
+# registered before it on #1329): the flat walks kept their tracking (within
+# 0.004 of the command ratio), per-foot landing spacing (within 5 mm) and
+# solve failures, plan holds and rejects (none); only the right side step came
+# inside the band (2 % of its ticks, closest 0.036 m). No push was lost to it,
+# and the one recovered push whose shank touched the other thigh with it off
+# stopped 0.005 m short with it on.
+# What it does not do: in the twelve pushes the walk falls to, the shank –
+# thigh overlap stayed (3 – 7 mm on the links, in every cell, as with it off)
+# and the fall came at the same time. The plans of the first four solves after
+# the push do not reach the band, so the barrier is zero in them; the legs
+# then close the 0.04 m in about 50 ms, less than one MPC period, and the last
+# solves end at the iteration cap. mu 6000 and 24000 changed none of it (four
+# of those pushes, same day), so mu stays at the arms' 1500 — the overlap there
+# is where a fall ends, not something this cost's weight decides.
 #
 # 32 nodes × 0.035 s = 1.12 s (the reference: 1.1 s, its last interval 0.015 s).
 # The reference integrates with RK4; the two offered here are semi-implicit
