@@ -1,18 +1,5 @@
-"""Headless tests for demo_controller_gui's posture sequence (Sequence tab).
-
-What these tests hold:
-
-- the step list: times on a 0.01 s grid, the file round trip, changing every
-  step's time at once,
-- the check before a run: all steps resolve to hand targets or nothing is sent,
-- the run: a step ends on time AND arrival, once ends after one pass and loop
-  goes round, and every reason a run ends on its own,
-- the ``app.py`` wiring pytest can see: a step is published from the completion
-  of the speed set, only the hand is commanded, nothing goes out after Stop,
-  and the other senders are refused while a run plays.
-
-Tk layout is checked at runtime, as for every other panel.
-"""
+"""Headless tests for demo_controller_gui's posture sequence (Sequence tab): step list,
+pre-run check, run state machine and the ``app.py`` wiring. Tk layout is checked at runtime."""
 
 from __future__ import annotations
 
@@ -48,6 +35,7 @@ from integrated_bringup.demo_gui.sequence import (
     step_problem,
     with_all_times,
 )
+from integrated_bringup.demo_gui.shipped import content_hash
 
 _PRESETS = {
     "open": {"type": "open", "positions_deg": [0.0, 0.0], "grasp_time": 1.0},
@@ -61,14 +49,12 @@ _PRESETS = {
     "ten_dof": {"type": "open", "positions_deg": [0.0] * 10, "grasp_time": 1.0},
 }
 
-# ── Step list ────────────────────────────────────────────────────────────────
-
 
 def test_times_sit_on_the_hundredth_of_a_second_grid():
     step = SequenceStep("open", 0.126, 0.004)
     assert step.time_s == pytest.approx(0.13) and step.dwell_s == 0.0
     assert SequenceStep("open", 1.005, 0.015).dwell_s in (0.01, 0.02)
-    # 0.07 is not representable; the stored value is still exactly the 2-digit one.
+    # 0.07 is not representable; the stored value is still the 2-digit one.
     assert repr(SequenceStep("open", 0.07).time_s) == "0.07"
 
 
@@ -141,9 +127,6 @@ def test_malformed_steps_are_dropped_not_guessed():
     assert normalize_sequence_file({"tolerance_deg": 500}).tolerance_deg == seq.MAX_TOLERANCE_DEG
 
 
-# ── Check before a run ───────────────────────────────────────────────────────
-
-
 def test_steps_resolve_to_the_presets_hand_targets_only():
     steps = (SequenceStep("open", 0.5), SequenceStep("close", 0.75, 0.2))
     resolved, problem = resolve_steps(steps, _PRESETS, 2)
@@ -187,8 +170,6 @@ def test_a_run_plays_its_snapshot_not_the_live_presets():
     del presets["a"]
     assert resolved[0].target_rad == pytest.approx((math.radians(10.0),) * 2)
 
-
-# ── The run ──────────────────────────────────────────────────────────────────
 
 _A = ResolvedStep("a", (0.0, 0.0), 0.5, 0.0)
 _B = ResolvedStep("b", (1.0, 1.0), 0.25, 0.2)
@@ -312,9 +293,6 @@ def test_a_completion_of_an_earlier_run_is_not_taken_for_this_one():
     assert runner.state == SENDING
 
 
-# ── Every way a run ends on its own ──────────────────────────────────────────
-
-
 @pytest.mark.parametrize("state", ["sending", "moving", "dwelling"])
 def test_a_block_ends_the_run_in_any_state(state):
     runner = _started((_B, _A))
@@ -347,8 +325,7 @@ def test_a_send_that_never_completes_ends_the_run():
 
 
 def test_an_unreached_target_times_out_naming_the_joint():
-    """A joint held short of its target (a clamp, an end stop) must end the
-    run, not let the next step go out on top of it."""
+    """A joint held short of its target must end the run, not let the next step go out."""
     runner = _started((_B,))
     _send(runner, 0.0)
     short = (1.0, 1.0 - math.radians(6.2))
@@ -395,9 +372,6 @@ def test_the_status_line_names_cycle_step_and_phase():
     runner = _started(mode=MODE_LOOP)
     _send(runner, 0.0)
     assert runner.status(0.3) == "playing (loop) — cycle 1, step 1/2 'a': moving 0.3 / 0.50 s"
-
-
-# ── app.py wiring ────────────────────────────────────────────────────────────
 
 
 def test_the_run_loop_is_not_coarser_than_the_time_grid():
@@ -619,8 +593,8 @@ class _OneSeverityPerCallSite:
 
 
 def test_the_end_of_a_run_unlocks_the_tab_and_logs_at_either_severity():
-    """An aborted run after a finished one used to raise in rclpy's logger
-    (one call site, two severities) before the tab was unlocked."""
+    """An aborted run after a finished one used to raise in rclpy's logger (one call site, two
+    severities) before the tab was unlocked."""
     logger, order = _OneSeverityPerCallSite(), []
     gui = SimpleNamespace(
         _sequence_runner=SimpleNamespace(result="done", aborted=False, cycle=1),
@@ -634,9 +608,6 @@ def test_the_end_of_a_run_unlocks_the_tab_and_logs_at_either_severity():
     assert [level for level, _ in logger.lines] == ["info", "warn"]
     assert order[:3] == ["unlock", "paint True", "log"]
     assert gui._sequence_message == "aborted — x"
-
-
-# ── next_at_pct: the early handover ──────────────────────────────────────────
 
 
 def test_a_switch_point_is_a_whole_percent_within_range():
@@ -670,8 +641,6 @@ def test_the_file_reads_the_switch_point_leniently():
 
 
 def test_the_switch_point_is_saved_only_when_set_and_an_old_file_keeps_its_code(tmp_path):
-    from integrated_bringup.demo_gui.shipped import content_hash
-
     old = {
         "steps": [
             {"preset": "open", "time_s": 1.0, "dwell_s": 0.5},
@@ -703,8 +672,8 @@ def test_resolve_carries_the_switch_point():
     assert resolved[0].next_at_pct == 30
 
 
-# Wave fixtures: w1 hands over at 40 % of 1 s, s settles (0.5 s), far apart
-# so a switch cannot be mistaken for an arrival.
+# Wave fixtures: w hands over at 40 % of 1 s, s settles (0.5 s); poses far apart so a switch
+# cannot be mistaken for an arrival.
 _W = ResolvedStep("w", (1.0, 1.0), 1.0, 0.0, 40)
 _S = ResolvedStep("s", (0.0, 0.0), 0.5, 0.0)
 _FAR = (0.0, 0.0)  # far from _W's target
@@ -747,12 +716,18 @@ def test_the_switch_point_counts_from_the_publish_of_the_longer_plan():
     assert runner.tick(0.8, _FAR, 0.0) is _S
 
 
-def test_the_last_step_of_a_once_run_settles():
+def _on_last_step(mode=MODE_LOOP):
+    """_S has arrived and `last` (switch at 40 %) was published at 0.5 s."""
     last = ResolvedStep("l", (1.0, 1.0), 0.5, 0.0, 40)
-    runner = _wave((_S, last), MODE_ONCE)
+    runner = _wave((_S, last), mode)
     _send(runner, 0.0)
     runner.tick(0.5, _FAR, 0.0)  # _S arrives, hands out `last`
     runner.on_sent(runner.token, 0.5, "", 0.0)
+    return runner, last
+
+
+def test_the_last_step_of_a_once_run_settles():
+    runner, _ = _on_last_step(MODE_ONCE)
     assert runner.tick(2.0, _FAR, 0.0) is None and runner.running  # 40 % passed, not arrived
     assert "→ next" not in runner.status(2.0)
     runner.tick(2.1, (1.0, 1.0), 0.0)
@@ -760,11 +735,7 @@ def test_the_last_step_of_a_once_run_settles():
 
 
 def test_a_stop_at_cycle_end_asked_before_the_last_switch_makes_it_settle():
-    last = ResolvedStep("l", (1.0, 1.0), 0.5, 0.0, 40)
-    runner = _wave((_S, last))
-    _send(runner, 0.0)
-    runner.tick(0.5, _FAR, 0.0)
-    runner.on_sent(runner.token, 0.5, "", 0.0)
+    runner, _ = _on_last_step()
     runner.stop_at_cycle_end()
     assert runner.tick(2.0, _FAR, 0.0) is None and runner.index == 1
     runner.tick(2.1, (1.0, 1.0), 0.0)
@@ -772,11 +743,7 @@ def test_a_stop_at_cycle_end_asked_before_the_last_switch_makes_it_settle():
 
 
 def test_a_stop_at_cycle_end_asked_after_the_last_switch_runs_the_next_pass():
-    last = ResolvedStep("l", (1.0, 1.0), 0.5, 0.0, 40)
-    runner = _wave((_S, last))
-    _send(runner, 0.0)
-    runner.tick(0.5, _FAR, 0.0)
-    runner.on_sent(runner.token, 0.5, "", 0.0)
+    runner, last = _on_last_step()
     assert runner.tick(0.7, _FAR, 0.0) is _S  # `last` switched back to the first step
     assert runner.cycle == 1
     runner.stop_at_cycle_end()
@@ -864,9 +831,8 @@ def test_a_step_entered_by_arrival_keeps_the_plain_timeout():
 
 
 def test_the_stretch_bound_is_the_controller_planners():
-    """RETARGET_STRETCH_MAX mirrors rtc_controllers' continuous-retarget
-    planner: its duration grows by 1.25 per step, and its test holds every plan
-    within 1.25³ × the base. A change there must move this constant too."""
+    """RETARGET_STRETCH_MAX mirrors rtc_controllers' continuous-retarget planner (duration
+    grows 1.25x per step, its test bounds every plan by 1.25³ × base)."""
     root = Path(__file__).resolve().parents[2] / "rtc_controllers"
     header = (root / "include/rtc_controllers/trajectory/continuous_retarget.hpp").read_text()
     sweep = (root / "test/test_continuous_retarget.cpp").read_text()

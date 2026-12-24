@@ -1,22 +1,12 @@
-"""Unit tests for the demo_controller_gui pull-estimate panel state machine.
+"""demo_gui pull-estimate panel state machine (``demo_gui.pull``), no Tk / rclpy Node.
 
-Pure-Python (no Tk mainloop, no rclpy Node, no ROS graph): everything under
-test lives in ``demo_gui.pull``, which is why the render state machine was
-split out of ``app.py`` in the first place. The acceptance criteria are #234
-PR-C 1..6:
-
-1. one immutable snapshot, never a mix of two ticks
-2. badge priority SLIP RISK > NO SLIP RISK > UNKNOWN > STALE/UNAVAILABLE
-3. pull vector gated on `valid`, contact diagnostics rendered outside it
-4. every PullEstimate field stored, plus source / age / frame
-5. a rewire drops the previous controller's values
-6. peak-hold across the 5 Hz refresh window
-
-The one exception is AC-5, which asserts against ``app.py``'s reset helper —
-importing the module is enough (it does not build widgets at import time).
+Acceptance criteria are #234 PR-C 1..6 (the AC-n references below): immutable snapshot, badge
+priority, ``valid`` gating, every PullEstimate field stored, rewire reset, peak-hold.
 """
 
 import dataclasses
+import inspect
+import re
 import threading
 
 import pytest
@@ -51,6 +41,20 @@ from rtc_msgs.msg import GraspState, PullEstimate, WbcState
 # Fields the GUI adds on top of the wire message.
 _GUI_ONLY_FIELDS = {"source", "recv_monotonic", "frame_id"}
 
+_INVALID_REASONS = (
+    PullEstimate.INVALID_NOT_INITIALIZED,
+    PullEstimate.INVALID_DEGENERATE_NORMAL,
+    PullEstimate.INVALID_REQUIRED_CONTACT,
+    PullEstimate.INVALID_INSUFFICIENT_CONTACTS,
+)
+
+
+def _app():
+    """Lazy: app.py imports tkinter at module level."""
+    from integrated_bringup.demo_gui import app
+
+    return app
+
 
 def _msg(parent=GraspState, *, frame_id="base_link", **pull_kwargs):
     """Build a parent message carrying a PullEstimate with the given overrides."""
@@ -65,26 +69,18 @@ def _snap(*, now=100.0, source=SOURCE_GRASP, frame_id="base_link", **pull_kwargs
     return PullSnapshot.from_message(_msg(frame_id=frame_id, **pull_kwargs), source, now)
 
 
-# ── AC-1: one immutable snapshot ─────────────────────────────────────────────
-
-
 def test_snapshot_is_frozen():
-    """The renderer holds a reference across a whole frame; the callback must
-    not be able to edit it out from under the render."""
+    """The renderer holds a reference across a whole frame."""
     snap = _snap(magnitude=1.0)
     with pytest.raises(dataclasses.FrozenInstanceError):
         snap.magnitude = 2.0
 
 
 def test_snapshot_never_mixes_two_ticks():
-    """Two ticks produce two independent snapshots. The regression this guards
-    is the pre-PR-C layout: six loose attributes written one at a time, where a
-    render landing mid-write saw tick A's magnitude with tick B's valid flag."""
+    """Guards the pre-PR-C loose attributes, where a render mid-write mixed two ticks."""
     tick_a = _snap(now=10.0, magnitude=5.0, valid=True, valid_contact_count=3)
     tick_b = _snap(now=11.0, magnitude=0.0, valid=False, valid_contact_count=0)
 
-    # tick_a is untouched by the later store, and each snapshot is internally
-    # consistent — the pairing of magnitude with valid can never cross ticks.
     assert (tick_a.magnitude, tick_a.valid, tick_a.valid_contact_count) == (5.0, True, 3)
     assert (tick_b.magnitude, tick_b.valid, tick_b.valid_contact_count) == (0.0, False, 0)
     assert tick_a.recv_monotonic != tick_b.recv_monotonic
@@ -97,24 +93,17 @@ def test_unavailable_is_a_shared_never_received_sentinel():
     assert PULL_UNAVAILABLE.is_stale(123.0) is True
 
 
-# ── AC-4: every wire field is stored ─────────────────────────────────────────
-
-
 def test_snapshot_covers_every_pull_estimate_field():
-    """Storage coverage is asserted against the message definition, not a
-    hand-written list: a future PullEstimate field fails this test instead of
-    being silently dropped by the GUI (the #234 P-8 regression, where 6 of 17
-    fields were kept)."""
+    """Asserted against the message definition, so a new field fails here instead of being
+    silently dropped (#234 P-8)."""
     wire_fields = set(PullEstimate.get_fields_and_field_types())
     stored = {f.name for f in dataclasses.fields(PullSnapshot)}
     assert wire_fields <= stored, f"not stored by the GUI: {sorted(wire_fields - stored)}"
-    # And nothing extra beyond the deliberate GUI-side additions.
     assert stored - wire_fields == _GUI_ONLY_FIELDS
 
 
 def test_from_message_round_trips_every_field():
-    """Each field arrives with its own value — a copy/paste slip that wired two
-    fields to the same source would survive the coverage test above."""
+    """A copy/paste slip wiring two fields to one source survives the coverage test above."""
     msg = _msg(
         force=[1.0, 2.0, 3.0],
         force_inplane=[4.0, 5.0],
@@ -157,8 +146,7 @@ def test_from_message_round_trips_every_field():
 
 
 def test_both_parent_messages_are_read_identically():
-    """GraspState and WbcState embed the same PullEstimate, which is what lets
-    one helper serve both callbacks."""
+    """GraspState and WbcState embed the same PullEstimate, so one helper serves both."""
     kwargs = {"magnitude": 3.0, "valid": True, "contact_mask": 0b0011}
     from_grasp = PullSnapshot.from_message(_msg(GraspState, **kwargs), SOURCE_GRASP, 1.0)
     from_wbc = PullSnapshot.from_message(_msg(WbcState, **kwargs), SOURCE_WBC, 1.0)
@@ -178,16 +166,11 @@ def test_age_and_frame_are_rendered():
 
 
 def test_age_uses_receive_time_and_never_goes_negative():
-    """Age is receiver-side by construction: the question is 'is this process
-    still hearing from that controller', which the publisher's stamp cannot
-    answer. The clamp keeps a caller that passes an earlier `now` from
-    rendering a negative age."""
+    """Age is receiver-side; the clamp covers a caller passing an earlier `now`."""
     snap = _snap(now=100.0)
     assert snap.age_s(100.5) == pytest.approx(0.5)
     assert snap.age_s(99.0) == 0.0
 
-
-# ── AC-2: badge priority ─────────────────────────────────────────────────────
 
 _FRESH = 100.0
 
@@ -195,14 +178,8 @@ _FRESH = 100.0
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
     [
-        # fresh + slip_risk wins over everything else on a fresh tick, including
-        # an invalid vector — slip is evaluated outside the `valid` gate (P-7).
-        #
-        # The `valid: False` rows carry an invalid_reason because that is what
-        # the wire contract says an invalid tick looks like ("INVALID_NONE iff
-        # valid", PullEstimate.msg). Leaving it at INVALID_NONE would exercise a
-        # state no estimator can emit — and one that now means something else
-        # entirely (no estimator ran at all; see the presence tests below).
+        # Slip is evaluated outside the `valid` gate (P-7). Invalid rows carry a reason because
+        # the wire contract is "INVALID_NONE iff valid"; NONE would mean no estimator ran.
         ({"slip_risk": True, "valid": True}, BADGE_SLIP),
         (
             {
@@ -229,8 +206,7 @@ def test_badge_priority_on_fresh_ticks(kwargs, expected):
 
 
 def test_badge_stale_outranks_every_fresh_state():
-    """A slip flag from a publisher that has gone quiet must not keep alarming;
-    conversely a stale `valid` tick must not read as healthy."""
+    """A quiet publisher's slip must not keep alarming, nor its `valid` read as healthy."""
     for kwargs in ({"slip_risk": True}, {"valid": True}, {}):
         snap = _snap(now=_FRESH, **kwargs)
         badge = badge_state(snap, _FRESH + PULL_STALE_AFTER_S + 0.01)
@@ -251,11 +227,8 @@ def test_badge_unavailable_when_nothing_received():
 
 
 def test_badge_estop_overrides_a_fresh_tick():
-    """E-STOP keeps publishing (#234 P-1 guarantees a row every tick), but
-    StageEstopPullTick drives the estimator with an all-invalid span and a zero
-    normal — so the tick reports INVALID_DEGENERATE_NORMAL. Reporting that as
-    'UNKNOWN: degenerate normal' would name a geometry failure that never
-    happened."""
+    """E-STOP ticks carry INVALID_DEGENERATE_NORMAL (#234 P-1); showing that cause would
+    name a geometry failure that never happened."""
     snap = _snap(now=_FRESH, valid=False, invalid_reason=PullEstimate.INVALID_DEGENERATE_NORMAL)
     badge = badge_state(snap, _FRESH, estop_active=True)
     assert badge.text == BADGE_UNAVAILABLE
@@ -263,14 +236,8 @@ def test_badge_estop_overrides_a_fresh_tick():
 
 
 def test_badge_unknown_carries_the_wire_cause():
-    """PR-B put `invalid_reason` on the wire precisely so the UNKNOWN badge does
-    not collapse every failure into a bare valid=False."""
-    for reason in (
-        PullEstimate.INVALID_NOT_INITIALIZED,
-        PullEstimate.INVALID_DEGENERATE_NORMAL,
-        PullEstimate.INVALID_REQUIRED_CONTACT,
-        PullEstimate.INVALID_INSUFFICIENT_CONTACTS,
-    ):
+    """The UNKNOWN badge must not collapse every failure into a bare valid=False."""
+    for reason in _INVALID_REASONS:
         badge = badge_state(_snap(now=_FRESH, valid=False, invalid_reason=reason), _FRESH)
         assert badge.text == BADGE_UNKNOWN
         assert badge.detail == invalid_reason_label(reason)
@@ -278,15 +245,8 @@ def test_badge_unknown_carries_the_wire_cause():
 
 
 def test_badge_reports_a_message_with_no_estimator_behind_it():
-    """A controller whose pull estimator is not wired never writes
-    ``grasp_state_.pull``, but SetupGraspStatePublisher copies the block onto
-    the wire every tick regardless — so a *fresh* GraspState arrives carrying
-    the default-constructed POD (all zeros, valid=False, INVALID_NONE).
-
-    Labelling that with _INVALID_LABELS[INVALID_NONE] read "UNKNOWN: valid":
-    a self-contradicting badge that named an estimate failure which never
-    happened. It is a distinct state and has to read as one.
-    """
+    """An unwired estimator still publishes a fresh, all-default block (valid=False,
+    INVALID_NONE), which used to read as "UNKNOWN: valid"."""
     snap = PullSnapshot.from_message(GraspState(), SOURCE_GRASP, _FRESH)
     assert snap.estimated is False
 
@@ -296,10 +256,8 @@ def test_badge_reports_a_message_with_no_estimator_behind_it():
 
 
 def test_no_estimator_blanks_the_all_zero_block():
-    """The other half of the same bug: the never-written block is all zeros, so
-    rendering it as trusted showed "0.00 N" / "0.00" — the exact "a zero and a
-    non-estimate must not look alike" failure the placeholder exists for
-    (#234 P-3). Provenance still renders: the controller *is* alive."""
+    """The all-zero never-written block must not render as "0.00 N" (#234 P-3); provenance
+    still renders because the controller is alive."""
     render = build_render(PullSnapshot.from_message(GraspState(), SOURCE_GRASP, _FRESH), _FRESH)
     assert render.trusted is False
     for key in set(VECTOR_FIELDS) | set(DIAGNOSTIC_FIELDS):
@@ -310,21 +268,14 @@ def test_no_estimator_blanks_the_all_zero_block():
 
 
 def test_estimated_accepts_every_contract_valid_tick():
-    """`estimated` must reject exactly one state — the off-contract
-    (valid=False, INVALID_NONE) pair — and nothing an estimator can emit."""
+    """Only the off-contract (valid=False, INVALID_NONE) pair is rejected."""
     assert _snap(now=_FRESH, valid=True, invalid_reason=PullEstimate.INVALID_NONE).estimated
-    for reason in (
-        PullEstimate.INVALID_NOT_INITIALIZED,
-        PullEstimate.INVALID_DEGENERATE_NORMAL,
-        PullEstimate.INVALID_REQUIRED_CONTACT,
-        PullEstimate.INVALID_INSUFFICIENT_CONTACTS,
-    ):
+    for reason in _INVALID_REASONS:
         assert _snap(now=_FRESH, valid=False, invalid_reason=reason).estimated, reason
 
 
 def test_badge_key_covers_detail():
-    """The Tk dirty-check keys off `key`; a detail-only change (same badge, new
-    cause) still has to repaint."""
+    """The Tk dirty-check uses `key`: a detail-only change must repaint."""
     a = badge_state(
         _snap(now=_FRESH, invalid_reason=PullEstimate.INVALID_REQUIRED_CONTACT), _FRESH
     )
@@ -335,24 +286,18 @@ def test_badge_key_covers_detail():
     assert a.key != b.key
 
 
-# ── AC-3: valid gate vs partial-contact diagnostics ──────────────────────────
-
-
 def _all_keys():
     return set(VECTOR_FIELDS) | set(DIAGNOSTIC_FIELDS) | set(SOURCE_FIELDS)
 
 
 def test_render_emits_exactly_the_declared_fields():
-    """The panel builds one widget per emitted key, so a key the render emits
-    without a widget is a KeyError at 5 Hz."""
+    """One widget per emitted key: an extra key is a KeyError at 5 Hz."""
     render = build_render(_snap(now=_FRESH), _FRESH)
     assert set(render.values) == _all_keys()
 
 
 def test_invalid_tick_blanks_the_vector_but_keeps_diagnostics():
-    """The AC-3 core: a required-role dropout invalidates the pull vector while
-    the tips still holding can still be slipping. Blanking the diagnostics along
-    with the vector would hide exactly the case the panel exists for."""
+    """A required-role dropout invalidates the vector while holding tips can still slip."""
     snap = _snap(
         now=_FRESH,
         valid=False,
@@ -414,10 +359,7 @@ def test_valid_tick_renders_the_vector():
 
 
 def test_plane_normal_survives_an_invalid_tick_but_basis_x_does_not():
-    """PullEstimate.msg: a tick can carry a usable normal but no basis (the
-    plane was fine, a required tip dropped out). basis_x is zero on any tick
-    that was not valid, so gating the two the same way would either hide a good
-    normal or render a zero vector as if it meant something."""
+    """basis_x is zero on any invalid tick but the normal may be usable (PullEstimate.msg)."""
     snap = _snap(
         now=_FRESH,
         valid=False,
@@ -431,8 +373,7 @@ def test_plane_normal_survives_an_invalid_tick_but_basis_x_does_not():
 
 
 def test_stale_blanks_everything_except_provenance():
-    """When the badge says STALE the numbers are gone — but *which* controller
-    went quiet and how long ago is exactly what is still needed."""
+    """STALE blanks the numbers but keeps which controller went quiet and when."""
     snap = _snap(now=_FRESH, valid=True, magnitude=1.0, friction_utilization=0.5)
     render = build_render(snap, _FRESH + PULL_STALE_AFTER_S + 1.0)
     assert render.trusted is False
@@ -443,17 +384,14 @@ def test_stale_blanks_everything_except_provenance():
 
 
 def test_estop_blanks_diagnostics_too():
-    """The E-STOP badge and the field gates are derived from the same decision,
-    so the panel can never show live-looking numbers under an UNAVAILABLE
-    header."""
+    """The E-STOP badge and field gates come from one decision."""
     render = build_render(_snap(now=_FRESH, friction_utilization=0.4), _FRESH, estop_active=True)
     assert render.trusted is False
     assert render.values["friction_util"] == PLACEHOLDER
 
 
 def test_gate_is_derived_from_the_badge():
-    """Cross-check across the whole state space: `trusted` must be exactly
-    'the badge is not STALE/UNAVAILABLE'."""
+    """`trusted` is exactly 'the badge is not STALE/UNAVAILABLE'."""
     cases = [
         (PULL_UNAVAILABLE, _FRESH, False),
         (_snap(now=_FRESH), _FRESH, False),
@@ -466,9 +404,6 @@ def test_gate_is_derived_from_the_badge():
         blanked = render.badge.text in (BADGE_STALE, BADGE_UNAVAILABLE)
         assert render.trusted is not blanked
         assert render.vector_ok == (render.trusted and snap.valid)
-
-
-# ── AC-3/4 helpers: labels ───────────────────────────────────────────────────
 
 
 def test_basis_labels_cover_every_wire_value():
@@ -484,9 +419,7 @@ def test_basis_labels_cover_every_wire_value():
 
 
 def test_basis_is_shown_as_the_rule_not_an_axis_name():
-    """force_inplane[0] is the configured reference component only under
-    BASIS_REFERENCE; naming an axis under the fallbacks would be a lie
-    (#234 P-11)."""
+    """Only BASIS_REFERENCE names an axis (#234 P-11)."""
     for value, expected in (
         (PullEstimate.BASIS_REFERENCE, "reference"),
         (PullEstimate.BASIS_CARRY, "carry"),
@@ -497,8 +430,7 @@ def test_basis_is_shown_as_the_rule_not_an_axis_name():
 
 
 def test_mask_label_is_lsb_first():
-    """Bit k is contact k in the estimator's configured tip order, so the string
-    must read in tip order — the opposite of a binary literal."""
+    """Bit k is contact k in tip order — the opposite of a binary literal."""
     assert mask_label(0b0001, 4) == "#..."
     assert mask_label(0b1000, 4) == "...#"
     assert mask_label(0b0000, 4) == "...."
@@ -506,26 +438,21 @@ def test_mask_label_is_lsb_first():
 
 
 def test_mask_label_flags_contacts_past_the_panel_slots():
-    """The slot count is the GUI's fingertip roster; the masks are uint8 and
-    sized by the estimator's tip list. They agree for every robot shipped
-    today, but a wider estimator must not have contacts silently vanish."""
+    """A wider estimator's contacts must not silently vanish from the uint8 masks."""
     assert mask_label(0b10000, 4) == "....+"
     assert mask_label(0b10001, 4) == "#...+"
     assert mask_label(0b1111, 4) == "####"
 
 
 def test_contact_and_touch_masks_render_independently():
-    """The two masks are different sets (touch is axis-independent and includes
-    the thumb), so 'nothing is touching' stays distinguishable from a
-    thumb-only grasp."""
+    """Touch includes the thumb, so a thumb-only grasp differs from no touch."""
     render = build_render(
         _snap(
             now=_FRESH,
             contact_mask=0b0010,
             touch_mask=0b1011,
             valid_contact_count=1,
-            # An invalid tick per the wire contract, not a never-written block:
-            # the diagnostics are only rendered when something estimated them.
+            # A real invalid tick: diagnostics render only if something estimated them.
             invalid_reason=PullEstimate.INVALID_INSUFFICIENT_CONTACTS,
         ),
         _FRESH,
@@ -538,13 +465,8 @@ def test_format_vec_precision():
     assert format_vec((0.0, -0.005, 1.2345)) == "(0.00, -0.01, 1.23)"
 
 
-# ── AC-6: peak-hold across the refresh window ────────────────────────────────
-
-
 def test_peak_hold_reports_the_frame_peak_not_the_last_sample():
-    """The wire runs at control_rate and the panel at 5 Hz, so sampling the
-    newest snapshot shows roughly one tick in a hundred — precisely the ticks
-    where a transient slip spike is invisible."""
+    """Sampling the newest snapshot at 5 Hz would miss transient slip spikes."""
     hold = PullPeakHold()
     spike = _snap(now=_FRESH, friction_utilization=0.95, slip_risk=True)
     for snap in (
@@ -564,8 +486,7 @@ def test_peak_hold_reports_the_frame_peak_not_the_last_sample():
 
 
 def test_peak_hold_is_consumed_each_frame():
-    """Not a decaying hold: the value shown belongs to the frame just ended, so
-    a spike is visible for one frame and a quiet frame reads quiet."""
+    """Not a decaying hold: a spike shows for one frame only."""
     hold = PullPeakHold()
     hold.observe(_snap(now=_FRESH, friction_utilization=0.9, slip_risk=True))
     quiet = _snap(now=_FRESH, friction_utilization=0.1)
@@ -581,16 +502,14 @@ def test_peak_hold_is_consumed_each_frame():
 
 
 def test_peak_hold_with_no_samples_returns_the_snapshot_unchanged():
-    """A frame during which nothing arrived has no peak to report — reporting a
-    zero peak would erase the last known value and read as 'no slip'."""
+    """An empty frame reporting a zero peak would read as 'no slip'."""
     hold = PullPeakHold()
     snap = _snap(now=_FRESH, friction_utilization=0.6, slip_risk=True)
     assert hold.merge_into(snap) is snap
 
 
 def test_peak_hold_never_downgrades_the_snapshot():
-    """merge_into takes the max / OR, so a frame whose samples were all quieter
-    than the newest tick cannot mask that tick's own value."""
+    """A frame of quieter samples cannot mask the newest tick's value (max / OR)."""
     hold = PullPeakHold()
     hold.observe(_snap(now=_FRESH, friction_utilization=0.1, slip_risk=False))
     latest = _snap(now=_FRESH, friction_utilization=0.7, slip_risk=True)
@@ -600,19 +519,11 @@ def test_peak_hold_never_downgrades_the_snapshot():
 
 
 def test_peak_hold_serialises_observe_against_the_drain():
-    """`observe` runs on the rclpy executor thread and `consume` on the Tk
-    thread, and every update is a read-modify-write (`max`, `or`, `+= 1`) that
-    the GIL does not make atomic. An `observe` landing between `consume`'s read
-    and its clear writes the just-drained peak back — carrying a spike into a
-    frame it does not belong to — and a lost `samples` increment makes
-    `merge_into` see an empty frame and drop that spike from the panel
-    entirely.
+    """`observe` (executor thread) vs `consume` (Tk thread): the read-modify-writes are not
+    atomic, so a spike could leak into the next frame or be lost.
 
-    Asserted structurally (does `observe` block while the accumulator is being
-    drained?) rather than by hammering it from N threads: a throughput race
-    does not reliably reproduce under CPython's specialising interpreter — the
-    unlocked version passes 8000-sample runs — so such a test would pass with
-    the lock removed and guard nothing.
+    Asserted structurally (observe blocks during a drain): a thread-hammering race does not
+    reproduce under CPython, so it would pass without the lock.
     """
     hold = PullPeakHold()
     spike = _snap(now=_FRESH, friction_utilization=0.9, slip_risk=True)
@@ -630,8 +541,7 @@ def test_peak_hold_serialises_observe_against_the_drain():
 
 
 def test_peak_hold_reset_drops_the_previous_source():
-    """A peak belongs to the controller that produced it — a rewire must not
-    carry it into the next controller's first frame."""
+    """A rewire must not carry one controller's peak into the next."""
     hold = PullPeakHold()
     hold.observe(_snap(now=_FRESH, friction_utilization=0.99, slip_risk=True))
     hold.reset()
@@ -650,18 +560,9 @@ def test_peak_hold_is_not_applied_to_an_unavailable_snapshot():
     assert hold.merge_into(PULL_UNAVAILABLE) is PULL_UNAVAILABLE
 
 
-# ── AC-5: a rewire drops the previous controller's values ────────────────────
-
-
 def test_rewire_resets_controller_sourced_state():
-    """`_rewire_owned_topics` used to recreate the subscription handles and
-    leave the values they had fed in place, so a controller switch showed the
-    previous controller's pull numbers as if they were live (#234 P-10).
-
-    Driven against the reset helper directly — the surrounding method destroys
-    and recreates rclpy handles, which needs a live node.
-    """
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
+    """A controller switch must not show the previous controller's values as live (#234 P-10).
+    Driven against the reset helper: the surrounding method needs a live node."""
 
     class _State:
         pass
@@ -671,25 +572,21 @@ def test_rewire_resets_controller_sourced_state():
     state._pull_peak = PullPeakHold()
     state._pull_peak.observe(state._pull)
     state._wbc_active = True
-    # The helper also drops the task-frame state (#292) — the tf buffer and the
-    # frame selection are controller-sourced too. Covered by
-    # test_demo_gui_task_frame; stubbed here so this test still reaches the
-    # pull assertions below.
+    # Task-frame state is also reset (#292, covered by test_demo_gui_task_frame).
     state._tf_buffer = None
     state._task_frame = TaskFrameSelector("tool0_actual")
     state._task_pose_valid = True
 
-    DemoControllerGUI._reset_controller_sourced_state(state)
+    _app().DemoControllerGUI._reset_controller_sourced_state(state)
 
     assert state._pull is PULL_UNAVAILABLE
     assert state._pull_peak.samples == 0
     assert state._pull_peak.slip_risk is False
     assert state._pull_peak.friction_utilization == 0.0
-    # The phase-label source flag goes with it: a stale True decodes the next
-    # controller's phase against the WBC enum instead of the Force-PI one.
+    # A stale True would decode the next controller's phase against the WBC enum.
     assert state._wbc_active is False
 
-    # And the panel renders as never-received rather than as the old values.
+    # And the panel renders as never-received.
     render = build_render(state._pull_peak.merge_into(state._pull), _FRESH)
     assert render.badge.text == BADGE_UNAVAILABLE
     for key in set(VECTOR_FIELDS) | set(DIAGNOSTIC_FIELDS):
@@ -697,29 +594,14 @@ def test_rewire_resets_controller_sourced_state():
 
 
 def test_rewire_reset_is_called_by_rewire_owned_topics():
-    """Guards the wiring itself: the helper is only useful if the rewire path
-    actually calls it."""
-    import inspect
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    source = inspect.getsource(DemoControllerGUI._rewire_owned_topics)
+    source = inspect.getsource(_app().DemoControllerGUI._rewire_owned_topics)
     assert "_reset_controller_sourced_state()" in source
 
 
 def test_panel_declares_a_widget_for_every_rendered_field():
-    """The render/widget key contract. ``_refresh_pull_panel`` indexes
-    ``self._pull_labels[key]`` for every key ``build_render`` emits, so a
-    mismatch is a KeyError five times a second — and neither side alone can
-    catch it. Asserted against the panel builder's source so it also holds on a
-    headless machine, where the Tk smoke test below skips.
-    """
-    import inspect
-    import re
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    source = inspect.getsource(DemoControllerGUI._build_pull_panel)
+    """``_refresh_pull_panel`` indexes a widget per ``build_render`` key. Checked against the
+    builder's source so it holds headless, where the Tk smoke test skips."""
+    source = inspect.getsource(_app().DemoControllerGUI._build_pull_panel)
     declared = set(re.findall(r'\("[^"]+:",\s*"([a-z_]+)"\)', source))
     emitted = set(build_render(_snap(now=_FRESH), _FRESH).values)
     assert declared == emitted, (
@@ -729,13 +611,11 @@ def test_panel_declares_a_widget_for_every_rendered_field():
 
 
 def test_panel_renders_every_state_against_real_widgets():
-    """End-to-end over the actual Tk widgets: build the panel, drive it through
-    every badge state, and read the rendered text back. Skips without a display
-    (the key contract above is the headless guard)."""
+    """Drive the real widgets through every badge state; skips without a display."""
     tk = pytest.importorskip("tkinter")
     from tkinter import font as tkfont
 
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
+    DemoControllerGUI = _app().DemoControllerGUI
 
     try:
         root = tk.Tk()
@@ -749,8 +629,7 @@ def test_panel_renders_every_state_against_real_widgets():
         gui._pull = PULL_UNAVAILABLE
         gui._pull_peak = PullPeakHold()
         gui.estop_active = False
-        # Reached via _reset_controller_sourced_state at the end of this test,
-        # which also drops the task-frame state (#292).
+        # _reset_controller_sourced_state also drops the task-frame state (#292).
         gui._tf_buffer = None
         gui._task_frame = TaskFrameSelector("tool0_actual")
         gui._task_pose_valid = True
@@ -822,16 +701,9 @@ def test_panel_renders_every_state_against_real_widgets():
 
 
 def test_app_keeps_no_per_field_pull_attributes():
-    """AC-1 at the app layer: the six loose `self._pull_<field>` attributes are
-    gone, so there is nothing left that a render could read out of step with
-    the snapshot. Asserted against the source because the attributes only ever
-    existed on a constructed node (which needs a ROS graph and a Tk thread)."""
-    import inspect
-    import re
-
-    from integrated_bringup.demo_gui import app as app_module
-
-    source = inspect.getsource(app_module)
+    """AC-1 at the app layer: the loose `self._pull_<field>` attributes stay gone. Source
+    check because they only existed on a constructed node."""
+    source = inspect.getsource(_app())
     banned = re.findall(
         r"self\._pull_(magnitude|friction_utilization|valid|valid_contact_count"
         r"|slip_risk|baseline_applied)\b",
