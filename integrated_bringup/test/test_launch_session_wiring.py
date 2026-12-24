@@ -56,20 +56,17 @@ from launch_ros.actions import LifecycleNode
 from rtc_tools.launch.cm_rt_params import CM_RT_PARAM_FILENAME
 from rtc_tools.utils.session_dir import is_session_dir_name, resolve_logging_root
 
-SIM_LAUNCH_FILES = [
-    "sim_ur5e_p1a.launch.py",
-    "sim_ur5e_p1b.launch.py",
-    "sim_iiwa7_leap.launch.py",
-    "sim_g1_p1b.launch.py",
-    "sim_g1_loco.launch.py",
-    "sim_b7_loco.launch.py",
-    "sim_p2.launch.py",
-]
-ROBOT_LAUNCH_FILES = [
-    "robot_ur5e_p1a.launch.py",
-    "robot_ur5e_p1b.launch.py",
-]
-LAUNCH_FILES = SIM_LAUNCH_FILES + ROBOT_LAUNCH_FILES
+# Every installed launch file, discovered: a hand-written list left one launch
+# outside these tests. The controller_manager RT parameter file is the UR
+# driver's, so only the launches that start that driver write it.
+LAUNCH_FILES = sorted(
+    name
+    for name in os.listdir(
+        os.path.join(get_package_share_directory("integrated_bringup"), "launch")
+    )
+    if name.endswith(".launch.py")
+)
+CM_RT_LAUNCH_FILES = [name for name in LAUNCH_FILES if name.startswith("robot_ur5e_")]
 
 RT_CONTROLLER_EXECUTABLE = "integrated_rt_controller"
 
@@ -286,7 +283,7 @@ def test_the_session_path_reaches_every_consumer(filename, isolated_logging_root
         "the RT node refuses to configure with a log_dir; it logs into $RTC_SESSION_DIR"
     )
 
-    if filename in ROBOT_LAUNCH_FILES:
+    if filename in CM_RT_LAUNCH_FILES:
         # Written by _launch_setup, which reads the session path from the
         # context rather than a build-time kwarg since #402.
         assert os.path.isfile(os.path.join(session_dir, CM_RT_PARAM_FILENAME)), (

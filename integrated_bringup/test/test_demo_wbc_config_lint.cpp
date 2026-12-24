@@ -16,7 +16,9 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -144,31 +146,30 @@ TEST(DemoWbcConfigLint, TsidJointLimitMarginIsBelowIntegrationMargin) {
 // also reads the shipped files, but it compares two of them to each other rather
 // than checking either against the schema.)
 //
-// Scope is every shipped controller, not just wbc — this file is where shipped-YAML
-// parsing already lives, and forking a second lint harness for the same corpus
-// would be the duplication P5 exists to prevent. The robot list is explicit for
-// the same reason ShippedConfigs() is: no filesystem walk in a unit test.
+// Scope is every shipped controller that parses `arm_dof` (the four below), not
+// just wbc — this file is where shipped-YAML parsing already lives. The profiles
+// are discovered from the config tree: a hand-written profile list left the
+// humanoid profiles' joint controllers unlinted.
 std::vector<ConfigCase> AllShippedControllerConfigs() {
-  const std::string dir = RTC_WBC_CONFIG_DIR;
+  const std::filesystem::path dir = RTC_WBC_CONFIG_DIR;
   std::vector<ConfigCase> out;
-  for (const char* robot : {"ur5e_p1a", "ur5e_p1b", "iiwa7_leap"}) {
+  for (const auto& profile : std::filesystem::directory_iterator(dir)) {
     for (const char* ctrl : {"demo_joint_controller", "demo_task_controller", "demo_wbc_controller",
                              "demo_compliance_controller"}) {
-      out.push_back(
-          {std::string(robot) + "/" + ctrl, dir + "/" + robot + "/controllers/" + ctrl + ".yaml"});
+      const auto path = profile.path() / "controllers" / (std::string(ctrl) + ".yaml");
+      if (std::filesystem::exists(path)) {
+        out.push_back({profile.path().filename().string() + "/" + ctrl, path.string()});
+      }
     }
   }
+  std::sort(out.begin(), out.end(),
+            [](const ConfigCase& a, const ConfigCase& b) { return a.robot < b.robot; });
   return out;
 }
 
 TEST(DemoControllerConfigLint, ArmDofIsPresentAndMatchesSafePositionLength) {
   const auto configs = AllShippedControllerConfigs();
-  // 12 = 3 profiles x 4 controllers. This number is not a fact about the tree —
-  // it is the tripwire that makes adding a controller stop here: the loop above
-  // names its controllers by hand, so a new one is simply absent from the corpus
-  // and its shipped YAMLs go unlinted while this file stays green (#469 S2 added
-  // the fourth and found exactly that).
-  ASSERT_EQ(configs.size(), 12U) << "the shipped controller corpus changed — update this list";
+  ASSERT_FALSE(configs.empty()) << "no shipped controller YAML found under " << RTC_WBC_CONFIG_DIR;
 
   for (const auto& cfg : configs) {
     YAML::Node root = YAML::LoadFile(cfg.path);
