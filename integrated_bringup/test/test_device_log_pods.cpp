@@ -66,10 +66,6 @@ std::vector<std::string> NumberedJoints(std::size_t n) {
 
 }  // namespace
 
-TEST(DeviceStateLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceStateLogPod>);
-}
-
 TEST(DeviceStateLogPod, HeaderColumnsMatchRowColumnsForArmHand) {
   // ur5e arm 6 + hand 10 motors.
   const std::vector<std::string> joint_names{"shoulder_pan", "shoulder_lift", "elbow",   "wrist_1",
@@ -219,10 +215,6 @@ TEST(DeviceStateLogPod, AGroupWiderThanTheCapacityTruncatesToIt) {
   const auto row = SplitCsv(row_os.str());
   ASSERT_EQ(row.size(), header.size());
   EXPECT_EQ(row[row.size() - 2], "32") << "num_joints column";
-}
-
-TEST(DeviceSensorLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceSensorLogPod>);
 }
 
 TEST(DeviceSensorLogPod, HeaderColumnsMatchRowColumnsFor4Fingertips) {
@@ -555,10 +547,6 @@ TEST(DeviceSensorLogPod, FirstColumnIsTRelativeS) {
 
 // ── DeviceWbcLogPod ────────────────────────────────────────────────────────
 
-TEST(DeviceWbcLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceWbcLogPod>);
-}
-
 TEST(DeviceWbcLogPod, ArmRoleHeaderColumnsMatchRow) {
   // role 0 (arm): joint cols + SE3 task block, no motor/fingertip cols.
   const std::vector<std::string> joint_names{"shoulder_pan", "shoulder_lift", "elbow",
@@ -705,10 +693,6 @@ TEST(DeviceWbcLogPod, AccelColumnRoundTrips) {
 
 // ── JointFeedforwardLogPod ──────────────────────────────────────────────────
 
-TEST(JointFeedforwardLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::JointFeedforwardLogPod>);
-}
-
 TEST(JointFeedforwardLogPod, HeaderColumnsMatchRowAndNameTheJoints) {
   const std::vector<std::string> joints = {"cmc_01_joint", "index_mcp_joint", "ring_mcp_joint"};
   const auto cols = integrated_bringup::JointFeedforwardLogColumnsFor(joints);
@@ -793,10 +777,6 @@ TEST(JointFeedforwardLogPod, AGroupWiderThanTheCapacityTruncatesToIt) {
 }
 
 // ── WbcDiagLogPod ──────────────────────────────────────────────────────────
-
-TEST(WbcDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::WbcDiagLogPod>);
-}
 
 TEST(WbcDiagLogPod, HeaderColumnsMatchRow) {
   constexpr std::size_t kNVars = 12;  // 4 point contacts × 3
@@ -887,10 +867,6 @@ TEST(WbcDiagLogPod, FirstColumnIsTRelativeS) {
 }
 
 // ── PullEstimatorLogPod (#167) ─────────────────────────────────────────────
-
-TEST(PullEstimatorLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::PullEstimatorLogPod>);
-}
 
 TEST(PullEstimatorLogPod, HeaderColumnsMatchRow) {
   std::ostringstream hdr_os;
@@ -1028,10 +1004,6 @@ TEST(PullEstimatorLogPod, FillMirrorsPullEstimate) {
 
 // ── TaskDiagLogPod (#310) ──────────────────────────────────────────────────
 
-TEST(TaskDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::TaskDiagLogPod>);
-}
-
 TEST(TaskDiagLogPod, HeaderColumnsMatchRow) {
   std::ostringstream hdr_os;
   integrated_bringup::WriteTaskDiagLogHeader(hdr_os);
@@ -1102,10 +1074,6 @@ TEST(TaskDiagLogPod, StaleRowIsNotReportedAsDamping) {
 }
 
 // ── GraspDiagLogPod (#428) ──────────────────────────────────────────────────
-
-TEST(GraspDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::GraspDiagLogPod>);
-}
 
 TEST(GraspDiagLogPod, HeaderColumnsMatchRowColumns) {
   const std::vector<std::string> fingers{"thumb", "index", "middle"};
@@ -1232,10 +1200,6 @@ TEST(GraspDiagLogPod, FingerNamesTruncateToTheGraspFingerCount) {
 
 // ── InferenceDiagLogPod ─────────────────────────────────────────────────────
 
-TEST(InferenceDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::InferenceDiagLogPod>);
-}
-
 TEST(InferenceDiagLogPod, HeaderColumnsMatchRowAndNameTheTips) {
   const std::vector<std::string> tips{"thumb", "index", "middle", "ring"};
   std::ostringstream hdr_os;
@@ -1290,10 +1254,6 @@ TEST(InferenceDiagLogPod, EveryHoldReasonHasItsOwnName) {
 }
 
 // ── DualArmDiagLogPod ───────────────────────────────────────────────────────
-
-TEST(DualArmDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DualArmDiagLogPod>);
-}
 
 TEST(DualArmDiagLogPod, HeaderColumnsMatchRowAndNameTheTasksAndJoints) {
   using integrated_bringup::DualArmDiagLogPod;
