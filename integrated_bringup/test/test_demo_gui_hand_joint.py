@@ -26,6 +26,7 @@ import types
 from pathlib import Path
 
 import pytest
+from gui_fakes import FakeVar, bind as _bind, demo_gui as _gui
 from rcl_interfaces.msg import ParameterType
 
 from integrated_bringup.demo_gui import config
@@ -224,18 +225,7 @@ _TASK = "demo_task_controller"
 _JOINT = "demo_joint_controller"
 
 
-class _Var:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
-
-
-class _Widget(_Var):
+class _Widget(FakeVar):
     def __init__(self, state="normal"):
         super().__init__()
         self.kwargs = {"state": state}
@@ -255,17 +245,6 @@ class _Publisher:
         return 1
 
 
-def _gui():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
-
-
-def _bind(state, *names):
-    for name in names:
-        setattr(state, name, types.MethodType(getattr(_gui(), name), state))
-
-
 def _logger():
     return types.SimpleNamespace(
         info=lambda _m: None, warn=lambda _m: None, error=lambda _m: None, debug=lambda _m: None
@@ -275,17 +254,17 @@ def _logger():
 def _hand_panel(selected: str, active: str, mode: str | None = None):
     """The widgets _apply_hand_joint_state drives, in a state it has to overwrite."""
     state = types.SimpleNamespace(
-        selected_ctrl=_Var(selected),
+        selected_ctrl=FakeVar(selected),
         _active_ctrl=active,
         _hand_joint_modes={} if mode is None else {active: mode},
         _hand_joint_set_btn=_Widget("stale"),
         _hand_joint_load_btn=_Widget("stale"),
         _hand_joint_mode_combo=_Widget("stale"),
         _hand_joint_result_ctrl="",
-        _hand_joint_result_var=_Var(),
+        _hand_joint_result_var=FakeVar(),
         _hand_joint_result_label=_Widget(),
         _send_cmd_btn=_Widget("normal"),
-        _send_block_var=_Var(),
+        _send_block_var=FakeVar(),
         get_logger=_logger,
     )
     _bind(state, "_apply_hand_joint_state", "_hand_goal_block")
@@ -305,7 +284,7 @@ def _sender_state(mode: str, *, arm_dof: int):
     if arm_dof:
         preset.update(controller=_JOINT, robot_target=[0.0] * arm_dof)
     state = types.SimpleNamespace(
-        selected_ctrl=_Var(_JOINT),
+        selected_ctrl=FakeVar(_JOINT),
         _active_ctrl=_JOINT,
         _hand_joint_modes={_JOINT: mode},
         _shape=types.SimpleNamespace(
@@ -322,7 +301,7 @@ def _sender_state(mode: str, *, arm_dof: int):
         _owned_topics_lock=threading.Lock(),
         _owned_topics_ns="/" + _JOINT,
         _task_space_ready=lambda _ctrl: False,
-        _hand_target_entries=[_Var("10.0"), _Var("20.0")],
+        _hand_target_entries=[FakeVar("10.0"), FakeVar("20.0")],
         _set_hand_target_entries=lambda _v: None,
         _set_joint_target_entries=lambda _v: None,
         _get_param_client=lambda _c: types.SimpleNamespace(services_are_ready=lambda: False),
@@ -378,11 +357,11 @@ def _repaint_gui(selected: str, active: str):
         _vtcp_load_btn=_Widget("stale"),
         _vtcp_apply_btn=_Widget("normal"),
         _vtcp_mode_combo=_Widget("readonly"),
-        _vtcp_hint_var=_Var(),
+        _vtcp_hint_var=FakeVar(),
         _vtcp_hint_label=_Widget(),
         _vtcp_result_ctrl="",
-        _vtcp_result_var=_Var(),
-        _grasp_mode_var=_Var(),
+        _vtcp_result_var=FakeVar(),
+        _grasp_mode_var=FakeVar(),
         _grasp_mode_label=_Widget(),
         _grasp_btn=_Widget("normal"),
         _release_btn=_Widget("normal"),
@@ -393,7 +372,7 @@ def _repaint_gui(selected: str, active: str):
         _catalog=types.SimpleNamespace(latest=list, is_offline=lambda: False),
         _switchable_keys=(),  # no radio buttons to build: that part needs Tk
         _ctrl_btn_row=types.SimpleNamespace(winfo_children=list),
-        _ctrl_status=_Var(),
+        _ctrl_status=FakeVar(),
         root=types.SimpleNamespace(after=lambda _ms, fn, *args: fn(*args)),
         _scene_world_known=True,
         _scene_world_gen=0,

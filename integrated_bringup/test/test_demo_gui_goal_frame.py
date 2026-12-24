@@ -15,6 +15,7 @@ import math
 import types
 
 import pytest
+from gui_fakes import FakeVar
 
 from integrated_bringup.demo_gui import goal_frame as gf
 
@@ -126,17 +127,6 @@ def test_the_pedestal_scene_lifts_a_root_pose_by_its_height():
     )
 
 
-class _FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
-
-
 class _FakeEntry:
     def __init__(self, text="0.0"):
         self.text = text
@@ -211,11 +201,11 @@ def _panel(world_answer=None):
     state._scene_world_in_flight = True
     state._scene_world_gen = 0
     state._entries_world = None
-    state._goal_frame_var = _FakeVar(gf.frame_labels(ROOT, None)[0])
+    state._goal_frame_var = FakeVar(gf.frame_labels(ROOT, None)[0])
     state._goal_frame_combo = _FakeWidget()
     state._goal_frame_note = _FakeWidget()
     state._ee_pose_box = _FakeWidget()
-    state.selected_ctrl = _FakeVar(TASK_CTRL)
+    state.selected_ctrl = FakeVar(TASK_CTRL)
     state._task_space_ready = lambda _idx: True
     state._task_pose_valid = True
     state.current_task_positions = list(POSE_ROOT)

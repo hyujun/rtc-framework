@@ -9,6 +9,7 @@ import types
 from typing import Any, NamedTuple
 
 import pytest
+from gui_fakes import FakeLogger, param_value as _value
 from rcl_interfaces.msg import ParameterType
 
 from integrated_bringup.demo_gui.config import (
@@ -26,12 +27,6 @@ from integrated_bringup.demo_gui.vtcp import (
 )
 
 WBC = "demo_wbc_controller"  # declares neither panel's parameters
-
-
-def _value(type_: int, string_value: str = "", double_array_value=()):
-    return types.SimpleNamespace(
-        type=type_, string_value=string_value, double_array_value=list(double_array_value)
-    )
 
 
 _STRING = ParameterType.PARAMETER_STRING
@@ -117,19 +112,11 @@ class _Client:
         return future
 
 
-class _Logger:
-    def __init__(self):
-        self.lines = []
-
-    def __getattr__(self, level):
-        return lambda msg: self.lines.append((level, msg))
-
-
 def _reader(spec, *, ready=True, answer=None, raises=None):
     painted = []
     deferred = []
     client = _Client(ready, answer, raises)
-    logger = _Logger()
+    logger = FakeLogger()
     reader = CachedParamReadout(
         spec,
         {},

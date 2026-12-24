@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from gui_fakes import FakeVar, bind as _bind, demo_gui as _gui
 
 from integrated_bringup.demo_gui import config
 from integrated_bringup.demo_gui.config import (
@@ -261,24 +262,9 @@ def test_a_second_refusal_does_not_overwrite_the_first_set_aside_file(tmp_path):
 
 
 # Gains panel: read-only rows. app imports Tk, so it is imported inside the tests.
-def _gui():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
 
 
-class _Var:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
-
-
-class _Entry(_Var):
+class _Entry(FakeVar):
     """The Entry / Label surface the preset and gain paths use."""
 
     def __init__(self, value=""):
@@ -296,11 +282,6 @@ class _Entry(_Var):
 
     def insert(self, _index, text):
         self.value += text
-
-
-def _bind(state, *names):
-    for name in names:
-        setattr(state, name, types.MethodType(getattr(_gui(), name), state))
 
 
 def _logger(lines=None):
@@ -334,11 +315,11 @@ def test_a_saved_preset_is_tagged_with_this_hand(tmp_path, handler):
     """Untagged, the other hand's GUI would accept and play it unmirrored."""
     gui = _preset_gui(tmp_path)
     dof = gui._shape.hand_dof
-    gui._preset_name_entry = _Var("mine")
-    gui._preset_time_entry = _Var("1.0")
-    gui._preset_type_var = _Var("close")
-    gui._preset_include_robot_var = _Var(False)
-    gui._hand_target_entries = [_Var("1.0")] * dof
+    gui._preset_name_entry = FakeVar("mine")
+    gui._preset_time_entry = FakeVar("1.0")
+    gui._preset_type_var = FakeVar("close")
+    gui._preset_include_robot_var = FakeVar(False)
+    gui._hand_target_entries = [FakeVar("1.0")] * dof
     gui.current_hand_positions = [0.0] * dof
 
     getattr(_gui(), handler)(gui)
@@ -409,12 +390,12 @@ def _gains_gui(client):
         "is_bool": [is_bool for _l, _s, _d, is_bool, _g in defs],
     }
     gui = types.SimpleNamespace(
-        selected_ctrl=_Var(_CTRL),
+        selected_ctrl=FakeVar(_CTRL),
         _gain_entries=panel["entries"],
         _gain_is_bool=panel["is_bool"],
         _gains_panels={_CTRL: panel},
         _tauff_source_combos={},
-        _gains_result_var=_Var(),
+        _gains_result_var=FakeVar(),
         _gains_result_label=_Entry(),
         _catalog=types.SimpleNamespace(display_label=lambda _k: "Joint"),
         _get_param_client=lambda _c: client,

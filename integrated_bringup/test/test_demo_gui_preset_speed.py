@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 import pytest
+from gui_fakes import demo_gui as _gui
 
 from integrated_bringup.demo_gui import config
 from integrated_bringup.demo_gui.hand_joint import HAND_JOINT_OWNERS
@@ -144,12 +145,6 @@ def test_the_log_line_says_when_the_cap_cut_the_request():
     plan = plan_hand_speed(max_dist=1.0, grasp_time=0.2, cap=2.0)
     text = describe_plan(plan, 0.2, 1.0)
     assert "lowered" in text and "0.94" in text
-
-
-def _gui():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
 
 
 def test_send_preset_no_longer_names_a_parameter_itself():

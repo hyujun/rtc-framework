@@ -11,6 +11,13 @@ import types
 from pathlib import Path
 
 import pytest
+from gui_fakes import (
+    DeferrableFuture,
+    FakeLogger,
+    FakeVar,
+    demo_gui as _gui,
+    param_value as _value,
+)
 from rcl_interfaces.msg import ParameterType
 
 from integrated_bringup.demo_gui.param_readout import CachedParamReadout
@@ -46,12 +53,6 @@ _CONTROLLERS = _PKG / "src" / "controllers"
 
 _STRING = ParameterType.PARAMETER_STRING
 _DOUBLE_ARRAY = ParameterType.PARAMETER_DOUBLE_ARRAY
-
-
-def _value(type_: int, string_value: str = "", double_array_value=()):
-    return types.SimpleNamespace(
-        type=type_, string_value=string_value, double_array_value=list(double_array_value)
-    )
 
 
 def _answer(mode="constant", offset=(0.0, 0.0, 0.1), rpy=(0.0, 0.0, 0.0)):
@@ -175,26 +176,9 @@ def test_apply_gate_fails_closed_before_the_active_controller_is_known():
         assert apply_enabled(ctrl, "", VTCP_OWNERS) == (False, HINT_ACTIVE_UNKNOWN)
 
 
-def _gui():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
-
-
 def test_the_panel_state_is_not_reset_from_the_executor_thread():
     """It runs on the executor thread for topic-sourced state; the panel is Tk-owned."""
     assert "vtcp" not in inspect.getsource(_gui()._reset_controller_sourced_state)
-
-
-class _FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def set(self, v):
-        self.value = v
-
-    def get(self):
-        return self.value
 
 
 class _FakeWidget:
@@ -235,14 +219,6 @@ class _FakeRoot:
         fn(*args)
 
 
-class _FakeLogger:
-    def __init__(self):
-        self.lines = []
-
-    def __getattr__(self, level):
-        return lambda msg: self.lines.append((level, msg))
-
-
 def _state(
     selected: str,
     active: str,
@@ -268,23 +244,23 @@ def _state(
         "_set_vtcp_result",
     ):
         setattr(state, name, types.MethodType(getattr(gui, name), state))
-    state.selected_ctrl = _FakeVar(selected)
+    state.selected_ctrl = FakeVar(selected)
     state._active_ctrl = active
     state._vtcp_mode_combo = _FakeCombo()
     state._vtcp_offset_entries = [_FakeEntry() for _ in range(3)]
     state._vtcp_rpy_entries = [_FakeEntry() for _ in range(3)]
     state._vtcp_apply_btn = _FakeWidget()
     state._vtcp_load_btn = _FakeWidget()
-    state._vtcp_readout_var = _FakeVar()
-    state._vtcp_hint_var = _FakeVar()
+    state._vtcp_readout_var = FakeVar()
+    state._vtcp_hint_var = FakeVar()
     state._vtcp_hint_label = _FakeWidget()
-    state._vtcp_result_var = _FakeVar()
+    state._vtcp_result_var = FakeVar()
     state._vtcp_result_label = _FakeWidget()
     state._vtcp_result_ctrl = ""
     state._vtcp_configs = {}
     state._vtcp_seeded = None
     state.root = _FakeRoot()
-    state._logger = _FakeLogger()
+    state._logger = FakeLogger()
     state.get_logger = lambda: state._logger
     if inputs is not None:
         mode, offset, rpy = inputs
@@ -305,23 +281,6 @@ def _state(
     state.pending = []
     state.fire = lambda: [cb() for cb in state.pending]
 
-    class _Future:
-        def __init__(self, resp):
-            self._resp = resp
-
-        def result(self):
-            if raises is not None:
-                raise raises
-            return self._resp
-
-        def add_done_callback(self, cb):
-            # `defer` models the response landing on the executor thread later,
-            # the only way to put a selection change between press and outcome.
-            if defer:
-                state.pending.append(lambda: cb(self))
-            else:
-                cb(self)
-
     class _Client:
         def services_are_ready(self):
             return True
@@ -334,7 +293,7 @@ def _state(
             resp = types.SimpleNamespace(
                 result=types.SimpleNamespace(successful=successful, reason=reason)
             )
-            return _Future(resp)
+            return DeferrableFuture(resp, raises, state if defer else None)
 
         def set_parameters(self, params):
             state.sent.append(("separately", params))

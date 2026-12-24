@@ -15,6 +15,7 @@ import types
 from pathlib import Path
 
 import pytest
+from gui_fakes import DeferrableFuture, bind as _bind, demo_gui as _gui
 from rclpy.parameter import Parameter
 
 from integrated_bringup.demo_gui.config import (
@@ -154,18 +155,6 @@ class _FakeLogger:
         self.lines = []
         for level in ("info", "warn", "error", "debug"):
             setattr(self, level, lambda msg, level=level: self.lines.append((level, msg)))
-
-
-def _gui():
-    """Imported on use: app.py imports tkinter, which the config tests must not need."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
-
-
-def _bind(state, *names):
-    for name in names:
-        setattr(state, name, types.MethodType(getattr(_gui(), name), state))
 
 
 def _gui_state(selected: str):
@@ -317,21 +306,6 @@ def _send_state(
 
     state._refresh_grasp_mode = _fake_refresh
 
-    class _Future:
-        def __init__(self, resp):
-            self._resp = resp
-
-        def result(self):
-            if raises is not None:
-                raise raises
-            return self._resp
-
-        def add_done_callback(self, cb):
-            if defer:
-                state.pending.append(lambda: cb(self))
-            else:
-                cb(self)
-
     state.fire = lambda: [cb() for cb in state.pending]
 
     class _Client:
@@ -349,7 +323,9 @@ def _send_state(
         def set_parameters_atomically(self, params):
             state.sent_params.append(params)
             res = types.SimpleNamespace(successful=successful, reason=reason)
-            return _Future(types.SimpleNamespace(result=res))
+            return DeferrableFuture(
+                types.SimpleNamespace(result=res), raises, state if defer else None
+            )
 
     state._get_param_client = lambda c: _Client()
     return state

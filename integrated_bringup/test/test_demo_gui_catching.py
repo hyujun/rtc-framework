@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from gui_fakes import demo_gui as _gui
 
 from integrated_bringup.demo_gui.ball_launch import FEED_STALE_AFTER_S
 from integrated_bringup.demo_gui.catching import (
@@ -107,13 +108,6 @@ def _fed(now_s: float = 100.0, **overrides) -> CatchingStatus:
 
 def text(status: CatchingStatus, now_s: float = 100.0) -> str:
     return "\n".join(status.lines(now_s))
-
-
-def _gui():
-    """Lazy: app.py imports tkinter at module level."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
 
 
 def _msg_constants(prefix: str) -> dict[int, str]:
