@@ -1,30 +1,18 @@
-// Every state lane of every shipped backend honours DeviceBackend::
-// CloseStateLane() (#941).
-//
-// rtc_controller_manager owns the gate and the teardown that closes it
-// (test_state_lane_teardown there). What it cannot see is whether a concrete
-// backend actually routed its subscription callbacks through the gate — a lane
-// created with a bare `[this]` lambda compiles, runs, and is destroyed under an
-// in-flight callback exactly as before. This file is the enforcement: one case
-// per lane, each proving that a message delivered AFTER the lane was closed
-// leaves that lane's observable untouched.
+// Every state lane of every shipped backend honours
+// DeviceBackend::CloseStateLane() (#941). rtc_controller_manager owns the gate
+// and its teardown (test_state_lane_teardown); whether a concrete backend routed
+// its subscription callbacks through it is enforced only here: a bare `[this]`
+// lambda compiles and runs, and is destroyed under an in-flight callback.
 //
 // Each negative assertion stands behind a witness subscription on the same
-// topic, pumped by the same executor: when the witness has seen the message,
-// the executor has received it, so "the cache did not change" means the lane
-// rejected it, not that nothing arrived.
+// topic and executor: once the witness has the message, "the cache did not
+// change" means the lane rejected it, not that nothing arrived.
 //
-// Lanes (one subscription each, all on the state callback group) — 8:
-//   mujoco_native     joint (/joint_states)           wrench (fingertip topics)
-//                     base (base_state.sensor_topic — SimSensorState)
-//                     IMU (imu_state.sensor_topic — SimSensorState; a topic of
-//                     its own here, the subscription shape that adds a lane)
-//   ur_driver_native  joint
-//   udp_hand_native   joint · motor · sensor
-//
-// The joint cases also pin that the joint lane's receipt stamp and message
-// counter do not move after close, and the UR harness carries that backend's
-// receipt-stamp case (it has no test file of its own).
+// Lanes (state callback group), 8: mujoco_native joint · wrench · base · IMU
+// (on a topic of its own — the subscription shape that adds a lane),
+// ur_driver_native joint, udp_hand_native joint · motor · sensor. The joint
+// cases also pin the receipt stamp and message counter after close, and the UR
+// harness carries that backend's receipt-stamp case (it has no test file).
 
 #include "integrated_bringup/backends/mujoco_native_backend.hpp"
 #include "integrated_bringup/backends/udp_hand_native_backend.hpp"
@@ -59,8 +47,8 @@ using namespace std::chrono_literals;
 constexpr std::size_t kInferStride = integrated_bringup::kHandInferenceValuesPerFingertipCapacity;
 const std::vector<std::string> kJointNames = {"j0", "j1", "j2"};
 
-// One topic the test publishes on and watches: a RELIABLE publisher (matches
-// the BEST_EFFORT and RELIABLE readers alike) plus the witness reader.
+// A topic the test publishes on and watches: a RELIABLE publisher (matches both
+// reader reliabilities) plus the witness reader.
 template <typename MsgT>
 struct Lane {
   typename rclcpp::Publisher<MsgT>::SharedPtr pub;
@@ -68,9 +56,8 @@ struct Lane {
   std::atomic<int> seen{0};
 };
 
-// The node that hosts the backend, the node that plays the device, and the
-// one executor that pumps both — on this thread, so every assertion knows
-// exactly what has been dispatched (PROC-8: a TU-local pump).
+// The backend's node, the device's node and one executor pumping both on this
+// thread, so every assertion knows what has been dispatched (PROC-8).
 class Harness {
  public:
   explicit Harness(const std::string& tag,
@@ -88,8 +75,7 @@ class Harness {
   }
 
   // Call after the backend is configured: waits until the publisher sees both
-  // readers (the backend's and the witness), so the first message is not lost
-  // to discovery.
+  // readers, so discovery does not lose the first message.
   template <typename MsgT>
   std::unique_ptr<Lane<MsgT>> OpenLane(const std::string& topic) {
     auto lane = std::make_unique<Lane<MsgT>>();
@@ -107,10 +93,8 @@ class Harness {
     return lane;
   }
 
-  // Open lane: publishes once and pumps until the witness has the message AND
-  // the backend's own observable (`decoded`) reports it. The witness alone is
-  // not enough on the positive side — the backend's reader is a different DDS
-  // reader of the same sample and may be served a spin later.
+  // Open lane: publishes once and pumps until the witness AND the backend's
+  // observable (`decoded`) have it (the backend's reader may be served later).
   template <typename MsgT, typename Pred>
   [[nodiscard]] bool DeliverUntil(Lane<MsgT>& lane, const MsgT& msg, Pred decoded) {
     const int before = lane.seen.load();
@@ -126,11 +110,9 @@ class Harness {
     return true;
   }
 
-  // Closed lane: publishes once, pumps until the witness has it, then keeps
-  // pumping for a fixed wall-clock period. `spin_some` returns at once when
-  // nothing is ready, so a count of calls would be no grace at all; a
-  // deadline is. After this, a message the backend's reader still had not
-  // been served would have had to lag the witness by the whole period.
+  // Closed lane: publishes once, pumps until the witness has it, then for a
+  // fixed wall-clock period (`spin_some` returns at once when idle, so a call
+  // count would be no grace).
   template <typename MsgT>
   [[nodiscard]] bool DeliverToClosedLane(Lane<MsgT>& lane, const MsgT& msg) {
     const int before = lane.seen.load();
@@ -177,8 +159,7 @@ geometry_msgs::msg::WrenchStamped WrenchWithForce(double fx) {
   return msg;
 }
 
-// The joint lane is the same shape on all three backends: first message lands
-// in ReadState and stamps LastStateStamp; after CloseStateLane neither moves.
+// The joint lane is the same shape on all three backends.
 template <typename BackendT>
 void ExpectJointLaneClosed(Harness& h, BackendT& backend, const std::string& topic) {
   auto lane = h.OpenLane<sensor_msgs::msg::JointState>(topic);
@@ -207,21 +188,27 @@ void ExpectJointLaneClosed(Harness& h, BackendT& backend, const std::string& top
       << "closed joint lane still stamped the cache";
 }
 
-// ── mujoco_native ────────────────────────────────────────────────────────────
+// mujoco_native.
 
 constexpr const char* kMujocoGroup = "sl_mj";
 const std::vector<std::string> kMujocoWrenchTopics = {"/sl_mj/ft0/contact_wrench"};
 
-rclcpp::NodeOptions MujocoOptions() {
+std::string MujocoParam(const std::string& key) {
+  return std::string("devices.") + kMujocoGroup + ".backend." + key;
+}
+
+rclcpp::NodeOptions MujocoOptionsWith(std::vector<rclcpp::Parameter> params) {
+  // High enough that reads never trip the staleness verdict: the sample is
+  // asserted, not the verdict.
+  params.emplace_back(MujocoParam("max_consecutive_missed_ticks"), static_cast<int64_t>(1000));
   rclcpp::NodeOptions options;
-  const std::string prefix = std::string("devices.") + kMujocoGroup + ".backend";
-  options.parameter_overrides({
-      rclcpp::Parameter(prefix + ".fingertip_wrench_topics", kMujocoWrenchTopics),
-      // High enough that the reads below never trip the staleness verdict;
-      // what is asserted is the sample, not the verdict.
-      rclcpp::Parameter(prefix + ".max_consecutive_missed_ticks", static_cast<int64_t>(1000)),
-  });
+  options.parameter_overrides(params);
   return options;
+}
+
+rclcpp::NodeOptions MujocoOptions() {
+  return MujocoOptionsWith(
+      {rclcpp::Parameter(MujocoParam("fingertip_wrench_topics"), kMujocoWrenchTopics)});
 }
 
 rtc::DeviceBackendConfig MujocoConfig(const std::string& tag) {
@@ -273,31 +260,28 @@ TEST(StateLaneClose, MujocoWrenchLaneIgnoresMessagesAfterClose) {
 constexpr const char* kMujocoBaseTopic = "/sl_mj/base/sim_sensors";
 
 rclcpp::NodeOptions MujocoBaseOptions() {
-  rclcpp::NodeOptions options;
-  const std::string prefix = std::string("devices.") + kMujocoGroup + ".backend";
-  options.parameter_overrides({
-      rclcpp::Parameter(prefix + ".max_consecutive_missed_ticks", static_cast<int64_t>(1000)),
-      rclcpp::Parameter(prefix + ".base_state.sensor_topic", std::string(kMujocoBaseTopic)),
-      rclcpp::Parameter(prefix + ".base_state.pos", std::string("b_pos")),
-      rclcpp::Parameter(prefix + ".base_state.quat", std::string("b_quat")),
-      rclcpp::Parameter(prefix + ".base_state.linvel", std::string("b_linvel")),
-      rclcpp::Parameter(prefix + ".base_state.angvel", std::string("b_angvel")),
+  return MujocoOptionsWith({
+      rclcpp::Parameter(MujocoParam("base_state.sensor_topic"), std::string(kMujocoBaseTopic)),
+      rclcpp::Parameter(MujocoParam("base_state.pos"), std::string("b_pos")),
+      rclcpp::Parameter(MujocoParam("base_state.quat"), std::string("b_quat")),
+      rclcpp::Parameter(MujocoParam("base_state.linvel"), std::string("b_linvel")),
+      rclcpp::Parameter(MujocoParam("base_state.angvel"), std::string("b_angvel")),
   });
-  return options;
+}
+
+rtc_msgs::msg::SimSensor Sensor(const char* name, std::vector<double> v) {
+  rtc_msgs::msg::SimSensor s;
+  s.name = name;
+  s.values = std::move(v);
+  return s;
 }
 
 rtc_msgs::msg::SimSensorState BaseSampleAtX(double x) {
-  const auto sensor = [](const char* name, std::vector<double> v) {
-    rtc_msgs::msg::SimSensor s;
-    s.name = name;
-    s.values = std::move(v);
-    return s;
-  };
   rtc_msgs::msg::SimSensorState msg;
-  msg.sensors.push_back(sensor("b_pos", {x, 0.0, 0.0}));
-  msg.sensors.push_back(sensor("b_quat", {1.0, 0.0, 0.0, 0.0}));
-  msg.sensors.push_back(sensor("b_linvel", {0.0, 0.0, 0.0}));
-  msg.sensors.push_back(sensor("b_angvel", {0.0, 0.0, 0.0}));
+  msg.sensors.push_back(Sensor("b_pos", {x, 0.0, 0.0}));
+  msg.sensors.push_back(Sensor("b_quat", {1.0, 0.0, 0.0, 0.0}));
+  msg.sensors.push_back(Sensor("b_linvel", {0.0, 0.0, 0.0}));
+  msg.sensors.push_back(Sensor("b_angvel", {0.0, 0.0, 0.0}));
   return msg;
 }
 
@@ -332,28 +316,18 @@ TEST(StateLaneClose, MujocoBaseLaneIgnoresMessagesAfterClose) {
 constexpr const char* kMujocoImuTopic = "/sl_mj/imu/sim_sensors";
 
 rclcpp::NodeOptions MujocoImuOptions() {
-  rclcpp::NodeOptions options;
-  const std::string prefix = std::string("devices.") + kMujocoGroup + ".backend";
-  options.parameter_overrides({
-      rclcpp::Parameter(prefix + ".max_consecutive_missed_ticks", static_cast<int64_t>(1000)),
-      rclcpp::Parameter(prefix + ".imu_state.sensor_topic", std::string(kMujocoImuTopic)),
-      rclcpp::Parameter(prefix + ".imu_state.site_names", std::vector<std::string>{"s0"}),
-      rclcpp::Parameter(prefix + ".imu_state.gyro", std::vector<std::string>{"s0_gyro"}),
-      rclcpp::Parameter(prefix + ".imu_state.accel", std::vector<std::string>{"s0_accel"}),
+  return MujocoOptionsWith({
+      rclcpp::Parameter(MujocoParam("imu_state.sensor_topic"), std::string(kMujocoImuTopic)),
+      rclcpp::Parameter(MujocoParam("imu_state.site_names"), std::vector<std::string>{"s0"}),
+      rclcpp::Parameter(MujocoParam("imu_state.gyro"), std::vector<std::string>{"s0_gyro"}),
+      rclcpp::Parameter(MujocoParam("imu_state.accel"), std::vector<std::string>{"s0_accel"}),
   });
-  return options;
 }
 
 rtc_msgs::msg::SimSensorState ImuSampleAtGyroX(double wx) {
   rtc_msgs::msg::SimSensorState msg;
-  rtc_msgs::msg::SimSensor gyro;
-  gyro.name = "s0_gyro";
-  gyro.values = {wx, 0.0, 0.0};
-  rtc_msgs::msg::SimSensor accel;
-  accel.name = "s0_accel";
-  accel.values = {0.0, 0.0, 9.81};
-  msg.sensors.push_back(gyro);
-  msg.sensors.push_back(accel);
+  msg.sensors.push_back(Sensor("s0_gyro", {wx, 0.0, 0.0}));
+  msg.sensors.push_back(Sensor("s0_accel", {0.0, 0.0, 9.81}));
   return msg;
 }
 
@@ -387,16 +361,21 @@ TEST(StateLaneClose, MujocoImuLaneIgnoresMessagesAfterClose) {
   EXPECT_DOUBLE_EQ(after.imu[0][0], 1.0) << "closed IMU lane still wrote the mirror";
 }
 
-// ── ur_driver_native ─────────────────────────────────────────────────────────
+// ur_driver_native.
+
+rtc::DeviceBackendConfig UrConfig(const std::string& group) {
+  rtc::DeviceBackendConfig cfg;
+  cfg.group_name = group;
+  cfg.type = "ur_driver_native";
+  cfg.state_topic = "/" + group + "/joint_states";
+  cfg.command_topic = "/" + group + "/forward_position_controller/commands";
+  cfg.joint_command_names = kJointNames;
+  return cfg;
+}
 
 TEST(StateLaneClose, UrJointLaneIgnoresMessagesAfterClose) {
   Harness h("ur_joint");
-  rtc::DeviceBackendConfig cfg;
-  cfg.group_name = "sl_ur";
-  cfg.type = "ur_driver_native";
-  cfg.state_topic = "/sl_ur/joint_states";
-  cfg.command_topic = "/sl_ur/forward_position_controller/commands";
-  cfg.joint_command_names = kJointNames;
+  const auto cfg = UrConfig("sl_ur");
   rtc::UrDriverNativeBackend backend;
   backend.Configure(h.node.get(), cfg, h.group);
   ExpectJointLaneClosed(h, backend, cfg.state_topic);
@@ -407,12 +386,7 @@ TEST(StateLaneClose, UrJointLaneIgnoresMessagesAfterClose) {
 // RT reads without a message.
 TEST(StateLaneClose, UrJointLaneStampsReceiptAndCountsMessages) {
   Harness h("ur_receipt");
-  rtc::DeviceBackendConfig cfg;
-  cfg.group_name = "sl_ur_receipt";
-  cfg.type = "ur_driver_native";
-  cfg.state_topic = "/sl_ur_receipt/joint_states";
-  cfg.command_topic = "/sl_ur_receipt/forward_position_controller/commands";
-  cfg.joint_command_names = kJointNames;
+  const auto cfg = UrConfig("sl_ur_receipt");
   rtc::UrDriverNativeBackend backend;
   backend.Configure(h.node.get(), cfg, h.group);
 
@@ -449,7 +423,7 @@ TEST(StateLaneClose, UrJointLaneStampsReceiptAndCountsMessages) {
   }
 }
 
-// ── udp_hand_native ──────────────────────────────────────────────────────────
+// udp_hand_native.
 
 rtc::DeviceBackendConfig UdpConfig(const std::string& tag) {
   rtc::DeviceBackendConfig cfg;
@@ -463,8 +437,8 @@ rtc::DeviceBackendConfig UdpConfig(const std::string& tag) {
   return cfg;
 }
 
-// Layout BEFORE Configure (header contract); OnSensorState returns early
-// without one, which would make the sensor-lane case vacuous.
+// Layout BEFORE Configure (header contract); without one OnSensorState returns
+// early and the sensor-lane case would be vacuous.
 rtc::DeviceSensorLayout UdpLayout() {
   rtc::DeviceSensorLayout layout;
   layout.primary_count_per_group = 8;

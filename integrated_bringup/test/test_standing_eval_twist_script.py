@@ -1,8 +1,5 @@
-"""tools/standing_eval/twist_script.py (not installed — read from the source tree).
-
-The script's time axes: the wall clock scaled by --rtf (the default) and the
-sim clock of an MPC lock-step run (the latest /sim/time minus its value at the
-script's start). The ROS loop itself is not run here.
+"""tools/standing_eval/twist_script.py (source tree): the script's time axes — wall clock scaled
+by --rtf, or the sim clock of an MPC lock-step run. The ROS loop is not run here.
 """
 
 from __future__ import annotations

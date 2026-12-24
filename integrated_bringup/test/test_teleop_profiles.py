@@ -44,7 +44,7 @@ def _config(profile: str) -> TeleopConfig:
 
 
 def test_teleop_mode():
-    assert TELEOP_MODES == ("none", "virtual", "pad")
+    assert all(teleop_mode(mode) == mode for mode in TELEOP_MODES)
     assert teleop_mode("") == "none"
     with pytest.raises(ValueError, match="teleop"):
         teleop_mode("keyboard")
@@ -87,13 +87,19 @@ def test_profile_starts_the_teleop_node(profile):
     config = _config(profile)
     validate_config(config, load_layout())
     # the operation loop: both switches, the clear, the recover trigger
-    assert set(config.switch_buttons) == {
-        "y:locomotion_controller",
-        "a:demo_joint_controller",
-    }
+    with open(os.path.join(SHARE, "config", profile, "sim.yaml")) as stream:
+        initial = yaml.safe_load(stream)["/**"]["ros__parameters"]["initial_controller"]
+    switches = [entry.split(":", 1) for entry in config.switch_buttons]
+    # one button each way: to the controller the sim starts in, and to the one
+    # the Joy overlay drives (which is also the one BACK resets)
+    assert len({button for button, _ in switches}) == len(switches) == 2
+    assert {target for _, target in switches} == {initial, config.reset_controller_name}
+    assert initial != config.reset_controller_name
+    with open(os.path.join(SHARE, "config", profile, "sim_overlays", "joy_command.yaml")) as f:
+        driven = yaml.safe_load(f)["integrated_rt_controller"]["ros__parameters"]
+    assert config.reset_controller_name in driven
     assert config.clear_estop_button
     assert config.trigger_buttons == ("x:/sim_recover/recover",)
-    assert config.reset_controller_name == "locomotion_controller"
 
 
 def _operator_estop_reason() -> str:
@@ -151,8 +157,9 @@ def test_the_command_topics_are_the_body_groups(profile):
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_help_matches_the_joy_overlay(profile):
     joy = _joy_map(profile)
-    assert joy["height_rate"] == "righty"
-    mapped = {v for k, v in joy.items() if k != "deadman"}
+    axes = [v for k, v in joy.items() if k != "deadman"]
+    mapped = set(axes)
+    assert len(mapped) == len(axes), "every command has a stick axis of its own"
     config = _config(profile)
     assert joy["deadman"] == config.deadman_button
     # the combination's axes are not commands

@@ -1,8 +1,7 @@
 """demo_controller_sequence without ROS: the files, the readiness table, the run.
 
-The orchestrator is driven through a fake ``Io`` whose observation a test sets
-tick by tick, so every row of the operator document's table and every way a
-run ends is pinned here; ``test_demo_sequence_ros`` covers the rclpy wiring.
+A fake ``Io`` sets the observation tick by tick, pinning every row of the operator
+document's table and every way a run ends; ``test_demo_sequence_ros`` covers rclpy.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from integrated_bringup.demo_gui.sequence import ResolvedStep, SequenceRunner
+from integrated_bringup.demo_gui.shipped import Calibration, posture_code
 from integrated_bringup.demo_sequence import cli, env, files as f
 from integrated_bringup.demo_sequence.gates import DwellWatch, disk_verdict, drift_threshold_deg
 from integrated_bringup.demo_sequence.orchestrator import (
@@ -41,14 +42,9 @@ CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 NAMES = ("j0", "j1")
 
 
-# ── Files ────────────────────────────────────────────────────────────────────
-
-
-# The run reads a robot's shipped copy (config/<robot>/demo_gui/ of the
-# installed package): each test builds one under tmp_path from p2's profile
-# files, with release presets taken from p2's own shipped table.
+# Each test builds the shipped copy a run reads under tmp_path, from p2's profile
+# files and release presets of p2's own shipped table (any two: the names are ours).
 _SHIPPED_P2 = json.loads((CONFIG_DIR / "p2" / "demo_gui" / "hand_presets.json").read_text())
-# Any two of them: the names below are this file's, the bodies a release's.
 _OPEN, _CLOSE = list(_SHIPPED_P2.values())[:2]
 PRESETS = {"open": _OPEN, "close": _CLOSE}
 SEQUENCE = {
@@ -59,11 +55,13 @@ SEQUENCE = {
     "tolerance_deg": 2.0,
 }
 MISSING = object()
+LOOP = ["--robot", "p2", "--mode", "loop", "--duration"]
+LOOP_1H_YES = [*LOOP, "1h", "--yes"]
 
 
 def _ship(tmp_path: Path, presets: object = PRESETS, sequence: object = SEQUENCE) -> str:
-    """A config dir holding p2's profile with ``presets`` / ``sequence`` as its
-    shipped copy (MISSING: no such file; a str: the file's raw text)."""
+    """A config dir whose p2 shipped copy is ``presets`` / ``sequence``
+    (MISSING: no such file; a str: the raw text)."""
     config = tmp_path / "config"
     shutil.copytree(CONFIG_DIR / "p2", config / "p2")
     shipped = config / "p2" / "demo_gui"
@@ -123,9 +121,6 @@ def test_a_broken_json_names_the_file(tmp_path):
         f.load_run_inputs(_ship(tmp_path, sequence="{"), "p2")
 
 
-# ── Arguments and environment ───────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("text,seconds", [("9h", 32400), ("90m", 5400), ("45s", 45), ("600", 600)])
 def test_durations(text, seconds):
     assert cli.parse_duration(text) == seconds
@@ -134,19 +129,9 @@ def test_durations(text, seconds):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--robot", "p2", "--mode", "loop", "--duration", "30s", "--yes"],
-        ["--robot", "p2", "--mode", "loop", "--duration", "11h", "--yes"],
-        [
-            "--robot",
-            "p2",
-            "--mode",
-            "loop",
-            "--duration",
-            "1h",
-            "--hold-abort-after",
-            "0.05",
-            "--yes",
-        ],
+        [*LOOP, "30s", "--yes"],
+        [*LOOP, "11h", "--yes"],
+        [*LOOP, "1h", "--hold-abort-after", "0.05", "--yes"],
     ],
 )
 def test_out_of_range_arguments_exit_2(argv):
@@ -159,7 +144,7 @@ def test_out_of_range_arguments_exit_2(argv):
         ["--robot", "p2", "--mode", "once", "--duration", "1h"],
         ["--robot", "p3", "--mode", "loop"],
         # The run plays the shipped copy: there is no other file to point it at.
-        ["--robot", "p2", "--mode", "loop", "--duration", "1h", "--logging-root", "/x"],
+        [*LOOP, "1h", "--logging-root", "/x"],
     ],
 )
 def test_once_and_unknown_robots_are_refused(argv):
@@ -214,28 +199,28 @@ def test_a_shipped_wave_loads_into_resolved_steps(tmp_path):
     assert [s.next_at_pct for s in inputs.steps] == [40, 100]
 
 
+def _point_cli_at(monkeypatch, config: str, logs: Path) -> None:
+    monkeypatch.setattr(cli, "shipped_config_dir", lambda: config)
+    monkeypatch.setattr(env, "logging_root", lambda: (str(logs), ""))
+
+
 def test_a_sequence_without_a_settling_step_exits_2(tmp_path, capsys, monkeypatch):
     seq = _seq({"preset": "close", "next_at_pct": 40})
-    monkeypatch.setattr(cli, "shipped_config_dir", lambda: _ship(tmp_path, sequence=seq))
-    monkeypatch.setattr(env, "logging_root", lambda: (str(tmp_path), ""))
-    argv = ["--robot", "p2", "--mode", "loop", "--duration", "1h", "--yes"]
-    assert cli.main(argv) == 2
+    _point_cli_at(monkeypatch, _ship(tmp_path, sequence=seq), tmp_path)
+    assert cli.main(LOOP_1H_YES) == 2
     assert "no 100 % step" in capsys.readouterr().err
 
 
 def test_a_missing_file_exits_2_before_ros(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(cli, "shipped_config_dir", lambda: _ship(tmp_path, sequence=MISSING))
-    monkeypatch.setattr(env, "logging_root", lambda: (str(tmp_path), ""))
-    argv = ["--robot", "p2", "--mode", "loop", "--duration", "1h", "--yes"]
-    assert cli.main(argv) == 2
+    _point_cli_at(monkeypatch, _ship(tmp_path, sequence=MISSING), tmp_path)
+    assert cli.main(LOOP_1H_YES) == 2
     err = capsys.readouterr().err
     assert "sequence.json does not exist" in err and "build.sh" in err
 
 
 def test_without_a_terminal_start_must_be_given(capsys, monkeypatch):
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    argv = ["--robot", "p2", "--mode", "loop", "--duration", "1h"]
-    assert cli.main(argv) == 2
+    assert cli.main([*LOOP, "1h"]) == 2
     assert "--yes" in capsys.readouterr().err
 
 
@@ -266,8 +251,8 @@ def test_link_topics_match_the_shipped_driver_yaml():
 
 
 def test_every_installed_entry_script_has_a_shebang():
-    # CMake installs them with install(PROGRAMS): without the line `ros2 run`
-    # fails with "Exec format error" (this CLI's first bring-up did).
+    # install(PROGRAMS) without the line: `ros2 run` says "Exec format error"
+    # (this CLI's first bring-up did).
     cmake = (CONFIG_DIR.parent / "CMakeLists.txt").read_text()
     scripts = sorted(set(re.findall(r"PROGRAMS (scripts/\S+\.py)", cmake)))
     assert "scripts/demo_controller_sequence.py" in scripts
@@ -275,8 +260,6 @@ def test_every_installed_entry_script_has_a_shebang():
         first = (CONFIG_DIR.parent / script).read_text().splitlines()[0]
         assert first == "#!/usr/bin/env python3", script
 
-
-# ── Readiness table ──────────────────────────────────────────────────────────
 
 GOOD = Observation(
     now=0.0,
@@ -387,9 +370,6 @@ def test_no_link_publisher_is_fine_where_none_was_required():
     assert runtime_abort(replace(GOOD, link_pubs=0, link=None), link_required=False) == ""
 
 
-# ── Watches ──────────────────────────────────────────────────────────────────
-
-
 def test_drift_threshold():
     assert drift_threshold_deg(2.0) == 7.0
     assert drift_threshold_deg(5.0) == 15.0
@@ -409,9 +389,6 @@ def test_a_short_drift_is_recorded_a_long_one_aborts():
 def test_disk_verdict():
     assert disk_verdict(10**10, 1e3, 3600) == ""
     assert "GB free" in disk_verdict(10**6, 1e5, 3600)
-
-
-# ── The run (fake Io) ────────────────────────────────────────────────────────
 
 
 class FakeIo:
@@ -503,7 +480,7 @@ def _cfg(**kw) -> RunConfig:
 
 
 def _ticks(orch: Orchestrator, io: FakeIo, seconds: float, dt: float = 0.02, follow=True):
-    """Advance; with ``follow`` the fake hand is at the last published target."""
+    """Advance; ``follow``: the fake hand is at the last published target."""
     end = io.t + seconds
     while io.t < end and orch.outcome is None:
         orch.step()
@@ -519,6 +496,15 @@ def _running(io: FakeIo, **cfg) -> Orchestrator:
         _ticks(orch, io, 0.02)
     assert orch.state == RUNNING, io.said
     return orch
+
+
+def _until_dwelling(orch: Orchestrator, io: FakeIo) -> None:
+    while orch.runner.state != "dwelling":
+        _ticks(orch, io, 0.02)
+
+
+def _plan_text(io: FakeIo) -> str:
+    return next(t for t in io.said if t.startswith("robot p2:"))
 
 
 def test_nothing_is_published_before_running():
@@ -676,16 +662,15 @@ def test_a_change_while_running_aborts_and_sends_nothing_more(change, needle):
 def test_joint_states_stopping_in_a_dwell_aborts():
     io = FakeIo(GOOD)
     orch = _running(io)
-    while orch.runner.state != "dwelling":
-        _ticks(orch, io, 0.02)
+    _until_dwelling(orch, io)
     io.obs = replace(io.obs, joint_age=1.1)
     out = _ticks(orch, io, 0.1, follow=False)
     assert out.code == 1 and "joint_states" in out.reason
 
 
 def test_a_loop_pause_with_fresh_samples_does_not_abort():
-    # The ROS side stamps samples in their callbacks and drains them before
-    # judging: a 1.2 s stall of this process still sees fresh joint_states.
+    # ROS stamps samples in their callbacks and drains them before judging, so
+    # a 1.2 s stall of this process still sees fresh joint_states.
     io = FakeIo(GOOD)
     orch = _running(io)
     io.t += 1.2
@@ -696,8 +681,7 @@ def test_a_loop_pause_with_fresh_samples_does_not_abort():
 def test_a_long_dwell_drift_aborts_a_short_one_is_recorded():
     io = FakeIo(GOOD)
     orch = _running(io)
-    while orch.runner.state != "dwelling":
-        _ticks(orch, io, 0.02)
+    _until_dwelling(orch, io)
     pushed = (STEPS[0].target_rad[0], STEPS[0].target_rad[1] + math.radians(20))
     io.obs = replace(io.obs, positions=pushed)
     _ticks(orch, io, 0.5, follow=False)
@@ -705,8 +689,7 @@ def test_a_long_dwell_drift_aborts_a_short_one_is_recorded():
     _ticks(orch, io, 0.1, follow=False)
     assert orch.outcome is None and len(orch.watch.records) == 1
     _ticks(orch, io, 10.0)  # next cycle's dwell
-    while orch.runner.state != "dwelling":
-        _ticks(orch, io, 0.02)
+    _until_dwelling(orch, io)
     io.obs = replace(io.obs, positions=pushed)
     out = _ticks(orch, io, 1.5, follow=False)
     assert out.code == 1 and "not holding" in out.reason
@@ -759,9 +742,6 @@ def test_link_was_absent_at_start_so_it_is_not_required():
     assert out is None and io.published
 
 
-# ── SequenceRunner: the cycle-end stop the CLI relies on ─────────────────────
-
-
 def test_runner_stop_at_cycle_end_finishes_the_pass():
     runner = SequenceRunner()
     assert runner.start(STEPS, "loop", 2.0, NAMES) == ""
@@ -779,9 +759,6 @@ def test_runner_stop_at_cycle_end_finishes_the_pass():
     assert sent == ["close", "open"] and not runner.aborted and runner.cycle == 1
 
 
-# ── The shipped copy is what plays (field PCs) ──────────────────────────────
-
-
 def _working_copy(root: Path, presets: object, sequence: object) -> None:
     """The GUI's working copy in a logging root — what the run used to read."""
     (root / "hand_presets_p2.json").write_text(json.dumps(presets))
@@ -792,9 +769,8 @@ def _working_copy(root: Path, presets: object, sequence: object) -> None:
 def test_the_run_plays_the_shipped_copy_whatever_the_working_copy_holds(
     tmp_path, monkeypatch, working
 ):
-    """The field-PC contract: pull + build + this command plays what was
-    committed. A PC's stale or edited GUI working copy changes nothing."""
-    from integrated_bringup.demo_gui import shipped as s
+    """Field-PC contract: pull + build + this command plays what was committed; a
+    stale or edited GUI working copy changes nothing."""
     from integrated_bringup.demo_sequence import ros_io
 
     root = tmp_path / "logging_data"
@@ -802,8 +778,7 @@ def test_the_run_plays_the_shipped_copy_whatever_the_working_copy_holds(
     if working == "other":
         _working_copy(root, {"open": {**_OPEN, "positions_deg": [0.0] * 10}}, SEQUENCE)
     config = _ship(tmp_path)
-    monkeypatch.setattr(cli, "shipped_config_dir", lambda: config)
-    monkeypatch.setattr(env, "logging_root", lambda: (str(root), ""))
+    _point_cli_at(monkeypatch, config, root)
     seen = {}
 
     def run(args, profile, inputs, log_root):
@@ -811,14 +786,13 @@ def test_the_run_plays_the_shipped_copy_whatever_the_working_copy_holds(
         return 0
 
     monkeypatch.setattr(ros_io, "run", run)
-    argv = ["--robot", "p2", "--mode", "loop", "--duration", "1h", "--yes"]
-    assert cli.main(argv) == 0
+    assert cli.main(LOOP_1H_YES) == 0
     inputs = seen["inputs"]
     assert [x.preset for x in inputs.steps] == ["close", "open"]
     assert inputs.steps[0].target_rad == pytest.approx(
         tuple(math.radians(v) for v in _CLOSE["positions_deg"])
     )
-    assert inputs.posture_code == s.posture_code(PRESETS, SEQUENCE)
+    assert inputs.posture_code == posture_code(PRESETS, SEQUENCE)
     assert inputs.preset_path == str(Path(config, "p2", "demo_gui", "hand_presets.json").resolve())
     assert inputs.calibration is not None and seen["root"] == str(root)
 
@@ -838,8 +812,6 @@ def test_the_installed_share_is_followed_to_the_files_it_links(tmp_path):
 
 
 def _git(cwd: Path, *args: str) -> str:
-    import subprocess
-
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
         cwd=cwd,
@@ -849,6 +821,12 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _shipped_paths(config: Path) -> tuple:
+    return tuple(
+        str(config / "p2" / "demo_gui" / n) for n in ("hand_presets.json", "sequence.json")
+    )
+
+
 def test_the_commit_line_names_the_last_commit_and_local_changes(tmp_path):
     repo = tmp_path / "repo"
     config = Path(_ship(repo))
@@ -856,9 +834,7 @@ def test_the_commit_line_names_the_last_commit_and_local_changes(tmp_path):
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "postures")
     head = _git(repo, "log", "-1", "--format=%h %cs")
-    paths = tuple(
-        str(config / "p2" / "demo_gui" / n) for n in ("hand_presets.json", "sequence.json")
-    )
+    paths = _shipped_paths(config)
     assert f.provenance(paths) == head
     Path(paths[1]).write_text(json.dumps({**SEQUENCE, "tolerance_deg": 3.0}))
     assert f.provenance(paths) == f"{head} + local changes"
@@ -869,19 +845,11 @@ def test_the_commit_line_names_the_last_commit_and_local_changes(tmp_path):
 
 
 def test_no_git_no_commit_line(tmp_path):
-    config = Path(_ship(tmp_path))
-    paths = tuple(
-        str(config / "p2" / "demo_gui" / n) for n in ("hand_presets.json", "sequence.json")
-    )
+    paths = _shipped_paths(Path(_ship(tmp_path)))
     assert f.provenance(paths) == ""
 
 
-# ── The running driver's calibration ────────────────────────────────────────
-
-
 def _calibration(offsets=(0.0, 5.0), names=NAMES):
-    from integrated_bringup.demo_gui.shipped import Calibration
-
     return Calibration("drv.yaml", names, (1.0, 1.0), tuple(offsets))
 
 
@@ -939,14 +907,11 @@ def test_a_calibration_mismatch_exits_3_before_anything_is_sent():
     assert io.published == []
 
 
-# ── What the plan screen and the summary name ───────────────────────────────
-
-
 def _plan_and_summary(**inputs):
     io = FakeIo(replace(GOOD, driver_nodes=1, driver_calibration=_calibration()))
     run_inputs = replace(_cfg().inputs, calibration=RECORDED, **inputs)
     orch = _running(io, inputs=run_inputs)
-    plan = next(t for t in io.said if t.startswith("robot p2:"))
+    plan = _plan_text(io)
     return plan, orch.summary()
 
 
@@ -974,8 +939,8 @@ def test_a_missing_calibration_record_refuses_with_the_build_hint(tmp_path):
 
 
 def test_the_wrong_hand_on_the_domain_is_named_before_its_calibration():
-    """Another hand's stack also runs another calibration: its own message
-    (the domain) is the one that says what to fix."""
+    """Another hand's stack also runs another calibration; the domain message
+    is the one that says what to fix."""
     obs = replace(
         GOOD, driver_nodes=1, driver_calibration=_calibration((9.0, 9.0)), other_hand=True
     )
@@ -988,8 +953,6 @@ def test_two_hand_drivers_on_the_domain_refuse():
     verdict = assess(obs, True, RECORDED)
     assert verdict.kind == REFUSE and "2 hand drivers" in verdict.reason
 
-
-# ── A wave: steps that hand over before they arrive ─────────────────────────
 
 WAVE = (
     ResolvedStep("close", (0.5, 1.0), 1.0, 0.0, 50),
@@ -1044,14 +1007,14 @@ def test_an_arrival_only_run_keeps_the_old_summary_values():
 
 @pytest.mark.parametrize("retarget, said", [(False, "false"), (None, "not declared")])
 def test_a_controller_that_restarts_from_rest_plays_every_step_to_the_arrival(retarget, said):
-    """continuous_retarget off (or an older controller without it): an early
-    goal would stop-and-go, so the run ignores next % and says so up front."""
+    """continuous_retarget off or absent: an early goal would stop-and-go, so the
+    run ignores next % and says so up front."""
     io = FakeIo(replace(GOOD, retarget=retarget))
     orch = _wave_run(io)
     _ticks(orch, io, 3.0, follow=False)  # the hand stays far from the first target
     assert orch.summary()["steps"][0]["switched"] == 0
     assert io.published == [WAVE[0].target_rad]  # no second goal without an arrival
-    plan = next(t for t in io.said if t.startswith("robot p2:"))
+    plan = _plan_text(io)
     assert f"next at % IGNORED: the controller's continuous_retarget is {said}" in plan
 
 
@@ -1059,6 +1022,6 @@ def test_the_plan_shows_the_switch_point_only_where_it_is_set():
     io = FakeIo(replace(GOOD, driver_nodes=1, driver_calibration=_calibration()))
     inputs = f.RunInputs(WAVE, 2.0, "/p.json", "/s.json", calibration=RECORDED)
     _running(io, inputs=inputs)
-    lines = next(t for t in io.said if t.startswith("robot p2:")).splitlines()
+    lines = _plan_text(io).splitlines()
     assert "next at  50 %" in next(x for x in lines if " 1. close" in x)
     assert "next at" not in next(x for x in lines if " 2. open" in x)

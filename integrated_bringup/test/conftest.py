@@ -1,7 +1,6 @@
 """pytest configuration for the integrated_bringup python tests.
 
-PANDAS COPY-ON-WRITE. The eval tools under tools/ (summarize, tc_vector,
-unit_report) run under the workspace venv, where pandas 3 makes copy-on-write
+PANDAS COPY-ON-WRITE. The eval tools under tools/ (summarize, tc_vector) run under the workspace venv, where pandas 3 makes copy-on-write
 the only mode: ``Series.to_numpy()`` hands back a READ-ONLY view and a write
 into it raises. ``colcon test`` runs these tests under the system python, whose
 pandas 2.1 hands back a writeable array for the same call. Such a write therefore

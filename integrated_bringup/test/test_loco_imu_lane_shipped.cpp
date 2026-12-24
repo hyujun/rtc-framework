@@ -1,11 +1,7 @@
-// The installed g1_loco and b7_loco profiles, as the sim launch hands them to the
-// RT node: the body group's mujoco_native backend configured from the installed
-// `_base.yaml` + `sim.yaml` claims both the floating-base and the IMU lane, and
-// the IMU site order its `imu_state.site_names` gives the lane is the order the
-// locomotion controller's `model.imu.sites` names — the controller knows the
-// sites only by these labels, so the two lists are one contract in two files.
-//
-// Configure only: no message is exchanged, so no simulator is needed.
+// Installed g1_loco / b7_loco: the body group's mujoco_native backend claims
+// the floating-base and IMU lanes, and `imu_state.site_names` is the order of
+// the controller's `model.imu.sites` (it knows sites only by these labels — one
+// contract in two files). Configure only, no simulator.
 #include "integrated_bringup/backends/mujoco_native_backend.hpp"
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"

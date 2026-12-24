@@ -1,19 +1,12 @@
-// ── test_g1_loco_configure.cpp ───────────────────────────────────────────────
-// The shipped g1_loco profile brings demo_joint_controller up (#977).
+// The shipped g1_loco profile brings demo_joint_controller up (#977): a whole
+// body on a four-branch tree, a closed-chain surrogate hand, pd_feedforward.
+// All of it is read off the SHIPPED files (the CM merge of _base.yaml +
+// sim.yaml, the controller YAML through the CM's loader, demo_shared merged in),
+// so a profile edit production would refuse at on_configure is refused here.
 //
-// The profile is the first whose primary group is a whole body on a tree with
-// four branches, whose hand is a closed-chain surrogate and whose command type
-// is pd_feedforward. Every one of those is read off the SHIPPED files — the CM
-// merge of _base.yaml + sim.yaml for the model and the devices, the controller
-// YAML through the CM's loader, demo_shared merged in — so a profile edit that
-// production would refuse at on_configure is refused here, not at launch.
-//
-// The controller model's root floats (W1-F04). The control case at the bottom
-// is the root the profile shipped before: the same model with a fixed root must
-// hold the stance with the same commands and poses, tick for tick — the free-
-// flyer is held at the identity seed, so it changes nothing the controller
-// computes until a base pose is wired into the model.
-// ──────────────────────────────────────────────────────────────────────────────
+// The controller model's root floats (W1-F04); a fixed-root control must hold
+// the stance identically, tick for tick — the free-flyer is held at the
+// identity seed until a base pose is wired into the model.
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "integrated_bringup/support/combined_model_cache.hpp"
 #include "rtc_urdf_bridge/free_flyer_dims.hpp"
@@ -49,6 +42,7 @@ namespace {
 namespace rub = rtc_urdf_bridge;
 namespace fx = integrated_bringup::testfx;
 using integrated_bringup::DemoJointController;
+using Return = DemoJointController::CallbackReturn;
 using rtc::ControllerOutput;
 using rtc::ControllerState;
 
@@ -122,6 +116,17 @@ class G1LocoConfigure : public ::testing::Test {
                                                std::shared_ptr<rub::PinocchioModelBuilder> builder,
                                                const char* node_name) {
     cfg_ = ShippedJointConfig();
+    auto ctrl = MakeController(model, std::move(builder), node_name);
+    EXPECT_EQ(ctrl->PreConfigure(node_, cfg_), Return::SUCCESS) << node_name;
+    ctrl->SetDeviceNameConfigs(ShippedDevices(cfg_));
+    return ctrl;
+  }
+
+  /// A fresh node_ and a controller holding the model, builder and rate, not
+  /// yet pre-configured.
+  std::unique_ptr<DemoJointController> MakeController(
+      const rub::ModelConfig& model, std::shared_ptr<rub::PinocchioModelBuilder> builder,
+      const char* node_name) {
     rclcpp::NodeOptions opts;
     opts.use_global_arguments(false);
     node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>(node_name, "", opts);
@@ -129,21 +134,16 @@ class G1LocoConfigure : public ::testing::Test {
     ctrl->SetSystemModelConfig(model);
     ctrl->SetSharedModelBuilder(std::move(builder));
     ctrl->SetControlRate(fx::kShippedProfileControlRateHz);
-    EXPECT_EQ(ctrl->PreConfigure(node_, cfg_), DemoJointController::CallbackReturn::SUCCESS)
-        << node_name;
-    ctrl->SetDeviceNameConfigs(ShippedDevices(cfg_));
     return ctrl;
   }
 
-  DemoJointController::CallbackReturn Configure(DemoJointController& ctrl) {
+  Return Configure(DemoJointController& ctrl) {
     return ctrl.on_configure(rclcpp_lifecycle::State{}, node_, cfg_);
   }
 
   YAML::Node cfg_;
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
 };
-
-// ── The shipped profile ──────────────────────────────────────────────────────
 
 TEST_F(G1LocoConfigure, TheShippedModelIsAFloatingRootWholeBodyWithAClosedChainHand) {
   const rub::ModelConfig model = fx::ShippedModelConfig(kProfile);
@@ -175,7 +175,7 @@ TEST_F(G1LocoConfigure, TheShippedModelIsAFloatingRootWholeBodyWithAClosedChainH
 TEST_F(G1LocoConfigure, TheShippedControllerConfigures) {
   const rub::ModelConfig model = fx::ShippedModelConfig(kProfile);
   auto ctrl = BringUp(model, fx::ShippedModelBuilder(kProfile), "g1_loco_configure");
-  ASSERT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS)
+  ASSERT_EQ(Configure(*ctrl), Return::SUCCESS)
       << "hand FK wiring: " << ctrl->HandFkWiringErrorForTesting()
       << "\narm tip: " << ctrl->ArmTipConfigError();
   EXPECT_EQ(ctrl->HandFkWiringErrorForTesting(), "");
@@ -197,18 +197,15 @@ TEST_F(G1LocoConfigure, TheShippedControllerConfigures) {
 // lane the sim bring-up reads is valid — a pd_feedforward output with the 23
 // body commands at the stance and zero feedforward.
 //
-// The fingertip poses take a few ticks: the hand's closed-chain projection
-// seeds from the neutral configuration and walks its actuated vector — all 33
-// joints, the body's among them — toward the measurement at most
+// The fingertip poses take a few ticks: the hand's closed-chain projection walks
+// all 33 actuated joints from neutral toward the measurement at most
 // kDefaultActuatedIncrement (0.05 rad) per tick (NUM-5), holding the previous
-// pose until the loops close. The stance's knee is 0.6 rad from neutral, so the
-// fingertips are trustworthy after ~12 ticks; 40 leaves a margin and is still
-// 80 ms of a 500 Hz run.
+// pose until the loops close. The knee is 0.6 rad from neutral (~12 ticks); 40
+// leaves a margin.
 TEST_F(G1LocoConfigure, TheConfiguredControllerHoldsTheStanceWithValidPoses) {
   const rub::ModelConfig model = fx::ShippedModelConfig(kProfile);
   auto ctrl = BringUp(model, fx::ShippedModelBuilder(kProfile), "g1_loco_hold");
-  ASSERT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS)
-      << ctrl->HandFkWiringErrorForTesting();
+  ASSERT_EQ(Configure(*ctrl), Return::SUCCESS) << ctrl->HandFkWiringErrorForTesting();
 
   ControllerState state = StandState(cfg_);
   ControllerOutput out = ctrl->Compute(state);
@@ -232,7 +229,7 @@ TEST_F(G1LocoConfigure, TheConfiguredControllerHoldsTheStanceWithValidPoses) {
   }
 }
 
-// ── The control model's cache on a floating root (W1-F04) ─────────────────────
+// The control model's cache on a floating root (W1-F04).
 //
 // The cache scatters device joints only, so a free-flyer root keeps the value
 // SelectModel seeded: neutral (a unit quaternion), not zero. With the base at
@@ -302,12 +299,9 @@ TEST_F(G1LocoConfigure, AFloatingCacheSeedsANeutralBaseAndMatchesTheFixedJointBl
   EXPECT_EQ(identity.ext_to_pin_q(kActuated - 1), ml.nq - 1);
 }
 
-// ── The previous root: a fixed override computes the same ────────────────────
-//
-// The same model with `root_joint_type: "fixed"` — the root the profile shipped
-// until the floating loader. Both bring-ups configure, and over the stance hold
-// every output the sim bring-up reads (commands, feedforward, arm tip, the four
-// fingertips) agrees to 1e-12 on every tick, the walk-in ticks included.
+// A fixed-root override computes the same: both bring-ups configure, and over
+// the stance hold every output the sim bring-up reads (commands, feedforward,
+// arm tip, the four fingertips) agrees to 1e-12 on every tick, walk-in included.
 TEST_F(G1LocoConfigure, AFixedRootOverrideHoldsTheStanceIdentically) {
   constexpr int kTicks = 41;
   const auto hold = [&](const rub::ModelConfig& model,
@@ -315,7 +309,7 @@ TEST_F(G1LocoConfigure, AFixedRootOverrideHoldsTheStanceIdentically) {
                         const char* node_name) {
     std::vector<ControllerOutput> outs;
     auto ctrl = BringUp(model, std::move(builder), node_name);
-    EXPECT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS)
+    EXPECT_EQ(Configure(*ctrl), Return::SUCCESS)
         << node_name << ": " << ctrl->HandFkWiringErrorForTesting();
     EXPECT_EQ(ctrl->HandFkWiringErrorForTesting(), "") << node_name;
     ControllerState state = StandState(cfg_);
@@ -375,25 +369,18 @@ TEST_F(G1LocoConfigure, AFixedRootOverrideHoldsTheStanceIdentically) {
   }
 }
 
-// ── The optional PD gains of the primary group ───────────────────────────────
-//
-// Unset claims nothing, so the output is what it was; set by YAML or by
-// parameter, both lists ride the body device with pd_feedforward.
+// The optional PD gains of the primary group: unset claims nothing; set by YAML
+// or by parameter, both lists ride the body device with pd_feedforward.
 
 TEST_F(G1LocoConfigure, WithoutTheSectionNoPdGainsAreClaimed) {
   YAML::Node cfg = ShippedJointConfig();
   cfg.remove("pd_feedforward");
-  rclcpp::NodeOptions opts;
-  opts.use_global_arguments(false);
-  node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("g1_loco_no_gains", "", opts);
-  auto ctrl = std::make_unique<DemoJointController>("");
-  ctrl->SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-  ctrl->SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-  ctrl->SetControlRate(fx::kShippedProfileControlRateHz);
+  auto ctrl = MakeController(fx::ShippedModelConfig(kProfile), fx::ShippedModelBuilder(kProfile),
+                             "g1_loco_no_gains");
   cfg_ = cfg;
-  ASSERT_EQ(ctrl->PreConfigure(node_, cfg_), DemoJointController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->PreConfigure(node_, cfg_), Return::SUCCESS);
   ctrl->SetDeviceNameConfigs(ShippedDevices(cfg_));
-  ASSERT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(*ctrl), Return::SUCCESS);
   const ControllerOutput out = ctrl->Compute(StandState(cfg_));
   EXPECT_FALSE(out.devices[0].has_pd_gains);
   EXPECT_FALSE(out.devices[1].has_pd_gains);
@@ -403,7 +390,7 @@ TEST_F(G1LocoConfigure, WithoutTheSectionNoPdGainsAreClaimed) {
 TEST_F(G1LocoConfigure, TheShippedConfigDeclaresTheSceneServoGains) {
   auto ctrl = BringUp(fx::ShippedModelConfig(kProfile), fx::ShippedModelBuilder(kProfile),
                       "g1_loco_scene_gains");
-  ASSERT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(*ctrl), Return::SUCCESS);
   const ControllerOutput out = ctrl->Compute(StandState(cfg_));
   ASSERT_TRUE(out.devices[0].has_pd_gains);
   for (int i = 0; i < kBodyDof; ++i) {
@@ -422,17 +409,12 @@ TEST_F(G1LocoConfigure, PdGainsFromTheYamlAndFromParametersRideTheBody) {
   kp[3] = 35.0;
   cfg["pd_feedforward"]["kp"] = kp;
   cfg["pd_feedforward"]["kd"] = kd;
-  rclcpp::NodeOptions opts;
-  opts.use_global_arguments(false);
-  node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("g1_loco_gains", "", opts);
-  auto ctrl = std::make_unique<DemoJointController>("");
-  ctrl->SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-  ctrl->SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-  ctrl->SetControlRate(fx::kShippedProfileControlRateHz);
+  auto ctrl = MakeController(fx::ShippedModelConfig(kProfile), fx::ShippedModelBuilder(kProfile),
+                             "g1_loco_gains");
   cfg_ = cfg;
-  ASSERT_EQ(ctrl->PreConfigure(node_, cfg_), DemoJointController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl->PreConfigure(node_, cfg_), Return::SUCCESS);
   ctrl->SetDeviceNameConfigs(ShippedDevices(cfg_));
-  ASSERT_EQ(Configure(*ctrl), DemoJointController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(Configure(*ctrl), Return::SUCCESS);
 
   ControllerState state = StandState(cfg_);
   ControllerOutput out = ctrl->Compute(state);
@@ -471,14 +453,9 @@ TEST_F(G1LocoConfigure, PdGainsWithoutPdFeedforwardAreRefused) {
   cfg["command_type"] = "position";
   cfg["pd_feedforward"]["kp"] = std::vector<double>(kBodyDof, 20.0);
   cfg["pd_feedforward"]["kd"] = std::vector<double>(kBodyDof, 1.0);
-  rclcpp::NodeOptions opts;
-  opts.use_global_arguments(false);
-  node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("g1_loco_gains_pos", "", opts);
-  auto ctrl = std::make_unique<DemoJointController>("");
-  ctrl->SetSystemModelConfig(fx::ShippedModelConfig(kProfile));
-  ctrl->SetSharedModelBuilder(fx::ShippedModelBuilder(kProfile));
-  ctrl->SetControlRate(fx::kShippedProfileControlRateHz);
-  EXPECT_NE(ctrl->PreConfigure(node_, cfg), DemoJointController::CallbackReturn::SUCCESS);
+  auto ctrl = MakeController(fx::ShippedModelConfig(kProfile), fx::ShippedModelBuilder(kProfile),
+                             "g1_loco_gains_pos");
+  EXPECT_NE(ctrl->PreConfigure(node_, cfg), Return::SUCCESS);
 }
 
 }  // namespace

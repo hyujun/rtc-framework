@@ -1,20 +1,12 @@
-// ── test_activation_generation_gate.cpp ──────────────────────────────────────
-// Activation generation gate (issue #196 §3) for the integrated_bringup demo
-// controllers.
+// Activation generation gate (issue #196 §3) for the integrated_bringup demo controllers.
 //
-// A controller's target subscriptions stay alive while it is Inactive
-// (rclcpp_lifecycle gates publishers only), so goals addressed to a deactivated
-// controller keep landing on its pending-target queue. After re-activation the
-// first RT tick must hold the measured state, not replay whatever was queued in
-// the meantime.
+// Target subscriptions stay alive while Inactive (rclcpp_lifecycle gates publishers only),
+// so goals keep landing on the pending-target queue; the first RT tick after re-activation
+// must hold the measured state, not replay them. The hand (device 1) is the observable:
+// its command is plain joint space, so it holds the seeded pose until a target moves it.
 //
-// The hand (device 1) is used as the observable because its command is plain
-// joint space: `commands[i]` holds the seeded pose until a target moves it.
-//
-// The base contract lives in
-// rtc_controller_interface/test/test_activation_generation.cpp; the rtc_controllers
-// counterpart in rtc_controllers/test/test_activation_generation_gate.cpp.
-// ─────────────────────────────────────────────────────────────────────────────
+// Base contract: rtc_controller_interface/test/test_activation_generation.cpp;
+// rtc_controllers counterpart: rtc_controllers/test/test_activation_generation_gate.cpp.
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "integrated_bringup/controllers/demo_task_controller.hpp"
@@ -60,9 +52,8 @@ ControllerState MakeState() {
   return state;
 }
 
-// activate → tick (hand hold seeds at kHandRest) → deactivate → a target lands
-// on the still-live subscription → re-activate → tick. The hand must still be
-// commanded to its measured rest pose.
+// activate → tick (hand hold seeds at kHandRest) → deactivate → target on the live
+// subscription → re-activate → tick. The hand must still be commanded to its rest pose.
 template <typename Controller>
 void ExpectStaleHandTargetDropped(Controller& ctrl) {
   auto state = MakeState();
@@ -79,9 +70,8 @@ void ExpectStaleHandTargetDropped(Controller& ctrl) {
 
   ASSERT_EQ(ctrl.on_activate(kInactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
 
-  // Run past the hand trajectory duration: a stale target that survived the
-  // cycle would have driven the fingers most of the way to kStaleTarget by now,
-  // whereas a dropped one leaves the hold pose untouched.
+  // Past the hand trajectory duration, a surviving stale target would have driven the
+  // fingers most of the way to kStaleTarget.
   rtc::ControllerOutput out{};
   for (int i = 0; i < kSettleTicks; ++i) {
     state.iteration = static_cast<std::uint64_t>(i + 3);
@@ -95,12 +85,10 @@ void ExpectStaleHandTargetDropped(Controller& ctrl) {
   }
 }
 
-// The activation-generation half, for the bindings whose Compute() cannot run
-// model-less. `ActivationGeneration()` lives in the base and is bumped by the
-// base's on_activate; an override that forgets to delegate leaves it frozen at
-// 0, which never re-arms the self-init latch and never invalidates a queued
-// target. Two cycles rather than one: a generation that is SET rather than
-// INCREMENTED passes the first assertion and fails the second.
+// For the bindings whose Compute() cannot run model-less: an on_activate override that
+// forgets to delegate leaves the base's ActivationGeneration() frozen at 0, never re-arming
+// the self-init latch nor invalidating a queued target. Two cycles, because a generation
+// that is SET rather than INCREMENTED passes the first assertion and fails the second.
 template <typename Controller>
 void ExpectActivationDelegatesToBase(Controller& ctrl) {
   EXPECT_EQ(ctrl.ActivationGeneration(), 0U);
@@ -120,12 +108,9 @@ TEST(IntegratedActivationGenerationGate, DemoJointDropsTargetQueuedWhileInactive
   ExpectStaleHandTargetDropped(ctrl);
 }
 
-// DemoTask / DemoWbc / DemoCompliance need a real Pinocchio model before
-// Compute() will run its non-E-STOP path, which a unit test cannot cheaply
-// provide. Their drain guard is the same idiom covered end-to-end above and in
-// rtc_controllers, so what is pinned here is the part that is actually easy to
-// regress: an on_activate override that forgets to delegate to the base and
-// therefore never bumps the generation nor re-arms the self-init latch.
+// DemoTask / DemoWbc / DemoCompliance need a real Pinocchio model before Compute() runs
+// its non-E-STOP path. Their drain guard is the idiom covered above and in rtc_controllers;
+// pinned here is the delegation to the base in on_activate.
 TEST(IntegratedActivationGenerationGate, DemoTaskActivationDelegatesToBase) {
   integrated_bringup::DemoTaskController ctrl{"", integrated_bringup::DemoTaskController::Gains{}};
   ExpectActivationDelegatesToBase(ctrl);
@@ -136,11 +121,8 @@ TEST(IntegratedActivationGenerationGate, DemoWbcActivationDelegatesToBase) {
   ExpectActivationDelegatesToBase(ctrl);
 }
 
-// This binding began as a rename-copy of demo_task (#469 S2), so this case
-// asserts what its twin above does. It is listed by hand anyway because its
-// on_activate does work the twin's does not (the admittance deviation is reset
-// there, §7), and that is exactly the edit that can forget to call down — at
-// which point this case is the only one that fails.
+// Listed besides its demo_task twin (#469 S2) because this on_activate also resets the
+// admittance deviation (§7) — the edit that can forget to call down.
 TEST(IntegratedActivationGenerationGate, DemoComplianceActivationDelegatesToBase) {
   integrated_bringup::DemoComplianceController ctrl{
       "", integrated_bringup::DemoComplianceController::Gains{}};

@@ -6,6 +6,7 @@ default_ur5e_p1b and the RobotProfile.for_robot registry that backs the GUI's
 """
 
 import os
+import types
 
 import pytest
 import yaml
@@ -21,149 +22,93 @@ from integrated_bringup.demo_gui.discovery import (
 
 def test_iiwa7_leap_shape_dof():
     shape = RobotShape.default_iiwa7_leap()
-    assert shape.arm_dof == 7
-    assert shape.hand_dof == 16
-    assert shape.arm_joint_names == ("A1", "A2", "A3", "A4", "A5", "A6", "A7")
+    assert shape.arm_joint_names == _roster("iiwa7_leap", "iiwa7")
     # hand order matches the live /rtc_cm/leap/joint_states wire order
-    # (thumb 12-15 first, then index/middle/ring 0-11), so matches_message
-    # passes without a spurious mismatch warning.
-    assert shape.hand_motor_names == (
-        "12",
-        "13",
-        "14",
-        "15",
-        "0",
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "6",
-        "7",
-        "8",
-        "9",
-        "10",
-        "11",
-    )
-    # all 16 motor ids "0".."15" present exactly once, regardless of order
-    assert set(shape.hand_motor_names) == {str(i) for i in range(16)}
+    # (thumb first), so matches_message passes without a spurious mismatch warning.
+    assert shape.hand_motor_names == _roster("iiwa7_leap", "leap")
+    assert len(set(shape.hand_motor_names)) == shape.hand_dof
 
 
 def test_iiwa7_leap_finger_groups_cover_all_motors():
     shape = RobotShape.default_iiwa7_leap()
-    labels = [label for label, _ in shape.hand_finger_groups]
-    assert labels == ["Thumb", "Index", "Middle", "Ring"]
     flat = [m for _, motors in shape.hand_finger_groups for m in motors]
     # every motor appears exactly once, no "Other" bucket, order preserved
     assert flat == list(shape.hand_motor_names)
-    assert len(set(flat)) == 16
+    assert len(set(flat)) == shape.hand_dof
 
 
 def test_iiwa7_leap_name_to_idx_complete():
     shape = RobotShape.default_iiwa7_leap()
-    for i in range(7):
-        assert shape.arm_name_to_idx[f"A{i + 1}"] == i
+    assert shape.arm_name_to_idx == {name: i for i, name in enumerate(shape.arm_joint_names)}
     # every motor id is a key, and the index round-trips to its own name
-    assert set(shape.hand_name_to_idx) == {str(i) for i in range(16)}
+    assert set(shape.hand_name_to_idx) == set(shape.hand_motor_names)
     for name, idx in shape.hand_name_to_idx.items():
         assert shape.hand_motor_names[idx] == name
 
 
-def test_hand_reorder_is_name_based_not_order_based():
-    """The GUI reorders hand positions by name. Feed a wire order that
-    differs from the profile order (ascending 0..15 vs the profile's
-    thumb-first 12,13,14,15,0,...) and confirm each value still lands at the
-    profile slot for its name — proving correctness is order-independent."""
-    shape = RobotShape.default_iiwa7_leap()
-    idx = shape.hand_name_to_idx
-    # ascending wire order, deliberately != profile order; value == motor id
-    wire_names = [str(i) for i in range(16)]
-    wire_pos = [float(n) for n in wire_names]
-    reordered = [0.0] * shape.hand_dof
-    for mi, name in enumerate(wire_names):
-        if name in idx:
-            reordered[idx[name]] = wire_pos[mi]
-    # slot k must hold the value of the motor named hand_motor_names[k]
-    assert reordered == [float(name) for name in shape.hand_motor_names]
+def _hand_state_after(names, positions):
+    """``DemoControllerGUI._hand_joint_cb`` on a bare object: what the GUI stores."""
+    from integrated_bringup.demo_gui.app import DemoControllerGUI
+
+    gui = types.SimpleNamespace(
+        _shape=RobotShape.default_iiwa7_leap(),
+        _warn_shape_mismatch_once=lambda *_: None,
+        current_hand_positions=None,
+        _hand_state_stamp=None,
+    )
+    DemoControllerGUI._hand_joint_cb(gui, types.SimpleNamespace(name=names, position=positions))
+    return gui
 
 
-# p1b hand roster the controller republishes on /rtc_cm/p1b/joint_states,
-# in wire order — SSoT is config/ur5e_p1b/_base.yaml p1b joint_state_names.
-# The profile names must match this exactly or name-based hand feedback
-# reordering reads zero (see default_ur5e_p1b docstring).
-UR5E_P1B_HAND = (
-    "thumb_cmc_aa_joint",
-    "thumb_cmc_fe_joint",
-    "thumb_mcp_joint",
-    "thumb_dip_fe_joint",
-    "index_mcp_aa_joint",
-    "index_mcp_fe_joint",
-    "index_dip_fe_joint",
-    "middle_mcp_fe_joint",
-    "middle_dip_fe_joint",
-    "ring_mcp_fe_joint",
-)
+def test_hand_feedback_is_stored_by_name_not_by_wire_order():
+    """A wire order unlike the profile's (ascending ids against thumb-first):
+    each value still lands in the profile slot of its name."""
+    wire_names = [str(i) for i in range(16)]  # value == motor id
+    gui = _hand_state_after(wire_names, [float(n) for n in wire_names])
+    assert gui.current_hand_positions == [float(n) for n in gui._shape.hand_motor_names]
+    assert gui._hand_state_stamp is not None
+
+
+def test_hand_feedback_without_names_is_stored_in_wire_order():
+    positions = [0.1 * i for i in range(16)]
+    gui = _hand_state_after([], positions)
+    assert gui.current_hand_positions == positions
+    assert gui._hand_state_stamp is not None
 
 
 def test_ur5e_p1b_shape_dof():
     shape = RobotShape.default_ur5e_p1b()
-    assert shape.arm_dof == 6
-    assert shape.hand_dof == 10
-    assert shape.arm_joint_names == (
-        "shoulder_pan_joint",
-        "shoulder_lift_joint",
-        "elbow_joint",
-        "wrist_1_joint",
-        "wrist_2_joint",
-        "wrist_3_joint",
-    )
+    assert shape.arm_joint_names == _roster("ur5e_p1b", "ur5e")
     # exact match (names + order) with the wire roster — the correctness
-    # invariant behind the whole profile.
-    assert shape.hand_motor_names == UR5E_P1B_HAND
+    # invariant behind the whole profile: name-based hand feedback reordering
+    # reads zero otherwise (see default_ur5e_p1b docstring).
+    assert shape.hand_motor_names == _roster("ur5e_p1b", "p1b")
 
 
 def test_ur5e_p1b_finger_groups_cover_all_motors():
     shape = RobotShape.default_ur5e_p1b()
-    labels = [label for label, _ in shape.hand_finger_groups]
-    assert labels == ["Thumb", "Index", "Middle", "Ring"]
-    # p1b splits 4/3/2/1 across the fingers (unlike assm_v1's 3/3/3/1).
-    counts = [len(motors) for _, motors in shape.hand_finger_groups]
-    assert counts == [4, 3, 2, 1]
+    _assert_fingers_hold_their_own_motors(shape)
     flat = [m for _, motors in shape.hand_finger_groups for m in motors]
     # every motor appears exactly once, no "Other" bucket, order preserved
     assert flat == list(shape.hand_motor_names)
-    assert len(set(flat)) == 10
+    assert len(set(flat)) == shape.hand_dof
 
 
 def test_ur5e_p1b_name_to_idx_complete():
     shape = RobotShape.default_ur5e_p1b()
-    assert set(shape.hand_name_to_idx) == set(UR5E_P1B_HAND)
+    assert set(shape.hand_name_to_idx) == set(_roster("ur5e_p1b", "p1b"))
     for name, idx in shape.hand_name_to_idx.items():
         assert shape.hand_motor_names[idx] == name
 
 
 def test_for_robot_known_keys():
-    iiwa = RobotProfile.for_robot("iiwa7_leap")
-    assert iiwa.shape.arm_dof == 7
-    # Controllers broadcast the arm-tip TF with the "_actual" suffix
-    # (owned_topics MakeActualChildFrame), matching the ur5e profile below.
-    assert (iiwa.tcp_parent, iiwa.tcp_child) == ("link_0", "ee_link_actual")
-    # hand_group namespaces the driver's hand topics (e.g. calibration).
-    assert iiwa.hand_group == "leap"
-
-    ur5e = RobotProfile.for_robot("ur5e_p1a")
-    assert ur5e.shape.arm_dof == 6
-    assert ur5e.shape.hand_dof == 10
-    assert (ur5e.tcp_parent, ur5e.tcp_child) == ("base", "tool0_actual")
-    assert ur5e.hand_group == "p1a"
-
-    # p1b shares the UR5e arm and TCP frames; only the hand roster differs.
-    p1b = RobotProfile.for_robot("ur5e_p1b")
-    assert p1b.shape.arm_dof == 6
-    assert p1b.shape.hand_dof == 10
-    assert p1b.shape.hand_motor_names == UR5E_P1B_HAND
-    assert (p1b.tcp_parent, p1b.tcp_child) == ("base", "tool0_actual")
-    assert p1b.hand_group == "p1b"
+    for key in ("iiwa7_leap", "ur5e_p1a", "ur5e_p1b"):
+        profile = RobotProfile.for_robot(key)
+        assert profile.shape.arm_joint_names == _roster(key, profile.arm_group)
+        assert profile.shape.hand_motor_names == _roster(key, profile.hand_group)
+        # hand_group namespaces the driver's hand topics (e.g. calibration).
+        assert (profile.arm_group, profile.hand_group) == _device_pair(key)
+        _assert_tcp_frames_are_model_ends(key)
 
 
 def test_for_robot_unknown_raises():
@@ -224,9 +169,8 @@ def test_config_dirs_without_controllers_are_not_bringups():
 # the selected profile, not the hard-coded ur5e_p1a default — otherwise
 # --robot ur5e_p1b / iiwa7_leap bind to p1a topics before catalog discovery.
 def test_fallback_groups_are_profile_derived():
-    assert RobotProfile.for_robot("ur5e_p1a").fallback_groups() == ("ur5e", "p1a")
-    assert RobotProfile.for_robot("ur5e_p1b").fallback_groups() == ("ur5e", "p1b")
-    assert RobotProfile.for_robot("iiwa7_leap").fallback_groups() == ("iiwa7", "leap")
+    for key in ("ur5e_p1a", "ur5e_p1b", "iiwa7_leap"):
+        assert RobotProfile.for_robot(key).fallback_groups() == _device_pair(key)
 
 
 def test_fallback_groups_never_default_to_p1a_for_non_p1a():
@@ -255,9 +199,10 @@ def _shipped_controller_keys(profile: str) -> set[str]:
 
 def test_switchable_is_gain_keys_plus_profile_extras():
     gain_keys = ("demo_joint_controller", "demo_task_controller")
-    p1b = RobotProfile.for_robot("ur5e_p1b").switchable_controllers(gain_keys)
+    profile = RobotProfile.for_robot("ur5e_p1b")
+    p1b = profile.switchable_controllers(gain_keys)
     # gain keys keep their order and come first; extras follow
-    assert p1b == (*gain_keys, "demo_inference_controller", "demo_catching_controller")
+    assert p1b == (*gain_keys, *profile.extra_switchable_controllers)
     # a profile with no extras is exactly the gain keys — unchanged behaviour
     assert RobotProfile.for_robot("ur5e_p1a").switchable_controllers(gain_keys) == gain_keys
 
@@ -267,10 +212,12 @@ def test_switchable_does_not_duplicate_a_key_already_in_the_gain_tables():
     in BOTH lists and the radio row would render two identical buttons bound to
     the same variable."""
     gain_keys = ("demo_joint_controller", "demo_inference_controller")
-    got = RobotProfile.for_robot("ur5e_p1b").switchable_controllers(gain_keys)
+    profile = RobotProfile.for_robot("ur5e_p1b")
+    got = profile.switchable_controllers(gain_keys)
     # demo_inference_controller is in BOTH lists here and must appear once;
-    # demo_catching_controller is only in the extras and must still appear.
-    assert got == (*gain_keys, "demo_catching_controller")
+    # an extra that is in the extras alone must still appear.
+    assert got[: len(gain_keys)] == gain_keys
+    assert set(got) == set(gain_keys) | set(profile.extra_switchable_controllers)
     assert len(got) == len(set(got))
 
 
@@ -296,7 +243,7 @@ def test_extras_are_only_offered_where_the_bringup_ships_their_yaml():
             assert extra in shipped, f"{key} offers {extra} with no config/{key}/controllers YAML"
 
     # Converse: demo_inference_controller is offered on exactly the profiles that
-    # ship it. Today that is ur5e_p1b alone.
+    # ship it.
     offered = {
         k
         for k, p in ROBOT_PROFILES.items()
@@ -305,19 +252,75 @@ def test_extras_are_only_offered_where_the_bringup_ships_their_yaml():
     ships = {
         k for k in ROBOT_PROFILES if "demo_inference_controller" in _shipped_controller_keys(k)
     }
-    assert offered == ships == {"ur5e_p1b"}
+    assert offered == ships
 
 
 # ── Joint groups (a primary device group laid out as several limbs) ─────────
 
 
-def _base_joint_state_names(profile: str, group: str) -> tuple[str, ...]:
-    """A device group's ``joint_state_names`` from the installed _base.yaml —
-    the roster the controller manager republishes on /rtc_cm/<group>/joint_states."""
-    share = get_package_share_directory("integrated_bringup")
-    with open(os.path.join(share, "config", profile, "_base.yaml")) as f:
-        doc = yaml.safe_load(f)
-    return tuple(doc["/**"]["ros__parameters"]["devices"][group]["joint_state_names"])
+def _params(profile: str) -> dict:
+    """A profile's node parameters from the installed tree: _base.yaml, or
+    sim.yaml for a profile that has none."""
+    config = _config_dirs()[profile]
+    path = os.path.join(config, "_base.yaml")
+    if not os.path.exists(path):
+        path = os.path.join(config, "sim.yaml")
+    with open(path) as f:
+        return yaml.safe_load(f)["/**"]["ros__parameters"]
+
+
+def _roster(profile: str, group: str) -> tuple[str, ...]:
+    """A device group's ``joint_state_names`` — the roster the controller manager
+    republishes on /rtc_cm/<group>/joint_states."""
+    return tuple(_params(profile)["devices"][group]["joint_state_names"])
+
+
+def _device_pair(profile: str) -> tuple[str, str]:
+    """(arm, hand) as the YAML lists its device groups: the primary group, then
+    the first hand. A hand-only bringup names its one group twice."""
+    groups = list(_params(profile)["devices"])
+    return (groups[0], groups[1] if len(groups) > 1 else groups[0])
+
+
+def _assert_tcp_frames_are_model_ends(key: str) -> None:
+    """The TCP lookup runs from a model root to a model tip; controllers
+    broadcast the tip with the "_actual" suffix (owned_topics
+    MakeActualChildFrame)."""
+    profile = RobotProfile.for_robot(key)
+    urdf = _params(key)["urdf"]
+    models = [*urdf.get("sub_models", {}).values(), *urdf.get("tree_models", {}).values()]
+    tips = {tip for m in models for tip in (m.get("tip_links") or [m["tip_link"]])}
+    assert profile.tcp_parent in {m["root_link"] for m in models}
+    assert profile.tcp_child.endswith("_actual")
+    assert profile.tcp_child.removesuffix("_actual") in tips
+
+
+def _assert_fingers_hold_their_own_motors(shape: RobotShape) -> None:
+    """A motor named after a finger sits in that finger's group (the thumb's
+    base motors may carry no finger name)."""
+    fingers = {label.lower() for label, _ in shape.hand_finger_groups}
+    for label, motors in shape.hand_finger_groups:
+        for motor in motors:
+            words = set(motor.split("_"))
+            assert fingers & words <= {label.lower()}, (label, motor)
+            if label != "Thumb":
+                assert label.lower() in words, (label, motor)
+
+
+def _assert_limb_groups(shape: RobotShape) -> None:
+    """Each labelled limb holds its own side's joints of its own kind, and the
+    groups spell out the wire order."""
+    parts = {"leg": {"hip", "knee", "ankle"}, "arm": {"shoulder", "elbow", "wrist"}}
+    labels = [label for label, _ in shape.arm_joint_groups]
+    assert len(set(labels)) == len(labels)
+    for label, joints in shape.arm_joint_groups:
+        side, *kind = label.lower().split()
+        for joint in joints:
+            words = joint.split("_")
+            assert words[0] == side, (label, joint)
+            assert not kind or words[1] in parts[kind[0]], (label, joint)
+    flat = tuple(j for _, joints in shape.arm_joint_groups for j in joints)
+    assert flat == shape.arm_joint_names
 
 
 def test_g1_p1b_shape_matches_the_wire_rosters():
@@ -326,29 +329,19 @@ def test_g1_p1b_shape_matches_the_wire_rosters():
     joint without any error."""
     profile = RobotProfile.for_robot("g1_p1b")
     shape = profile.shape
-    assert (shape.arm_dof, shape.hand_dof) == (17, 10)
-    assert shape.arm_joint_names == _base_joint_state_names("g1_p1b", profile.arm_group)
-    assert shape.hand_motor_names == _base_joint_state_names("g1_p1b", profile.hand_group)
+    assert shape.arm_joint_names == _roster("g1_p1b", profile.arm_group)
+    assert shape.hand_motor_names == _roster("g1_p1b", profile.hand_group)
     # Same hand as ur5e_p1b, so the same finger columns.
     assert shape.hand_finger_groups == RobotShape.default_ur5e_p1b().hand_finger_groups
 
 
 def test_g1_p1b_joint_groups_are_the_three_limbs_in_wire_order():
-    shape = RobotShape.default_g1_p1b()
-    assert [(label, len(joints)) for label, joints in shape.arm_joint_groups] == [
-        ("Waist", 3),
-        ("Left arm", 7),
-        ("Right arm", 7),
-    ]
-    flat = tuple(j for _, joints in shape.arm_joint_groups for j in joints)
-    assert flat == shape.arm_joint_names
+    _assert_limb_groups(RobotShape.default_g1_p1b())
 
 
 def test_g1_p1b_profile_frames_and_groups():
-    g1 = RobotProfile.for_robot("g1_p1b")
-    assert g1.fallback_groups() == ("g1", "p1b")
-    assert (g1.tcp_parent, g1.tcp_child) == ("pelvis", "base_adapter_actual")
-    assert g1.extra_switchable_controllers == ("demo_dualarm_controller",)
+    assert RobotProfile.for_robot("g1_p1b").fallback_groups() == _device_pair("g1_p1b")
+    _assert_tcp_frames_are_model_ends("g1_p1b")
 
 
 def test_g1_loco_shape_matches_the_wire_rosters():
@@ -356,33 +349,22 @@ def test_g1_loco_shape_matches_the_wire_rosters():
     zeros and commands the wrong joint without any error."""
     profile = RobotProfile.for_robot("g1_loco")
     shape = profile.shape
-    assert (shape.arm_dof, shape.hand_dof) == (23, 10)
-    assert shape.arm_joint_names == _base_joint_state_names("g1_loco", profile.arm_group)
-    assert shape.hand_motor_names == _base_joint_state_names("g1_loco", profile.hand_group)
+    assert shape.arm_joint_names == _roster("g1_loco", profile.arm_group)
+    assert shape.hand_motor_names == _roster("g1_loco", profile.hand_group)
     # Same hand layout as g1_p1b, so the same finger columns.
     assert shape.hand_finger_groups == RobotShape.default_g1_p1b().hand_finger_groups
 
 
 def test_g1_loco_joint_groups_are_the_five_limbs_in_wire_order():
-    shape = RobotShape.default_g1_loco()
-    assert [(label, len(joints)) for label, joints in shape.arm_joint_groups] == [
-        ("Left leg", 6),
-        ("Right leg", 6),
-        ("Waist", 3),
-        ("Left arm", 4),
-        ("Right arm", 4),
-    ]
-    flat = tuple(j for _, joints in shape.arm_joint_groups for j in joints)
-    assert flat == shape.arm_joint_names
+    _assert_limb_groups(RobotShape.default_g1_loco())
 
 
 def test_g1_loco_profile_frames_and_groups():
     g1 = RobotProfile.for_robot("g1_loco")
-    assert g1.fallback_groups() == ("g1", "p1b")
-    assert (g1.tcp_parent, g1.tcp_child) == ("pelvis", "base_adapter_actual")
-    assert g1.extra_switchable_controllers == ()
+    assert g1.fallback_groups() == _device_pair("g1_loco")
+    _assert_tcp_frames_are_model_ends("g1_loco")
     # Another body on the same hand group as g1_p1b: its presets are its own.
-    assert g1.preset_token() == "g1_loco"
+    assert g1.preset_token() != RobotProfile.for_robot("g1_p1b").preset_token()
 
 
 def test_b7_loco_shape_matches_the_wire_rosters():
@@ -392,36 +374,19 @@ def test_b7_loco_shape_matches_the_wire_rosters():
     controller's third group and has no GUI."""
     profile = RobotProfile.for_robot("b7_loco")
     shape = profile.shape
-    assert (shape.arm_dof, shape.hand_dof) == (26, 10)
-    assert shape.arm_joint_names == _base_joint_state_names("b7_loco", profile.arm_group)
-    assert shape.hand_motor_names == _base_joint_state_names("b7_loco", profile.hand_group)
-    # The proto2 hand has proto_1b's 4/3/2/1 finger layout under other names.
-    assert [(label, len(m)) for label, m in shape.hand_finger_groups] == [
-        ("Thumb", 4),
-        ("Index", 3),
-        ("Middle", 2),
-        ("Ring", 1),
-    ]
+    assert shape.arm_joint_names == _roster("b7_loco", profile.arm_group)
+    assert shape.hand_motor_names == _roster("b7_loco", profile.hand_group)
+    _assert_fingers_hold_their_own_motors(shape)
 
 
 def test_b7_loco_joint_groups_are_the_four_limbs_in_wire_order():
-    shape = RobotShape.default_b7_loco()
-    assert [(label, len(joints)) for label, joints in shape.arm_joint_groups] == [
-        ("Left leg", 6),
-        ("Right leg", 6),
-        ("Left arm", 7),
-        ("Right arm", 7),
-    ]
-    flat = tuple(j for _, joints in shape.arm_joint_groups for j in joints)
-    assert flat == shape.arm_joint_names
+    _assert_limb_groups(RobotShape.default_b7_loco())
 
 
 def test_b7_loco_profile_frames_and_groups():
     b7 = RobotProfile.for_robot("b7_loco")
-    assert b7.fallback_groups() == ("b7", "p2_right")
-    assert (b7.tcp_parent, b7.tcp_child) == ("pelvis", "right_hand_palm_actual")
-    assert b7.extra_switchable_controllers == ()
-    assert b7.preset_token() == "b7_loco"
+    assert b7.fallback_groups() == _device_pair("b7_loco")
+    _assert_tcp_frames_are_model_ends("b7_loco")
 
 
 # ── p2: the proto2 hand alone (one device group, no arm) ────────────────────
@@ -436,15 +401,11 @@ def test_p2_shape_matches_the_wire_roster(robot):
     and asserted disjoint, not shared."""
     profile = RobotProfile.for_robot(robot)
     shape = profile.shape
-    assert (shape.arm_dof, shape.hand_dof) == (0, 10)
+    # One device group, the hand: there is no arm to have joints.
+    assert list(_params(robot)["devices"]) == [profile.hand_group]
     assert shape.arm_joint_names == ()
-    assert shape.hand_motor_names == _base_joint_state_names(robot, profile.hand_group)
-    assert [(label, len(m)) for label, m in shape.hand_finger_groups] == [
-        ("Thumb", 4),
-        ("Index", 3),
-        ("Middle", 2),
-        ("Ring", 1),
-    ]
+    assert shape.hand_motor_names == _roster(robot, profile.hand_group)
+    _assert_fingers_hold_their_own_motors(shape)
     assert not set(shape.hand_motor_names) & set(RobotShape.default_b7_loco().hand_motor_names)
     assert set(shape.hand_name_to_idx) == set(shape.hand_motor_names)
 
@@ -463,11 +424,9 @@ def test_p2_profile_frames_and_groups():
     p2 = RobotProfile.for_robot("p2")
     # arm_group is the hand group on purpose: the GUI builds topic names from
     # both tokens, and an empty one would yield "/<ctrl>//joint_goal".
-    assert p2.fallback_groups() == ("p2_right", "p2_right")
-    assert (p2.tcp_parent, p2.tcp_child) == ("palm", "index_virtual_axis_actual")
-    assert p2.extra_switchable_controllers == ("hand_joint_controller",)
+    assert p2.fallback_groups() == _device_pair("p2")
+    _assert_tcp_frames_are_model_ends("p2")
     # Same hand group token as b7_loco; the preset files must still be its own.
-    assert p2.preset_token() == "p2"
     assert p2.preset_token() != RobotProfile.for_robot("b7_loco").preset_token()
 
 

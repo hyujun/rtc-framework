@@ -20,6 +20,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/point_field.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -185,6 +186,16 @@ inline sensor_msgs::msg::PointCloud2 MakeCloud(const CloudSpec& spec) {
         static_cast<std::size_t>(static_cast<std::int64_t>(msg.data.size()) + spec.size_delta));
   }
   return msg;
+}
+
+/// Restamps `msg` `age_ns` before the CURRENT wall clock — the axis the
+/// subscriber judges staleness on, so MakeCloud's fixed stamp would be refused.
+inline void StampFromWallClock(sensor_msgs::msg::PointCloud2& msg, std::int64_t age_ns) {
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const std::int64_t wall =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - age_ns;
+  msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
+  msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
 }
 
 }  // namespace integrated_bringup::testing

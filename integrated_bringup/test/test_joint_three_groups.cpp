@@ -1,26 +1,14 @@
 // ── DemoJointController on THREE device groups: a body and two hands (#715) ──
-//
-// The controller was written for "one body + one hand", and a third `topics:`
-// group used to fall through three holes with no symptom: its RobotTarget
-// subscription was skipped (owned_topics bound 2), its device slot was never
-// commanded (every hand output wrote devices[1] alone) and its E-STOP hold was
-// never emitted — so a simulator that waits for every group's command never
-// left its first step. What this file pins, on a synthetic fixture:
-//   - on_configure subscribes a target for EVERY group, or refuses the list;
-//   - after self-init, every device is commanded at its own width and held at
-//     its own measurement;
-//   - each hand follows its OWN joint goal and leaves the other where it was;
-//   - the E-STOP tick holds both hands at their measurement while the body ramps;
-//   - a fourth group is refused at configure (one body + kDemoJointMaxHands).
-//
-// Fingertip FK, TF slots, GraspState and contact-stop stay on the first hand
-// by design (demo_joint_controller.hpp, kDemoJointMaxHands) — none of that is
-// asserted on the second hand here. The late / narrow second-hand seed cases
-// live with the other seed tests in test_demo_joint_controller.cpp.
-//
-// The fixture (rtc_urdf_bridge/test/urdf/trunk_two_hands.urdf) is synthetic
-// and owned by this repository: a body tree with two branches and a 3-finger
-// hand on each, the two hands different in every finger.
+// A third `topics:` group used to fall through silently: no RobotTarget
+// subscription, no command on its device slot, no E-STOP hold, so a simulator
+// waiting for every group never left its first step. Pinned here: every group is
+// subscribed (or the list refused), commanded at its own width and measurement,
+// follows only its own goal and holds under E-STOP.
+// Fingertip FK, TF slots, GraspState and contact-stop stay on the first hand by
+// design (kDemoJointMaxHands); late / narrow second-hand seeds are in
+// test_demo_joint_controller.cpp.
+// Fixture: rtc_urdf_bridge/test/urdf/trunk_two_hands.urdf, synthetic, a
+// 3-finger hand on each branch, the two hands different in every finger.
 
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "rtc_urdf_bridge/pinocchio_model_builder.hpp"
@@ -63,9 +51,8 @@ const std::vector<std::string> kRightJoints = {"right_finger_a", "right_finger_b
                                                "right_finger_c"};
 const std::vector<std::string> kLeftJoints = {"left_finger_a", "left_finger_b", "left_finger_c"};
 
-// Every joint off zero, no two equal, and the two hands at different values:
-// "held at its own measurement" is then distinguishable from zero, from the
-// other hand's values and from any other channel of the same hand.
+// Every joint off zero and no two equal, so "held at its own measurement" is
+// distinct from zero, the other hand and any other channel.
 const std::vector<double> kBodyQ = {0.35, 0.40, -0.60, -0.50, 0.70};
 const std::vector<double> kRightQ = {0.30, -0.40, 0.50};
 const std::vector<double> kLeftQ = {-0.25, 0.20, 0.45};
@@ -249,9 +236,8 @@ TEST(JointThreeGroups, EveryGroupIsHeldAtItsOwnMeasurementAfterSelfInit) {
   ExpectHeldAt(out.devices[2], kLeftQ, "left hand");
 }
 
-// A goal for the second hand moves the second hand and nothing else; a goal
-// for the first hand then moves the first and leaves the second where its own
-// goal put it. Both lanes run the same law on the same gains.
+// A goal for one hand moves that hand only; the other stays where its own goal
+// put it.
 TEST(JointThreeGroups, EachHandFollowsItsOwnGoalAndLeavesTheOtherAlone) {
   const Rig rig = ThreeGroupRig();
   auto ctrl = BringUp(rig);
@@ -298,10 +284,8 @@ TEST(JointThreeGroups, EstopHoldsBothHandsAtMeasuredWhileTheBodyRamps) {
   ExpectHeldAt(out.devices[1], kRightQ, "right hand under E-STOP");
   ExpectHeldAt(out.devices[2], kLeftQ, "left hand under E-STOP");
 
-  // The body ramps toward arm_safe_position (all zero): one step of
-  // clamp(q_safe − q, ±max_velocity) · dt — every |q| here is far below the
-  // 5 rad/s bound, so the step is exactly −q · dt. A step, not a hold and
-  // not a jump.
+  // One ramp step toward arm_safe_position (zero): no |q| saturates the 5 rad/s
+  // bound, so the step is exactly −q · dt (neither a hold nor a jump).
   ASSERT_EQ(out.devices[0].num_channels, kBodyDof);
   for (std::size_t i = 0; i < kBodyQ.size(); ++i) {
     ASSERT_LT(std::abs(kBodyQ[i]), kBodyMaxVelocity) << "fixture: the ramp must not saturate";
@@ -353,8 +337,8 @@ TEST_F(JointThreeGroupsLifecycle, ConfigureSubscribesATargetForEveryGroup) {
   ASSERT_EQ(Configure(*ctrl, rig), DemoJointController::CallbackReturn::SUCCESS);
   EXPECT_EQ(ctrl->OwnedTargetSubscriptionCountForTesting(), 3U);
 
-  // The configured controller drives all three devices too — the subscription
-  // count alone would pass with the output lanes still two wide.
+  // All three devices are driven too; the count alone would pass with two output
+  // lanes.
   ControllerState state = MakeState();
   const ControllerOutput out = RunTicks(*ctrl, state, 40);
   ExpectHeldAt(out.devices[0], kBodyQ, "body after on_configure");
@@ -362,13 +346,10 @@ TEST_F(JointThreeGroupsLifecycle, ConfigureSubscribesATargetForEveryGroup) {
   ExpectHeldAt(out.devices[2], kLeftQ, "left hand after on_configure");
 }
 
-// The closed-chain q_a bridge is wired from every lane, not from the primary
-// and the first hand alone. One sidecar closes the whole model, so a two-hand
-// robot's second hand contributes actuated (independent) joints too; a roster
-// list two entries long leaves them "not in any device" and the loop-consistent
-// fingertip FK silently falls back to the serial one (a WARN at configure is
-// the only symptom). This fixture carries no closure, so the list itself is
-// what is pinned: index = device index, the left hand on lane 2.
+// The closed-chain q_a bridge must be wired from every lane: one sidecar closes
+// the whole model, and a two-entry roster leaves the second hand's actuated
+// joints "not in any device" (silent serial FK fallback, only a WARN). No closure
+// in this fixture, so the list is pinned: index = device index.
 TEST_F(JointThreeGroupsLifecycle, TheBridgeRostersCoverEveryHandLane) {
   const Rig rig = ThreeGroupRig();
   auto ctrl = PreConfigure(rig, "three_groups_bridge_rosters");
@@ -381,10 +362,8 @@ TEST_F(JointThreeGroupsLifecycle, TheBridgeRostersCoverEveryHandLane) {
   EXPECT_EQ(rosters[2], kLeftJoints);
 }
 
-// One body and kDemoJointMaxHands hands is the whole contract: a fourth group
-// would be subscribed and then never commanded, which is exactly the silent
-// failure this file exists to close. Refused — and the control case right
-// above shows the refusal is about the count, not about this fixture.
+// A fourth group would be subscribed and never commanded — refused. The
+// three-group case above shows it is the count, not this fixture.
 TEST_F(JointThreeGroupsLifecycle, AFourthGroupRefusesConfigure) {
   static_assert(integrated_bringup::kDemoJointMaxHands == 2,
                 "this case names one hand more than the controller has lanes for");

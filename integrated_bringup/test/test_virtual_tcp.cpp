@@ -1,6 +1,4 @@
-// ─────────────────────────────────────────────────────────────────────────────
-// Unit tests for integrated_bringup::ComputeVirtualTcp (virtual_tcp.hpp)
-// ─────────────────────────────────────────────────────────────────────────────
+// Unit tests for integrated_bringup::ComputeVirtualTcp (virtual_tcp.hpp).
 #include "integrated_bringup/support/virtual_tcp.hpp"
 
 #include <Eigen/Core>
@@ -38,11 +36,13 @@ std::array<FingertipVtcpInput, 4> MakeBalancedFingertips() {
   return fts;
 }
 
-}  // namespace
+VirtualTcpConfig ModeConfig(VirtualTcpMode mode) {
+  VirtualTcpConfig cfg;
+  cfg.mode = mode;
+  return cfg;
+}
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Disabled mode
-// ═══════════════════════════════════════════════════════════════════════════
+}  // namespace
 
 TEST(VirtualTcpTest, DisabledModeReturnsInvalid) {
   VirtualTcpConfig cfg;  // default = kDisabled
@@ -57,13 +57,8 @@ TEST(VirtualTcpTest, DisabledModeReturnsInvalid) {
   EXPECT_TRUE(result.T_tcp_vtcp.rotation().isIdentity(kEps));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Centroid mode
-// ═══════════════════════════════════════════════════════════════════════════
-
 TEST(VirtualTcpTest, CentroidAllActiveAtIdentity) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kCentroid);
 
   auto fts = MakeBalancedFingertips();
   auto result = ComputeVirtualTcp(cfg, pinocchio::SE3::Identity(), fts);
@@ -79,8 +74,7 @@ TEST(VirtualTcpTest, CentroidAllActiveAtIdentity) {
 }
 
 TEST(VirtualTcpTest, CentroidPartialActiveIsMeanOfActive) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kCentroid);
 
   std::array<FingertipVtcpInput, 4> fts{};
   fts[0].position_in_tcp = Eigen::Vector3d(1.0, 0.0, 0.0);
@@ -100,25 +94,18 @@ TEST(VirtualTcpTest, CentroidPartialActiveIsMeanOfActive) {
 }
 
 TEST(VirtualTcpTest, CentroidAllInactiveReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kCentroid);
 
   std::array<FingertipVtcpInput, 4> fts{};  // all inactive
   auto result = ComputeVirtualTcp(cfg, pinocchio::SE3::Identity(), fts);
   EXPECT_FALSE(result.valid);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Weighted mode
-// ═══════════════════════════════════════════════════════════════════════════
-
 TEST(VirtualTcpTest, WeightedZeroForceEqualsCentroid) {
   // With f=0 every active finger weight is 1.0 → weighted mean == unweighted.
-  VirtualTcpConfig cfg_w;
-  cfg_w.mode = VirtualTcpMode::kWeighted;
+  VirtualTcpConfig cfg_w = ModeConfig(VirtualTcpMode::kWeighted);
 
-  VirtualTcpConfig cfg_c;
-  cfg_c.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg_c = ModeConfig(VirtualTcpMode::kCentroid);
 
   auto fts = MakeBalancedFingertips();
   for (auto& ft : fts)
@@ -132,8 +119,7 @@ TEST(VirtualTcpTest, WeightedZeroForceEqualsCentroid) {
 }
 
 TEST(VirtualTcpTest, WeightedBiasedTowardHighForceFingertip) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kWeighted;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kWeighted);
 
   std::array<FingertipVtcpInput, 2> fts{};
   fts[0].position_in_tcp = Eigen::Vector3d(1.0, 0.0, 0.0);
@@ -152,25 +138,20 @@ TEST(VirtualTcpTest, WeightedBiasedTowardHighForceFingertip) {
 }
 
 TEST(VirtualTcpTest, WeightedAllInactiveReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kWeighted;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kWeighted);
 
   std::array<FingertipVtcpInput, 4> fts{};  // all inactive → total_weight = 0
   auto result = ComputeVirtualTcp(cfg, pinocchio::SE3::Identity(), fts);
   EXPECT_FALSE(result.valid);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Non-finite inputs (#316) — the count/total_weight guards are magnitude
-// tests, and a NaN fails EVERY comparison: `NaN <= 0.0` is false, so a NaN
-// weight walks straight past the weighted guard, and a NaN position never
-// touches the centroid count at all. Both used to emit valid=true with a NaN
-// pose, which the caller then latches as its control point.
-// ═══════════════════════════════════════════════════════════════════════════
+// Non-finite inputs (#316): the count/total_weight guards are magnitude tests and
+// a NaN fails EVERY comparison, so a NaN weight walks past the weighted guard and
+// a NaN position never touches the centroid count — valid=true with a NaN pose,
+// which the caller latches as its control point.
 
 TEST(VirtualTcpTest, WeightedNonFiniteForceReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kWeighted;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kWeighted);
 
   auto fts = MakeBalancedFingertips();
   fts[1].force_magnitude = std::numeric_limits<double>::quiet_NaN();
@@ -182,8 +163,7 @@ TEST(VirtualTcpTest, WeightedNonFiniteForceReturnsInvalid) {
 }
 
 TEST(VirtualTcpTest, WeightedInfiniteForceReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kWeighted;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kWeighted);
 
   auto fts = MakeBalancedFingertips();
   fts[2].force_magnitude = std::numeric_limits<double>::infinity();
@@ -195,8 +175,7 @@ TEST(VirtualTcpTest, WeightedInfiniteForceReturnsInvalid) {
 // The centroid branch is the SHIPPED mode (demo_shared.yaml), so this is the
 // reachable half of the same defect.
 TEST(VirtualTcpTest, CentroidNonFinitePositionReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kCentroid);
 
   auto fts = MakeBalancedFingertips();
   fts[0].position_in_tcp.y() = std::numeric_limits<double>::quiet_NaN();
@@ -210,8 +189,7 @@ TEST(VirtualTcpTest, CentroidNonFinitePositionReturnsInvalid) {
 // non-finite control point — the gate reads the value it publishes, not just
 // its own inputs.
 TEST(VirtualTcpTest, NonFiniteBaseTcpPoseReturnsInvalid) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kCentroid;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kCentroid);
 
   pinocchio::SE3 T_base_tcp = pinocchio::SE3::Identity();
   T_base_tcp.translation().x() = std::numeric_limits<double>::quiet_NaN();
@@ -221,13 +199,8 @@ TEST(VirtualTcpTest, NonFiniteBaseTcpPoseReturnsInvalid) {
   EXPECT_FALSE(result.valid);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Constant mode
-// ═══════════════════════════════════════════════════════════════════════════
-
 TEST(VirtualTcpTest, ConstantModeAppliesOffsetIndependentOfFingertips) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kConstant;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kConstant);
   cfg.offset = {{0.1, -0.2, 0.3}};
 
   std::array<FingertipVtcpInput, 4> fts{};  // fingertips ignored in constant mode
@@ -239,8 +212,7 @@ TEST(VirtualTcpTest, ConstantModeAppliesOffsetIndependentOfFingertips) {
 }
 
 TEST(VirtualTcpTest, ConstantModeRpyOrientationApplied) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kConstant;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kConstant);
   cfg.offset = {{0.0, 0.0, 0.0}};
   // 90 deg rotation about Z
   cfg.orientation = {{0.0, 0.0, M_PI / 2.0}};
@@ -253,13 +225,8 @@ TEST(VirtualTcpTest, ConstantModeRpyOrientationApplied) {
   EXPECT_TRUE((result.T_tcp_vtcp.rotation() - R_expected).norm() < 1e-9);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// World-pose composition
-// ═══════════════════════════════════════════════════════════════════════════
-
 TEST(VirtualTcpTest, WorldPoseEqualsBaseTimesTcpVtcp) {
-  VirtualTcpConfig cfg;
-  cfg.mode = VirtualTcpMode::kConstant;
+  VirtualTcpConfig cfg = ModeConfig(VirtualTcpMode::kConstant);
   cfg.offset = {{0.05, 0.0, 0.10}};
 
   // Non-trivial base→tcp transform
@@ -283,17 +250,11 @@ TEST(VirtualTcpTest, WorldPoseEqualsBaseTimesTcpVtcp) {
   EXPECT_TRUE((result.world_pose.translation() - expected_world).isZero(1e-9));
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ClassifyFrameTransition — the control-frame contract (#292)
-//
-// Every one of the six transitions is exercised here because this is the ONLY
-// place that can be. The controller fixture (test_demo_task_controller.cpp)
-// runs on iiwa7_leap, whose `_base.yaml` leaves `extended`/`closure_path`
-// commented out and ships no closure sidecar, so its hand FK is serial: all
-// four fingertips are valid from tick 1 and `member_mask` is pinned to 0b1111
-// for the life of the controller. kReplanExternal and kBindExternal are
-// unreachable there. That fixture pins the wiring; these pin the law.
-// ═══════════════════════════════════════════════════════════════════════════
+// ClassifyFrameTransition — the control-frame contract (#292). All six
+// transitions are exercised here because only here can they be: the controller
+// fixture (test_demo_task_controller.cpp) runs on iiwa7_leap, whose hand FK is
+// serial, so `member_mask` is pinned to 0b1111 and kReplanExternal /
+// kBindExternal are unreachable. That fixture pins the wiring; these pin the law.
 
 namespace {
 

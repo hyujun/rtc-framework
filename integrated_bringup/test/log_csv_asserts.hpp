@@ -79,7 +79,8 @@ std::string Str(const T& v) {
 }
 
 // Every name in `expected` is a header column whose row cell prints its value,
-// and every header column is in `expected`. `strict` (the writer tests, not
+// and every header column is in `expected`. The header's first column is the
+// first expected cell (the time column leads every log). `strict` (the writer tests, not
 // the Fill round trips) also requires each non-bool cell to be neither "0" nor
 // "1" and unlike every other non-bool cell, so swapping any two of them shows.
 inline ::testing::AssertionResult RowMatchesByName(const std::string& hdr, const std::string& row,
@@ -112,6 +113,9 @@ inline ::testing::AssertionResult RowMatchesByName(const std::string& hdr, const
   for (const auto& name : h)
     if (want.count(name) == 0)
       err << "\n  header column '" << name << "' is not asserted";
+  if (!h.empty() && !expected.empty() && h.front() != expected.front().first)
+    err << "\n  first header column is '" << h.front() << "', expected '" << expected.front().first
+        << "'";
   if (strict) {
     std::map<std::string, std::string> owner;  // printed value → column
     for (const auto& [name, value] : expected) {

@@ -42,16 +42,27 @@ ContactGateConfig Config(bool early, bool late, int settle = 0) {
   return c;
 }
 
+// `ticks` steps of one plan and one observed load, the outputs unread.
+void HoldFor(ContactGate& gate, int ticks, std::uint32_t plan, std::uint32_t loaded) {
+  for (int k = 0; k < ticks; ++k) {
+    static_cast<void>(gate.Step(plan, Seen(loaded)));
+  }
+}
+
 // One swing of contact B, `ticks` long, the foot in the air and seen so; then
 // the planned touch-down tick with the load there (nothing to wait for).
 void SwingB(ContactGate& gate, int ticks) {
-  for (int k = 0; k < ticks; ++k) {
-    static_cast<void>(gate.Step(kA, Seen(kA)));
-  }
-  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  HoldFor(gate, ticks, kA, kA);
+  HoldFor(gate, 1, kBoth, kBoth);
 }
 
-// ── The gate ─────────────────────────────────────────────────────────────────
+// The gate asks nothing: the plan's mask, nothing freed, relatched or settling.
+void ExpectThePlanAlone(const ContactGateOutput& out, std::uint32_t planned) {
+  EXPECT_EQ(out.mask, planned);
+  EXPECT_EQ(out.relatch, 0U);
+  EXPECT_EQ(out.free, 0U);
+  EXPECT_EQ(out.settle, 0U);
+}
 
 TEST(ContactGate, WithBothOffTheMaskIsThePlansAndNothingElseIsAsked) {
   ContactGate gate;
@@ -59,11 +70,8 @@ TEST(ContactGate, WithBothOffTheMaskIsThePlansAndNothingElseIsAsked) {
   const std::uint32_t plan[] = {kBoth, kA, kA, kA, kBoth, kBoth, kB, kB, kBoth};
   // The observation disagreeing with the plan on every tick.
   for (const std::uint32_t planned : plan) {
-    const ContactGateOutput out = gate.Step(planned, Seen(~planned & kBoth));
-    EXPECT_EQ(out.mask, planned);
-    EXPECT_EQ(out.relatch, 0U);
-    EXPECT_EQ(out.free, 0U);
-    EXPECT_EQ(out.settle, 0U);
+    SCOPED_TRACE(planned);
+    ExpectThePlanAlone(gate.Step(planned, Seen(~planned & kBoth)), planned);
   }
   EXPECT_EQ(gate.EarlyCount(), 0U);
   EXPECT_EQ(gate.LateCount(), 0U);
@@ -108,8 +116,7 @@ TEST(ContactGate, ALoadBeforeTheWindowOrWithoutALiftOffIsNotATouchDown) {
   }
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
   ASSERT_EQ(gate.ExpectedSwingTicks(), 20);
-  // Before the window (tick 14 of 20, window 5): not taken, and not later
-  // either while the load never went away again… it did not lift off at all.
+  // A load that never went away: it did not lift off, so no tick takes it.
   for (int k = 1; k <= 20; ++k) {
     EXPECT_EQ(gate.Step(kA, Seen(kBoth)).mask, kA) << "never seen unloaded, tick " << k;
   }
@@ -139,9 +146,7 @@ TEST(ContactGate, APlannedContactWithoutLoadDoesNotPullUntilTheLoadIsSeen) {
   gate.Configure(Config(false, true), 2);
   SwingB(gate, 20);
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  for (int k = 0; k < 20; ++k) {
-    static_cast<void>(gate.Step(kA, Seen(kA)));
-  }
+  HoldFor(gate, 20, kA, kA);
   // The planned touch-down with the foot still in the air.
   for (int k = 0; k < 2; ++k) {
     const ContactGateOutput out = gate.Step(kBoth, Seen(kA));
@@ -169,9 +174,7 @@ TEST(ContactGate, TheWaitEndsAtTheTimeoutOrWhenTheObservationGoesAway) {
     gate.Configure(Config(false, true), 2);  // timeout: 4 ticks
     SwingB(gate, 20);
     static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-    for (int k = 0; k < 20; ++k) {
-      static_cast<void>(gate.Step(kA, Seen(kA)));
-    }
+    HoldFor(gate, 20, kA, kA);
     int free_ticks = 0;
     ContactGateOutput out;
     for (int k = 0; k < 10; ++k) {
@@ -191,7 +194,7 @@ TEST(ContactGate, TheWaitEndsAtTheTimeoutOrWhenTheObservationGoesAway) {
   }
 }
 
-// ── The support hold (hold_support) ──────────────────────────────────────────
+// The support hold (hold_support).
 
 constexpr int kSupport = 10;  // the plan's double support [ticks]
 
@@ -203,19 +206,13 @@ ContactGateConfig HoldConfig(bool hold, int hold_max = 30) {
   return c;
 }
 
-// A step on time (A swings 20 ticks and is loaded on its planned touch-down,
-// the support runs kSupport ticks), then B's plan opens and B swings 20 ticks;
-// the next Step is B's planned touch-down. The support is measured on it.
+// A step on time (A swings 20 ticks, loaded on its planned touch-down, the
+// support runs kSupport ticks), then B swings 20 ticks; the next Step is B's
+// planned touch-down. The support is measured on it.
 void OnTimeStepThenSwingB(ContactGate& gate) {
-  for (int k = 0; k < 5; ++k) {
-    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  }
-  for (int k = 0; k < 20; ++k) {
-    static_cast<void>(gate.Step(kB, Seen(kB)));
-  }
-  for (int k = 0; k < kSupport; ++k) {
-    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  }
+  HoldFor(gate, 5, kBoth, kBoth);
+  HoldFor(gate, 20, kB, kB);
+  HoldFor(gate, kSupport, kBoth, kBoth);
   const ContactGateOutput open = gate.Step(kA, Seen(kA));
   ASSERT_EQ(open.mask, kA) << "an on-time support is not held";
   ASSERT_EQ(open.support_hold, 0U);
@@ -254,9 +251,7 @@ TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
   EXPECT_EQ(gate.SupportHoldCount(), 1U);
   EXPECT_EQ(gate.HoldCapCount(), 0U);
   // A's swing is the plan's length: the held ticks count as plan-open ones.
-  for (int k = kLate + 1; k < 20; ++k) {
-    static_cast<void>(gate.Step(kB, Seen(kB)));
-  }
+  HoldFor(gate, 19 - kLate, kB, kB);
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
   EXPECT_EQ(gate.ExpectedSwingTicks(), 20);
   // A reset forgets the support, not the clock's hold.
@@ -337,12 +332,8 @@ TEST(ContactGate, TheSupportIsMeasuredOnAStepHeldLessThanTheQuantum) {
     cfg.hold_quantum_ticks = quantum;
     ContactGate gate;
     gate.Configure(cfg, 2);
-    for (int k = 0; k < 5; ++k) {
-      static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-    }
-    for (int k = 0; k < 20; ++k) {
-      static_cast<void>(gate.Step(kB, Seen(kB)));
-    }
+    HoldFor(gate, 5, kBoth, kBoth);
+    HoldFor(gate, 20, kB, kB);
     for (int k = 0; k < kSupport; ++k) {
       static_cast<void>(gate.Step(kBoth, Seen(k < 2 ? kB : kBoth)));
     }
@@ -392,9 +383,7 @@ TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
     }
     static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
     const int now = gate.ExtendTicks();
-    for (int k = 0; k < 2 * kSupport; ++k) {
-      static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-    }
+    HoldFor(gate, 2 * kSupport, kBoth, kBoth);
     return now;
   };
   EXPECT_EQ(gate.ExtendTicks(), 0);
@@ -446,11 +435,8 @@ TEST(ContactGate, AContactNotSeenAtAllFollowsThePlan) {
   gate.Configure(Config(true, true, /*settle=*/3), 2);
   const std::uint32_t plan[] = {kBoth, kA, kA, kBoth, kBoth, kA, kA, kBoth, kBoth};
   for (const std::uint32_t planned : plan) {
-    const ContactGateOutput out = gate.Step(planned, Seen(0U, /*valid=*/0U));
-    EXPECT_EQ(out.mask, planned);
-    EXPECT_EQ(out.relatch, 0U);
-    EXPECT_EQ(out.free, 0U);
-    EXPECT_EQ(out.settle, 0U);
+    SCOPED_TRACE(planned);
+    ExpectThePlanAlone(gate.Step(planned, Seen(0U, /*valid=*/0U)), planned);
   }
   EXPECT_EQ(gate.TimeoutCount(), 0U);
 }
@@ -459,12 +445,8 @@ TEST(ContactGate, TheSettleTimeFreesRollAndPitchThenTakesTheAnchorAnew) {
   ContactGate gate;
   gate.Configure(Config(false, true, /*settle=*/3), 2);
   SwingB(gate, 20);
-  for (int k = 0; k < 5; ++k) {  // the first touch-down's own settle time runs out
-    static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  }
-  for (int k = 0; k < 20; ++k) {
-    static_cast<void>(gate.Step(kA, Seen(kA)));
-  }
+  HoldFor(gate, 5, kBoth, kBoth);  // the first touch-down's own settle time runs out
+  HoldFor(gate, 20, kA, kA);
   EXPECT_EQ(gate.Step(kBoth, Seen(kA)).free, kB);
   const ContactGateOutput seen = gate.Step(kBoth, Seen(kBoth));
   EXPECT_EQ(seen.relatch, kB);
@@ -486,9 +468,9 @@ TEST(ContactGate, TheSettleTimeFreesRollAndPitchThenTakesTheAnchorAnew) {
   EXPECT_EQ(gate.Phase(0), ContactGatePhase::kHeld);
 }
 
-// A load within the grace time is the planned touch-down: the gains come back
-// and the anchor the activation latched stays, then settles like every seen
-// touch-down (#1300). Only a later one is anchored anew on the load.
+// A load within the grace time is the planned touch-down: the anchor the
+// activation latched stays, then settles like every seen touch-down (#1300).
+// Only a later one is anchored anew on the load.
 TEST(ContactGate, ALoadWithinTheGraceTimeIsAnOnTimeTouchDown) {
   ContactGateConfig config = Config(false, true, /*settle=*/3);
   config.late_grace_ticks = 2;
@@ -496,11 +478,7 @@ TEST(ContactGate, ALoadWithinTheGraceTimeIsAnOnTimeTouchDown) {
   ContactGate gate;
   gate.Configure(config, 2);
   SwingB(gate, 20);
-  const auto swing = [&gate] {
-    for (int k = 0; k < 20; ++k) {
-      static_cast<void>(gate.Step(kA, Seen(kA)));
-    }
-  };
+  const auto swing = [&gate] { HoldFor(gate, 20, kA, kA); };
   // The anchor the touch-down kept frees roll / pitch for the settle time (3
   // ticks with the load's), then is taken anew once.
   const auto settles = [&gate](const ContactGateOutput& first) {
@@ -545,9 +523,7 @@ TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsTheSwingLength) {
   gate.Configure(Config(true, true, /*settle=*/3), 2);
   SwingB(gate, 20);
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  for (int k = 0; k < 20; ++k) {
-    static_cast<void>(gate.Step(kA, Seen(kA)));
-  }
+  HoldFor(gate, 20, kA, kA);
   ASSERT_EQ(gate.Step(kBoth, Seen(kA)).free, kB);
   ASSERT_EQ(gate.Phase(1), ContactGatePhase::kWaiting);
   gate.Reset();
@@ -571,7 +547,7 @@ TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsTheSwingLength) {
   }
 }
 
-// ── The observer ─────────────────────────────────────────────────────────────
+// The observer.
 
 class ForceLaneObserver : public ::testing::Test {
  protected:
@@ -598,7 +574,12 @@ class ForceLaneObserver : public ::testing::Test {
       body_->inference_enable[c] = true;
       body_->inference_recv_steady_ns[c] = now_;
     }
-    return observer_->Update({.body = body_.get(), .now_steady_ns = now_});
+    return Observe(now_);
+  }
+
+  // The observer on the lane as it stands, at `now_ns`.
+  ContactObservation Observe(std::int64_t now_ns) {
+    return observer_->Update({.body = body_.get(), .now_steady_ns = now_ns});
   }
 
   std::unique_ptr<rtc::DeviceState> body_;
@@ -635,7 +616,7 @@ TEST_F(ForceLaneObserver, AStaleOrDisabledGroupHasNoVerdictAndStartsOver) {
   body_->inference_recv_steady_ns[0] = now_;
   body_->inference_recv_steady_ns[1] = now_;
   body_->inference_enable[1] = false;
-  ContactObservation o = observer_->Update({.body = body_.get(), .now_steady_ns = now_});
+  ContactObservation o = Observe(now_);
   EXPECT_EQ(o.valid, 0b01U);
   EXPECT_EQ(o.loaded, 0b01U);
   // Back: valid at once, loaded only after the confirm ticks again.
@@ -645,7 +626,7 @@ TEST_F(ForceLaneObserver, AStaleOrDisabledGroupHasNoVerdictAndStartsOver) {
   static_cast<void>(Update(100.0, 100.0));
   EXPECT_EQ(Update(100.0, 100.0).loaded, 0b11U);
   // Both samples older than the bound.
-  o = observer_->Update({.body = body_.get(), .now_steady_ns = now_ + kMaxAgeNs + 1});
+  o = Observe(now_ + kMaxAgeNs + 1);
   EXPECT_EQ(o.valid, 0U);
   EXPECT_EQ(o.loaded, 0U);
 }
@@ -655,7 +636,7 @@ TEST_F(ForceLaneObserver, ALaneThatIsNotTheContactsOrANaNForceIsNoLoad) {
     static_cast<void>(Update(100.0, 100.0));
   }
   body_->num_inference_groups = 3;  // not the model's two contacts
-  ContactObservation o = observer_->Update({.body = body_.get(), .now_steady_ns = now_});
+  ContactObservation o = Observe(now_);
   EXPECT_EQ(o.valid, 0U);
   EXPECT_EQ(o.loaded, 0U);
   body_->num_inference_groups = 2;

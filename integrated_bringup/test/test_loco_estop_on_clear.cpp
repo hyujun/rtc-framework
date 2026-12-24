@@ -1,27 +1,20 @@
 // ── The CM's E-STOP surface over the two g1_loco controllers ─────────────────
 //
-// WHAT IS UNDER TEST. The operator stop and the post-clear policy the g1_loco
-// sim ships (`estop_on_clear: initial_controller`), on a real RtControllerNode
-// hosting the two controllers that profile instantiates — the shipped
-// demo_joint_controller and the locomotion controller (its MPC off) — with the
-// CM's own tick body on a stand-in RT thread and the services called over the
-// wire. The CM's suites pin each piece against stubs; what only this seam
-// shows is the sequence an operator sees on the humanoid: the locomotion
-// controller is active, the stop holds every slot at the latched pose with no
-// gains on the wire (so the simulator keeps the LAST gains it was sent), the
-// verified clear switches back to demo_joint_controller, whose first tick puts
-// the shipped scene-servo gains back on the wire, and the locomotion
-// controller is left paused.
+// The operator stop and the shipped post-clear policy (`estop_on_clear:
+// initial_controller`) on a real RtControllerNode hosting the shipped
+// demo_joint_controller and the locomotion controller (MPC off), the CM's tick
+// body on a stand-in RT thread, services called over the wire. The CM's suites
+// pin each piece against stubs; only this seam shows the operator sequence: the
+// stop holds every slot at the latched pose with no gains on the wire (the
+// simulator keeps the LAST gains), the verified clear switches back to
+// demo_joint_controller, whose first tick restores the shipped gains, and the
+// locomotion controller is left paused.
 //
-// MEASURED, NOT ASSUMED. Two numbers the design documents only as estimates:
-// the verification window in ticks (one watchdog period plus the two-tick
-// proof), and the ticks between the window closing and the post-clear switch
-// landing, during which the PREVIOUS controller's output reaches the wire. The
-// second is a known gap, bounded here.
-//
-// Not a claim about the locomotion controller's own behaviour under E-STOP or
-// at re-entry (its gtests own that): its output is only classified by the
-// gains it declares, so this file holds whatever that controller does.
+// Also measured: the verification window in ticks, and the ticks between it
+// closing and the post-clear switch landing, during which the PREVIOUS
+// controller's output reaches the wire (a known gap, bounded here).
+// The locomotion controller's own E-STOP behaviour is owned by its gtests; its
+// output is only classified here by the gains it declares.
 
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "locomotion_controller_rig.hpp"
@@ -50,15 +43,12 @@
 
 namespace rtc {
 
-// Friend bridge — the name is fixed by the friend declaration in
-// rt_controller_node.hpp (each gtest binary is its own program, so this
-// redefinition is ODR-safe).
+// Friend bridge: the name is fixed by the friend declaration in
+// rt_controller_node.hpp (one gtest binary per program, so ODR-safe).
 class ControllerLifecycleTestAccess {
  public:
-  // What the CM's bring-up leaves behind for several controllers over the
-  // same device slots: each controller's topic config (its group order IS the
-  // device order Compute() indexes), a slot mapping over that order with the
-  // capability bits the backends declare, and the name / key lookup.
+  // What the CM's bring-up leaves behind for several controllers over the same
+  // device slots (each topic config's group order IS Compute()'s device order).
   static void HostControllers(RtControllerNode& node,
                               std::vector<std::unique_ptr<RTControllerInterface>> ctrls,
                               const std::vector<std::string>& config_keys,
@@ -159,10 +149,6 @@ class ControllerLifecycleTestAccess {
     return node.ControlPeriod();
   }
 
-  static std::string GlobalEstopReason(const RtControllerNode& node) {
-    return node.GlobalEstopReason();
-  }
-
   static constexpr std::string_view kOperatorEstopReason = RtControllerNode::kOperatorEstopReason;
   using EstopOnClear = RtControllerNode::EstopOnClear;
 };
@@ -194,9 +180,8 @@ struct WireWrite {
   std::array<double, rtc::kMaxDeviceChannels> pd_kd{};
 };
 
-/// A device standing still at a fixed pose, every lane fresh at each read.
-/// The body slot also carries the floating-base ground truth the locomotion
-/// controller's state source needs.
+/// A device standing still, every lane fresh at each read; the body slot also
+/// carries the floating-base truth the locomotion state source needs.
 class StandingBackend : public rtc::DeviceBackend {
  public:
   StandingBackend(std::vector<double> q, bool floating, double base_z)
@@ -279,8 +264,8 @@ class StandingBackend : public rtc::DeviceBackend {
   std::atomic<int> safe_writes_{0};
 };
 
-/// Whose command the body slot carried on one tick, told by the gains it
-/// declared: the hold declares none; the two controllers declare their own.
+/// Whose command the body slot carried on one tick, told by the declared gains
+/// (the hold declares none).
 enum class Wire : std::uint8_t { kHold, kJoint, kLoco, kOther };
 
 class LocoEstopOnClearTest : public ::testing::Test {
@@ -332,8 +317,7 @@ class LocoEstopOnClearTest : public ::testing::Test {
     loco_kp_ = loco_cfg_["pd_feedforward"]["kp"].as<std::vector<double>>();
     ASSERT_NE(loco_kp_.at(0), joint_kp_.at(0)) << "the two controllers must be told apart by gain";
 
-    // The stand pose and the pelvis height that puts both soles on the floor,
-    // from the locomotion controller's own full model (the rig's MakeStanding).
+    // Stand pose and the pelvis height putting both soles on the floor.
     const std::vector<double> pose = loco_rig::StandPose();
     const pinocchio::Model& full = loco->FullModel();
     const auto& idx = loco->Indices();
@@ -409,8 +393,7 @@ class LocoEstopOnClearTest : public ::testing::Test {
       executor_->remove_node(node_->get_node_base_interface());
     }
     if (node_) {
-      // Fixture sanity: an output the CM rejected would have been held — and
-      // escalated — for a reason no case here is about.
+      // Fixture sanity: a rejected output would be held for an unrelated reason.
       EXPECT_EQ(Access::RejectedOutputs(*node_), 0U);
       EXPECT_EQ(Access::RejectedCommandTypes(*node_), 0U);
     }
@@ -458,9 +441,8 @@ class LocoEstopOnClearTest : public ::testing::Test {
           }
         }
         next += period;
-        // A stall (a slow QP, a preempted thread) is not caught up on with a
-        // burst of back-to-back ticks: that would compress the window into no
-        // wall time and distort the tick counts measured below.
+        // A stall is not caught up with a burst, which would compress the window
+        // and distort the tick counts below.
         const auto now = std::chrono::steady_clock::now();
         if (next < now - period) {
           next = now;
@@ -501,6 +483,39 @@ class LocoEstopOnClearTest : public ::testing::Test {
       std::this_thread::sleep_for(1ms);
     }
     return pred();
+  }
+
+  // Operator switch to the locomotion controller, until it reaches the wire.
+  void SwitchToLoco() {
+    std::string msg;
+    ASSERT_TRUE(Access::CallSwitch(*node_, kLocoKey, msg)) << msg;
+    ASSERT_TRUE(WaitFor([this] { return Count(Wire::kLoco) >= 5; }, 3s))
+        << "the locomotion controller never reached the wire";
+  }
+
+  // Operator stop through the service, until the hold substitutes outputs.
+  void StopAndWaitForHold() {
+    const auto stop = CallTrigger();
+    ASSERT_NE(stop, nullptr);
+    ASSERT_TRUE(stop->success) << stop->message;
+    ASSERT_TRUE(WaitFor([this] { return Access::EstopSubstituted(*node_) > 3U; }, 3s));
+  }
+
+  // Ticks held with the latch already down: one watchdog period plus the
+  // two-tick proof, give or take the tick the service lowered the latch.
+  static void ExpectWindowLength(std::uint64_t window_ticks, std::uint64_t expected) {
+    EXPECT_TRUE(window_ticks == expected || window_ticks == expected - 1U)
+        << "window " << window_ticks << " ticks, expected " << expected << " or " << expected - 1U;
+  }
+
+  static void ExpectWireGains(const WireWrite& body, const std::vector<double>& kp,
+                              const std::vector<double>& kd) {
+    ASSERT_TRUE(body.has_pd_gains);
+    ASSERT_EQ(body.num_channels, static_cast<int>(kp.size()));
+    for (std::size_t i = 0; i < kp.size(); ++i) {
+      EXPECT_EQ(body.pd_kp[i], kp[i]) << i;
+      EXPECT_EQ(body.pd_kd[i], kd[i]) << i;
+    }
   }
 
   std_srvs::srv::Trigger::Response::SharedPtr CallTrigger() {
@@ -547,8 +562,7 @@ class LocoEstopOnClearTest : public ::testing::Test {
   std::thread spin_thread_;
   std::thread tick_thread_;
   std::atomic<bool> ticking_{false};
-  // Per-tick tallies kept on the tick thread; the measured numbers are read
-  // once the ticking has stopped.
+  // Per-tick tallies from the tick thread, read once ticking has stopped.
   std::array<std::atomic<int>, 4> counts_{};
   std::atomic<bool> clear_started_{false};
   std::atomic<int> violations_{0};
@@ -559,22 +573,15 @@ class LocoEstopOnClearTest : public ::testing::Test {
 
 TEST_F(LocoEstopOnClearTest, StopUnderLocomotionHoldsThenTheClearHandsBackToDemoJoint) {
   // ── Operator switches to the locomotion controller ──
-  std::string msg;
-  ASSERT_TRUE(Access::CallSwitch(*node_, kLocoKey, msg)) << msg;
-  ASSERT_TRUE(WaitFor([this] { return Count(Wire::kLoco) >= 5; }, 3s))
-      << "the locomotion controller never reached the wire";
+  ASSERT_NO_FATAL_FAILURE(SwitchToLoco());
   ASSERT_EQ(Access::RejectedOutputs(*node_), 0U);
   ASSERT_EQ(Access::RejectedCommandTypes(*node_), 0U);
 
   // ── Operator stop ──
-  const auto stop = CallTrigger();
-  ASSERT_NE(stop, nullptr);
-  ASSERT_TRUE(stop->success) << stop->message;
-  ASSERT_TRUE(WaitFor([this] { return Access::EstopSubstituted(*node_) > 3U; }, 3s));
+  ASSERT_NO_FATAL_FAILURE(StopAndWaitForHold());
   {
-    // The hold on the wire: the controller's global type on every slot, the
-    // latched pose, no feedforward, no gains — the simulator keeps the last
-    // gains it was given, which were the locomotion controller's.
+    // The hold: the global command type on every slot, the latched pose, no
+    // feedforward, no gains.
     StopTicking();
     const WireWrite body = body_->Last();
     const WireWrite hand = hand_->Last();
@@ -611,33 +618,21 @@ TEST_F(LocoEstopOnClearTest, StopUnderLocomotionHoldsThenTheClearHandsBackToDemo
   EXPECT_EQ(Access::GetControllerState(*node_, 1), 0);
   EXPECT_FALSE(loco_->MpcManager().Enabled()) << "the locomotion controller was not paused";
 
-  // demo_joint's first ticks put the shipped scene-servo gains back on the wire.
+  // demo_joint's first ticks restore the shipped scene-servo gains.
   const int joint_before = Count(Wire::kJoint);
   ASSERT_TRUE(WaitFor([this, joint_before] { return Count(Wire::kJoint) >= joint_before + 5; }, 3s))
       << "demo_joint_controller did not resume on the wire";
   StopTicking();
-  {
-    const WireWrite body = body_->Last();
-    ASSERT_TRUE(body.has_pd_gains);
-    ASSERT_EQ(body.num_channels, static_cast<int>(joint_kp_.size()));
-    for (std::size_t i = 0; i < joint_kp_.size(); ++i) {
-      EXPECT_EQ(body.pd_kp[i], joint_kp_[i]) << i;
-      EXPECT_EQ(body.pd_kd[i], joint_kd_[i]) << i;
-    }
-  }
+  ASSERT_NO_FATAL_FAILURE(ExpectWireGains(body_->Last(), joint_kp_, joint_kd_));
 
   // ── The two measured numbers ──
-  // The window: ticks held with the latch already down — one watchdog period
-  // plus the two-tick proof, give or take the tick on which the service
-  // lowered the latch.
   const auto window_ticks = static_cast<std::uint64_t>(window_held_.load());
   const auto expected = Access::VerifyWindowTicks(*node_);
   RecordProperty("window_ticks", static_cast<int>(window_ticks));
-  EXPECT_TRUE(window_ticks == expected || window_ticks == expected - 1U)
-      << "window " << window_ticks << " ticks, expected " << expected << " or " << expected - 1U;
+  ExpectWindowLength(window_ticks, expected);
 
-  // The gap: ticks whose wire carried the PREVIOUS controller's (locomotion)
-  // command after the hold released and before the switch landed.
+  // The gap: ticks carrying the PREVIOUS controller's command after the hold
+  // released and before the switch landed.
   RecordProperty("loco_ticks_after_release", loco_after_release_.load());
   RecordProperty("ticks_release_to_switch", release_to_switch_.load());
   EXPECT_LE(loco_after_release_.load(), 8)
@@ -648,20 +643,13 @@ TEST_F(LocoEstopOnClearTest, StopUnderLocomotionHoldsThenTheClearHandsBackToDemo
   EXPECT_FALSE(Access::IsEstopped(*node_));
 }
 
-// The `resume` policy (the default; the humanoid sims do not ship it): the
-// verified clear hands the wire straight back to the locomotion controller,
-// which passes its pose guard on the standing robot and declares its own
-// gains again on the first tick after the window.
+// The `resume` policy (the default; the humanoid sims do not ship it): the clear
+// hands the wire back to the locomotion controller, which passes its pose guard
+// and declares its own gains again on the first tick after the window.
 TEST_F(LocoEstopOnClearTest, UnderResumeTheClearGivesTheWireBackToLocomotionWithItsGains) {
   Access::SetEstopOnClear(*node_, Access::EstopOnClear::kResume);
-  std::string msg;
-  ASSERT_TRUE(Access::CallSwitch(*node_, kLocoKey, msg)) << msg;
-  ASSERT_TRUE(WaitFor([this] { return Count(Wire::kLoco) >= 5; }, 3s));
-
-  const auto stop = CallTrigger();
-  ASSERT_NE(stop, nullptr);
-  ASSERT_TRUE(stop->success) << stop->message;
-  ASSERT_TRUE(WaitFor([this] { return Access::EstopSubstituted(*node_) > 3U; }, 3s));
+  ASSERT_NO_FATAL_FAILURE(SwitchToLoco());
+  ASSERT_NO_FATAL_FAILURE(StopAndWaitForHold());
   const int loco_held = Count(Wire::kLoco);
 
   clear_started_.store(true, std::memory_order_release);
@@ -673,14 +661,8 @@ TEST_F(LocoEstopOnClearTest, UnderResumeTheClearGivesTheWireBackToLocomotionWith
   ASSERT_TRUE(WaitFor([this, loco_held] { return Count(Wire::kLoco) >= loco_held + 5; }, 3s))
       << "the locomotion controller did not come back on the wire";
   StopTicking();
-  const WireWrite body = body_->Last();
-  ASSERT_TRUE(body.has_pd_gains);
-  ASSERT_EQ(body.num_channels, static_cast<int>(loco_kp_.size()));
   const auto loco_kd = loco_cfg_["pd_feedforward"]["kd"].as<std::vector<double>>();
-  for (std::size_t i = 0; i < loco_kp_.size(); ++i) {
-    EXPECT_EQ(body.pd_kp[i], loco_kp_[i]) << i;
-    EXPECT_EQ(body.pd_kd[i], loco_kd[i]) << i;
-  }
+  ASSERT_NO_FATAL_FAILURE(ExpectWireGains(body_->Last(), loco_kp_, loco_kd));
   EXPECT_EQ(static_cast<LocomotionController::Mode>(loco_->LastDiag().mode),
             LocomotionController::Mode::kNominal);
   EXPECT_EQ(loco_->LastDiag().pose_guard_mask, 0U);
@@ -689,8 +671,7 @@ TEST_F(LocoEstopOnClearTest, UnderResumeTheClearGivesTheWireBackToLocomotionWith
   const auto window_ticks = static_cast<std::uint64_t>(window_held_.load());
   const auto expected = Access::VerifyWindowTicks(*node_);
   RecordProperty("window_ticks", static_cast<int>(window_ticks));
-  EXPECT_TRUE(window_ticks == expected || window_ticks == expected - 1U)
-      << "window " << window_ticks << " ticks, expected " << expected << " or " << expected - 1U;
+  ExpectWindowLength(window_ticks, expected);
   EXPECT_EQ(violations_.load(), 0);
   EXPECT_FALSE(Access::IsEstopped(*node_));
 }

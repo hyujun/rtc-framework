@@ -1,11 +1,8 @@
 /// @file test_grasp_phase_manager.cpp
 /// @brief Unit tests for the Phase 7a GraspPhaseManager FSM.
 ///
-/// Panda 9-DoF + 2 fingertips is used as a generic fixture (same convention
-/// as rtc_mpc/test — keeps the tests robot-agnostic and avoids pulling in
-/// the robot_descriptions + hand URDF macros). The FSM logic itself is
-/// independent of the robot: edges fire on TCP distances + sensor sums +
-/// external commands, never on joint counts or frame names.
+/// Panda 9-DoF + 2 fingertips is a generic fixture: the FSM edges fire on TCP
+/// distances, sensor sums and commands, never on joint counts or frame names.
 
 #include <gtest/gtest.h>
 
@@ -33,8 +30,7 @@
 
 namespace {
 
-// Generic 7-DOF fixture; path injected at build time from robot_descriptions
-// (see RTC_PANDA_URDF_PATH in CMakeLists.txt). Override via -D or env.
+// Path injected at build time (RTC_PANDA_URDF_PATH in CMakeLists.txt).
 constexpr const char* kPandaUrdf = RTC_PANDA_URDF_PATH;
 
 using integrated_bringup::phase::GraspCommand;
@@ -42,8 +38,7 @@ using integrated_bringup::phase::GraspPhaseId;
 using integrated_bringup::phase::GraspPhaseManager;
 using integrated_bringup::phase::GraspTarget;
 
-// Full phase_config.yaml-equivalent schema sized for Panda (nq=9, 2 × 3-dim
-// contacts = 6-entry F_target).
+// Full phase_config schema for Panda (nq=9, 2 × 3-dim contacts = 6 F_target).
 constexpr const char* kPandaPhaseConfig = R"(
 transition:
   approach_tolerance: 0.05
@@ -97,6 +92,19 @@ phases:
     cost: *cost_light
 )";
 
+using InitError = integrated_bringup::phase::GraspPhaseInitError;
+
+constexpr int Id(GraspPhaseId phase) {
+  return static_cast<int>(phase);
+}
+
+// A closing force above the 0.5 threshold (sum = 0.7).
+Eigen::VectorXd GripForce() {
+  Eigen::VectorXd force(2);
+  force << 0.4, 0.3;
+  return force;
+}
+
 class GraspPhaseManagerTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -120,7 +128,11 @@ contact_frames:
     manager_ = std::make_unique<GraspPhaseManager>(handler_);
   }
 
-  // Convenience: pose at translation p, identity rotation.
+  void LoadPandaConfig() {
+    ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)), InitError::kNoError);
+  }
+
+  // Pose at translation p, identity rotation.
   static pinocchio::SE3 PoseAt(const Eigen::Vector3d& p) {
     return pinocchio::SE3(Eigen::Matrix3d::Identity(), p);
   }
@@ -151,36 +163,35 @@ contact_frames:
 
 TEST_F(GraspPhaseManagerTest, LoadValidYamlSucceeds) {
   const auto cfg = YAML::Load(kPandaPhaseConfig);
-  EXPECT_EQ(manager_->Load(cfg), integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  EXPECT_EQ(manager_->Load(cfg), InitError::kNoError);
   EXPECT_TRUE(manager_->Initialised());
-  EXPECT_EQ(manager_->CurrentPhaseId(), static_cast<int>(GraspPhaseId::kIdle));
+  EXPECT_EQ(manager_->CurrentPhaseId(), Id(GraspPhaseId::kIdle));
   EXPECT_EQ(manager_->CurrentPhaseName(), "idle");
 }
 
 TEST_F(GraspPhaseManagerTest, LoadRejectsMissingPhase) {
   auto cfg = YAML::Load(kPandaPhaseConfig);
   cfg["phases"].remove("closure");
-  EXPECT_EQ(manager_->Load(cfg), integrated_bringup::phase::GraspPhaseInitError::kMissingPhase);
+  EXPECT_EQ(manager_->Load(cfg), InitError::kMissingPhase);
   EXPECT_FALSE(manager_->Initialised());
 }
 
 TEST_F(GraspPhaseManagerTest, LoadRejectsUnknownOcpType) {
   auto cfg = YAML::Load(kPandaPhaseConfig);
   cfg["phases"]["closure"]["ocp_type"] = "holographic";
-  EXPECT_EQ(manager_->Load(cfg), integrated_bringup::phase::GraspPhaseInitError::kInvalidOcpType);
+  EXPECT_EQ(manager_->Load(cfg), InitError::kInvalidOcpType);
 }
 
 TEST_F(GraspPhaseManagerTest, LoadRejectsNonPositiveThreshold) {
   auto cfg = YAML::Load(kPandaPhaseConfig);
   cfg["transition"]["approach_tolerance"] = 0.0;
-  EXPECT_EQ(manager_->Load(cfg), integrated_bringup::phase::GraspPhaseInitError::kInvalidThreshold);
+  EXPECT_EQ(manager_->Load(cfg), InitError::kInvalidThreshold);
 }
 
 TEST_F(GraspPhaseManagerTest, LoadRejectsOutOfRangeContactIndex) {
   auto cfg = YAML::Load(kPandaPhaseConfig);
   cfg["phases"]["closure"]["active_contact_indices"].push_back(7);
-  EXPECT_EQ(manager_->Load(cfg),
-            integrated_bringup::phase::GraspPhaseInitError::kInvalidContactIndex);
+  EXPECT_EQ(manager_->Load(cfg), InitError::kInvalidContactIndex);
 }
 
 TEST_F(GraspPhaseManagerTest, InitThrowsOnMalformedYaml) {
@@ -190,11 +201,9 @@ TEST_F(GraspPhaseManagerTest, InitThrowsOnMalformedYaml) {
 // ── Happy-path traversal ────────────────────────────────────────────────────
 
 TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
-  // Set up poses: start at origin, pregrasp at (0.1, 0, 0), grasp at
-  // (0.15, 0, 0), approach_start back to start.
+  // approach_start back at the start pose.
   const Eigen::Vector3d start{0.0, 0.0, 0.0};
   const Eigen::Vector3d pregrasp{0.1, 0.0, 0.0};
   const Eigen::Vector3d grasp{0.15, 0.0, 0.0};
@@ -205,17 +214,16 @@ TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
   manager_->SetCommand(GraspCommand::kApproach);
   {
     auto ctx = Step(PoseAt(start));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kApproach));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kApproach));
     EXPECT_TRUE(ctx.phase_changed);
     EXPECT_EQ(ctx.ocp_type, "contact_light");
   }
 
-  // APPROACH → CLOSURE when TCP close to pregrasp (< 0.05) — cross-mode swap!
-  // (The former separate PRE_GRASP fine-positioning state is folded in; the
-  // residual travel to grasp_pose happens under the contact_rich OCP.)
+  // APPROACH → CLOSURE near pregrasp (< 0.05): cross-mode swap; the residual
+  // travel to grasp_pose happens under the contact_rich OCP.
   {
     auto ctx = Step(PoseAt(Eigen::Vector3d{0.07, 0.0, 0.0}));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kClosure));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kClosure));
     EXPECT_TRUE(ctx.phase_changed);
     EXPECT_EQ(ctx.ocp_type, "contact_rich");
     EXPECT_FALSE(ctx.contact_plan.phases.empty());
@@ -224,10 +232,8 @@ TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
 
   // CLOSURE → HOLD when Σ sensor > 0.5.
   {
-    Eigen::VectorXd sensor(2);
-    sensor << 0.4, 0.3;  // sum = 0.7 > 0.5
-    auto ctx = Step(PoseAt(Eigen::Vector3d{0.15, 0.0, 0.0}), sensor);
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kHold));
+    auto ctx = Step(PoseAt(Eigen::Vector3d{0.15, 0.0, 0.0}), GripForce());
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kHold));
     EXPECT_TRUE(ctx.phase_changed);
     EXPECT_EQ(ctx.ocp_type, "contact_rich");
   }
@@ -236,7 +242,7 @@ TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
   manager_->SetCommand(GraspCommand::kRelease);
   {
     auto ctx = Step(PoseAt(Eigen::Vector3d{0.15, 0.0, 0.0}));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kRelease));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kRelease));
     EXPECT_TRUE(ctx.phase_changed);
     EXPECT_EQ(ctx.ocp_type, "contact_light");
   }
@@ -245,7 +251,7 @@ TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
   manager_->SetCommand(GraspCommand::kRelease);
   {
     auto ctx = Step(PoseAt(start));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kIdle));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kIdle));
     EXPECT_TRUE(ctx.phase_changed);
   }
 }
@@ -253,29 +259,27 @@ TEST_F(GraspPhaseManagerTest, FullHappyPathTraversal) {
 // ── Failure guard (max_failures) ────────────────────────────────────────────
 
 TEST_F(GraspPhaseManagerTest, ClosureFailureCountAbortsToIdle) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
-  // Reach CLOSURE through the guards — ForcePhase would latch mirror mode and
-  // suppress exactly the failure-count abort this test exercises.
+  // Through the guards: ForcePhase would latch mirror mode, which suppresses the
+  // abort under test.
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {0.0, 0, 0}));
   manager_->SetCommand(GraspCommand::kApproach);
-  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kApproach));
+  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kApproach));
   {
-    // Within approach_tolerance (0.05) of pregrasp → CLOSURE. failure_count
-    // is reset to 0 on this edge.
+    // Within approach_tolerance of pregrasp → CLOSURE (resets failure_count).
     auto ctx = Step(PoseAt({0.1, 0, 0}));
-    ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kClosure));
+    ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kClosure));
   }
 
   // max_failures = 3 → after 3 zero-force ticks in CLOSURE, revert to IDLE.
   for (int i = 0; i < 2; ++i) {
     auto ctx = Step(PoseAt({0.1, 0, 0}));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kClosure));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kClosure));
     EXPECT_FALSE(ctx.phase_changed);
   }
   auto ctx = Step(PoseAt({0.1, 0, 0}));
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kIdle));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kIdle));
   EXPECT_TRUE(ctx.phase_changed);
   EXPECT_EQ(manager_->FailureCount(), 0);
 }
@@ -283,86 +287,79 @@ TEST_F(GraspPhaseManagerTest, ClosureFailureCountAbortsToIdle) {
 // ── Abort ───────────────────────────────────────────────────────────────────
 
 TEST_F(GraspPhaseManagerTest, AbortFromActivePhaseReturnsToIdle) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
   // Enter APPROACH via the guards (unlatched), then abort.
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {0.0, 0, 0}));
   manager_->SetCommand(GraspCommand::kApproach);
-  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kApproach));
+  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kApproach));
 
   manager_->SetCommand(GraspCommand::kAbort);
   auto ctx = Step(PoseAt({0.0, 0, 0}));
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kIdle));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kIdle));
   EXPECT_TRUE(ctx.phase_changed);
 }
 
 // ── ForcePhase / mirror latch ────────────────────────────────────────────────
 
 TEST_F(GraspPhaseManagerTest, ForcePhaseJumpsImmediately) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
   // Jump from IDLE straight to HOLD without a target or TCP proximity.
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kHold));
+  manager_->ForcePhase(Id(GraspPhaseId::kHold));
   auto ctx = Step(PoseAt({0.0, 0, 0}));
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kHold));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kHold));
   EXPECT_TRUE(ctx.phase_changed);
 
   // Invalid ids are silently ignored.
   manager_->ForcePhase(999);
   ctx = Step(PoseAt({0.0, 0, 0}));
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kHold));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kHold));
   EXPECT_FALSE(ctx.phase_changed);
 }
 
 TEST_F(GraspPhaseManagerTest, MirrorLatchSuppressesFailureAbort) {
-  // Once ForcePhase latches mirror mode, the standalone CLOSURE max_failures
-  // guard must NOT fire — otherwise the OCP type would flip back to
-  // contact_light mid-grasp while the WBC FSM is still driving closure.
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  // In mirror mode the CLOSURE max_failures guard must NOT fire, or the OCP type
+  // flips to contact_light while the WBC FSM is still driving closure.
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kClosure));
-  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kClosure));
+  manager_->ForcePhase(Id(GraspPhaseId::kClosure));
+  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kClosure));
 
   // Zero force for well beyond max_failures (=3): stays CLOSURE / contact_rich.
   for (int i = 0; i < 10; ++i) {
     auto ctx = Step(PoseAt({0.0, 0, 0}));
-    EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kClosure));
+    EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kClosure));
     EXPECT_EQ(ctx.ocp_type, "contact_rich");
   }
-  EXPECT_EQ(manager_->CurrentPhaseId(), static_cast<int>(GraspPhaseId::kClosure));
+  EXPECT_EQ(manager_->CurrentPhaseId(), Id(GraspPhaseId::kClosure));
 }
 
 TEST_F(GraspPhaseManagerTest, MirrorLatchIgnoresCommands) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kHold));
-  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kHold));
+  manager_->ForcePhase(Id(GraspPhaseId::kHold));
+  ASSERT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kHold));
 
-  // A command that drives HOLD → RELEASE in standalone mode is ignored while
-  // latched; only a further ForcePhase moves the mirror.
+  // A command that drives HOLD → RELEASE standalone is ignored while latched.
   manager_->SetCommand(GraspCommand::kRelease);
   for (int i = 0; i < 5; ++i) {
-    EXPECT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kHold));
+    EXPECT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kHold));
   }
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kRelease));
-  EXPECT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kRelease));
+  manager_->ForcePhase(Id(GraspPhaseId::kRelease));
+  EXPECT_EQ(Step(PoseAt({0.0, 0, 0})).phase_id, Id(GraspPhaseId::kRelease));
 }
 
 // ── PhaseContext contents ───────────────────────────────────────────────────
 
 TEST_F(GraspPhaseManagerTest, PhaseContextCarriesCostAndTarget) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
   manager_->SetTaskTarget(MakeTarget({0.5, 0, 0}, {0.45, 0, 0}, {0.0, 0, 0}));
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kHold));
+  manager_->ForcePhase(Id(GraspPhaseId::kHold));
   auto ctx = Step(PoseAt({0.5, 0, 0}));
 
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kHold));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kHold));
   EXPECT_EQ(ctx.ocp_type, "contact_rich");
   EXPECT_EQ(ctx.cost_config.horizon_length, 20);
   EXPECT_DOUBLE_EQ(ctx.cost_config.w_contact_force, 10.0);
@@ -371,8 +368,7 @@ TEST_F(GraspPhaseManagerTest, PhaseContextCarriesCostAndTarget) {
 }
 
 TEST_F(GraspPhaseManagerTest, YamlTargetSetterBuildsPregraspFromOffset) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
 
   manager_->SetTaskTarget(YAML::Load(R"(
 grasp_translation: [0.3, 0.0, 0.2]
@@ -383,22 +379,22 @@ pregrasp_offset_local: [0.0, 0.0, 0.1]
   // Advance into APPROACH to read ctx.ee_target = pregrasp_pose.
   manager_->SetCommand(GraspCommand::kApproach);
   auto ctx = Step(PoseAt({0.0, 0, 0}));
-  ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kApproach));
+  ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kApproach));
   // Identity rotation: pregrasp = grasp + local_offset → (0.3, 0, 0.3).
   EXPECT_NEAR(ctx.ee_target.translation().z(), 0.3, 1e-9);
 }
 
 TEST_F(GraspPhaseManagerTest, UninitialisedUpdateYieldsSafeIdleContext) {
   auto ctx = Step(PoseAt({0, 0, 0}));
-  EXPECT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kIdle));
+  EXPECT_EQ(ctx.phase_id, Id(GraspPhaseId::kIdle));
   EXPECT_FALSE(ctx.phase_changed);
   EXPECT_EQ(ctx.ocp_type, "contact_light");
 }
 
 // ── RELEASE target: TCP recorded on APPROACH entry vs target approach_start ──
-// The manager records the TCP of the standalone IDLE → APPROACH edge on the
-// MPC side (it never writes the published target back), and RELEASE drives to
-// it only while that target is still the published one.
+// The MPC side records the TCP of the standalone IDLE → APPROACH edge (never
+// writing the published target back) and RELEASE drives to it only while that
+// target is still the published one.
 
 // Standalone guards from IDLE (kApproach already set) to RELEASE; returns the
 // RELEASE-edge context. Target: grasp (0.15,0,0), pregrasp (0.1,0,0).
@@ -409,77 +405,68 @@ rtc::mpc::PhaseContext DriveStandaloneToRelease(GraspPhaseManager& m, const pino
     return pinocchio::SE3(Eigen::Matrix3d::Identity(), Eigen::Vector3d{x, 0.0, 0.0});
   };
   const Eigen::VectorXd no_force = Eigen::VectorXd::Zero(2);
-  Eigen::VectorXd force(2);
-  force << 0.4, 0.3;
-  EXPECT_EQ(m.Update(q, v, no_force, entry, 0.0).phase_id,
-            static_cast<int>(GraspPhaseId::kApproach));
-  EXPECT_EQ(m.Update(q, v, no_force, at(0.1), 0.0).phase_id,
-            static_cast<int>(GraspPhaseId::kClosure));
-  EXPECT_EQ(m.Update(q, v, force, at(0.15), 0.0).phase_id, static_cast<int>(GraspPhaseId::kHold));
+  const Eigen::VectorXd force = GripForce();
+  EXPECT_EQ(m.Update(q, v, no_force, entry, 0.0).phase_id, Id(GraspPhaseId::kApproach));
+  EXPECT_EQ(m.Update(q, v, no_force, at(0.1), 0.0).phase_id, Id(GraspPhaseId::kClosure));
+  EXPECT_EQ(m.Update(q, v, force, at(0.15), 0.0).phase_id, Id(GraspPhaseId::kHold));
   m.SetCommand(GraspCommand::kRelease);
   return m.Update(q, v, no_force, at(0.15), 0.0);
 }
 
 TEST_F(GraspPhaseManagerTest, StandaloneReleaseTargetsTheTcpRecordedOnApproachEntry) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {9.0, 9.0, 9.0}));
   manager_->SetCommand(GraspCommand::kApproach);
 
   const auto ctx = DriveStandaloneToRelease(*manager_, PoseAt({0.02, -0.03, 0.04}), q_, v_);
-  ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kRelease));
+  ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kRelease));
   EXPECT_TRUE(ctx.ee_target.translation().isApprox(Eigen::Vector3d{0.02, -0.03, 0.04}))
       << ctx.ee_target.translation().transpose();
 }
 
 TEST_F(GraspPhaseManagerTest, TargetSetAfterApproachEntryBringsItsOwnReleaseTarget) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {9.0, 9.0, 9.0}));
   manager_->SetCommand(GraspCommand::kApproach);
-  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kApproach));
+  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, Id(GraspPhaseId::kApproach));
 
   // A new target after the TCP was recorded: its approach_start wins.
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {7.0, 7.0, 7.0}));
-  ASSERT_EQ(Step(PoseAt({0.1, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kClosure));
-  Eigen::VectorXd force(2);
-  force << 0.4, 0.3;
-  ASSERT_EQ(Step(PoseAt({0.15, 0, 0}), force).phase_id, static_cast<int>(GraspPhaseId::kHold));
+  ASSERT_EQ(Step(PoseAt({0.1, 0, 0})).phase_id, Id(GraspPhaseId::kClosure));
+  ASSERT_EQ(Step(PoseAt({0.15, 0, 0}), GripForce()).phase_id, Id(GraspPhaseId::kHold));
   manager_->SetCommand(GraspCommand::kRelease);
   const auto ctx = Step(PoseAt({0.15, 0, 0}));
-  ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kRelease));
+  ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kRelease));
   EXPECT_TRUE(ctx.ee_target.translation().isApprox(Eigen::Vector3d{7.0, 7.0, 7.0}))
       << ctx.ee_target.translation().transpose();
 }
 
 TEST_F(GraspPhaseManagerTest, MirrorReleaseTargetsTheTargetApproachStart) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {9.0, 9.0, 9.0}));
 
   // Mirror mode never runs the guards, so nothing is recorded.
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kApproach));
-  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kApproach));
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kRelease));
+  manager_->ForcePhase(Id(GraspPhaseId::kApproach));
+  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, Id(GraspPhaseId::kApproach));
+  manager_->ForcePhase(Id(GraspPhaseId::kRelease));
   const auto ctx = Step(PoseAt({0.15, 0, 0}));
-  ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kRelease));
+  ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kRelease));
   EXPECT_TRUE(ctx.ee_target.translation().isApprox(Eigen::Vector3d{9.0, 9.0, 9.0}))
       << ctx.ee_target.translation().transpose();
 }
 
 TEST_F(GraspPhaseManagerTest, ReturningToIdleForgetsTheRecordedTcp) {
-  ASSERT_EQ(manager_->Load(YAML::Load(kPandaPhaseConfig)),
-            integrated_bringup::phase::GraspPhaseInitError::kNoError);
+  ASSERT_NO_FATAL_FAILURE(LoadPandaConfig());
   manager_->SetTaskTarget(MakeTarget({0.15, 0, 0}, {0.1, 0, 0}, {9.0, 9.0, 9.0}));
   manager_->SetCommand(GraspCommand::kApproach);
-  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kApproach));
+  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, Id(GraspPhaseId::kApproach));
   manager_->SetCommand(GraspCommand::kAbort);
-  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, static_cast<int>(GraspPhaseId::kIdle));
+  ASSERT_EQ(Step(PoseAt({0.02, 0, 0})).phase_id, Id(GraspPhaseId::kIdle));
 
-  // Same target, but the episode the TCP belonged to has ended.
-  manager_->ForcePhase(static_cast<int>(GraspPhaseId::kRelease));
+  // Same target, but the TCP's episode has ended.
+  manager_->ForcePhase(Id(GraspPhaseId::kRelease));
   const auto ctx = Step(PoseAt({0.15, 0, 0}));
-  ASSERT_EQ(ctx.phase_id, static_cast<int>(GraspPhaseId::kRelease));
+  ASSERT_EQ(ctx.phase_id, Id(GraspPhaseId::kRelease));
   EXPECT_TRUE(ctx.ee_target.translation().isApprox(Eigen::Vector3d{9.0, 9.0, 9.0}))
       << ctx.ee_target.translation().transpose();
 }

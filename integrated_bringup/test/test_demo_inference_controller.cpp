@@ -1,13 +1,6 @@
-// ── DemoInferenceController: binding contract ────────────────────────────────
-//
-// Driven with an injected fake engine, so every success path is exercised
-// without a .onnx file — which is the point of the injection seam, since no
-// policy exists yet and a unit test should not need one even once it does.
-//
-// The cases are grouped around the two things that can go wrong quietly:
-//   * the policy runs on the wrong cadence (its action then covers a different
-//     amount of simulated time than it was trained for), and
-//   * a bad tick ships a command anyway instead of holding.
+// DemoInferenceController binding contract, driven with an injected fake engine
+// (no .onnx needed). Guards the two quiet failures: the policy running on the
+// wrong cadence, and a bad tick shipping a command instead of holding.
 
 #include "inference_fake_engine.hpp"
 #include "integrated_bringup/controllers/demo_inference_controller.hpp"
@@ -37,6 +30,9 @@ namespace {
 using integrated_bringup::DemoInferenceController;
 using rtc::ControllerOutput;
 using rtc::ControllerState;
+using CallbackReturn = rtc::RTControllerInterface::CallbackReturn;
+constexpr auto kSuccess = CallbackReturn::SUCCESS;
+constexpr auto kFailure = CallbackReturn::FAILURE;
 
 constexpr int kArmDof = 6;
 constexpr int kHandDof = 10;
@@ -46,9 +42,7 @@ constexpr int kInferenceStride = 7;
 
 using integrated_bringup::testfx::FakeEngine;
 
-/// @param inference_stride floats the hand packs per sensor group. Zero leaves
-/// `sensor_layout` unset entirely — the shape of a hand config that lists its
-/// sensor groups but never says how wide their lane is.
+/// @param inference_stride floats per sensor group; zero leaves `sensor_layout` unset.
 std::map<std::string, rtc::DeviceNameConfig> MakeDeviceConfigs(
     int inference_stride = kInferenceStride) {
   rtc::DeviceNameConfig arm;
@@ -127,11 +121,8 @@ inference:
 )";
 }
 
-/// A schema that adds the object pose lane (27 elements). Link features are
-/// deliberately absent: they need a real URDF, and the object lane's contract —
-/// matching, staleness, frame checking — is independent of it. So is the
-/// frame change: `source_frame_link` names the policy frame itself, which needs
-/// no model. The URDF-backed rotation is test_demo_inference_urdf.cpp's.
+/// Adds the object pose lane (27 elements). `source_frame_link` names the policy
+/// frame itself, so no URDF is needed; rotation is test_demo_inference_urdf.cpp's.
 std::string MakeObjectYaml(double timeout_sec = 0.02, const std::string& match_mode = "prefix",
                            const std::string& frame_match = "pool_",
                            const std::string& source_frame_id = "world") {
@@ -221,20 +212,14 @@ ControllerState MakeState(double dt = 0.002) {
   return state;
 }
 
-/// Drives the REAL three-pass bring-up: PreConfigure→LoadConfig (Pass 1),
-/// SetDeviceNameConfigs (Pass 2), on_configure (Pass 3).
-///
-/// The node is not scenery. Half of this controller's validation — every rule
-/// that compares the policy's declared widths against the device rosters —
-/// only runs in Pass 3, so a fixture that stopped at LoadConfig would exercise
-/// none of it and would still be able to reach Compute(). The order here is the
-/// contract, not a convenience.
+/// The real three-pass bring-up, in contract order: LoadConfig,
+/// SetDeviceNameConfigs, on_configure. Only Pass 3 checks the policy's widths
+/// against the device rosters, so stopping earlier would validate none of them.
 struct Harness {
   FakeEngine* engine{nullptr};
   std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node;
   std::unique_ptr<DemoInferenceController> ctrl;
-  rtc::RTControllerInterface::CallbackReturn configure_result{
-      rtc::RTControllerInterface::CallbackReturn::FAILURE};
+  CallbackReturn configure_result{kFailure};
 
   explicit Harness(
       const std::string& yaml = MakeYaml(), bool stub_engine = false,
@@ -264,12 +249,8 @@ struct Harness {
     configure_result = ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg);
   }
 
-  /// Activate too, for cases that drive Compute(). Kept separate so a case can
-  /// assert on a configure refusal without also demanding activation.
-  [[nodiscard]] bool Activate() {
-    return ctrl->on_activate(rclcpp_lifecycle::State{}) ==
-           rtc::RTControllerInterface::CallbackReturn::SUCCESS;
-  }
+  /// Separate from construction so a case can assert a configure refusal alone.
+  [[nodiscard]] bool Activate() { return ctrl->on_activate(rclcpp_lifecycle::State{}) == kSuccess; }
 };
 
 /// gtest environment: one rclcpp context for the whole binary.
@@ -301,13 +282,39 @@ void SetFingertipForce(ControllerState& s, int f, float fx, float fy, float fz) 
   hand.inference_data[base + 3] = fz;
 }
 
-}  // namespace
+void Tick(Harness& h, const ControllerState& state, int ticks = 1) {
+  for (int t = 0; t < ticks; ++t) {
+    static_cast<void>(h.ctrl->Compute(state));
+  }
+}
 
-// ── Schema ──────────────────────────────────────────────────────────────────
+void SetArmPositions(ControllerState& s, double q) {
+  for (int i = 0; i < kArmDof; ++i) {
+    s.devices[0].positions[static_cast<std::size_t>(i)] = q;
+  }
+}
+
+/// Distinct per-joint positions on both devices.
+void SetRampPositions(ControllerState& s) {
+  for (int i = 0; i < kArmDof; ++i) {
+    s.devices[0].positions[static_cast<std::size_t>(i)] = 0.1 * (i + 1);
+  }
+  for (int i = 0; i < kHandDof; ++i) {
+    s.devices[1].positions[static_cast<std::size_t>(i)] = -0.01 * (i + 1);
+  }
+}
+
+/// @p s with the first @p from replaced by @p to; throws if @p from is absent.
+std::string Replaced(std::string s, const std::string& from, const std::string& to) {
+  s.replace(s.find(from), from.size(), to);
+  return s;
+}
+
+}  // namespace
 
 TEST(DemoInferenceConfig, ResolvesFeatureWidthsFromTheDeviceRosters) {
   Harness h;
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   const auto& io = h.ctrl->IoParamsForTesting();
   ASSERT_EQ(io.inputs.size(), 1U);
   EXPECT_EQ(io.inputs[0].name, "obs") << "the .onnx tensor name the engine binds by";
@@ -320,10 +327,9 @@ TEST(DemoInferenceConfig, ResolvesFeatureWidthsFromTheDeviceRosters) {
 }
 
 TEST(DemoInferenceConfig, RejectsATorqueCommandType) {
-  // The heads carry radians. Reinterpreting them as newton-metres would parse
-  // cleanly and then be wrong at the actuator boundary.
+  // The heads carry radians; read as N·m they would parse and be wrong at the actuator.
   std::string yaml = MakeYaml();
-  yaml.replace(yaml.find("\"position\""), std::string("\"position\"").size(), "\"torque\"");
+  yaml = Replaced(yaml, "\"position\"", "\"torque\"");
   DemoInferenceController ctrl(
       "", std::make_unique<FakeEngine>(std::vector<std::size_t>{kInputElements},
                                        std::vector<std::size_t>{6, 1}));
@@ -331,55 +337,40 @@ TEST(DemoInferenceConfig, RejectsATorqueCommandType) {
 }
 
 TEST(DemoInferenceConfig, RejectsMismatchedPostureLengths) {
-  // Now a Pass 3 refusal rather than a LoadConfig throw. `hand_posture` moved
-  // out of Pass 1 because whether it is required at all depends on the declared
-  // role, and roles need the device rosters (#511 D-9). The rule itself is
-  // unchanged — this is the same assertion at the stage that now owns it, not
-  // a weakened one (PROC-6).
+  // A Pass 3 refusal: whether `hand_posture` is required depends on the role (#511 D-9).
   std::string yaml = MakeYaml();
-  yaml.replace(
-      yaml.find("close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]"),
-      std::string("close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]").size(),
-      "close: [-1.0, -1.0]");
+  yaml = Replaced(yaml, "close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]",
+                  "close: [-1.0, -1.0]");
   Harness h{yaml};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAHandSliceWiderThanOneElement) {
-  // Widen the posture TENSOR rather than the slice. A slice wider than its own
-  // tensor is refused one layer down by the schema parser, so pointing this
-  // case at that would have tested the parser twice and left the binding's own
-  // "the scalar is exactly one element" check unexercised — the check that
-  // stands between a two-wide head and a posture blend reading half a command.
+  // Widen the posture TENSOR, not the slice: the schema parser refuses a slice
+  // wider than its tensor, which would leave the binding's own "scalar is one
+  // element" check unexercised.
   std::string yaml = MakeYaml();
-  yaml.replace(yaml.find("- name: \"posture\"\n      shape: [1, 1]"),
-               std::string("- name: \"posture\"\n      shape: [1, 1]").size(),
-               "- name: \"posture\"\n      shape: [1, 2]");
+  yaml = Replaced(yaml, "- name: \"posture\"\n      shape: [1, 1]",
+                  "- name: \"posture\"\n      shape: [1, 2]");
   Harness h{yaml};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAnArmSliceThatDisagreesWithTheDeviceRoster) {
-  // The retrain failure this controller exists to catch: the policy still says
-  // 5 joints, the robot has 6. Both numbers are plausible on their own.
+  // The retrain failure: the policy says 5 joints, the robot has 6.
   std::string yaml = MakeYaml();
-  // Legal against the tensor (5 of 6 elements), so the schema parser passes it
-  // and the binding's own roster cross-check is what has to refuse it.
-  yaml.replace(yaml.find("role: \"joint_target\",   device: \"arm\" }"),
-               std::string("role: \"joint_target\",   device: \"arm\" }").size(),
-               "role: \"joint_target\", device: \"arm\", count: 5 }");
+  // 5 of 6 passes the schema parser, so the roster cross-check must refuse it.
+  yaml = Replaced(yaml, "role: \"joint_target\",   device: \"arm\" }",
+                  "role: \"joint_target\", device: \"arm\", count: 5 }");
   Harness h{yaml};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
-// ── Output roles: declared, never inferred (#511 B-2, D-4, D-5) ────────────
+// Output roles are declared, never inferred (#511 B-2, D-4, D-5).
 
 namespace {
 
-/// A schema whose two devices take the SAME role — the natural shape of a
-/// multi-output policy, and the config the pre-#511 suffix loop resolved by
-/// keeping whichever entry came last. Widths differ (6 vs 10) so a swap cannot
-/// hide behind a coincidence.
+/// Both devices take the SAME role; widths differ (6 vs 10) so a swap cannot hide.
 std::string MakeTwoJointTargetYaml() {
   return R"(
 command_type: "position"
@@ -413,23 +404,24 @@ inference:
 )";
 }
 
+Harness MakeTwoJointHarness(const std::string& yaml = MakeTwoJointTargetYaml()) {
+  return Harness{yaml, false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
+}
+
 }  // namespace
 
 TEST(DemoInferenceRoles, TwoDevicesInTheSameRoleEachDriveTheirOwn) {
-  // The #511 B-2 regression. Under the suffix loop both entries ended in
-  // `target_position`, the loop had no `break`, and the hand's slice won — so
-  // the ARM was driven by the hand head. Every commanded value stayed finite
-  // and inside the joint limits, which is why nothing downstream could see it.
-  Harness h{MakeTwoJointTargetYaml(), false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  // #511 B-2: suffix matching let the hand head drive the ARM, with finite,
+  // in-limit commands that nothing downstream could catch.
+  auto h = MakeTwoJointHarness();
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
-  // Distinct constants per tensor, so "which head drove which device" is
-  // readable straight off the command.
+  // A distinct constant per tensor shows which head drove which device.
   h.engine->next_output = {std::vector<float>(6, 0.25F), std::vector<float>(10, -0.75F)};
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   const auto out = h.ctrl->Compute(state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
 
@@ -444,68 +436,54 @@ TEST(DemoInferenceRoles, TwoDevicesInTheSameRoleEachDriveTheirOwn) {
 }
 
 TEST(DemoInferenceRoles, ConfiguresWithoutHandPostureWhenTheHandTakesJointTargets) {
-  // #511 D-9. `hand_posture` used to be required unconditionally, so a policy
-  // that commands the hand joints directly failed configure over two lists it
-  // would never read. MakeTwoJointTargetYaml declares no hand_posture at all.
-  Harness h{MakeTwoJointTargetYaml(), false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  // #511 D-9: a policy commanding the hand joints directly must not need
+  // `hand_posture` (the two-joint-target YAML declares none).
+  auto h = MakeTwoJointHarness();
+  EXPECT_EQ(h.configure_result, kSuccess);
 }
 
 TEST(DemoInferenceRoles, RejectsAnUnknownDevice) {
-  // `banana.target_position` used to bind to the arm, because the old loop only
-  // ever looked at the suffix.
+  // Matching on the role suffix alone would bind `banana` to the arm.
   std::string yaml = MakeTwoJointTargetYaml();
-  yaml.replace(yaml.find("device: \"arm\""), std::string("device: \"arm\"").size(),
-               "device: \"banana\"");
-  Harness h{yaml, false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  yaml = Replaced(yaml, "device: \"arm\"", "device: \"banana\"");
+  auto h = MakeTwoJointHarness(yaml);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceRoles, RejectsAnUnknownRole) {
   std::string yaml = MakeTwoJointTargetYaml();
-  yaml.replace(yaml.find("role: \"joint_target\", device: \"hand\""),
-               std::string("role: \"joint_target\", device: \"hand\"").size(),
-               "role: \"wrist_wiggle\", device: \"hand\"");
-  Harness h{yaml, false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  yaml = Replaced(yaml, "role: \"joint_target\", device: \"hand\"",
+                  "role: \"wrist_wiggle\", device: \"hand\"");
+  auto h = MakeTwoJointHarness(yaml);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceRoles, RejectsTwoRolesAimedAtTheHand) {
-  // The schema layer refuses the same role twice on one device; this is the
-  // other shape — two DIFFERENT roles for one device, i.e. two commands for the
-  // same joints with no defensible order to apply them in.
+  // Two DIFFERENT roles on one device: two commands, no defensible order.
   std::string yaml = MakeTwoJointTargetYaml();
-  yaml.replace(
-      yaml.find("    - { tensor: \"hand_action\", role: \"joint_target\", device: \"hand\" }"),
-      std::string("    - { tensor: \"hand_action\", role: \"joint_target\", device: \"hand\" }")
-          .size(),
+  yaml = Replaced(
+      yaml, "    - { tensor: \"hand_action\", role: \"joint_target\", device: \"hand\" }",
       "    - { tensor: \"hand_action\", role: \"joint_target\", device: \"hand\" }\n"
       "    - { tensor: \"arm_action\", role: \"posture_scalar\", device: \"hand\", offset: 0, "
       "count: 1 }");
-  Harness h{yaml, false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  auto h = MakeTwoJointHarness(yaml);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceRoles, RejectsAMissingArmRole) {
-  // Without a primary joint_target the arm receives nothing and the controller
-  // can only ever hold — a config that brings up "successfully" and moves
-  // nothing is worse than one that refuses.
+  // Without a primary joint_target the arm could only ever hold.
   std::string yaml = MakeTwoJointTargetYaml();
-  yaml.replace(
-      yaml.find("    - { tensor: \"arm_action\",  role: \"joint_target\", device: \"arm\" }\n"),
-      std::string("    - { tensor: \"arm_action\",  role: \"joint_target\", device: \"arm\" }\n")
-          .size(),
-      "");
-  Harness h{yaml, false, {static_cast<std::size_t>(kInputElements)}, {6, 10}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  yaml = Replaced(
+      yaml, "    - { tensor: \"arm_action\",  role: \"joint_target\", device: \"arm\" }\n", "");
+  auto h = MakeTwoJointHarness(yaml);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
-// ── Recurrent state (#511 P5) ──────────────────────────────────────────────
+// Recurrent state (#511 P5)
 
 namespace {
 
-/// `obs` + `h_in` in, `arm_action` + `posture` + `h_out` out, `h_out` feeding
-/// `h_in`. `reset_after_hold_sec` is left at whatever the case wants.
+/// `obs` + `h_in` in, `arm_action` + `posture` + `h_out` out; `h_out` feeds `h_in`.
 std::string MakeRecurrentYaml(const std::string& reset_line = "") {
   return R"(
 command_type: "position"
@@ -549,7 +527,7 @@ inference:
 )";
 }
 
-/// A recurrent harness with the state head wired: `h_out` always emits @p v.
+/// Harness for the recurrent schema.
 Harness MakeRecurrentHarness(const std::string& reset_line = "") {
   Harness h{MakeRecurrentYaml(reset_line),
             false,
@@ -558,84 +536,79 @@ Harness MakeRecurrentHarness(const std::string& reset_line = "") {
   return h;
 }
 
+/// Zero action heads plus @p h_out on the state head.
+std::vector<std::vector<float>> StateHead(const std::vector<float>& h_out) {
+  return {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F), h_out};
+}
+
 }  // namespace
 
 TEST(DemoInferenceRecurrent, TheStateHeadFeedsTheNextStepsStateInput) {
   auto h = MakeRecurrentHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}};
+  h.engine->next_output = StateHead({1.0F, 2.0F, 3.0F, 4.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
-  // Activation zeroes the state, so the FIRST step must have run on zeros.
+  // Activation zeroes the state, so the FIRST step runs on zeros.
   ASSERT_EQ(h.engine->last_inputs.size(), 2U);
   for (const float v : h.engine->last_inputs[1]) {
     EXPECT_FLOAT_EQ(v, 0.0F) << "activation must reset the state before the first evaluation";
   }
 
   // The second step sees what the first emitted.
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 1.0F);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][3], 4.0F);
 }
 
 TEST(DemoInferenceRecurrent, ANonFiniteStateIsZeroedRatherThanFrozen) {
-  // #511 C-4. Freezing a NaN would make every later step non-finite, every tick
-  // hold, and the hold path is silent — the robot would stop with nothing in the
-  // log and no recovery short of re-activation.
+  // #511 C-4: a frozen NaN state would make every later tick hold, silently,
+  // until re-activation.
   auto h = MakeRecurrentHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
   auto state = MakeState();
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{5.0F, 6.0F, 7.0F, 8.0F}};
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  h.engine->next_output = StateHead({5.0F, 6.0F, 7.0F, 8.0F});
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 5.0F) << "state is flowing before the fault";
 
-  // The action stays perfectly valid; only the STATE head goes bad.
+  // Only the STATE head goes bad; the action stays valid.
   h.engine->next_output[2][1] = std::numeric_limits<float>::quiet_NaN();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FALSE(h.ctrl->LastTickHeldForTesting())
       << "a bad state must not reject the action that was already accepted";
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   for (const float v : h.engine->last_inputs[1]) {
     EXPECT_FLOAT_EQ(v, 0.0F) << "the whole state tensor must be reset, not partially copied";
   }
 }
 
 TEST(DemoInferenceRecurrent, ARejectedActionDoesNotAdvanceTheState) {
-  // #511 C-5. The `ok` gate already means "the whole action was accepted", and
-  // the feedback sits behind it: advancing the policy's memory on a step whose
-  // command was thrown away would keep its story moving while the robot stood
-  // still, and every later action would be finite and about a history that did
-  // not happen.
+  // #511 C-5: advancing the policy's memory on a discarded command would make
+  // later actions describe a history that did not happen.
   auto h = MakeRecurrentHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{2.0F, 2.0F, 2.0F, 2.0F}};
+  h.engine->next_output = StateHead({2.0F, 2.0F, 2.0F, 2.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 2.0F);
 
-  // The ARM head goes bad while the state head offers a perfectly finite new
-  // value. The action is rejected; the state must not take that value.
+  // Arm head bad, state head finite: rejected, so the state must not take it.
   h.engine->next_output[0][3] = std::numeric_limits<float>::quiet_NaN();
   h.engine->next_output[2] = std::vector<float>{6.0F, 6.0F, 6.0F, 6.0F};
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting()) << "a non-finite arm target must hold";
 
   h.engine->next_output[0][3] = 0.0F;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 2.0F)
       << "the state must still be the last one that produced an ACCEPTED action";
@@ -644,24 +617,20 @@ TEST(DemoInferenceRecurrent, ARejectedActionDoesNotAdvanceTheState) {
 TEST(DemoInferenceRecurrent, ALongHoldResetsTheStateOnResume) {
   // dt is 2 ms and the threshold 6 ms, so four held ticks cross it.
   auto h = MakeRecurrentHarness("  reset_after_hold_sec: 0.006\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{9.0F, 9.0F, 9.0F, 9.0F}};
+  h.engine->next_output = StateHead({9.0F, 9.0F, 9.0F, 9.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 9.0F);
 
   state.devices[0].hole_mask = 0b10U;  // arm lane unreadable → hold
-  for (int t = 0; t < 4; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
-  }
+  Tick(h, state, 4);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
 
   state.devices[0].hole_mask = 0U;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   for (const float v : h.engine->last_inputs[1]) {
     EXPECT_FLOAT_EQ(v, 0.0F) << "a state describing a moment that has passed must not resume";
@@ -669,106 +638,90 @@ TEST(DemoInferenceRecurrent, ALongHoldResetsTheStateOnResume) {
 }
 
 TEST(DemoInferenceRecurrent, AShortHoldKeepsTheState) {
-  // The mirror of the case above, and the reason the policy is a threshold and
-  // not "reset on every hold": one hole in a device lane is not rare, and
-  // erasing memory on each would gut the recurrence.
+  // Why it is a threshold: a one-off lane hole must not erase the recurrence.
   auto h = MakeRecurrentHarness("  reset_after_hold_sec: 0.5\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{9.0F, 9.0F, 9.0F, 9.0F}};
+  h.engine->next_output = StateHead({9.0F, 9.0F, 9.0F, 9.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 9.0F);
 
   state.devices[0].hole_mask = 0b10U;
-  static_cast<void>(h.ctrl->Compute(state));  // 2 ms of hold, well under 500 ms
+  Tick(h, state);  // 2 ms of hold, well under 500 ms
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
 
   state.devices[0].hole_mask = 0U;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 9.0F) << "a transient hold must not erase memory";
 }
 
 TEST(DemoInferenceRecurrent, ANegativeThresholdNeverResetsOutsideActivation) {
   auto h = MakeRecurrentHarness("  reset_after_hold_sec: -1.0\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{3.0F, 3.0F, 3.0F, 3.0F}};
+  h.engine->next_output = StateHead({3.0F, 3.0F, 3.0F, 3.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   state.devices[0].hole_mask = 0b10U;
-  for (int t = 0; t < 200; ++t) {  // 400 ms of hold
-    static_cast<void>(h.ctrl->Compute(state));
-  }
+  Tick(h, state, 200);  // 400 ms of hold
   state.devices[0].hole_mask = 0U;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 3.0F);
 }
 
 TEST(DemoInferenceRecurrent, ZeroThresholdResetsAfterAnyHold) {
   auto h = MakeRecurrentHarness("  reset_after_hold_sec: 0.0\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{4.0F, 4.0F, 4.0F, 4.0F}};
+  h.engine->next_output = StateHead({4.0F, 4.0F, 4.0F, 4.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 4.0F);
 
   state.devices[0].hole_mask = 0b10U;
-  static_cast<void>(h.ctrl->Compute(state));  // one held tick is enough
+  Tick(h, state);  // one held tick is enough
   state.devices[0].hole_mask = 0U;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 0.0F);
 }
 
 TEST(DemoInferenceRecurrent, ReactivationResetsTheStateRegardlessOfTheThreshold) {
-  // The gap across a deactivation is not a hold, and no threshold governs it.
+  // A deactivation gap is not a hold; no threshold governs it.
   auto h = MakeRecurrentHarness("  reset_after_hold_sec: -1.0\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>{7.0F, 7.0F, 7.0F, 7.0F}};
+  h.engine->next_output = StateHead({7.0F, 7.0F, 7.0F, 7.0F});
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state, 2);
   ASSERT_FLOAT_EQ(h.engine->last_inputs[1][0], 7.0F);
 
-  ASSERT_EQ(h.ctrl->on_deactivate(rclcpp_lifecycle::State{}),
-            rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.ctrl->on_deactivate(rclcpp_lifecycle::State{}), kSuccess);
   ASSERT_TRUE(h.Activate());
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   for (const float v : h.engine->last_inputs[1]) {
     EXPECT_FLOAT_EQ(v, 0.0F);
   }
 }
 
 TEST(DemoInferenceRecurrent, TheStateTensorIsNotPackedWithObservationFeatures) {
-  // The observation walk is flat over features and the state tensor declares
-  // none, so nothing should reach it from PackObservation. Pinned because a
-  // walk that had kept a policy-wide cursor would spill into it — and the
-  // policy would read part of its observation as a hidden state.
+  // The state tensor declares no features; a policy-wide packing cursor would
+  // spill the observation into it.
   auto h = MakeRecurrentHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>(1, 0.0F),
-                           std::vector<float>(4, 0.0F)};
+  h.engine->next_output = StateHead(std::vector<float>(4, 0.0F));
 
   auto state = MakeState();
   for (int i = 0; i < kArmDof; ++i) {
     state.devices[0].positions[static_cast<std::size_t>(i)] = 1.0 + i;
   }
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_EQ(h.engine->last_inputs[0].size(), static_cast<std::size_t>(kInputElements));
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][0], 1.0F);
   for (const float v : h.engine->last_inputs[1]) {
@@ -776,13 +729,11 @@ TEST(DemoInferenceRecurrent, TheStateTensorIsNotPackedWithObservationFeatures) {
   }
 }
 
-// ── Multi-input: one address space per tensor ──────────────────────────────
+// Multi-input: one address space per tensor
 
 namespace {
 
-/// Two input tensors. The arm/hand joints go in `obs` and the fingertip forces
-/// in `aux`, so the second tensor's offsets restart at 0 — the property that
-/// separates a real N-tensor walk from one that kept a policy-wide prefix sum.
+/// `aux` offsets restart at 0, which a policy-wide prefix sum would get wrong.
 std::string MakeTwoInputYaml(const std::string& aux_lane = "") {
   return R"(
 command_type: "position"
@@ -824,19 +775,14 @@ inference:
 
 TEST(DemoInferenceMultiInput, EachTensorIsPackedIntoItsOwnBuffer) {
   Harness h{MakeTwoInputYaml(), false, {16U, 4U}};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.1 * (i + 1);
-  }
-  for (int i = 0; i < kHandDof; ++i) {
-    state.devices[1].positions[static_cast<std::size_t>(i)] = -0.01 * (i + 1);
-  }
+  SetRampPositions(state);
   SetFingertipForce(state, 0, 3.0F, 4.0F, 0.0F);  // ‖f‖ = 5
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   ASSERT_EQ(h.engine->last_inputs.size(), 2U);
   ASSERT_EQ(h.engine->last_inputs[0].size(), 16U);
@@ -845,9 +791,7 @@ TEST(DemoInferenceMultiInput, EachTensorIsPackedIntoItsOwnBuffer) {
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][0], 0.1F);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][6], -0.01F) << "hand joints follow the arm in tensor 0";
 
-  // The whole point: the force lane starts at 0 of ITS tensor, not at 16 of a
-  // policy-wide flattening. A binding that kept the flat offset would write
-  // past the 4-element buffer and hold forever instead.
+  // The force lane starts at 0 of ITS tensor, not at 16 of a flattening.
   EXPECT_FLOAT_EQ(h.engine->last_inputs[1][0], 5.0F);
   for (int f = 1; f < kFingertips; ++f) {
     EXPECT_FLOAT_EQ(h.engine->last_inputs[1][static_cast<std::size_t>(f)], 0.0F);
@@ -855,21 +799,19 @@ TEST(DemoInferenceMultiInput, EachTensorIsPackedIntoItsOwnBuffer) {
 }
 
 TEST(DemoInferenceMultiInput, TheAffineLaneNormalisesOnlyItsOwnTensor) {
-  // `aux` scales by 2 and `obs` declares no lane at all. A binding that applied
-  // one tensor's lane to every buffer would leave both tensors finite and in a
-  // plausible range — the observation would simply be normalised with the wrong
-  // constants, which is precisely the failure the schema is built to prevent.
+  // Only `aux` declares a lane. Applying it to every buffer would normalise
+  // `obs` with the wrong constants, still in a plausible range.
   const std::string yaml =
       MakeTwoInputYaml("      offset: [0.0, 0.0, 0.0, 0.0]\n      scale: [2.0, 2.0, 2.0, 2.0]\n");
   Harness h{yaml, false, {16U, 4U}};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
   auto state = MakeState();
   state.devices[0].positions[0] = 0.5;
   SetFingertipForce(state, 0, 3.0F, 4.0F, 0.0F);  // ‖f‖ = 5
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   ASSERT_EQ(h.engine->last_inputs.size(), 2U);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][0], 0.5F) << "tensor 0 declares no lane — identity";
@@ -877,64 +819,51 @@ TEST(DemoInferenceMultiInput, TheAffineLaneNormalisesOnlyItsOwnTensor) {
 }
 
 TEST(DemoInferenceMultiInput, HoldsWhenTheEngineDeclaresFewerTensorsThanTheSchema) {
-  // The engine offers one tensor, the schema declares two. ONNX Runtime
-  // allocates every declared input, so a binding that packed only what it could
-  // reach would leave the policy observing an untouched allocation as if it
-  // were this tick's robot.
+  // ORT allocates every declared input, so a partial pack would have the policy
+  // observe an untouched allocation.
   Harness h{MakeTwoInputYaml(), false, {16U}};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0) << "the model must not run on a half-packed observation";
 }
 
 TEST(DemoInferenceConfig, RejectsAnEmptyModelPathWithoutTheOptIn) {
   Harness h{MakeYaml(10, "", /*allow_missing=*/false)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, AcceptsAnEmptyModelPathWithTheOptIn) {
   Harness h{MakeYaml(10, "", /*allow_missing=*/true)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  EXPECT_EQ(h.configure_result, kSuccess);
 }
 
 TEST(DemoInferenceConfig, RejectsAnEngineThatDidNotInitialise) {
-  // The stub engine's Init() is a silent no-op, so without the
-  // is_initialized() gate this configure would succeed and the controller would
-  // hold position forever with nothing in the log to explain it.
+  // The stub's Init() is a silent no-op; without the is_initialized() gate the
+  // controller would hold forever with nothing in the log.
   Harness h{MakeYaml(), /*stub_engine=*/true};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAClosePostureOutsideTheJointBand) {
-  // The concrete trap: poses_p1b.yaml's "close" is positive on joints whose
-  // upper limit is 0, so it would be clamped back to open with no diagnostic.
+  // A close posture above the upper limit (0) would be silently clamped to open.
   std::string yaml = MakeYaml();
-  yaml.replace(
-      yaml.find("close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]"),
-      std::string("close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]").size(),
-      "close: [0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79]");
+  yaml = Replaced(yaml, "close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]",
+                  "close: [0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79, 0.79]");
   Harness h{yaml};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
-
-// ── Observation packing ─────────────────────────────────────────────────────
 
 TEST(DemoInferenceObservation, PacksJointsAndForceMagnitudesInYamlOrder) {
   Harness h;
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.1 * (i + 1);
-  }
-  for (int i = 0; i < kHandDof; ++i) {
-    state.devices[1].positions[static_cast<std::size_t>(i)] = -0.01 * (i + 1);
-  }
+  SetRampPositions(state);
   SetFingertipForce(state, 0, 3.0F, 4.0F, 0.0F);  // ‖f‖ = 5
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
 
   ASSERT_EQ(h.engine->last_inputs[0].size(), static_cast<std::size_t>(kInputElements));
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][0], 0.1F);
@@ -945,28 +874,23 @@ TEST(DemoInferenceObservation, PacksJointsAndForceMagnitudesInYamlOrder) {
 }
 
 TEST(DemoInferenceObservation, StaleFingertipGroupContributesZero) {
-  // The recorded decision: "no contact" and "no reading" are the same
-  // observation to this policy. Holding the last force instead would let a
-  // dropped lane keep reporting a grasp that has ended.
+  // "No contact" and "no reading" are one observation: holding the last force
+  // would report a grasp that has ended.
   Harness h;
   auto state = MakeState();
   SetFingertipForce(state, 1, 0.0F, 0.0F, 9.0F);
   state.devices[1].inference_enable[1] = false;  // lane went stale
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
 
   ASSERT_EQ(h.engine->last_inputs[0].size(), static_cast<std::size_t>(kInputElements));
   EXPECT_FLOAT_EQ(h.engine->last_inputs[0][17], 0.0F);
 }
 
-// ── Decimation ──────────────────────────────────────────────────────────────
-
 TEST(DemoInferenceDecimation, RunsExactlyOncePerDecimationTicks) {
   Harness h;
   auto state = MakeState();
-  for (int t = 0; t < 100; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
-  }
+  Tick(h, state, 100);
   EXPECT_EQ(h.engine->run_count, 10) << "100 ticks at decimation 10 is 10 policy evaluations";
   EXPECT_EQ(h.ctrl->InferenceCountForTesting(), 10U);
 }
@@ -986,27 +910,21 @@ TEST(DemoInferenceDecimation, HoldsTheActionBetweenEvaluations) {
     EXPECT_EQ(h.engine->run_count, 1) << "tick " << t << " must not re-run the policy";
     EXPECT_DOUBLE_EQ(out.devices[0].target_positions[0], after_first);
   }
-  static_cast<void>(h.ctrl->Compute(state));  // tick 11 — back on the grid
+  Tick(h, state);  // tick 11 — back on the grid
   EXPECT_EQ(h.engine->run_count, 2);
 }
 
 TEST(DemoInferenceDecimation, DecimationOfOneRunsEveryTick) {
   Harness h{MakeYaml(/*decimation=*/1)};
   auto state = MakeState();
-  for (int t = 0; t < 5; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
-  }
+  Tick(h, state, 5);
   EXPECT_EQ(h.engine->run_count, 5);
 }
-
-// ── Hold paths ──────────────────────────────────────────────────────────────
 
 TEST(DemoInferenceHold, HoldsWhenRunFails) {
   Harness h;
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.25;
-  }
+  SetArmPositions(state, 0.25);
   h.engine->run_result = false;
 
   const auto out = h.ctrl->Compute(state);
@@ -1017,27 +935,19 @@ TEST(DemoInferenceHold, HoldsWhenRunFails) {
 }
 
 TEST(DemoInferenceHold, AFailedRunDoesNotReplayTheStaleOutputBuffer) {
-  // A failed Run() leaves the engine's output buffer holding SOMETHING — the
-  // previous result, or whatever the partially-executed graph wrote. The return
-  // value is the only thing separating a fresh action from that, so the buffer
-  // is deliberately loaded with a new, attractive value here: if the controller
-  // read it anyway, the arm would set off toward 0.9.
-  //
-  // The wait until tick 11 is not padding. At decimation 10 the ticks in
-  // between do not call Run() at all, so a failure injected at tick 2 would
-  // prove nothing; the next EVALUATION is where the contract lives.
+  // Only Run()'s return separates a fresh action from the leftover buffer, so the
+  // buffer is loaded with an attractive 0.9. The failure is injected at tick 11
+  // because decimation 10 does not call Run() in between.
   Harness h;
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 0.4F), std::vector<float>{0.0F}};
 
-  static_cast<void>(h.ctrl->Compute(state));  // tick 1: evaluates, action = 0.4
+  Tick(h, state);  // tick 1: evaluates, action = 0.4
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   ASSERT_EQ(h.engine->run_count, 1);
 
-  for (int t = 2; t <= 10; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));  // held action, no evaluation
-  }
+  Tick(h, state, 9);  // held action, no evaluation
   ASSERT_EQ(h.engine->run_count, 1) << "decimation must not have evaluated in between";
 
   h.engine->next_output[0].assign(6, 0.9F);
@@ -1049,8 +959,7 @@ TEST(DemoInferenceHold, AFailedRunDoesNotReplayTheStaleOutputBuffer) {
   EXPECT_DOUBLE_EQ(out.devices[0].commands[0], 0.0)
       << "held at the measured position, not stepped toward the buffer's 0.9";
 
-  // And the failure must not be papered over by replaying the last good action
-  // for the rest of the decimation window.
+  // Nor may the last good action be replayed for the rest of the window.
   for (int t = 12; t <= 20; ++t) {
     const auto held = h.ctrl->Compute(state);
     EXPECT_TRUE(h.ctrl->LastTickHeldForTesting()) << "tick " << t;
@@ -1061,16 +970,13 @@ TEST(DemoInferenceHold, AFailedRunDoesNotReplayTheStaleOutputBuffer) {
 TEST(DemoInferenceHold, HoldsOnANonFiniteArmOutput) {
   Harness h;
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.3;
-  }
+  SetArmPositions(state, 0.3);
   h.engine->next_output = {std::vector<float>(6, 0.1F), std::vector<float>{0.0F}};
   h.engine->next_output[0][3] = std::numeric_limits<float>::quiet_NaN();
 
   const auto out = h.ctrl->Compute(state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
-  // Whole-robot hold: joint 0 was finite but is held too, because half an
-  // action is not a smaller version of the right one.
+  // Whole-robot hold: finite joint 0 is held too.
   EXPECT_DOUBLE_EQ(out.devices[0].commands[0], 0.3);
 }
 
@@ -1079,16 +985,14 @@ TEST(DemoInferenceHold, HoldsOnANonFinitePostureScalar) {
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 0.1F),
                            std::vector<float>{std::numeric_limits<float>::infinity()}};
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
 }
 
 TEST(DemoInferenceHold, HoldsWhenTheArmLaneHasAHole) {
   Harness h;
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.2;
-  }
+  SetArmPositions(state, 0.2);
   state.devices[0].hole_mask = 0b100U;  // slot 2 was not written this message
 
   const auto out = h.ctrl->Compute(state);
@@ -1101,21 +1005,17 @@ TEST(DemoInferenceHold, HoldsWhenADeviceIsInvalid) {
   Harness h;
   auto state = MakeState();
   state.devices[1].valid = false;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0);
 }
 
 TEST(DemoInferenceHold, HoldModeNeverRunsThePolicy) {
-  // `allow_missing_model` with an empty path: the wiring comes up and every
-  // tick holds, which is what lets the controller be brought up and smoke
-  // tested before a policy file exists.
+  // `allow_missing_model` + empty path: wiring comes up and every tick holds.
   Harness h{MakeYaml(10, "", /*allow_missing=*/true)};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.15;
-  }
+  SetArmPositions(state, 0.15);
   for (int t = 0; t < 25; ++t) {
     const auto out = h.ctrl->Compute(state);
     EXPECT_TRUE(h.ctrl->LastTickHeldForTesting()) << "tick " << t;
@@ -1124,17 +1024,14 @@ TEST(DemoInferenceHold, HoldModeNeverRunsThePolicy) {
   EXPECT_EQ(h.engine->run_count, 0);
 }
 
-// ── Output shaping ──────────────────────────────────────────────────────────
-
 TEST(DemoInferenceOutput, BlendsThePostureBetweenOpenAndClose) {
   Harness h;
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>{1.0F}};
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   const auto out = h.ctrl->Compute(state);
-  // target_positions carries the unbounded policy action; commands carries the
-  // rate-limited one. The action is what the blend produced.
+  // target_positions carries the unbounded policy action; commands is rate-limited.
   for (int i = 0; i < kHandDof; ++i) {
     EXPECT_DOUBLE_EQ(out.devices[1].target_positions[static_cast<std::size_t>(i)], -1.0);
   }
@@ -1152,8 +1049,7 @@ TEST(DemoInferenceOutput, ClampsAnOutOfRangeScalarInsteadOfHolding) {
 }
 
 TEST(DemoInferenceOutput, RateLimitsALargeArmStep) {
-  // max_velocity 2.0 rad/s at dt = 2 ms ⇒ at most 4 mrad of motion per tick, no
-  // matter how far away the policy's absolute target is.
+  // 2.0 rad/s at 2 ms: at most 4 mrad per tick, however far the target.
   Harness h;
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 3.0F), std::vector<float>{0.0F}};
@@ -1166,12 +1062,11 @@ TEST(DemoInferenceOutput, RateLimitsALargeArmStep) {
 }
 
 TEST(DemoInferenceOutput, ClampsToThePositionBand) {
-  // The hand's upper bound is 0.0 on every joint here — the same shape as the
-  // real p1b, where a positive "close" posture would be pulled back to open.
+  // Hand upper bound is 0.0, as on the real hand.
   Harness h;
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 0.0F), std::vector<float>{0.0F}};
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   const auto out = h.ctrl->Compute(state);
   for (int i = 0; i < kHandDof; ++i) {
     EXPECT_LE(out.devices[1].commands[static_cast<std::size_t>(i)], 0.0);
@@ -1187,14 +1082,10 @@ TEST(DemoInferenceOutput, IdentityIsPositionCommandType) {
   EXPECT_EQ(h.ctrl->Name(), "DemoInferenceController");
 }
 
-// ── Object pose lane ────────────────────────────────────────────────────────
-
 namespace {
 constexpr std::size_t kObjectInputElements = 27;
 
-/// Feed one TFMessage straight into the controller's callback. That is the
-/// production entry point (the subscription lambda calls exactly this), so no
-/// DDS round-trip is needed to exercise the matching and staleness rules.
+/// Cases feed TFMessages straight into the callback the subscription lambda calls.
 Harness MakeObjectHarness(const std::string& yaml) {
   return Harness{yaml, /*stub_engine=*/false, {kObjectInputElements}};
 }
@@ -1202,11 +1093,11 @@ Harness MakeObjectHarness(const std::string& yaml) {
 
 TEST(DemoInferenceObject, ExactlyOneMatchIsAcceptedAndPacked) {
   auto h = MakeObjectHarness(MakeObjectYaml());
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   ASSERT_EQ(h.engine->last_inputs[0].size(), kObjectInputElements);
   // Layout: 6 arm + 10 hand + 4 force + 3 object position + 4 object quat.
@@ -1217,23 +1108,20 @@ TEST(DemoInferenceObject, ExactlyOneMatchIsAcceptedAndPacked) {
 }
 
 TEST(DemoInferenceObject, TwoMatchesAreRefusedRatherThanPickingTheFirst) {
-  // The sim publishes every non-parked free body in one message. "Take the
-  // first" would silently track a different object the day the scene gains one,
-  // and every downstream number would stay plausible.
+  // The sim publishes every free body in one message; "take the first" would
+  // track a different object once the scene gains one.
   auto h = MakeObjectHarness(MakeObjectYaml());
   h.ctrl->InjectObjectTransformsForTesting(
       MakeTfMessage({"pool_apple_object", "pool_duck_object"}));
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0);
 }
 
 TEST(DemoInferenceObject, APoseWithNoOrientationIsNotAPose) {
-  // An all-zero quaternion is what a broken publisher sends, and normalising it
-  // MANUFACTURES NaN — which then packs, runs, and only maybe gets caught at the
-  // command screen. The lane must refuse it like any other unusable observation.
+  // A broken publisher sends an all-zero quaternion; normalising it makes NaN.
   auto h = MakeObjectHarness(MakeObjectYaml());
   auto msg = MakeTfMessage({"pool_apple_object"});
   msg.transforms[0].transform.rotation.x = 0.0;
@@ -1243,7 +1131,7 @@ TEST(DemoInferenceObject, APoseWithNoOrientationIsNotAPose) {
   h.ctrl->InjectObjectTransformsForTesting(msg);
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0) << "nothing may reach the engine";
 }
@@ -1255,7 +1143,7 @@ TEST(DemoInferenceObject, ANonFinitePoseIsRefusedBeforeItIsPacked) {
   h.ctrl->InjectObjectTransformsForTesting(msg);
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0);
 }
@@ -1264,41 +1152,35 @@ TEST(DemoInferenceObject, NoMatchHolds) {
   auto h = MakeObjectHarness(MakeObjectYaml());
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"table", "robot_base"}));
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
 }
 
 TEST(DemoInferenceObject, HoldsBeforeAnyMessageArrives) {
   auto h = MakeObjectHarness(MakeObjectYaml());
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0) << "never run the policy on an object pose we do not have";
 }
 
 TEST(DemoInferenceObject, GoesStaleAfterTheConfiguredTimeout) {
-  // Age is accumulated in dt, so the budget is expressed on the simulation's
-  // own time axis rather than a wall clock.
-  //
-  // The budget is deliberately 0.021 s and not 0.020 s: at dt = 2 ms the latter
-  // puts the threshold exactly on an accumulated sum, where ten additions of
-  // 0.002 land a few ulp above 0.02 and the verdict is decided by float noise
-  // rather than by the rule. A full millisecond of margin on each side makes
-  // this a test of the timeout and not of rounding.
+  // Age accumulates in dt (sim time). 0.021 and not 0.020: ten 2 ms additions
+  // land ulps above 0.02, so float noise would decide the verdict.
   auto h = MakeObjectHarness(MakeObjectYaml(/*timeout_sec=*/0.021));
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
   auto state = MakeState();  // dt = 2 ms
 
   for (int t = 0; t <= 10; ++t) {  // ages 0 .. 0.020, all inside 0.021
-    static_cast<void>(h.ctrl->Compute(state));
+    Tick(h, state);
     EXPECT_FALSE(h.ctrl->LastTickHeldForTesting()) << "tick " << t << " is inside the budget";
   }
-  static_cast<void>(h.ctrl->Compute(state));  // age 0.022 — past it
+  Tick(h, state);  // age 0.022 — past it
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting()) << "past timeout_sec the pose must go stale";
 
-  // And it stays stale: nothing re-validates a pose that never arrived again.
+  // And it stays stale without a new message.
   for (int t = 0; t < 5; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
+    Tick(h, state);
     EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   }
 }
@@ -1309,43 +1191,38 @@ TEST(DemoInferenceObject, AFreshMessageResetsTheAge) {
   for (int cycle = 0; cycle < 3; ++cycle) {
     h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
     for (int t = 0; t < 8; ++t) {
-      static_cast<void>(h.ctrl->Compute(state));
+      Tick(h, state);
       ASSERT_FALSE(h.ctrl->LastTickHeldForTesting()) << "cycle " << cycle << " tick " << t;
     }
   }
 }
 
 TEST(DemoInferenceObject, AReactivationDoesNotInheritThePreviousActivationsPose) {
-  // Age is accrued in tick `dt` and the tick does not run while inactive, so a
-  // deactivation gap costs the lane nothing: a pose from before it would come
-  // back looking one tick old however long the publisher has been silent since.
+  // The tick does not run while inactive, so a pre-deactivation pose would look
+  // one tick old however long the publisher has been silent.
   auto h = MakeObjectHarness(MakeObjectYaml(/*timeout_sec=*/0.021));
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
 
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting()) << "the pose is fresh on this activation";
 
-  ASSERT_EQ(h.ctrl->on_deactivate(rclcpp_lifecycle::State{}),
-            rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.ctrl->on_deactivate(rclcpp_lifecycle::State{}), kSuccess);
   ASSERT_TRUE(h.Activate());
 
-  // The publisher stopped during the gap. The lane cannot vouch for what it
-  // holds — the age it would report was measured against a different run — so
-  // it must hold instead of handing the policy a pose of unknown age.
+  // Publisher silent since the gap: the lane must hold.
   for (int t = 0; t < 20; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
+    Tick(h, state);
     ASSERT_TRUE(h.ctrl->LastTickHeldForTesting()) << "tick " << t << " after re-activation";
   }
   EXPECT_EQ(h.ctrl->LastHoldReasonForTesting(), integrated_bringup::InferenceHoldReason::kObject)
       << "and it must say WHICH lane is missing, not fold into a generic hold";
 
-  // It recovers the moment the publisher speaks again — the gate is freshness,
-  // not a one-way door.
+  // Recovers on the next message.
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FALSE(h.ctrl->LastTickHeldForTesting());
 }
 
@@ -1354,7 +1231,7 @@ TEST(DemoInferenceObject, TransformsInTheWrongSourceFrameAreIgnored) {
   h.ctrl->InjectObjectTransformsForTesting(
       MakeTfMessage({"pool_apple_object"}, /*frame_id=*/"camera_optical"));
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting())
       << "a pose in an unexpected frame is finite and plausible — and rotated";
 }
@@ -1364,52 +1241,43 @@ TEST(DemoInferenceObject, ExactMatchModeDoesNotAcceptAPrefix) {
       MakeObjectYaml(0.02, /*match_mode=*/"exact", /*frame_match=*/"pool_apple_object"));
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object_marker"}));
   auto state = MakeState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
 
   h.ctrl->InjectObjectTransformsForTesting(MakeTfMessage({"pool_apple_object"}));
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FALSE(h.ctrl->LastTickHeldForTesting());
 }
 
 TEST(DemoInferenceObject, RejectsAZeroTimeout) {
   auto h = MakeObjectHarness(MakeObjectYaml(/*timeout_sec=*/0.0));
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceObject, RejectsAnUnknownMatchMode) {
   auto h = MakeObjectHarness(MakeObjectYaml(0.02, /*match_mode=*/"regex"));
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
-// ── Hold is a LATCH, not a follower ─────────────────────────────────────────
-//
-// These exist because the sim caught what the fixture could not: every case
-// above feeds a state whose measured positions never change, and against a
-// static state "command the measured position" and "command the latched
-// position" are indistinguishable. On the real ur5e_p1b the difference is a
-// zero-stiffness follower that sags 0.2 rad under gravity.
+// Hold is a LATCH, not a follower. Against a static state "command the measured
+// position" and "command the latched one" are indistinguishable; on hardware
+// the former is a zero-stiffness follower that sags under gravity.
 
 TEST(DemoInferenceHoldLatch, HoldCommandsTheEntryPositionNotTheDriftingOne) {
   Harness h{MakeYaml(10, "", /*allow_missing=*/true)};  // hold mode: never runs a policy
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.5;
-  }
+  SetArmPositions(state, 0.5);
 
   const auto first = h.ctrl->Compute(state);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_DOUBLE_EQ(first.devices[0].commands[0], 0.5);
 
-  // Now the arm sags, exactly as gravity makes it: the measured position walks
-  // away tick by tick. The command must NOT walk with it.
+  // The arm sags; the command must NOT walk with it.
   double sag = 0.5;
   for (int t = 0; t < 50; ++t) {
     sag -= 0.002;
-    for (int i = 0; i < kArmDof; ++i) {
-      state.devices[0].positions[static_cast<std::size_t>(i)] = sag;
-    }
+    SetArmPositions(state, sag);
     const auto out = h.ctrl->Compute(state);
     EXPECT_DOUBLE_EQ(out.devices[0].commands[0], 0.5)
         << "tick " << t << ": the hold followed the measurement instead of latching it";
@@ -1419,22 +1287,17 @@ TEST(DemoInferenceHoldLatch, HoldCommandsTheEntryPositionNotTheDriftingOne) {
 
 TEST(DemoInferenceHoldLatch, AnAcceptedActionClearsTheLatch) {
   Harness h;  // real (fake) policy, decimation 10
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.2;
-  }
+  SetArmPositions(state, 0.2);
   h.engine->run_result = false;  // force a hold on the first evaluation
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
 
-  // Policy recovers; the arm must resume from the measurement, not stay pinned
-  // to the latched value.
+  // On recovery the arm resumes from the measurement, not the latch.
   h.engine->run_result = true;
   h.engine->next_output = {std::vector<float>(6, 1.0F), std::vector<float>{0.0F}};
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.30;
-  }
+  SetArmPositions(state, 0.30);
   const auto out = h.ctrl->Compute(state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_GT(out.devices[0].commands[0], 0.30) << "must move toward the policy target from 0.30";
@@ -1442,34 +1305,24 @@ TEST(DemoInferenceHoldLatch, AnAcceptedActionClearsTheLatch) {
 }
 
 TEST(DemoInferenceHoldLatch, ALatchEnteredWhileUnreadableUsesTheLastGoodState) {
-  // A hold entered BECAUSE the device went unreadable must not latch the
-  // unreadable reading — that is the one number known to be untrustworthy.
+  // A hold caused by an unreadable device must not latch the unreadable reading.
   Harness h;
   auto state = MakeState();
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.25;
-  }
-  static_cast<void>(h.ctrl->Compute(state));  // readable: records 0.25
+  SetArmPositions(state, 0.25);
+  Tick(h, state);  // readable: records 0.25
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
 
   state.devices[0].hole_mask = 0b1000U;  // slot 3 stale
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 9.9;  // garbage behind the hole
-  }
+  SetArmPositions(state, 9.9);           // garbage behind the hole
   const auto out = h.ctrl->Compute(state);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_DOUBLE_EQ(out.devices[0].commands[0], 0.25)
       << "latched from the last readable state, not from the unreadable one";
 }
 
-// ── By-name placement, fill, constant, joint convention (§5 criterion 2) ────
-//
-// The export this binding was extended for lists its joint table in its own
-// order, fills 16 of 46 slots, and defines some joint axes opposite to the
-// robot's URDF. The fixture below reproduces all three with the roster fixture:
-// the tensor lists the hand BEFORE the arm and each of them BACKWARDS, so
-// "packed by position" and "packed by name" cannot coincide, and the
-// convention flips one hand joint and offsets one arm joint.
+// By-name placement, fill, constant, joint convention (§5 criterion 2). The
+// tensor lists the hand BEFORE the arm, each BACKWARDS, so "by position" and
+// "by name" cannot coincide; the convention flips a hand and offsets an arm joint.
 
 namespace {
 
@@ -1552,8 +1405,7 @@ Harness MakeNamedHarness(const std::string& extra = "") {
   return Harness{MakeNamedYaml(extra), false, kNamedIn, kNamedOut};
 }
 
-/// Position of @p name in a tensor's element_names — the test addresses the
-/// tensor the way the policy does, by name, never by an index literal.
+/// Position of @p name in element_names; tensors are addressed by name only.
 std::size_t IndexOf(const std::vector<std::string>& names, const std::string& name) {
   for (std::size_t i = 0; i < names.size(); ++i) {
     if (names[i] == name) {
@@ -1564,15 +1416,14 @@ std::size_t IndexOf(const std::vector<std::string>& names, const std::string& na
   return names.size();
 }
 
-/// Distinct per-joint positions and velocities, so a swap shows up as a value.
+/// Distinct per-joint positions and velocities, so a swap shows as a value.
 ControllerState MakeDistinctState() {
   auto s = MakeState();
+  SetRampPositions(s);
   for (int i = 0; i < kArmDof; ++i) {
-    s.devices[0].positions[static_cast<std::size_t>(i)] = 0.1 * (i + 1);
     s.devices[0].velocities[static_cast<std::size_t>(i)] = 1.0 * (i + 1);
   }
   for (int i = 0; i < kHandDof; ++i) {
-    s.devices[1].positions[static_cast<std::size_t>(i)] = -0.01 * (i + 1);
     s.devices[1].velocities[static_cast<std::size_t>(i)] = 0.5 * (i + 1);
   }
   return s;
@@ -1582,12 +1433,12 @@ ControllerState MakeDistinctState() {
 
 TEST(DemoInferenceNamed, PlacesJointLanesByNameThroughTheConvention) {
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   h.engine->PoisonInputs(kPoison);
 
   const auto state = MakeDistinctState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
 
   const auto& names = h.ctrl->IoParamsForTesting().inputs[kJointPos].element_names;
@@ -1609,11 +1460,11 @@ TEST(DemoInferenceNamed, PlacesJointLanesByNameThroughTheConvention) {
 }
 
 TEST(DemoInferenceNamed, AVelocityTakesTheSignButNotTheOffset) {
-  // The offset is a position datum; a velocity has none to shift.
+  // The offset is a position datum; a velocity has none.
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
-  static_cast<void>(h.ctrl->Compute(MakeDistinctState()));
+  Tick(h, MakeDistinctState());
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
 
   const auto& names = h.ctrl->IoParamsForTesting().inputs[kJointVel].element_names;
@@ -1625,27 +1476,27 @@ TEST(DemoInferenceNamed, AVelocityTakesTheSignButNotTheOffset) {
 }
 
 TEST(DemoInferenceNamed, AnUnreadableVelocityLaneHolds) {
-  // The position gate says nothing about velocities (#446). A driver that omits
-  // them leaves zeros — a robot at rest, as far as the policy could tell.
+  // The position gate says nothing about velocities (#446); omitted ones read
+  // as a robot at rest.
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   auto state = MakeDistinctState();
   state.devices[1].velocity_hole_mask = 0b100U;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_TRUE(h.ctrl->LastTickHeldForTesting());
   EXPECT_EQ(h.engine->run_count, 0);
 }
 
 TEST(DemoInferenceNamed, AGroupForceNormLandsInTheFirstSlotAndTheRestIsFill) {
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   h.engine->PoisonInputs(kPoison);
   auto state = MakeDistinctState();
   SetFingertipForce(state, 0, 3.0F, 0.0F, 4.0F);    // ‖f‖ = 5
   SetFingertipForce(state, 1, 30.0F, 0.0F, 40.0F);  // another group — must not leak in
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   const auto& f = h.engine->last_inputs[kThumbForce];
   EXPECT_FLOAT_EQ(f[0], 5.0F);
@@ -1655,10 +1506,10 @@ TEST(DemoInferenceNamed, AGroupForceNormLandsInTheFirstSlotAndTheRestIsFill) {
 
 TEST(DemoInferenceNamed, AConstantTensorIsRewrittenEveryEvaluation) {
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   h.engine->PoisonInputs(kPoison);
-  static_cast<void>(h.ctrl->Compute(MakeDistinctState()));
+  Tick(h, MakeDistinctState());
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   const auto& q = h.engine->last_inputs[kRootQuat];
   EXPECT_FLOAT_EQ(q[0], 0.0F);
@@ -1667,11 +1518,11 @@ TEST(DemoInferenceNamed, AConstantTensorIsRewrittenEveryEvaluation) {
   EXPECT_FLOAT_EQ(q[3], 1.0F);
 }
 
-// ── Named heads (§5 criterion 4) ────────────────────────────────────────────
+// Named heads (§5 criterion 4)
 
 TEST(DemoInferenceNamed, ANamedHeadIsGatheredIntoDeviceOrderAndTheConventionUndone) {
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
 
   const auto& io = h.ctrl->IoParamsForTesting();
@@ -1705,7 +1556,7 @@ TEST(DemoInferenceNamed, ANamedHeadIsGatheredIntoDeviceOrderAndTheConventionUndo
         << "arm_j" << j;
   }
 
-  // Tensors that are declared but not commands must not reach a command.
+  // Declared non-command tensors must not reach a command.
   h.engine->next_output[kGain].assign(6, -222.0F);
   h.engine->next_output[kSynOut] = {1.5F};
   const auto again = h.ctrl->Compute(state);
@@ -1721,18 +1572,17 @@ TEST(DemoInferenceNamed, ANamedHeadIsGatheredIntoDeviceOrderAndTheConventionUndo
 
 TEST(DemoInferenceNamed, RejectsANamedHeadThatMissesADeviceJoint) {
   std::string yaml = MakeNamedYaml();
-  yaml.replace(yaml.find("hand_j6, hand_j4]"), std::string("hand_j6, hand_j4]").size(),
-               "hand_j6, hand_jX]");
+  yaml = Replaced(yaml, "hand_j6, hand_j4]", "hand_j6, hand_jX]");
   Harness h{yaml, false, kNamedIn, kNamedOut};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE)
+  EXPECT_EQ(h.configure_result, kFailure)
       << "a device joint the head does not name would keep whatever it last held";
 }
 
-// ── Recurrent seed (§5 criterion 5) ─────────────────────────────────────────
+// Recurrent seed (§5 criterion 5)
 
 TEST(DemoInferenceNamed, TheIntegratorIsSeededFromTheMeasuredJointsAndReseededAfterALongHold) {
   auto h = MakeNamedHarness("  reset_after_hold_sec: 0.006\n");
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   h.engine->next_output = {std::vector<float>(6, 0.0F),
                            std::vector<float>(10, 0.0F),
@@ -1741,7 +1591,7 @@ TEST(DemoInferenceNamed, TheIntegratorIsSeededFromTheMeasuredJointsAndReseededAf
                            std::vector<float>(6, 0.0F)};
 
   auto state = MakeDistinctState();
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   for (int i = 0; i < kArmDof; ++i) {
     const double expect = 0.1 * (i + 1) + (i == 1 ? kArmJ1Offset : 0.0);
@@ -1751,22 +1601,17 @@ TEST(DemoInferenceNamed, TheIntegratorIsSeededFromTheMeasuredJointsAndReseededAf
   }
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kSynIn][0], 0.0F) << "an unseeded state starts at zero";
 
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kArmIn][0], 9.0F) << "then the feedback owns it";
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kSynIn][0], 0.75F);
 
-  // A long hold while the arm moves: the resumed integrator must describe the
-  // arm as it is now, not where it was nor zero.
+  // After a long hold the integrator must describe the arm as it is now.
   state.devices[0].hole_mask = 0b1U;
-  for (int t = 0; t < 4; ++t) {
-    static_cast<void>(h.ctrl->Compute(state));
-  }
+  Tick(h, state, 4);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
   state.devices[0].hole_mask = 0U;
-  for (int i = 0; i < kArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] = 0.7;
-  }
-  static_cast<void>(h.ctrl->Compute(state));
+  SetArmPositions(state, 0.7);
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kArmIn][0], 0.7F);
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kArmIn][1], static_cast<float>(0.7 + kArmJ1Offset));
@@ -1774,32 +1619,29 @@ TEST(DemoInferenceNamed, TheIntegratorIsSeededFromTheMeasuredJointsAndReseededAf
 }
 
 TEST(DemoInferenceNamed, ASeedIsTakenOnTheStepThatActuallyRuns) {
-  // The reset stays armed until an action is accepted, so an attempt that holds
-  // does not leave the next attempt seeded from a measurement it never used.
+  // The reset stays armed until an action is accepted.
   auto h = MakeNamedHarness();
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   ASSERT_TRUE(h.Activate());
   auto state = MakeDistinctState();
   h.engine->run_result = false;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_TRUE(h.ctrl->LastTickHeldForTesting());
 
   h.engine->run_result = true;
   state.devices[0].positions[0] = 0.33;
-  static_cast<void>(h.ctrl->Compute(state));
+  Tick(h, state);
   ASSERT_FALSE(h.ctrl->LastTickHeldForTesting());
   EXPECT_FLOAT_EQ(h.engine->last_inputs[kArmIn][0], 0.33F);
 }
 
-// ── Command tail base = previous command (§5 criterion 7, D2) ───────────────
+// Command tail base = previous command (§5 criterion 7, D2)
 
 TEST(DemoInferenceOutput, TheCommandAdvancesFromThePreviousCommandNotTheMeasurement) {
-  // A servo that lags its command must not be throttled by its own lag. With a
-  // measured base the command could lead the joint by one tick of v_max at
-  // most, so a joint that has not moved yet would be commanded 4 mrad ahead
-  // forever. Here the joint never moves at all.
+  // A measured base would let the command lead the joint by one v_max tick at
+  // most, throttling a lagging servo. Here the joint never moves.
   Harness h;
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();  // measured 0.0 on every tick
   h.engine->next_output = {std::vector<float>(6, 3.0F), std::vector<float>{0.0F}};
   for (int k = 1; k <= 20; ++k) {
@@ -1810,14 +1652,13 @@ TEST(DemoInferenceOutput, TheCommandAdvancesFromThePreviousCommandNotTheMeasurem
 }
 
 TEST(DemoInferenceOutput, AfterAHoldTheCommandRestartsFromTheMeasurement) {
-  // Neither the lead the command had built up nor the hold latch: a joint that
-  // drifted during the hold is not dragged back to where the hold began.
+  // Restart from neither the built-up lead nor the hold latch.
   Harness h;
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   auto state = MakeState();
   h.engine->next_output = {std::vector<float>(6, 3.0F), std::vector<float>{0.0F}};
   for (int k = 1; k <= 10; ++k) {
-    static_cast<void>(h.ctrl->Compute(state));
+    Tick(h, state);
   }
   state.devices[0].hole_mask = 0b1U;
   const auto held = h.ctrl->Compute(state);
@@ -1831,12 +1672,11 @@ TEST(DemoInferenceOutput, AfterAHoldTheCommandRestartsFromTheMeasurement) {
   EXPECT_NEAR(out.devices[0].commands[0], 0.024, 1e-9);
 }
 
-// ── Refusals: legacy keys, convention, reach gate, frames ──────────────────
+// Refusals: legacy keys, convention, reach gate, frames
 
 namespace {
 
-/// LoadConfig must throw, and say so with @p needle — "it threw" alone cannot
-/// tell the migration message from an unrelated parse failure.
+/// Must throw AND name @p needle, to tell it from an unrelated parse failure.
 void ExpectLoadConfigRefuses(const std::string& yaml, const std::string& needle) {
   DemoInferenceController ctrl(
       "", std::make_unique<FakeEngine>(std::vector<std::size_t>{kInputElements},
@@ -1871,36 +1711,32 @@ TEST(DemoInferenceConfig, RejectsTheLegacyFrameKeysNamingTheMigration) {
 
 TEST(DemoInferenceConfig, RejectsAConventionForAJointNeitherDeviceHas) {
   std::string yaml = MakeNamedYaml();
-  yaml.replace(yaml.find("hand_j2: { sign: -1 }"), std::string("hand_j2: { sign: -1 }").size(),
-               "hand_j99: { sign: -1 }");
+  yaml = Replaced(yaml, "hand_j2: { sign: -1 }", "hand_j99: { sign: -1 }");
   Harness h{yaml, false, kNamedIn, kNamedOut};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAConventionSignThatIsAScale) {
   std::string yaml = MakeNamedYaml();
-  yaml.replace(yaml.find("hand_j2: { sign: -1 }"), std::string("hand_j2: { sign: -1 }").size(),
-               "hand_j2: { sign: -2 }");
+  yaml = Replaced(yaml, "hand_j2: { sign: -1 }", "hand_j2: { sign: -2 }");
   Harness h{yaml, false, kNamedIn, kNamedOut};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAnUnknownConventionKey) {
   std::string yaml = MakeNamedYaml();
-  yaml.replace(yaml.find("hand_j2: { sign: -1 }"), std::string("hand_j2: { sign: -1 }").size(),
-               "hand_j2: { sign: -1, scale: 2.0 }");
+  yaml = Replaced(yaml, "hand_j2: { sign: -1 }", "hand_j2: { sign: -1, scale: 2.0 }");
   Harness h{yaml, false, kNamedIn, kNamedOut};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAReachPhaseWithoutAGate) {
   std::string yaml = MakeYaml();
-  yaml.replace(yaml.find("shape: [1, 20]"), std::string("shape: [1, 20]").size(), "shape: [1, 21]");
-  yaml.replace(yaml.find("        - \"hand.fingertip_force_norm\"\n"),
-               std::string("        - \"hand.fingertip_force_norm\"\n").size(),
-               "        - \"hand.fingertip_force_norm\"\n        - \"reach.phase\"\n");
+  yaml = Replaced(yaml, "shape: [1, 20]", "shape: [1, 21]");
+  yaml = Replaced(yaml, "        - \"hand.fingertip_force_norm\"\n",
+                  "        - \"hand.fingertip_force_norm\"\n        - \"reach.phase\"\n");
   Harness h{yaml, false, {21U}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAGateThatNoFeatureReads) {
@@ -1912,73 +1748,64 @@ TEST(DemoInferenceConfig, RejectsAGateThatNoFeatureReads) {
                                          "      - { link: \"b\", force_group: \"ft1\", "
                                          "contact_obj: [0.0, 0.0, 0.0] }\n");
   Harness h{yaml};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE)
+  EXPECT_EQ(h.configure_result, kFailure)
       << "a block of trained constants that looks configured and does nothing";
 }
 
+namespace {
+Harness MakeStrideHarness(int inference_stride) {
+  return Harness{MakeYaml(),
+                 false,
+                 {static_cast<std::size_t>(kInputElements)},
+                 {6, 1},
+                 MakeDeviceConfigs(inference_stride)};
+}
+}  // namespace
+
 TEST(DemoInferenceConfig, RejectsAForceFeatureOnAHandThatDeclaresNoSensorLayout) {
-  // `sensor_names` says the groups exist; only `sensor_layout` says how wide
-  // their lane is. Without it every force reads 0 and nothing downstream can
-  // tell that from "not touching anything" — the one shape of this failure that
-  // a runtime check cannot catch, because every value stays finite and in range.
-  Harness h{MakeYaml(),
-            false,
-            {static_cast<std::size_t>(kInputElements)},
-            {6, 1},
-            MakeDeviceConfigs(/*inference_stride=*/0)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  // Without `sensor_layout` every force reads 0, finite and in range, which no
+  // runtime check can tell from "not touching".
+  auto h = MakeStrideHarness(/*inference_stride=*/0);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAForceFeatureOnAHandWhoseLaneIsTooNarrowForAForce) {
-  // Present but narrower than the force triple it has to hold: slots 1..3 are
-  // fx/fy/fz, so a stride of 3 stops one short and reads 0 just as silently.
-  Harness h{MakeYaml(),
-            false,
-            {static_cast<std::size_t>(kInputElements)},
-            {6, 1},
-            MakeDeviceConfigs(/*inference_stride=*/3)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  // Slots 1..3 are fx/fy/fz, so a stride of 3 stops one short and reads 0.
+  auto h = MakeStrideHarness(/*inference_stride=*/3);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, AcceptsTheNarrowestLaneThatStillHoldsAForce) {
-  // The boundary from the other side, so the check is a width test and not a
-  // demand that every hand pack the full seven-float lane.
-  Harness h{MakeYaml(),
-            false,
-            {static_cast<std::size_t>(kInputElements)},
-            {6, 1},
-            MakeDeviceConfigs(/*inference_stride=*/4)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  // The boundary from the other side: a width test, not "must be seven floats".
+  auto h = MakeStrideHarness(/*inference_stride=*/4);
+  EXPECT_EQ(h.configure_result, kSuccess);
 }
 
 TEST(DemoInferenceConfig, RejectsAnObjectFeatureWithoutAPolicyFrame) {
   std::string yaml = MakeObjectYaml();
-  yaml.replace(yaml.find("  policy_frame: \"world_link\"\n"),
-               std::string("  policy_frame: \"world_link\"\n").size(), "");
+  yaml = Replaced(yaml, "  policy_frame: \"world_link\"\n", "");
   Harness h{yaml, false, {27U}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsAnObjectLaneThatDoesNotNameItsUrdfFrame) {
   std::string yaml = MakeObjectYaml();
-  yaml.replace(yaml.find("    source_frame_link: \"world_link\"\n"),
-               std::string("    source_frame_link: \"world_link\"\n").size(), "");
+  yaml = Replaced(yaml, "    source_frame_link: \"world_link\"\n", "");
   Harness h{yaml, false, {27U}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceConfig, RejectsALinkFeatureWithNoSystemUrdf) {
   std::string yaml = WithInference(MakeYaml(), "  policy_frame: \"base_link\"\n");
-  yaml.replace(yaml.find("shape: [1, 20]"), std::string("shape: [1, 20]").size(), "shape: [1, 23]");
-  yaml.replace(
-      yaml.find("        - \"hand.fingertip_force_norm\"\n"),
-      std::string("        - \"hand.fingertip_force_norm\"\n").size(),
+  yaml = Replaced(yaml, "shape: [1, 20]", "shape: [1, 23]");
+  yaml = Replaced(
+      yaml, "        - \"hand.fingertip_force_norm\"\n",
       "        - \"hand.fingertip_force_norm\"\n        - \"link.l_palm_link.position\"\n");
   Harness h{yaml, false, {23U}};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
-// ── model_path expansion (D4) ───────────────────────────────────────────────
+// model_path expansion (D4)
 
 namespace {
 
@@ -2019,7 +1846,7 @@ class ScopedEnv {
 TEST(DemoInferenceModelPath, ExpandsAnEnvironmentVariable) {
   const ScopedEnv env("RTC_TEST_POLICY_DIR", "/opt/policies");
   Harness h{MakeYaml(10, "${RTC_TEST_POLICY_DIR}/policy.onnx")};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   EXPECT_EQ(h.engine->last_model_path, "/opt/policies/policy.onnx");
   EXPECT_FALSE(h.ctrl->HoldModeForTesting());
 }
@@ -2027,7 +1854,7 @@ TEST(DemoInferenceModelPath, ExpandsAnEnvironmentVariable) {
 TEST(DemoInferenceModelPath, AnUnsetVariableIsHoldModeWhenOptedIn) {
   const ScopedEnv env("RTC_TEST_POLICY_DIR", nullptr);
   Harness h{MakeYaml(10, "${RTC_TEST_POLICY_DIR}/policy.onnx", /*allow_missing=*/true)};
-  ASSERT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+  ASSERT_EQ(h.configure_result, kSuccess);
   EXPECT_TRUE(h.ctrl->HoldModeForTesting());
   EXPECT_EQ(h.engine->init_count, 0) << "no engine load is attempted without a path";
 }
@@ -2035,15 +1862,15 @@ TEST(DemoInferenceModelPath, AnUnsetVariableIsHoldModeWhenOptedIn) {
 TEST(DemoInferenceModelPath, AnUnsetVariableFailsWithoutTheOptIn) {
   const ScopedEnv env("RTC_TEST_POLICY_DIR", nullptr);
   Harness h{MakeYaml(10, "${RTC_TEST_POLICY_DIR}/policy.onnx", /*allow_missing=*/false)};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceModelPath, ASetPathThatDoesNotLoadFailsEvenWhenOptedIn) {
-  // The operator pointed at a file; a typo in it is not "no policy here".
+  // A set path that fails to load is a typo, not "no policy here".
   const ScopedEnv env("RTC_TEST_POLICY_DIR", "/opt/policies");
   Harness h{MakeYaml(10, "${RTC_TEST_POLICY_DIR}/policy.onnx", /*allow_missing=*/true),
             /*stub_engine=*/true};
-  EXPECT_EQ(h.configure_result, rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(h.configure_result, kFailure);
 }
 
 TEST(DemoInferenceModelPath, ExpandsALeadingTildeOnly) {
@@ -2078,12 +1905,9 @@ TEST(DemoInferenceModelPath, RefusesAMalformedReference) {
 }
 
 TEST(DemoInferenceConfig, RejectsARosterWiderThanTheFixedCapacity) {
-  // OnDeviceConfigsSet keeps at most kMaxArmDof joints, but `arm.position` is as
-  // wide as the WHOLE roster — packing it would ship a tail the tick never wrote.
-  // Every OTHER check is satisfied on purpose (the arm head slices the clamped
-  // DOF, the observation sums to the full roster), so only the capacity guard
-  // stands between this config and a controller that configures and then
-  // holds forever.
+  // `arm.position` is as wide as the WHOLE roster but only kMaxArmDof joints are
+  // kept, so packing would ship a tail the tick never wrote. Every other check
+  // is satisfied on purpose; only the capacity guard refuses.
   constexpr int kWide = DemoInferenceController::kMaxArmDof + 1;
   auto cfgs = MakeDeviceConfigs();
   auto& arm = cfgs.at("arm");
@@ -2093,10 +1917,9 @@ TEST(DemoInferenceConfig, RejectsARosterWiderThanTheFixedCapacity) {
   }
   std::string yaml = MakeYaml();
   const int obs = kWide + kHandDof + kFingertips;
-  yaml.replace(yaml.find("shape: [1, 20]"), std::string("shape: [1, 20]").size(),
-               "shape: [1, " + std::to_string(obs) + "]");
-  yaml.replace(yaml.find("shape: [1, 6]"), std::string("shape: [1, 6]").size(),
-               "shape: [1, " + std::to_string(DemoInferenceController::kMaxArmDof) + "]");
+  yaml = Replaced(yaml, "shape: [1, 20]", "shape: [1, " + std::to_string(obs) + "]");
+  yaml = Replaced(yaml, "shape: [1, 6]",
+                  "shape: [1, " + std::to_string(DemoInferenceController::kMaxArmDof) + "]");
   auto ctrl = std::make_unique<DemoInferenceController>(
       "", std::make_unique<FakeEngine>(
               std::vector<std::size_t>{static_cast<std::size_t>(obs)},
@@ -2108,6 +1931,5 @@ TEST(DemoInferenceConfig, RejectsARosterWiderThanTheFixedCapacity) {
   const YAML::Node cfg = YAML::Load(yaml);
   ctrl->LoadConfig(cfg);
   ctrl->SetDeviceNameConfigs(cfgs);
-  EXPECT_EQ(ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg),
-            rtc::RTControllerInterface::CallbackReturn::FAILURE);
+  EXPECT_EQ(ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg), kFailure);
 }

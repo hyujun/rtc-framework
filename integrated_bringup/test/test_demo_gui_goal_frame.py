@@ -1,17 +1,12 @@
 """Task Target panel goal frame (#779) — demo_gui.goal_frame and its app.py wiring.
 
 A task goal names its frame in ``header.frame_id``: the arm's root_link or
-``scene_world``. The world is not in TF, so the panel reads the CM's
-``urdf.extra_frames.scene_world`` parameters and carries the live base-frame
-pose into it. What this pins:
-
-- which CM answers make ``world (scene)`` selectable (present, confirmed, on
-  the arm root) and which do not — a provisional world is refused by the
-  controllers, so offering it would only produce refused goals;
-- the conversion is the inverse of the controller's (``p_root = R p_world +
-  xyz``), with an asymmetric placement so R and Rᵀ cannot be confused;
-- the published goal carries the selected frame, and its numbers are the
-  panel's; changing the frame re-seeds the panel in the new frame.
+``scene_world`` (not in TF; the panel reads the CM's ``urdf.extra_frames.scene_world``
+parameters). Pins: which CM answers offer ``world (scene)`` (a provisional world is
+refused by the controllers); the conversion is the inverse of the controller's
+(``p_root = R p_world + xyz``), on an asymmetric placement so R and Rᵀ differ; the
+published goal carries the selected frame and the panel's numbers, and changing the
+frame re-seeds the panel.
 """
 
 from __future__ import annotations
@@ -20,6 +15,7 @@ import math
 import types
 
 import pytest
+from gui_fakes import FakeVar
 
 from integrated_bringup.demo_gui import goal_frame as gf
 
@@ -28,18 +24,11 @@ ROOT = "base"
 WORLD = gf.SceneWorld(parent=ROOT, xyz=(0.1, -0.2, -0.7), rpy=(0.3, 0.0, 0.7))
 
 
-# ── ParameterValue stand-ins (rcl_interfaces/msg/ParameterType values) ──────
-
-
 def _pv(type_: int, **fields):
-    base = {
-        "bool_value": False,
-        "string_value": "",
-        "double_array_value": [],
-        "integer_array_value": [],
-    }
-    base.update(fields)
-    return types.SimpleNamespace(type=type_, **base)
+    """A ParameterValue stand-in (rcl_interfaces/msg/ParameterType values)."""
+    base = {"bool_value": False, "string_value": ""}
+    arrays = {"double_array_value": [], "integer_array_value": []}
+    return types.SimpleNamespace(type=type_, **{**base, **arrays, **fields})
 
 
 NOT_SET = _pv(0)
@@ -112,8 +101,8 @@ def test_the_frame_id_is_the_model_frame_name():
 
 
 def test_the_world_pose_is_what_the_controller_converts_back():
-    # The controller: p_root = R p_world + xyz. A world point on the x axis is
-    # R's first column (rtc_tools' rpy_matrix, Rz·Ry·Rx) plus xyz in the root.
+    # A world point on the x axis is, in the root, R's first column (rtc_tools'
+    # rpy_matrix, Rz·Ry·Rx) plus xyz.
     from rtc_tools.utils.rotations import rpy_matrix
 
     r = rpy_matrix(WORLD.rpy)
@@ -136,20 +125,6 @@ def test_the_pedestal_scene_lifts_a_root_pose_by_its_height():
     assert gf.root_pose_to_world([0.3, 0.1, 0.5, 0.0, 0.0, 0.0], pedestal) == pytest.approx(
         [0.3, 0.1, 1.2, 0.0, 0.0, 0.0], abs=1e-12
     )
-
-
-# ── app.py wiring ────────────────────────────────────────────────────────────
-
-
-class _FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
 
 
 class _FakeEntry:
@@ -226,11 +201,11 @@ def _panel(world_answer=None):
     state._scene_world_in_flight = True
     state._scene_world_gen = 0
     state._entries_world = None
-    state._goal_frame_var = _FakeVar(gf.frame_labels(ROOT, None)[0])
+    state._goal_frame_var = FakeVar(gf.frame_labels(ROOT, None)[0])
     state._goal_frame_combo = _FakeWidget()
     state._goal_frame_note = _FakeWidget()
     state._ee_pose_box = _FakeWidget()
-    state.selected_ctrl = _FakeVar(TASK_CTRL)
+    state.selected_ctrl = FakeVar(TASK_CTRL)
     state._task_space_ready = lambda _idx: True
     state._task_pose_valid = True
     state.current_task_positions = list(POSE_ROOT)
@@ -245,6 +220,15 @@ def _panel(world_answer=None):
     if world_answer is not None:
         state._apply_scene_world(world_answer)
     return state
+
+
+def _world_panel():
+    return _panel(world_answer=_answer(xyz=WORLD.xyz, rpy=WORLD.rpy))
+
+
+def _select_world(state):
+    state._goal_frame_var.set(gf.WORLD_LABEL)
+    state._on_goal_frame_changed()
 
 
 def _sent_task(state):
@@ -264,18 +248,16 @@ def test_without_a_world_the_goal_goes_out_in_the_arm_root():
 
 
 def test_a_world_goal_carries_scene_world_and_the_panels_world_numbers():
-    xyz, rpy = WORLD.xyz, WORLD.rpy
-    state = _panel(world_answer=_answer(xyz=xyz, rpy=rpy))
+    state = _world_panel()
     assert state._goal_frame_combo.options["values"] == ("base (base)", gf.WORLD_LABEL)
 
-    state._goal_frame_var.set(gf.WORLD_LABEL)
-    state._on_goal_frame_changed()  # re-seeds in the world
+    _select_world(state)  # re-seeds in the world
     assert state._ee_pose_box.options["text"].endswith("scene_world")
     state._publish_target()
     msg = _sent_task(state)
     assert msg.header.frame_id == "scene_world"
-    # The seed was the live pose carried into the world; converted back the
-    # controller's way it is the live pose again (entries round to 1e-4).
+    # The seed, converted back the controller's way, is the live pose again
+    # (entries round to 1e-4).
     back = gf.world_pose_to_root(list(msg.task_target), WORLD)
     assert back == pytest.approx(POSE_ROOT, abs=1e-3)
 
@@ -290,9 +272,8 @@ def test_a_world_goal_carries_scene_world_and_the_panels_world_numbers():
 
 
 def test_a_world_that_goes_away_falls_back_to_the_root_and_reseeds():
-    state = _panel(world_answer=_answer(xyz=WORLD.xyz, rpy=WORLD.rpy))
-    state._goal_frame_var.set(gf.WORLD_LABEL)
-    state._on_goal_frame_changed()
+    state = _world_panel()
+    _select_world(state)
     # The CM came back without a world (a real-arm bring-up).
     state._apply_scene_world(NOTHING_DECLARED)
     assert state._goal_frame_var.get() == "base (base)"
@@ -309,13 +290,12 @@ def _entries(state):
 
 
 def test_without_a_live_pose_a_frame_change_converts_the_entries():
-    # Nothing to re-seed from: relabelling the numbers would send them off by
-    # the placement, so the numbers themselves move to the new frame.
-    state = _panel(world_answer=_answer(xyz=WORLD.xyz, rpy=WORLD.rpy))
+    # Nothing to re-seed from: relabelled numbers would be off by the placement,
+    # so the numbers themselves move to the new frame.
+    state = _world_panel()
     state._set_task_target_entries(POSE_ROOT)
     state._task_pose_valid = False
-    state._goal_frame_var.set(gf.WORLD_LABEL)
-    state._on_goal_frame_changed()
+    _select_world(state)
     assert gf.world_pose_to_root(_entries(state), WORLD) == pytest.approx(POSE_ROOT, abs=1e-3)
     state._publish_target()
     msg = _sent_task(state)
@@ -326,7 +306,7 @@ def test_without_a_live_pose_a_frame_change_converts_the_entries():
 
 
 def test_entries_in_another_frame_are_never_sent_under_the_selected_one():
-    state = _panel(world_answer=_answer(xyz=WORLD.xyz, rpy=WORLD.rpy))
+    state = _world_panel()
     state._set_task_target_entries(POSE_ROOT)  # written in the root
     state._goal_frame_var.set(gf.WORLD_LABEL)  # relabelled without the change hook
     state._publish_target()
@@ -337,7 +317,7 @@ def test_entries_in_another_frame_are_never_sent_under_the_selected_one():
 def test_a_preset_is_shown_in_the_selected_frame_and_saved_in_the_root():
     # Presets are replayed in tcp_parent; the panel shows them in its frame,
     # and saving from a world-frame panel stores the root pose.
-    state = _panel(world_answer=_answer(xyz=WORLD.xyz, rpy=WORLD.rpy))
+    state = _world_panel()
     state._goal_frame_var.set(gf.WORLD_LABEL)
     state._show_root_task_goal(POSE_ROOT)
     assert gf.world_pose_to_root(_entries(state), WORLD) == pytest.approx(POSE_ROOT, abs=1e-3)

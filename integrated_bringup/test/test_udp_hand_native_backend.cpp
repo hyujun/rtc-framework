@@ -1,31 +1,19 @@
 // ── UdpHandNativeBackend sensor lane ─────────────────────────────────────────
 //
-// This suite exists because the fingertip lane grew a per-group receipt time
-// and sample counter, and this backend is one of the two producers that has to
-// fill them. Before that the only receipt time on this path was `last_state_ns_`, which the JOINT
-// callback stamps — so a hand whose joints keep arriving while the sensor stream stops looked fresh
-// by every timestamp a controller could reach, and an old force read as a new
-// contact.
+// The fingertip lane carries a per-group receipt time and sample counter. The
+// joint callback's `last_state_ns_` cannot stand in: joints keep arriving while
+// the sensor stream stops, and an old force would read as a new contact.
 //
-// The packing assertions below are not the point but are kept alongside: they
-// are what makes the receipt assertions meaningful (a stamp on a lane that
-// decoded nothing would prove nothing), and this backend had no test file at
-// all before, so its sensor-lane contract was pinned only indirectly through
-// the demo controllers that read it.
+// The packing assertions make the receipt assertions meaningful (a stamp on a
+// lane that decoded nothing proves nothing). The other producer's suite is
+// test_mujoco_native_backend.cpp; the backend → controller seam
+// (DeviceStateCache → DeviceState) is rtc_controller_manager's
+// test_rt_loop_pipeline.
 //
-// The mirror-image suite for the other producer is
-// test_mujoco_native_backend.cpp; the seam BETWEEN a backend and a controller
-// (the DeviceStateCache → DeviceState copy) is spanned by
-// rtc_controller_manager's test_rt_loop_pipeline.
-//
-// The joint-lane receipt case at the bottom pins the stamp and message counter
-// this backend fills beside the watchdog stamp.
-//
-// The command-lane suite at the bottom pins the feedforward field: a
-// pd_feedforward command carries slot.feedforward (N·m) name-aligned with
-// values, every other mode carries zeros of the same length (the driver treats
-// a same-length zero vector as "no feedforward"), and the backend declares
-// both modes to the controller manager's pairing check.
+// Command lane: a pd_feedforward command carries slot.feedforward (N·m)
+// name-aligned with values, every other mode carries same-length zeros (the
+// driver reads that as "no feedforward"), and both modes are declared to the
+// controller manager's pairing check.
 
 #include "integrated_bringup/backends/udp_hand_native_backend.hpp"
 #include <rtc_msgs/msg/hand_sensor_state.hpp>
@@ -129,6 +117,12 @@ class UdpHandNativeBackendTest : public ::testing::Test {
     }
   }
 
+  rtc::DeviceStateCache ReadSensors() {
+    rtc::DeviceStateCache cache{};
+    backend_->ReadSensorState(cache);
+    return cache;
+  }
+
   static int64_t SteadyNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -143,8 +137,7 @@ class UdpHandNativeBackendTest : public ::testing::Test {
 };
 
 TEST_F(UdpHandNativeBackendTest, BeforeAnyMessage_ClaimsNoReceipt) {
-  rtc::DeviceStateCache cache{};
-  backend_->ReadSensorState(cache);
+  const rtc::DeviceStateCache cache = ReadSensors();
   EXPECT_EQ(cache.num_inference_groups, 0);
   for (std::size_t i = 0; i < cache.inference_recv_steady_ns.size(); ++i) {
     // 0 = never received. A consumer reads that as "no claim" and withholds
@@ -157,8 +150,7 @@ TEST_F(UdpHandNativeBackendTest, BeforeAnyMessage_ClaimsNoReceipt) {
 TEST_F(UdpHandNativeBackendTest, DecodesInferenceBlockPerFingertip) {
   PublishSensorState(kNumFingertips, /*enable_mask=*/0xFU);
 
-  rtc::DeviceStateCache cache{};
-  backend_->ReadSensorState(cache);
+  const rtc::DeviceStateCache cache = ReadSensors();
 
   ASSERT_EQ(cache.num_inference_groups, kNumFingertips);
   for (int f = 0; f < kNumFingertips; ++f) {
@@ -175,21 +167,18 @@ TEST_F(UdpHandNativeBackendTest, StampsReceiptAndAdvancesSequencePerGroup) {
   PublishSensorState(kNumFingertips, /*enable_mask=*/0xFU);
   const int64_t after = SteadyNowNs();
 
-  rtc::DeviceStateCache first{};
-  backend_->ReadSensorState(first);
+  const rtc::DeviceStateCache first = ReadSensors();
   for (int f = 0; f < kNumFingertips; ++f) {
     const auto fu = static_cast<std::size_t>(f);
-    // Bracketed by the clock the field claims to be on. A stamp from ROS time
-    // or the message header would fall outside this window — and `header.stamp`
-    // is specifically not what freshness is judged on in this repo.
+    // Bracketed by the field's clock: a ROS-time or `header.stamp` stamp would fall
+    // outside (header.stamp is not what freshness is judged on here).
     EXPECT_GE(first.inference_recv_steady_ns[fu], before) << "f=" << f;
     EXPECT_LE(first.inference_recv_steady_ns[fu], after) << "f=" << f;
     EXPECT_EQ(first.inference_sequence[fu], 1U) << "f=" << f;
   }
 
   PublishSensorState(kNumFingertips, /*enable_mask=*/0xFU);
-  rtc::DeviceStateCache second{};
-  backend_->ReadSensorState(second);
+  const rtc::DeviceStateCache second = ReadSensors();
   for (int f = 0; f < kNumFingertips; ++f) {
     const auto fu = static_cast<std::size_t>(f);
     EXPECT_EQ(second.inference_sequence[fu], 2U) << "f=" << f;
@@ -201,46 +190,34 @@ TEST_F(UdpHandNativeBackendTest, DisabledFingertipStillRecordsReceipt) {
   // Every fingertip arrives; only fingertip 1 carries a usable estimate.
   PublishSensorState(kNumFingertips, /*enable_mask=*/0x2U);
 
-  rtc::DeviceStateCache cache{};
-  backend_->ReadSensorState(cache);
+  const rtc::DeviceStateCache cache = ReadSensors();
 
   EXPECT_FALSE(cache.inference_enable[0]);
   EXPECT_TRUE(cache.inference_enable[1]);
-  // The two fields answer different questions: the flag is the firmware's
-  // verdict on the VALUE, the stamp is when a sample last ARRIVED. Folding
-  // them would make a live-but-disabled tip indistinguishable from a dead
-  // lane, which is the confusion the stamp exists to remove — so a disabled tip
-  // still records its receipt.
+  // The flag is the firmware's verdict on the VALUE, the stamp is when a sample
+  // ARRIVED: a disabled tip still records receipt, else it looks like a dead lane.
   EXPECT_GT(cache.inference_recv_steady_ns[0], 0);
   EXPECT_EQ(cache.inference_sequence[0], 1U);
 }
 
 TEST_F(UdpHandNativeBackendTest, ShortMessageLeavesAbsentFingertipsUntouched) {
   PublishSensorState(kNumFingertips, /*enable_mask=*/0xFU);
-  rtc::DeviceStateCache full{};
-  backend_->ReadSensorState(full);
+  const rtc::DeviceStateCache full = ReadSensors();
   ASSERT_EQ(full.inference_sequence[3], 1U);
 
-  // A message that stops reporting the last fingertip — the per-finger quiet
-  // lane.
+  // A message that stops reporting the last two fingertips — a per-finger quiet lane.
   PublishSensorState(/*n_tips=*/2, /*enable_mask=*/0x3U);
-  rtc::DeviceStateCache partial{};
-  backend_->ReadSensorState(partial);
+  const rtc::DeviceStateCache partial = ReadSensors();
 
   EXPECT_EQ(partial.inference_sequence[0], 2U);
   EXPECT_EQ(partial.inference_sequence[1], 2U);
-  // Fingertip 3's counter and stamp stay where the last message that carried
-  // it left them. That is what makes its age GROW tick after tick, which is
-  // the only signal a consumer has that this finger went quiet: the cached
-  // force is still there and `inference_enable` still reads true, because
-  // this backend copies the firmware's bit and no bit arrived to clear it.
+  // Fingertip 3's counter and stamp stay put, so its age grows — the only signal
+  // that it went quiet (the force stays cached and `inference_enable` stays true).
   EXPECT_EQ(partial.inference_sequence[3], full.inference_sequence[3]);
   EXPECT_EQ(partial.inference_recv_steady_ns[3], full.inference_recv_steady_ns[3]);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Command lane — WriteCommand
-// ═══════════════════════════════════════════════════════════════════════════
+// ── Command lane — WriteCommand ──
 
 const std::vector<std::string> kCmdNames = {"j_a", "j_b", "j_c", "j_d"};
 
@@ -278,16 +255,27 @@ class UdpHandBackendWriteCommandTest : public ::testing::Test {
     node_.reset();
   }
 
-  rtc_msgs::msg::JointCommand WriteAndReceive(const rtc::PublishSnapshot::GroupCommandSlot& slot,
-                                              rtc::CommandType command_type) {
-    received_.clear();
-    backend_->WriteCommand(slot, command_type);
+  // Spins until a command arrives (500 ms at most).
+  void SpinUntilReceived() {
     const auto deadline = std::chrono::steady_clock::now() + 500ms;
     while (received_.empty() && std::chrono::steady_clock::now() < deadline) {
       executor_->spin_some(20ms);
     }
+  }
+
+  rtc_msgs::msg::JointCommand WriteAndReceive(const rtc::PublishSnapshot::GroupCommandSlot& slot,
+                                              rtc::CommandType command_type) {
+    received_.clear();
+    backend_->WriteCommand(slot, command_type);
+    SpinUntilReceived();
     EXPECT_FALSE(received_.empty()) << "JointCommand not delivered within timeout";
     return received_.empty() ? rtc_msgs::msg::JointCommand{} : received_.back();
+  }
+
+  static rtc::PublishSnapshot::GroupCommandSlot FullWidthSlot() {
+    rtc::PublishSnapshot::GroupCommandSlot slot{};
+    slot.num_channels = static_cast<int>(kCmdNames.size());
+    return slot;
   }
 
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
@@ -298,12 +286,10 @@ class UdpHandBackendWriteCommandTest : public ::testing::Test {
   std::vector<rtc_msgs::msg::JointCommand> received_;
 };
 
-// A position command carries values only: feedforward goes out as a
-// same-length ZERO vector (what the driver reads as "no feedforward"), never
-// as the slot's content and never empty.
+// A position command sends a same-length ZERO feedforward, never the slot's
+// content and never empty.
 TEST_F(UdpHandBackendWriteCommandTest, PositionMode_ZeroesFeedforwardAtCommandWidth) {
-  rtc::PublishSnapshot::GroupCommandSlot slot{};
-  slot.num_channels = static_cast<int>(kCmdNames.size());
+  auto slot = FullWidthSlot();
   const std::vector<double> cmds = {0.1, -0.2, 0.3, -0.4};
   for (std::size_t i = 0; i < cmds.size(); ++i) {
     slot.commands[i] = cmds[i];
@@ -322,12 +308,10 @@ TEST_F(UdpHandBackendWriteCommandTest, PositionMode_ZeroesFeedforwardAtCommandWi
   }
 }
 
-// A pd_feedforward command carries slot.feedforward index-aligned with values
-// (the driver re-orders both by joint_names, so the alignment here is what
-// keeps a torque on the joint it was computed for).
+// pd_feedforward: index-aligned with values (the driver re-orders both by
+// joint_names, so alignment keeps a torque on its joint).
 TEST_F(UdpHandBackendWriteCommandTest, PdFeedforwardMode_CopiesFeedforward) {
-  rtc::PublishSnapshot::GroupCommandSlot slot{};
-  slot.num_channels = static_cast<int>(kCmdNames.size());
+  auto slot = FullWidthSlot();
   const std::vector<double> cmds = {1.0, 2.0, 3.0, 4.0};
   const std::vector<double> ffs = {-0.05, 0.025, -0.0125, 0.00625};
   for (std::size_t i = 0; i < cmds.size(); ++i) {
@@ -346,12 +330,10 @@ TEST_F(UdpHandBackendWriteCommandTest, PdFeedforwardMode_CopiesFeedforward) {
   }
 }
 
-// Switching back to a position command after a pd_feedforward one clears the
-// field: the message object is reused across ticks, so a stale torque would
-// otherwise ride on every later position command.
+// The message object is reused across ticks: a position command after
+// pd_feedforward must not carry the stale torque.
 TEST_F(UdpHandBackendWriteCommandTest, PositionAfterPdFeedforward_ClearsStaleFeedforward) {
-  rtc::PublishSnapshot::GroupCommandSlot slot{};
-  slot.num_channels = static_cast<int>(kCmdNames.size());
+  auto slot = FullWidthSlot();
   for (std::size_t i = 0; i < kCmdNames.size(); ++i) {
     slot.commands[i] = 0.5;
     slot.feedforward[i] = 0.07;
@@ -364,12 +346,10 @@ TEST_F(UdpHandBackendWriteCommandTest, PositionAfterPdFeedforward_ClearsStaleFee
   }
 }
 
-// The safe output replays the last position target but never the last torque:
-// a feedforward computed for an earlier pose must not be held open-loop on the
-// tick the controller manager has no honest command.
+// The safe output replays the last position target but never the last torque (it
+// was computed for an earlier pose and would be held open-loop).
 TEST_F(UdpHandBackendWriteCommandTest, SafeCommand_ReplaysPositionWithZeroFeedforward) {
-  rtc::PublishSnapshot::GroupCommandSlot slot{};
-  slot.num_channels = static_cast<int>(kCmdNames.size());
+  auto slot = FullWidthSlot();
   for (std::size_t i = 0; i < kCmdNames.size(); ++i) {
     slot.commands[i] = 0.3 + static_cast<double>(i);
     slot.feedforward[i] = 0.07;
@@ -377,10 +357,7 @@ TEST_F(UdpHandBackendWriteCommandTest, SafeCommand_ReplaysPositionWithZeroFeedfo
   (void)WriteAndReceive(slot, rtc::CommandType::kPdFeedforward);
   received_.clear();
   backend_->WriteSafeCommand();
-  const auto deadline = std::chrono::steady_clock::now() + 500ms;
-  while (received_.empty() && std::chrono::steady_clock::now() < deadline) {
-    executor_->spin_some(20ms);
-  }
+  SpinUntilReceived();
   ASSERT_FALSE(received_.empty());
   const auto& msg = received_.back();
   ASSERT_EQ(msg.values.size(), kCmdNames.size());
@@ -399,11 +376,10 @@ TEST(UdpHandNativeBackendCommandTypes, AcceptsPositionAndPdFeedforwardOnly) {
   EXPECT_FALSE(backend.AcceptsCommandType(rtc::CommandType::kTorque));
 }
 
-// ── Joint-lane receipt stamp and counter ─────────────────────────────────────
+// ── Joint-lane receipt stamp and counter ──
 //
-// The joint lane's twins of the sensor lane's receipt fields: stamped and
-// counted once per message that reaches the cache, from the same clock read as
-// the watchdog stamp, and left alone by an RT read.
+// Stamped and counted once per message that reaches the cache, from the same
+// clock read as the watchdog stamp; an RT read leaves them alone.
 TEST(UdpHandNativeBackendJointReceipt, StampsReceiptAndCountsEveryMessage) {
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_udp_hand_joint_receipt");
   auto group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);

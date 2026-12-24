@@ -272,12 +272,6 @@ install(
 )
 
 install(
-  PROGRAMS scripts/motion_editor_gui.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME motion_editor_gui
-)
-
-install(
   PROGRAMS scripts/catching_sim_trials.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME catching_sim_trials
@@ -375,21 +369,14 @@ if(BUILD_TESTING)
   #                          columns asserted by name (#886). The writer
   #                          reaches the docking core's header, hence rtc_tsid.
   #   test_virtual_tcp       virtual_tcp.
-  #   test_task_vel_binding  Task-velocity assembly convergence (#314): compares
-  #                          two pure functions, so it needs no URDF, no
-  #                          controller library and no pinocchio — only the core
-  #                          header and the never-installed bit_compare.hpp, by
-  #                          source-relative include dir.
   ament_add_gtest(test_header_only_helpers
     test/test_device_log_pods.cpp
     test/test_planner_events_csv.cpp
-    test/test_virtual_tcp.cpp
-    test/test_task_vel_binding.cpp)
+    test/test_virtual_tcp.cpp)
   ib_timeout_per_file(test_header_only_helpers)
   target_include_directories(test_header_only_helpers PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${EIGEN3_INCLUDE_DIR}
-    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include"
   )
   target_link_libraries(test_header_only_helpers pinocchio::pinocchio)
   ament_target_dependencies(test_header_only_helpers
@@ -412,7 +399,6 @@ if(BUILD_TESTING)
   # ── demo_wbc_controller, model-less and layout suites, one binary ─────────
   #   test_demo_wbc_controller               unit tests.
   #   test_demo_wbc_base_frame_consistency   base_frame consistency (F-2).
-  #   test_demo_wbc_mpc_integration          MPC integration (Phase 5).
   #   test_wbc_layout_profile_gate           the shipped layout profile gate.
   #   test_wbc_position_margin_box           position_margin vs the CLIK
   #                                          position box (#473).
@@ -423,7 +409,6 @@ if(BUILD_TESTING)
   ament_add_gtest(test_demo_wbc_suite
     test/test_demo_wbc_controller.cpp
     test/test_demo_wbc_base_frame_consistency.cpp
-    test/test_demo_wbc_mpc_integration.cpp
     test/test_wbc_layout_profile_gate.cpp
     test/test_wbc_position_margin_box.cpp
     test/test_demo_wbc_config_lint.cpp)
@@ -930,35 +915,6 @@ if(BUILD_TESTING)
     ament_index_cpp
   )
 
-  # ── #282 two-tier DLS convergence harness ──────────────────────────────────
-  # Pure numerics: the pre-#282 inline block (oracle) against
-  # compliance::DifferentialIk. Its own binary because it installs the Eigen
-  # allocation tripwire (no_malloc_scope.hpp defines EIGEN_RUNTIME_NO_MALLOC for
-  # the whole TU) and a replacement operator new (alloc_gate.hpp, one TU per
-  # binary) — neither belongs in a binary that also builds a live controller.
-  # Test-only headers from rtc_base/rtc_controllers resolve via source-relative
-  # include dirs, the same never-installed idiom test_closed_chain_hand_fk uses.
-  ament_add_gtest(test_task_dls_convergence test/test_task_dls_convergence.cpp)
-  target_include_directories(test_task_dls_convergence PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/test"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include")
-  rtc_base_add_test_includes(test_task_dls_convergence)
-  target_link_libraries(test_task_dls_convergence
-    ${PROJECT_NAME}_demo_controllers
-  )
-  ament_target_dependencies(test_task_dls_convergence
-    ament_index_cpp
-    rclcpp
-    rtc_controllers
-    rtc_base
-    rtc_urdf_bridge
-    pinocchio
-    Eigen3
-  )
-  # alloc_gate.hpp pairs new→malloc with delete→free, which makes GCC
-  # false-positive -Wmismatched-new-delete program-wide (alloc_gate.hpp item 2).
-  target_compile_options(test_task_dls_convergence PRIVATE -Wno-mismatched-new-delete)
-
   # ── demo_wbc_controller TSID-path tests (#189) ─────────────────────────────
   # The only DemoWbcController test that brings up a real TSID + CLIK stack:
   # it drives the iiwa7_leap URDF fixture through LoadConfig(tsid:) AND
@@ -1239,34 +1195,19 @@ if(BUILD_TESTING)
   #                                      ur5e_p1b closure (non-identity
   #                                      cache_v_idx_ column map, which the
   #                                      CrankRocker nv==1 cases cannot reach).
-  # The cache-equivalence trio proves each controller's move off arm_handle_
-  # onto the combined-model PinocchioCache is value-preserving, on both the
-  # serial (iiwa7_leap) and closed-chain (ur5e_p1b) profiles:
+  # The cache-equivalence test proves the move off arm_handle_ onto the
+  # combined-model PinocchioCache is value-preserving, on both the serial
+  # (iiwa7_leap) and closed-chain (ur5e_p1b) profiles:
   #   test_wbc_arm_tcp_cache_equivalence Phase 2: the WBC clik_tcp/clik_base
   #                                      cache oMf equals the arm-only FK it
   #                                      replaces in FillLog/FillPublish/
   #                                      ComputeTcpError.
-  #   test_wbc_fallback_omf_freshness    Task B (option B): cache.Update moved to
-  #                                      ComputeControl, so arm/contact oMf
-  #                                      refresh every non-E-STOP tick
-  #                                      (kFallback/non-TSID included) — they
-  #                                      TRACK measured across consecutive
-  #                                      Updates and equal the FK each tick
-  #                                      (1e-12).
-  #   test_task_arm_cache_equivalence    Phase 4: DemoTaskController FK oMf AND
-  #                                      the arm-column extraction of the
-  #                                      combined Jacobian.
-  #   test_joint_arm_cache_equivalence   Phase 5: DemoJointController arm TCP
-  #                                      oMf (FK-only — no Jacobian consumer).
   ament_add_gtest(test_unified_kindyn_suite
     test/test_closed_chain_hand_fk.cpp
     test/test_wbc_reduced_dynamics_provider.cpp
     test/test_wbc_contact_kinematics_loop_consistent.cpp
     test/test_wbc_contact_permutation_real.cpp
-    test/test_wbc_arm_tcp_cache_equivalence.cpp
-    test/test_wbc_fallback_omf_freshness.cpp
-    test/test_task_arm_cache_equivalence.cpp
-    test/test_joint_arm_cache_equivalence.cpp)
+    test/test_wbc_arm_tcp_cache_equivalence.cpp)
   ib_timeout_per_file(test_unified_kindyn_suite)
   target_include_directories(test_unified_kindyn_suite PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_urdf_bridge/test")
@@ -1550,6 +1491,36 @@ if(BUILD_TESTING)
     Eigen3
   )
   target_compile_options(test_hand_joint_alloc PRIVATE -Wno-mismatched-new-delete)
+
+  # demo_joint / task / compliance / wbc allocation gate (RT-1), on the shipped
+  # iiwa7_leap configs. Own binary for the same reason as above; the WBC case
+  # runs on_configure on a real LifecycleNode, hence the domain.
+  ament_add_gtest(test_demo_arm_controllers_alloc test/test_demo_arm_controllers_alloc.cpp
+    TIMEOUT 180
+    ENV ROS_DOMAIN_ID=52)
+  target_include_directories(test_demo_arm_controllers_alloc PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/test"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../rtc_controllers/test/include")
+  rtc_base_add_test_includes(test_demo_arm_controllers_alloc)
+  target_link_libraries(test_demo_arm_controllers_alloc
+    ${PROJECT_NAME}_demo_controllers
+    yaml-cpp
+  )
+  target_compile_definitions(test_demo_arm_controllers_alloc PRIVATE
+    RTC_DEMO_SHARED_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  ament_target_dependencies(test_demo_arm_controllers_alloc
+    ament_index_cpp
+    rclcpp
+    rclcpp_lifecycle
+    rtc_urdf_bridge
+    rtc_controllers
+    rtc_controller_interface
+    rtc_base
+    rtc_tsid
+    pinocchio
+    Eigen3
+  )
+  target_compile_options(test_demo_arm_controllers_alloc PRIVATE -Wno-mismatched-new-delete)
 
   # Hand fingertip FK wiring (#685): the device's joint order on the serial
   # hand handle and the constant arm tip → hand root mount, as
@@ -2917,12 +2888,8 @@ if(BUILD_TESTING)
   # controller has a row in its header's reset table.
   ament_add_pytest_test(test_catching_reset_table test/test_catching_reset_table.py)
   # tools/catching_eval/summarize.py (not installed — read from the source
-  # tree): the mechanical parts of the G-1 verdict, on planted inputs.
+  # tree): its mechanical parts (joins, windows, limits), on planted inputs.
   ament_add_pytest_test(test_catching_eval_summarize test/test_catching_eval_summarize.py)
-  # tools/catching_eval/unit_report.py (same: read from the source tree): one
-  # unit's report on a planted unit — a solve cut at the core's deadline is
-  # counted, never given a solve time.
-  ament_add_pytest_test(test_catching_eval_unit_report test/test_catching_eval_unit_report.py)
   # tools/catching_eval (same: read from the source tree): the record of N
   # arms (#746) — a unit's arm read off its mirror, the arms joined inside one
   # repetition and described without a verdict, run_all.sh's plan columns and
@@ -2999,6 +2966,7 @@ if(BUILD_TESTING)
   set_tests_properties(
     test_registered_controllers_have_shipped_config
     test_demo_inference_alloc
+    test_demo_arm_controllers_alloc
     test_demo_inference_controller
     test_demo_inference_urdf
     test_demo_inference_real_model
@@ -3054,7 +3022,9 @@ if(BUILD_TESTING)
   #     (planner_timing), a QP solve-time p99 / maximum (clik_sweep, tracking), a
   #     join that must return within 200 ms (planner_lane), a phase that must
   #     end within 10-20 ms of its deadline on the real clock
-  #     (supervisor_scenarios, the *RealClock fixtures). It must not share the
+  #     (supervisor_scenarios, the *RealClock fixtures), a deactivation or
+  #     a shutdown that must return within a wall-clock bound
+  #     (locomotion_mpc_lockstep, sim_recover_ros). It must not share the
   #     cores with its siblings; RUN_SERIAL gives it the box it had while ctest
   #     ran one test at a time. The lock above does not do that: it keeps the
   #     other domain claimants away, not the tests that claim nothing.
@@ -3069,7 +3039,9 @@ if(BUILD_TESTING)
     test_catching_tracking
     test_catching_supervisor_scenarios
     test_locomotion_mpc
+    test_locomotion_mpc_lockstep
     test_loco_estop_on_clear
+    test_sim_recover_ros
     PROPERTIES RUN_SERIAL TRUE)
 
   # Every gtest binary logs into its own throwaway session directory

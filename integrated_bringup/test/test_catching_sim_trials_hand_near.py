@@ -1,12 +1,9 @@
-"""catching_sim_trials — the hand-near designs (#537).
+"""catching_sim_trials — the hand-near designs (#537), the only ``--dist`` there is (#798).
 
-What must hold for the hand-near series to be a measurement: the same
-``(dist, n, seed)`` replays the same launches against the same hand geometry
-(so a unit the host-load rule re-runs is the SAME unit), the grids cover every
-speed even when cut short, every accepted draw of the LHS box lies inside the
-box and clears the floor, the record carries the factors the analysis fits on
-and the target the truth check is made against — and the three designs are
-the only ``--dist`` there is (#798: no frozen series beside them).
+For the series to be a measurement: the same ``(dist, n, seed)`` replays the same launches
+against the same hand geometry (a unit the host-load rule re-runs is the SAME unit), grids
+cover every speed even when cut short, accepted LHS draws lie inside the box and clear the
+floor, and the record carries the factors and target the analysis uses.
 """
 
 from __future__ import annotations
@@ -130,8 +127,9 @@ def test_a_box_the_floor_refuses_entirely_stops_instead_of_spinning(geometry):
 
 
 def test_the_lhs_covers_the_speed_range_with_one_point_per_stratum(geometry):
-    """The Latin property on the axis the floor does not bite (ψ): 20 draws,
-    20 strata, each hit once — when no redraw happened in that hypercube."""
+    """The Latin property on ψ, which the floor does not bite: no stratum hit twice among the
+    first hypercube's draws.
+    """
     n = 20
     throws = cst.hand_near_throws("hand_lhs", n, 3, geometry)
     first_cube = [t for t in throws if t["draws"] <= n]
@@ -150,14 +148,6 @@ def test_build_throws_routes_hand_designs_and_needs_the_geometry(geometry):
         cst.hand_near_throws("hand_nope", 1, 1, geometry)
     with pytest.raises(ValueError):
         cst.hand_near_throws("hand_lhs", -1, 1, geometry)
-
-
-def test_the_hand_designs_are_the_only_dist():
-    assert set(cst.HAND_DESIGNS) == {"hand_cliff", "hand_lob", "hand_lhs"}
-    args = cst.parse_args(["out", "--dist", "hand_lhs", "--n", "3", "--seed", "5"])
-    assert args.dist == "hand_lhs" and args.n == 3 and args.seed == 5
-    with pytest.raises(SystemExit):
-        cst.parse_args(["out"])
 
 
 def test_the_geometry_record_names_every_source(geometry):

@@ -1,12 +1,8 @@
-// ── DemoWbcController on a base turned against the world (#779) ──────────────
-//
-// UR's root_link "base" is Rz(π) from base_link, so on ur5e_p1b every task
-// quantity in the base points the other way in the world in x and y. The real
-// controller on the shipped ur5e_p1b config, closed loop: a task goal 3 cm
-// along +x of the base moves the TCP along +x of the base, and GRASP reaches
-// kClosure — the approach → closure guard compares the TCP with the goal in
-// the base (ComputeTcpError). The ramp feed-forward's axes are judged in
-// rtc_controllers' test_task_space_trajectory.
+// DemoWbcController on a base turned against the world (#779). ur5e_p1b's "base"
+// is Rz(π) from base_link, so base x/y point opposite to world. Closed loop on
+// the shipped config: a goal along +x of the base moves the TCP along +x of the
+// base, and GRASP reaches kClosure (the guard compares TCP and goal in the base,
+// ComputeTcpError). Ramp feed-forward axes: test_task_space_trajectory.
 #include "integrated_bringup/controllers/demo_wbc_controller.hpp"
 #include "ur5e_p1b_test_fixture.hpp"
 
@@ -33,8 +29,6 @@ using integrated_bringup::WbcPhase;
 using rtc::ControllerOutput;
 using rtc::ControllerState;
 namespace fx = integrated_bringup::testfx;
-
-// ── The controller on ur5e_p1b ──────────────────────────────────────────────
 
 YAML::Node ShippedWbcConfig(const char* robot) {
   const std::string path =
@@ -106,9 +100,8 @@ TEST_F(WbcRotatedBaseTest, ATaskGoalAlongTheBaseXMovesThereAndGraspCloses) {
   }
   const Eigen::Vector3d offset(0.03, 0.0, 0.0);
   task6[0] += offset.x();
-  // The operator sequence of the sim check: a joint goal (here the measured
-  // arm, so it moves nothing — kIdle → kApproach needs one), then the task
-  // goal, which kIdle already tracks, then GRASP.
+  // As in the sim check: a joint goal (the measured arm; kIdle → kApproach needs
+  // one), then the task goal, then GRASP.
   std::array<double, fx::kUr5eArmDof> joints{};
   for (std::size_t i = 0; i < joints.size(); ++i) {
     joints[i] = state_.devices[0].positions[i];
@@ -125,8 +118,7 @@ TEST_F(WbcRotatedBaseTest, ATaskGoalAlongTheBaseXMovesThereAndGraspCloses) {
   RecordProperty("cos_first_50ms", std::to_string(cos));
   EXPECT_GT(cos, 0.9) << "moved " << moved.transpose();
 
-  // GRASP: approach ramps to the commanded pose and ends in closure once the
-  // TCP is within epsilon_pregrasp (5 mm) of the goal IN THE BASE.
+  // Approach ends in closure within epsilon_pregrasp (5 mm) of the goal in base.
   ctrl_->SetGraspCmdForTesting(1);
   bool closed = false;
   for (int k = 0; k < 3000 && !closed; ++k) {

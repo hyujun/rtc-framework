@@ -255,7 +255,7 @@ TEST(LocomotionTruthLog, NoTruthLanesIsAnEmptyMask) {
   EXPECT_DOUBLE_EQ(pod.contact_age_us[0], -1.0);
 }
 
-// ── the external wrench lane ───────────────────────────────────────────────
+// ── the external wrench lane ──
 
 loco::ExternalWrenchSample Push(std::int64_t age_ns = 1'000'000) {
   loco::ExternalWrenchSample s;
@@ -384,7 +384,7 @@ TEST(LocomotionTruthLog, ContactsPastTheModelAreNaN) {
 
 }  // namespace
 
-// ── the controller: the file, its rows, and what it does not change ─────────
+// ── the controller: the file, its rows, and what it does not change ──
 
 namespace {
 
@@ -453,15 +453,34 @@ class LocomotionTruthLogRigTest : public LocomotionControllerTest {
     return LocomotionControllerTestAccess::LogPath(*ctrl_, instance);
   }
 
-  // One tick with the joint and IMU lanes stamped now and the base lane left
-  // as it is (never received, after LoseBase).
-  rtc::ControllerOutput TickWithoutBase() {
+  // Iteration, joint and IMU stamps at now; the base lane is left to the caller.
+  int64_t StampLanes() {
     const int64_t now = NowNs();
     state_.iteration += 1;
     state_.devices[kBody].joint_recv_steady_ns = now;
     state_.devices[kHand].joint_recv_steady_ns = now;
     StampImu(now);
+    return now;
+  }
+
+  // One tick with the base lane left as it is (never received, after LoseBase).
+  rtc::ControllerOutput TickWithoutBase() {
+    StampLanes();
     return ctrl_->Compute(state_);
+  }
+
+  void DrainEvery(int k) {
+    if ((k + 1) % kDrainEvery == 0) {
+      Drain();
+    }
+  }
+
+  // A second controller on a node of its own, configured (not yet active).
+  void ConfigureTwin(auto& ctrl, const std::shared_ptr<rclcpp_lifecycle::LifecycleNode>& node,
+                     const YAML::Node& cfg) {
+    ASSERT_EQ(ctrl->PreConfigure(node, cfg), CallbackReturn::SUCCESS);
+    ctrl->SetDeviceNameConfigs(ShippedLaneDevices(cfg));
+    ASSERT_EQ(ctrl->on_configure(rclcpp_lifecycle::State{}, node, cfg), CallbackReturn::SUCCESS);
   }
 
   void LoseBase() {
@@ -516,9 +535,7 @@ TEST_F(LocomotionTruthLogRigTest, NoTruthLaneMakesNoTruthFile) {
   for (int k = 0; k < kTicks; ++k) {
     last_out_ = TickWithoutBase();
     ASSERT_EQ(ctrl_->LastTruthLog().truth_mask, 0U) << k;
-    if ((k + 1) % kDrainEvery == 0) {
-      Drain();
-    }
+    DrainEvery(k);
   }
   Drain();
   EXPECT_EQ(Lines(diag), static_cast<std::size_t>(kTicks) + 1);  // the R tier still logs
@@ -532,9 +549,7 @@ TEST_F(LocomotionTruthLogRigTest, AFreshBaseOnEveryTickIsOneRowPerTick) {
   for (int k = 0; k < kTicks; ++k) {
     last_out_ = Tick();
     ASSERT_EQ(ctrl_->LastTruthLog().truth_mask, LocomotionTruthLogPod::kBaseBit) << k;
-    if ((k + 1) % kDrainEvery == 0) {
-      Drain();
-    }
+    DrainEvery(k);
   }
   Drain();
   const fs::path truth = Path(integrated_bringup::kLocomotionTruthLogInstance);
@@ -564,9 +579,7 @@ TEST_F(LocomotionTruthLogRigTest, MixedLanesWriteARowOnlyOnTicksWithOne) {
         (base ? LocomotionTruthLogPod::kBaseBit : 0U) | (contacts ? 0b110U : 0U);
     ASSERT_EQ(ctrl_->LastTruthLog().truth_mask, want) << k;
     with_truth += want != 0 ? 1 : 0;
-    if ((k + 1) % kDrainEvery == 0) {
-      Drain();
-    }
+    DrainEvery(k);
   }
   Drain();
   const fs::path truth = Path(integrated_bringup::kLocomotionTruthLogInstance);
@@ -599,12 +612,8 @@ TEST_F(LocomotionTruthLogRigTest, TheTruthBaseIsRawAndTheDiagBaseNormalised) {
   EXPECT_FALSE(SameBits(t.base_q_xyzw[3], r.base_q_xyzw[3]));
 
   // A base older than body_max_age: NaN, bit off.
-  const int64_t now = NowNs();
-  state_.iteration += 1;
-  state_.devices[kBody].joint_recv_steady_ns = now;
-  state_.devices[kHand].joint_recv_steady_ns = now;
+  const int64_t now = StampLanes();
   state_.devices[kBody].base_recv_steady_ns = now - 1'000'000'000;
-  StampImu(now);
   last_out_ = ctrl_->Compute(state_);
   EXPECT_EQ(ctrl_->LastTruthLog().truth_mask & LocomotionTruthLogPod::kBaseBit, 0U);
   EXPECT_TRUE(std::isnan(ctrl_->LastTruthLog().base_p[0]));
@@ -738,31 +747,22 @@ TEST_F(LocomotionTruthLogRigTest, TheTruthLogChangesNoOutput) {
   auto node_off = std::make_shared<rclcpp_lifecycle::LifecycleNode>(
       "test_locomotion_truth_off", "", rclcpp::NodeOptions{}.use_global_arguments(false));
   auto ctrl_off = MakeController();
-  ASSERT_EQ(ctrl_off->PreConfigure(node_off, off), CallbackReturn::SUCCESS);
-  ctrl_off->SetDeviceNameConfigs(ShippedLaneDevices(off));
-  ASSERT_EQ(ctrl_off->on_configure(rclcpp_lifecycle::State{}, node_off, off),
-            CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ConfigureTwin(ctrl_off, node_off, off));
   EXPECT_TRUE(LocomotionControllerTestAccess::LogPath(
                   *ctrl_off, integrated_bringup::kLocomotionTruthLogInstance)
                   .empty());
   BringUpShipped();
   ASSERT_EQ(ctrl_off->on_activate(rclcpp_lifecycle::State{}), CallbackReturn::SUCCESS);
   for (int k = 0; k < kTicks; ++k) {
-    const int64_t now = NowNs();
-    state_.iteration += 1;
-    state_.devices[kBody].joint_recv_steady_ns = now;
+    const int64_t now = StampLanes();
     state_.devices[kBody].base_recv_steady_ns = now;
-    state_.devices[kHand].joint_recv_steady_ns = now;
-    StampImu(now);
     if (k % 2 == 0) {
       StampContacts(now);
     }
     const rtc::ControllerOutput on = ctrl_->Compute(state_);
     const rtc::ControllerOutput no = ctrl_off->Compute(state_);
     ASSERT_TRUE(SameOutput(on, no)) << "tick " << k;
-    if ((k + 1) % kDrainEvery == 0) {
-      Drain();
-    }
+    DrainEvery(k);
   }
   ASSERT_EQ(ctrl_off->on_deactivate(rclcpp_lifecycle::State{}), CallbackReturn::SUCCESS);
 }
@@ -890,22 +890,15 @@ TEST_F(LocomotionTruthLogRigTest, TheExternalWrenchChangesNoOutput) {
       "test_locomotion_ext_off", "", rclcpp::NodeOptions{}.use_global_arguments(false));
   auto ctrl_off = MakeController();
   const YAML::Node off = ShippedConfig();
-  ASSERT_EQ(ctrl_off->PreConfigure(node_off, off), CallbackReturn::SUCCESS);
-  ctrl_off->SetDeviceNameConfigs(ShippedLaneDevices(off));
-  ASSERT_EQ(ctrl_off->on_configure(rclcpp_lifecycle::State{}, node_off, off),
-            CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(ConfigureTwin(ctrl_off, node_off, off));
   BringUpShipped(on_cfg);
   ASSERT_EQ(ctrl_off->on_activate(rclcpp_lifecycle::State{}), CallbackReturn::SUCCESS);
   for (int k = 0; k < kTicks; ++k) {
     if (k % 7 == 0) {
       LocomotionControllerTestAccess::OnExternalWrench(*ctrl_, PushMessage(0.5 * k));
     }
-    const int64_t now = NowNs();
-    state_.iteration += 1;
-    state_.devices[kBody].joint_recv_steady_ns = now;
+    const int64_t now = StampLanes();
     state_.devices[kBody].base_recv_steady_ns = now;
-    state_.devices[kHand].joint_recv_steady_ns = now;
-    StampImu(now);
     const rtc::ControllerOutput on = ctrl_->Compute(state_);
     const rtc::ControllerOutput no = ctrl_off->Compute(state_);
     ASSERT_TRUE(SameOutput(on, no)) << "tick " << k;

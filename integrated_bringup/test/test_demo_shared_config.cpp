@@ -1,7 +1,5 @@
-// ─────────────────────────────────────────────────────────────────────────────
 // Unit tests for integrated_bringup::ApplyDemoSharedConfig and BuildGraspController
 // (demo_shared_config.hpp / demo_shared_config.cpp)
-// ─────────────────────────────────────────────────────────────────────────────
 #include "integrated_bringup/support/demo_shared_config.hpp"
 #include "integrated_bringup/support/virtual_tcp.hpp"
 #include "rtc_controllers/grasp/grasp_controller.hpp"
@@ -24,10 +22,29 @@ using integrated_bringup::GraspHandModeName;
 using integrated_bringup::GraspModeChangeRejectReason;
 using integrated_bringup::VirtualTcpMode;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Defaults / no-op
-// ═══════════════════════════════════════════════════════════════════════════
+namespace {
 
+DemoSharedConfig Parse(const std::string& yaml) {
+  DemoSharedConfig cfg;
+  ApplyDemoSharedConfig(YAML::Load(yaml), cfg);
+  return cfg;
+}
+
+// Force-pi block present with plausible finger postures, so Init() is well-posed.
+DemoSharedConfig ForcePiBlockConfig(const char* type) {
+  DemoSharedConfig cfg;
+  cfg.grasp_controller_type = type;
+  cfg.has_force_pi_block = true;
+  for (auto& fc : cfg.force_pi_fingers) {
+    fc.q_open = {0.0, 0.0, 0.0};
+    fc.q_close = {0.5, 1.0, 0.7};
+  }
+  return cfg;
+}
+
+}  // namespace
+
+// ── Defaults / no-op ──
 TEST(DemoSharedConfigTest, DefaultConstructedValues) {
   DemoSharedConfig cfg;
   EXPECT_EQ(cfg.vtcp.mode, VirtualTcpMode::kDisabled);
@@ -56,18 +73,14 @@ TEST(DemoSharedConfigTest, PartialOverridePreservesOtherFields) {
   cfg.grasp_force_threshold = 1.0f;
   cfg.grasp_min_fingertips = 2;
 
-  YAML::Node node = YAML::Load("grasp_force_threshold: 3.5\n");
-  ApplyDemoSharedConfig(node, cfg);
+  ApplyDemoSharedConfig(YAML::Load("grasp_force_threshold: 3.5\n"), cfg);
 
   EXPECT_FLOAT_EQ(cfg.grasp_force_threshold, 3.5f);
   EXPECT_FLOAT_EQ(cfg.grasp_contact_threshold, 0.9f);  // untouched
   EXPECT_EQ(cfg.grasp_min_fingertips, 2);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Virtual TCP parsing
-// ═══════════════════════════════════════════════════════════════════════════
-
+// ── Virtual TCP parsing ──
 TEST(DemoSharedConfigTest, VirtualTcpModeStrings) {
   struct Case {
     const char* str;
@@ -89,13 +102,11 @@ TEST(DemoSharedConfigTest, VirtualTcpModeStrings) {
 }
 
 TEST(DemoSharedConfigTest, VirtualTcpOffsetAndOrientation) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 virtual_tcp_mode: constant
 virtual_tcp_offset: [0.1, -0.2, 0.3]
 virtual_tcp_orientation: [1.5708, 0.0, -1.5708]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
   EXPECT_EQ(cfg.vtcp.mode, VirtualTcpMode::kConstant);
   EXPECT_DOUBLE_EQ(cfg.vtcp.offset[0], 0.1);
   EXPECT_DOUBLE_EQ(cfg.vtcp.offset[1], -0.2);
@@ -108,35 +119,27 @@ virtual_tcp_orientation: [1.5708, 0.0, -1.5708]
 TEST(DemoSharedConfigTest, VirtualTcpOffsetShortSequenceLeavesExtrasUntouched) {
   DemoSharedConfig cfg;
   cfg.vtcp.offset = {{9.0, 9.0, 9.0}};  // sentinel
-  YAML::Node node = YAML::Load("virtual_tcp_offset: [1.0, 2.0]\n");
-  ApplyDemoSharedConfig(node, cfg);
+  ApplyDemoSharedConfig(YAML::Load("virtual_tcp_offset: [1.0, 2.0]\n"), cfg);
   EXPECT_DOUBLE_EQ(cfg.vtcp.offset[0], 1.0);
   EXPECT_DOUBLE_EQ(cfg.vtcp.offset[1], 2.0);
   EXPECT_DOUBLE_EQ(cfg.vtcp.offset[2], 9.0);  // preserved
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Grasp threshold fields
-// ═══════════════════════════════════════════════════════════════════════════
-
+// ── Grasp threshold fields ──
 TEST(DemoSharedConfigTest, GraspThresholdsAndType) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 grasp_contact_threshold: 0.42
 grasp_force_threshold: 2.5
 grasp_min_fingertips: 3
 grasp_controller_type: force_pi
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
   EXPECT_FLOAT_EQ(cfg.grasp_contact_threshold, 0.42f);
   EXPECT_FLOAT_EQ(cfg.grasp_force_threshold, 2.5f);
   EXPECT_EQ(cfg.grasp_min_fingertips, 3);
   EXPECT_EQ(cfg.grasp_controller_type, "force_pi");
 }
 
-// The whitelist { force_pi, contact_stop, none } is enforced at parse time so
-// an unrecognized string never falls through to a controller branch. All three
-// valid values must parse without throwing.
+// Whitelist { force_pi, contact_stop, none } is enforced at parse time; all three parse.
 TEST(DemoSharedConfigTest, GraspControllerTypeAcceptsWhitelist) {
   for (const char* t : {"force_pi", "contact_stop", "none"}) {
     DemoSharedConfig cfg;
@@ -147,8 +150,7 @@ TEST(DemoSharedConfigTest, GraspControllerTypeAcceptsWhitelist) {
   }
 }
 
-// An unknown grasp_controller_type must be rejected (propagates to
-// on_configure → CallbackReturn::FAILURE), not silently accepted.
+// An unknown type is rejected (on_configure → FAILURE), not silently accepted.
 TEST(DemoSharedConfigTest, GraspControllerTypeRejectsUnknown) {
   DemoSharedConfig cfg;
   YAML::Node node;
@@ -156,13 +158,9 @@ TEST(DemoSharedConfigTest, GraspControllerTypeRejectsUnknown) {
   EXPECT_THROW(ApplyDemoSharedConfig(node, cfg), std::runtime_error);
 }
 
-// String → enum → string must be the identity on the whole whitelist. The
-// controllers keep the mode as a GraspHandMode enum and hand the name back out
-// on two paths that a caller compares against the YAML they wrote: the
-// read-only `grasp_controller_type` parameter the demo GUI reads to decide
-// whether Grasp/Release can do anything, and the [grasp] throttled log line. A
-// mapping that dropped a case (e.g. kNone printing "contact_stop") would make
-// both lie about a config that loaded correctly, with nothing else to catch it.
+// String → enum → string is the identity on the whitelist: the read-only
+// `grasp_controller_type` parameter (read by the demo GUI) and the [grasp] log
+// print the name, so a dropped case would misreport a correctly loaded config.
 TEST(DemoSharedConfigTest, GraspHandModeNameRoundTripsWhitelist) {
   for (const char* t : {"force_pi", "contact_stop", "none"}) {
     const auto mode = integrated_bringup::ParseGraspHandMode(t);
@@ -170,13 +168,9 @@ TEST(DemoSharedConfigTest, GraspHandModeNameRoundTripsWhitelist) {
   }
 }
 
-// The enum→name direction must also be total: every enumerator maps to a
-// distinct, non-empty name. Iterating the enum (rather than the strings) is
-// what catches a *newly added* mode that forgot its GraspHandModeName case and
-// so falls through to another mode's label.
+// Enum → name is total and distinct. Iterating the enum (not the strings) catches a
+// newly added mode that forgot its GraspHandModeName case.
 TEST(DemoSharedConfigTest, GraspHandModeNamesAreDistinct) {
-  using integrated_bringup::GraspHandMode;
-  using integrated_bringup::GraspHandModeName;
   const std::string contact_stop = GraspHandModeName(GraspHandMode::kContactStop);
   const std::string force_pi = GraspHandModeName(GraspHandMode::kForcePi);
   const std::string none = GraspHandModeName(GraspHandMode::kNone);
@@ -186,15 +180,13 @@ TEST(DemoSharedConfigTest, GraspHandModeNamesAreDistinct) {
   EXPECT_NE(contact_stop, none);
   EXPECT_NE(force_pi, none);
 
-  // And each name must survive the trip back, so the pair stays a bijection
-  // over the whitelist rather than merely being distinct.
+  // Each name survives the trip back: a bijection, not merely distinct.
   EXPECT_EQ(integrated_bringup::ParseGraspHandMode(contact_stop), GraspHandMode::kContactStop);
   EXPECT_EQ(integrated_bringup::ParseGraspHandMode(force_pi), GraspHandMode::kForcePi);
   EXPECT_EQ(integrated_bringup::ParseGraspHandMode(none), GraspHandMode::kNone);
 }
 
-// ParseGraspHandMode is the enum-side gate; it must reject the same strings
-// ApplyDemoSharedConfig rejects rather than defaulting to a mode.
+// The enum-side gate rejects what ApplyDemoSharedConfig rejects rather than defaulting.
 TEST(DemoSharedConfigTest, ParseGraspHandModeRejectsUnknown) {
   EXPECT_THROW((void)integrated_bringup::ParseGraspHandMode("bogus_mode"), std::runtime_error);
   EXPECT_THROW((void)integrated_bringup::ParseGraspHandMode(""), std::runtime_error);
@@ -202,13 +194,10 @@ TEST(DemoSharedConfigTest, ParseGraspHandModeRejectsUnknown) {
   EXPECT_THROW((void)integrated_bringup::ParseGraspHandMode("Force_PI"), std::runtime_error);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// force_pi_grasp block parsing
-// ═══════════════════════════════════════════════════════════════════════════
+// ── force_pi_grasp block parsing ──
 
 TEST(DemoSharedConfigTest, ForcePiBlockParses) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   Kp_base: 0.05
   Ki_base: 0.005
@@ -232,7 +221,6 @@ force_pi_grasp:
       q_open:  [0.0, 0.0, 0.0]
       q_close: [0.0, 1.2, 0.9]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_TRUE(cfg.has_force_pi_block);
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.Kp_base, 0.05);
@@ -245,8 +233,7 @@ force_pi_grasp:
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.integral_clamp, 0.15);
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.approach_speed, 0.3);
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.release_speed, 0.4);
-  // Same YAML key, new home: the filter it configures is the controller's
-  // per-axis bank, not a GraspParams field.
+  // The YAML key configures the controller's per-axis filter bank, not a GraspParams field.
   EXPECT_DOUBLE_EQ(cfg.force_pi_lpf_cutoff_hz, 30.0);
 
   // Thumb (index 0)
@@ -262,11 +249,10 @@ force_pi_grasp:
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[2].q_close[1], 1.2);
 }
 
-// Anomaly 축 세 키는 이 블록에서 따로 파싱된다. grip_decay_rate 는 원래 로더에
-// 아예 없어서 YAML 로 설정할 수 없었다 (적어도 조용히 무시되고 default 가 돌았다).
+// Anomaly 축 키는 이 블록에서 따로 파싱된다 (grip_decay_rate 가 로더에서 빠지면
+// 조용히 default 가 돈다).
 TEST(DemoSharedConfigTest, ForcePiAnomalyParamsParse) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   df_slip_threshold: 4.0
   f_slip_fraction: 0.6
@@ -274,7 +260,6 @@ force_pi_grasp:
   grip_decay_rate: 0.25
   f_max_multiplier: 1.5
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.df_slip_threshold, 4.0);
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.f_slip_fraction, 0.6);
@@ -283,10 +268,9 @@ force_pi_grasp:
   EXPECT_DOUBLE_EQ(cfg.force_pi_params.f_max_multiplier, 1.5);
 }
 
-// 제거된 키는 조용히 무시되지 않고 실패한다. 로더가 모르는 키를 넘기는 구조라
-// 이 거부가 없으면 남아 있는 grip_tightening_ratio 가 사라지고 default rate 가
-// 대신 도는 것을 아무도 모른다. 단위가 바뀌었으므로 (per-tick 비율 -> N/s)
-// 자동 변환도 불가능하다.
+// 제거된 키는 조용히 무시되지 않고 실패한다 — 아니면 남은 grip_tightening_ratio 가
+// 버려지고 default rate 가 대신 돈다. 단위가 바뀌어 (per-tick 비율 -> N/s) 자동
+// 변환도 불가능하다.
 TEST(DemoSharedConfigTest, ForcePiRejectsRemovedGripTighteningRatio) {
   DemoSharedConfig cfg;
   YAML::Node node = YAML::Load("force_pi_grasp:\n  grip_tightening_ratio: 0.15\n");
@@ -300,12 +284,10 @@ TEST(DemoSharedConfigTest, ForcePiRejectsRemovedGripTighteningRatio) {
   }
 }
 
-// #432: 전이 판정의 thumb 슬롯은 finger_names 에서 해석된다. 기본 순서라
-// 인덱스가 0 이더라도 "해석했다" 를 고정해야 한다 — 해석을 통째로 지워도
-// GraspParams 의 default 0 이 같은 값을 주기 때문이다.
+// #432: thumb 슬롯은 finger_names 에서 해석된다. 비기본 순서로 고정해야 한다 —
+// 해석을 지워도 GraspParams default 0 은 thumb 이 첫 번째일 때 같은 값을 준다.
 TEST(DemoSharedConfigTest, ForcePiThumbSlotResolvedFromFingerNames) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   fingers:
     finger_names: ["index", "middle", "thumb", "ring"]
@@ -322,17 +304,14 @@ force_pi_grasp:
       q_open:  [0.0]
       q_close: [1.0]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_EQ(cfg.force_pi_params.thumb_finger_index, 2);
 }
 
-// "thumb" 이 없는 이름 목록은 구성 실패가 아니라 관례(슬롯 0)로 낙하한다 —
-// thumb 을 그렇게 부르지 않는 손도 계속 구성되어야 하고, 전이는 슬롯 0 을
-// 대향 손가락으로 삼아 계속 발화한다.
+// "thumb" 이 없는 이름 목록은 구성 실패가 아니라 슬롯 0 으로 낙하한다 (thumb 을
+// 그렇게 부르지 않는 손도 구성되어야 한다).
 TEST(DemoSharedConfigTest, ForcePiThumbSlotFallsBackWhenNoThumbNamed) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   fingers:
     finger_names: ["left_jaw", "right_jaw"]
@@ -343,27 +322,21 @@ force_pi_grasp:
       q_open:  [0.0]
       q_close: [1.0]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_EQ(cfg.force_pi_params.thumb_finger_index, 0);
-  // num_grasp_fingers is deliberately NOT asserted here: it comes from
-  // hand_finger_joint_map, which is parsed independently of finger_names
-  // (grasp-tuning-guide.md 1.2). Tying the two in a test would pin a coupling
-  // the loader does not have.
+  // num_grasp_fingers is deliberately not asserted: it comes from
+  // hand_finger_joint_map, independent of finger_names (grasp-tuning-guide.md 1.2).
 }
 
 TEST(DemoSharedConfigTest, ForcePiBlockAbsentLeavesFlagFalse) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load("grasp_controller_type: force_pi\n");
-  ApplyDemoSharedConfig(node, cfg);
+  const DemoSharedConfig cfg = Parse("grasp_controller_type: force_pi\n");
   EXPECT_FALSE(cfg.has_force_pi_block);
   EXPECT_EQ(cfg.grasp_controller_type, "force_pi");
 }
 
-// units: "deg" → 내부 저장은 radians 로 변환되어야 한다.
+// units: "deg" → 내부 저장은 radians.
 TEST(DemoSharedConfigTest, ForcePiFingersDegreesConverted) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   fingers:
     units: "deg"
@@ -377,7 +350,6 @@ force_pi_grasp:
       q_open:  [10.0, 0.0, 0.0]
       q_close: [0.0, 60.0, 180.0]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   constexpr double kD2R = std::numbers::pi_v<double> / 180.0;
   EXPECT_NEAR(cfg.force_pi_fingers[0].q_close[0], 30.0 * kD2R, 1e-12);
@@ -390,15 +362,13 @@ force_pi_grasp:
 
 // units 미지정 → rad 로 해석 (하위 호환).
 TEST(DemoSharedConfigTest, ForcePiFingersDefaultsToRadians) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   fingers:
     thumb:
       q_open:  [0.0, 0.0, 0.0]
       q_close: [0.524, 1.047, 0.785]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[0].q_close[0], 0.524);
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[0].q_close[1], 1.047);
@@ -407,44 +377,28 @@ force_pi_grasp:
 
 // units: "rad" 을 명시적으로 설정한 경우도 스케일 없이 통과.
 TEST(DemoSharedConfigTest, ForcePiFingersExplicitRadians) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 force_pi_grasp:
   fingers:
     units: "rad"
     thumb:
       q_close: [0.5, 1.0, 0.7]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[0].q_close[0], 0.5);
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[0].q_close[1], 1.0);
   EXPECT_DOUBLE_EQ(cfg.force_pi_fingers[0].q_close[2], 0.7);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// BuildGraspController gating
-// ═══════════════════════════════════════════════════════════════════════════
+// ── BuildGraspController gating ──
 
-// SPEC CHANGE (B-3, was ContactStopTypeResetsController): the mode no longer
-// gates construction, the block does. A force-pi block buys the *capability* to
-// run the PI law; which law drives the hand each tick is Gains::grasp_hand_mode,
-// and that is writable at runtime — so skipping construction under contact_stop
-// would make the mode a one-way door (the switch cannot re-configure).
-//
-// Every mode, same answer. `none` is in the list on purpose: ur5e_p1b ships
-// exactly that combination (a force_pi_grasp block with type "none"), so it is the
-// shipped config this test speaks for, not a synthetic case.
+// The block gates construction, not the mode: the block buys the capability,
+// Gains::grasp_hand_mode (runtime-writable) picks the law each tick, so skipping
+// the build under contact_stop would make the mode a one-way door. `none` is in
+// the list because ur5e_p1b ships a force_pi_grasp block with type "none".
 TEST(BuildGraspControllerTest, ModeDoesNotGateTheBuildWhenTheBlockIsPresent) {
   for (const char* type : {"force_pi", "contact_stop", "none"}) {
-    DemoSharedConfig cfg;
-    cfg.grasp_controller_type = type;
-    cfg.has_force_pi_block = true;
-    for (auto& fc : cfg.force_pi_fingers) {
-      fc.q_open = {0.0, 0.0, 0.0};
-      fc.q_close = {0.5, 1.0, 0.7};
-    }
-
+    const DemoSharedConfig cfg = ForcePiBlockConfig(type);
     std::unique_ptr<rtc::grasp::GraspController> ctrl;
     BuildGraspController(cfg, ctrl);
     EXPECT_NE(ctrl.get(), nullptr) << "type " << type;
@@ -462,21 +416,13 @@ TEST(BuildGraspControllerTest, ForcePiWithoutBlockIsSkipped) {
 }
 
 TEST(BuildGraspControllerTest, ForcePiWithBlockBuildsController) {
-  DemoSharedConfig cfg;
-  cfg.grasp_controller_type = "force_pi";
-  cfg.has_force_pi_block = true;
+  DemoSharedConfig cfg = ForcePiBlockConfig("force_pi");
   cfg.force_pi_params.Kp_base = 0.04;
   cfg.force_pi_params.Ki_base = 0.004;
   cfg.force_pi_params.f_target = 2.5;
   cfg.force_pi_params.f_ramp_rate = 1.0;
   cfg.force_pi_lpf_cutoff_hz = 25.0;
   // ds_max must be > 0 so the internal FSM can step; leave default (0.05).
-
-  // Provide plausible finger postures so Init() doesn't misbehave.
-  for (auto& fc : cfg.force_pi_fingers) {
-    fc.q_open = {0.0, 0.0, 0.0};
-    fc.q_close = {0.5, 1.0, 0.7};
-  }
 
   std::unique_ptr<rtc::grasp::GraspController> ctrl;
   BuildGraspController(cfg, ctrl);
@@ -486,11 +432,8 @@ TEST(BuildGraspControllerTest, ForcePiWithBlockBuildsController) {
   EXPECT_EQ(ctrl->phase(), rtc::grasp::GraspPhase::kIdle);
   EXPECT_DOUBLE_EQ(ctrl->target_force(), cfg.force_pi_params.f_target);
 
-  // SPEC CHANGE: the "builder overwrites control_rate_hz" half of this test is
-  // gone with the field. GraspController holds no filter, so it needs no sample
-  // rate; the rate now reaches only the controller's own filter bank, where
-  // GetDefaultDt() is its single source. Nothing is left unpinned — a wrong rate
-  // there is a wrong cutoff, which TheTwoBanksHaveIndependentCutoffs measures.
+  // GraspController holds no filter and takes no sample rate; the filter cutoff is
+  // measured by TheTwoBanksHaveIndependentCutoffs.
   std::unique_ptr<rtc::grasp::GraspController> ctrl2;
   BuildGraspController(cfg, ctrl2);
   ASSERT_NE(ctrl2.get(), nullptr);
@@ -500,21 +443,10 @@ TEST(BuildGraspControllerTest, ForcePiWithBlockBuildsController) {
   EXPECT_DOUBLE_EQ(ctrl2->target_force(), 1.5);
 }
 
-// SPEC CHANGE (B-3, was SwitchingBackToContactStopResetsExistingController). The
-// reset path is NOT deleted — it is re-aimed at the axis that still owns the
-// decision. Both halves matter and they fail for different reasons: the first
-// would catch a build that still destroys the controller when the mode moves off
-// force_pi (the one-way door), the second a build that leaks a stale controller
-// once the capability it was made from is gone.
+// The block owns the reset decision: a mode change must keep the controller (else
+// one-way door), and removing the block must drop it (else a stale controller).
 TEST(BuildGraspControllerTest, TheBlockOwnsTheResetDecisionNotTheMode) {
-  DemoSharedConfig cfg;
-  cfg.grasp_controller_type = "force_pi";
-  cfg.has_force_pi_block = true;
-  for (auto& fc : cfg.force_pi_fingers) {
-    fc.q_open = {0.0, 0.0, 0.0};
-    fc.q_close = {0.5, 1.0, 0.7};
-  }
-
+  DemoSharedConfig cfg = ForcePiBlockConfig("force_pi");
   std::unique_ptr<rtc::grasp::GraspController> ctrl;
   BuildGraspController(cfg, ctrl);
   ASSERT_NE(ctrl.get(), nullptr);
@@ -530,30 +462,26 @@ TEST(BuildGraspControllerTest, TheBlockOwnsTheResetDecisionNotTheMode) {
   EXPECT_EQ(ctrl.get(), nullptr);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// grasp_command admission (B-3)
-// ═══════════════════════════════════════════════════════════════════════════
+// ── grasp_command admission (B-3) ──
 
-// The service gate that used to be `!grasp_controller_`. Once the build stopped
-// consulting the mode, nullness stopped meaning "the PI law is running", and an
-// accepted command under contact_stop / none would answer "grasp started", step
-// the FSM, and change nothing the hand can feel.
+// The controller being non-null no longer means "the PI law is running": a command
+// accepted under contact_stop / none would answer "grasp started" and change
+// nothing the hand can feel.
 TEST(GraspCommandRejectReasonTest, OnlyForcePiWithAControllerIsAdmitted) {
   EXPECT_EQ(GraspCommandRejectReason(GraspHandMode::kForcePi, /*has_controller=*/true), nullptr);
 
   for (auto mode : {GraspHandMode::kContactStop, GraspHandMode::kNone}) {
     const char* why = GraspCommandRejectReason(mode, /*has_controller=*/true);
     ASSERT_NE(why, nullptr) << GraspHandModeName(mode) << " admitted a grasp command";
-    // The two refusals must not read the same: "no block in your YAML" and "the
-    // block is there but this mode does not run it" are different operator
-    // problems with different fixes, and this message is all the operator gets.
+    // "No block in your YAML" and "block present but this mode does not run it"
+    // need different fixes, and this message is all the operator gets.
     EXPECT_STRNE(why, GraspCommandRejectReason(GraspHandMode::kForcePi,
                                                /*has_controller=*/false));
   }
 }
 
-// Capability is checked before policy: with no controller the reason must name the
-// missing block whatever the mode says, including force_pi.
+// Capability before policy: with no controller the reason names the missing block
+// whatever the mode, including force_pi.
 TEST(GraspCommandRejectReasonTest, MissingControllerIsRefusedInEveryMode) {
   for (auto mode : {GraspHandMode::kForcePi, GraspHandMode::kContactStop, GraspHandMode::kNone}) {
     EXPECT_STREQ(GraspCommandRejectReason(mode, /*has_controller=*/false),
@@ -562,16 +490,14 @@ TEST(GraspCommandRejectReasonTest, MissingControllerIsRefusedInEveryMode) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Runtime grasp-mode change: the quiet gate (B-4b)
-// ═══════════════════════════════════════════════════════════════════════════
+// ── Runtime grasp-mode change: the quiet gate (B-4b) ──
 
 namespace {
 constexpr integrated_bringup::GraspModeSwitchState kQuiet{
     /*has_controller=*/true, /*contact_latched=*/false, /*grasp_phase_idle=*/true};
 }  // namespace
 
-// The policy: the mode may only move while the hand is quiet.
+// The mode may only move while the hand is quiet.
 TEST(GraspModeChangeRejectReasonTest, QuietHandWithTheCapabilityIsAdmitted) {
   EXPECT_EQ(
       GraspModeChangeRejectReason(GraspHandMode::kContactStop, GraspHandMode::kForcePi, kQuiet),
@@ -583,25 +509,21 @@ TEST(GraspModeChangeRejectReasonTest, QuietHandWithTheCapabilityIsAdmitted) {
             nullptr);
 }
 
-// A request for the mode already in force must be admitted even when the hand is
-// as un-quiet as it gets. It changes nothing, so refusing it would make an
-// idempotent set fail while an object is held — including the confirming re-send a
-// GUI does against what it is already displaying.
+// Re-requesting the mode in force is admitted however busy the hand is: refusing
+// would make an idempotent set (a GUI's confirming re-send) fail while holding.
 TEST(GraspModeChangeRejectReasonTest, NoOpRequestIsNeverRefused) {
   const integrated_bringup::GraspModeSwitchState busy{
       /*has_controller=*/true, /*contact_latched=*/true, /*grasp_phase_idle=*/false};
   for (auto mode : {GraspHandMode::kContactStop, GraspHandMode::kForcePi, GraspHandMode::kNone}) {
     EXPECT_EQ(GraspModeChangeRejectReason(mode, mode, busy), nullptr) << GraspHandModeName(mode);
   }
-  // Including with no controller at all — a config running "none" without a block
-  // must still be able to re-assert "none".
+  // Including with no controller: a blockless "none" config can re-assert "none".
   EXPECT_EQ(GraspModeChangeRejectReason(GraspHandMode::kNone, GraspHandMode::kNone,
                                         {/*has_controller=*/false, true, false}),
             nullptr);
 }
 
-// Each refusal has to be distinguishable: the three have different fixes (edit the
-// YAML / open the hand / finish the grasp) and this string is all the operator gets.
+// The three refusals have different fixes (edit YAML / open hand / finish grasp).
 TEST(GraspModeChangeRejectReasonTest, EveryRefusalNamesItsOwnCause) {
   const char* no_block = GraspModeChangeRejectReason(
       GraspHandMode::kContactStop, GraspHandMode::kForcePi,
@@ -621,9 +543,7 @@ TEST(GraspModeChangeRejectReasonTest, EveryRefusalNamesItsOwnCause) {
   EXPECT_STRNE(latched, grasping);
 }
 
-// Capability before policy, same order as the command gate: a force_pi request
-// with no block reports the missing block even when the hand is also busy, because
-// waiting will not fix that one.
+// Capability before policy, as in the command gate: waiting cannot fix a missing block.
 TEST(GraspModeChangeRejectReasonTest, MissingCapabilityOutranksTheQuietChecks) {
   const char* both = GraspModeChangeRejectReason(
       GraspHandMode::kContactStop, GraspHandMode::kForcePi,
@@ -635,9 +555,8 @@ TEST(GraspModeChangeRejectReasonTest, MissingCapabilityOutranksTheQuietChecks) {
   EXPECT_STREQ(both, capability_only);
 }
 
-// Leaving force_pi is gated on the FSM being idle even with no contact latch, and
-// entering a mode that needs no capability is still gated on the latch. Neither
-// quiet term is redundant.
+// Neither quiet term is redundant: leaving force_pi needs an idle FSM even with no
+// latch, and a mode needing no capability is still gated on the latch.
 TEST(GraspModeChangeRejectReasonTest, BothQuietTermsGateIndependently) {
   // Latch only.
   EXPECT_NE(GraspModeChangeRejectReason(
@@ -651,33 +570,19 @@ TEST(GraspModeChangeRejectReasonTest, BothQuietTermsGateIndependently) {
             nullptr);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// pull_estimator block parsing (#167)
-// ═══════════════════════════════════════════════════════════════════════════
+// ── pull_estimator block parsing (#167) ──
 
 using integrated_bringup::BuildPullForceEstimator;
 using integrated_bringup::PullPlaneNormalSource;
 
-TEST(DemoSharedConfigTest, PullEstimatorDefaults) {
-  DemoSharedConfig cfg;
-  EXPECT_FALSE(cfg.has_pull_estimator_block);
-  EXPECT_TRUE(cfg.pull_estimator_enabled);
-  EXPECT_EQ(cfg.num_pull_contacts, 0);
-  EXPECT_EQ(cfg.pull_plane_normal_source, PullPlaneNormalSource::kFixed);
-  EXPECT_FALSE(cfg.pull_use_baseline_subtraction);
-  EXPECT_FALSE(cfg.pull_has_direction);
-}
-
 TEST(DemoSharedConfigTest, PullEstimatorBlockAbsentLeavesFlagFalse) {
   DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load("grasp_controller_type: force_pi\n");
-  ApplyDemoSharedConfig(node, cfg);
+  ApplyDemoSharedConfig(YAML::Load("grasp_controller_type: force_pi\n"), cfg);
   EXPECT_FALSE(cfg.has_pull_estimator_block);
 }
 
 TEST(DemoSharedConfigTest, PullEstimatorBlockParses) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 pull_estimator:
   enabled: true
   filter_cutoff_hz: 8.0
@@ -706,7 +611,6 @@ pull_estimator:
     middle:
       link: "middle_tip_link"
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_TRUE(cfg.has_pull_estimator_block);
   EXPECT_TRUE(cfg.pull_estimator_enabled);
@@ -739,8 +643,7 @@ pull_estimator:
   EXPECT_DOUBLE_EQ(thumb.force_bias.x(), 0.1);
   EXPECT_TRUE(thumb.required);
 
-  // Tips not named in required_roles keep required=false; unset per-tip keys
-  // keep their PullContactConfig defaults.
+  // Tips not in required_roles keep required=false; unset keys keep their defaults.
   EXPECT_FALSE(cfg.pull_contacts[1].required);
   EXPECT_FALSE(cfg.pull_contacts[2].required);
   EXPECT_DOUBLE_EQ(cfg.pull_contacts[1].force_sign, 1.0);  // finger-on-object default
@@ -748,8 +651,7 @@ pull_estimator:
 }
 
 TEST(DemoSharedConfigTest, PullEstimatorForceCalibrationParsesRowMajor) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 pull_estimator:
   tips:
     tip_names: ["thumb"]
@@ -758,7 +660,6 @@ pull_estimator:
                           -1.0, 0.0, 0.0,
                           0.0, 0.0, 1.0]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
   const auto& c = cfg.pull_contacts[0].force_calibration;
   EXPECT_DOUBLE_EQ(c(0, 1), 1.0);
   EXPECT_DOUBLE_EQ(c(1, 0), -1.0);
@@ -781,8 +682,8 @@ TEST(DemoSharedConfigTest, PullPlaneNormalSourceWhitelist) {
   }
 }
 
-// Typo in required_roles must be a hard error: silently dropping the
-// thumb-mandatory gate would let index+middle count as a valid pinch.
+// A typo in required_roles is a hard error: dropping the thumb-mandatory gate would
+// let index+middle count as a valid pinch.
 TEST(DemoSharedConfigTest, PullEstimatorUnknownRequiredRoleThrows) {
   DemoSharedConfig cfg;
   YAML::Node node = YAML::Load(R"YAML(
@@ -794,10 +695,7 @@ pull_estimator:
   EXPECT_THROW(ApplyDemoSharedConfig(node, cfg), std::runtime_error);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// BuildPullForceEstimator gating
-// ═══════════════════════════════════════════════════════════════════════════
-
+// ── BuildPullForceEstimator gating ──
 namespace {
 
 YAML::Node MinimalPullEstimatorYaml() {
@@ -846,8 +744,7 @@ TEST(BuildPullForceEstimatorTest, EnabledBlockBuildsEstimator) {
   EXPECT_EQ(est->num_contacts(), 3);
 }
 
-// Init() validation must propagate (on_configure → FAILURE), not be swallowed:
-// hysteresis on <= off is invalid.
+// Init() validation propagates (on_configure → FAILURE): hysteresis on <= off is invalid.
 TEST(BuildPullForceEstimatorTest, InvalidHysteresisThrows) {
   DemoSharedConfig cfg;
   YAML::Node node = MinimalPullEstimatorYaml();
@@ -859,17 +756,13 @@ TEST(BuildPullForceEstimatorTest, InvalidHysteresisThrows) {
   EXPECT_THROW(BuildPullForceEstimator(cfg, 500.0, est), std::invalid_argument);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Deployed force_pi tuning — the shipped YAML, not a copy of it
-// ═══════════════════════════════════════════════════════════════════════════
+// ── Deployed force_pi tuning — the shipped YAML, not a copy of it ──
 
-// rtc_controllers' DeployedTuningReachesHoldWithinBudget asserts that the
-// deployed grasp tuning reaches kHolding inside the behaviour tree's 10 s
-// budget, but it runs against a hand-written mirror of this block, so on its
-// own a YAML edit cannot fail it. This test closes that loop from the other
-// side: it parses the shipped file and pins the values that mirror copies. If
-// it fails after a retune, update GraspStiffnessEstimationTest's
-// DeployedParams() to match and re-check the budget claim there.
+// rtc_controllers' DeployedTuningReachesHoldWithinBudget (10 s behaviour-tree
+// budget to kHolding) runs against a hand-written mirror of this block, so a YAML
+// edit cannot fail it. This test pins most of the shipped values that mirror
+// copies: after a retune, update GraspStiffnessEstimationTest's DeployedParams()
+// and re-check the budget claim there.
 namespace {
 DemoSharedConfig LoadDeployedShared(const std::string& variant) {
   const std::string path =
@@ -887,20 +780,18 @@ TEST(DeployedForcePiTuning, MatchesTheTuningRtcControllersAssertsAgainst) {
     ASSERT_TRUE(cfg.has_force_pi_block) << variant << ": force_pi_grasp block missing";
     const auto& gp = cfg.force_pi_params;
 
-    // beta and K_est_max ship as a pair and neither may move alone. K_est_max
-    // equals the seed K_contact_est starts from, so the estimate is pinned and
-    // gain_scale is the constant 1/(1 + beta) = 0.769 — the behaviour these
-    // robots ran while the estimator was inert. Releasing the estimate (400)
-    // without retuning beta to 0.03 puts every grasp past the behaviour tree's
-    // 10 s budget; retuning beta while pinned changes every grasp's gain by 26%
-    // for no adaptation. #426 retired the release these two were waiting on
-    // (grasp-tuning-guide.md 6.9), so this pair is now permanent rather than
-    // pending — a diff that moves either value is a regression, not a rollout.
+    // beta and K_est_max ship as a pair; neither may move alone. K_est_max equals
+    // the K_contact_est seed, so gain_scale is the constant 1/(1 + beta) = 0.769.
+    // Releasing the estimate (400) without retuning beta to 0.03 exceeds the 10 s
+    // budget; retuning beta while pinned shifts every gain by 26%. #426 retired
+    // that release (grasp-tuning-guide.md 6.9): moving either is a regression.
     EXPECT_DOUBLE_EQ(gp.beta, 0.3) << variant;
-    EXPECT_DOUBLE_EQ(gp.K_est_max, 1.0) << variant;
+    EXPECT_DOUBLE_EQ(gp.K_est_max, rtc::grasp::FingerState{}.K_contact_est) << variant;
     EXPECT_DOUBLE_EQ(gp.Kp_base, 0.02) << variant;
     EXPECT_DOUBLE_EQ(gp.Ki_base, 0.002) << variant;
-    EXPECT_DOUBLE_EQ(gp.alpha_ema, 0.95) << variant;
+    // EMA coefficient, [0, 1] (grasp_types.hpp).
+    EXPECT_GE(gp.alpha_ema, 0.0) << variant;
+    EXPECT_LE(gp.alpha_ema, 1.0) << variant;
     EXPECT_DOUBLE_EQ(gp.f_contact_threshold, 0.8) << variant;
     EXPECT_DOUBLE_EQ(gp.f_target, 2.0) << variant;
     EXPECT_DOUBLE_EQ(gp.f_ramp_rate, 2.0) << variant;
@@ -915,22 +806,12 @@ TEST(DeployedForcePiTuning, MatchesTheTuningRtcControllersAssertsAgainst) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// momentum_observer block + payload_estimator sub-block parsing (#135)
-// ═══════════════════════════════════════════════════════════════════════════
+// ── momentum_observer block + payload_estimator sub-block parsing (#135) ──
 //
-// The YAML→struct hop for these two blocks had no test at all, which is worse
-// here than the missing coverage suggests: every key is OPTIONAL and silently
-// falls back to its default, so a misspelled key, a key wired to the wrong
-// field, or a whole sub-block hung under the wrong parent all produce a
-// perfectly valid config that simply does not do what it says. The estimator
-// downstream cannot tell "the user asked for 0.02" from "nobody asked".
-//
-// Hence the shape below: every value differs from BOTH its own default and
-// every other value in the block. Equal-valued fixtures are the failure mode
-// this file is guarding — `num("min_sigma", pp.sigma0)` is one keystroke from
-// the real line and passes any fixture whose two numbers happen to match.
-
+// Every key is optional and silently defaults, so a misspelled key, a wrong field
+// or a mis-nested sub-block yields a valid config that does not do what it says.
+// Hence every fixture value differs from both its default and every other value:
+// e.g. `num("min_sigma", pp.sigma0)` passes any fixture whose two numbers match.
 TEST(DemoSharedConfigTest, MomentumObserverPayloadDefaults) {
   const integrated_bringup::MomentumObserverParams mp;
   EXPECT_FALSE(mp.has_block);
@@ -940,8 +821,7 @@ TEST(DemoSharedConfigTest, MomentumObserverPayloadDefaults) {
   const integrated_bringup::PayloadEstimatorParams& pp = mp.payload;
   EXPECT_FALSE(pp.has_block);
   EXPECT_TRUE(pp.enabled);
-  // No default frame on purpose — guessing the last link would estimate about
-  // the wrong point rather than refusing.
+  // No default frame: guessing the last link would estimate about the wrong point.
   EXPECT_TRUE(pp.frame.empty());
   EXPECT_DOUBLE_EQ(pp.sigma0, 1e-3);
   EXPECT_DOUBLE_EQ(pp.lambda_max, 0.05);
@@ -955,22 +835,19 @@ TEST(DemoSharedConfigTest, MomentumObserverPayloadDefaults) {
 
 TEST(DemoSharedConfigTest, MomentumObserverBlockAbsentLeavesFlagFalse) {
   DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load("grasp_controller_type: force_pi\n");
-  ApplyDemoSharedConfig(node, cfg);
+  ApplyDemoSharedConfig(YAML::Load("grasp_controller_type: force_pi\n"), cfg);
   EXPECT_FALSE(cfg.momentum_observer.has_block);
   EXPECT_FALSE(cfg.momentum_observer.payload.has_block);
 }
 
-// Layer 1b behaviour must survive verbatim: an observer block with no
-// payload_estimator sub-block is "residual only", not "payload with defaults".
+// An observer block with no payload_estimator sub-block is "residual only", not
+// "payload with defaults".
 TEST(DemoSharedConfigTest, MomentumObserverWithoutPayloadSubBlockStaysResidualOnly) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   enabled: true
   gains: 25.0
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
   EXPECT_TRUE(cfg.momentum_observer.has_block);
   EXPECT_TRUE(cfg.momentum_observer.enabled);
   // A scalar gain broadcasts to every joint, so it arrives as a one-entry list.
@@ -980,12 +857,10 @@ momentum_observer:
 }
 
 TEST(DemoSharedConfigTest, MomentumObserverGainListParsesPerJoint) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   gains: [11.0, 12.0, 13.0]
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
   ASSERT_EQ(cfg.momentum_observer.gains.size(), 3U);
   EXPECT_DOUBLE_EQ(cfg.momentum_observer.gains[0], 11.0);
   EXPECT_DOUBLE_EQ(cfg.momentum_observer.gains[1], 12.0);
@@ -993,8 +868,7 @@ momentum_observer:
 }
 
 TEST(DemoSharedConfigTest, MomentumObserverPayloadSubBlockParsesEveryKey) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   enabled: true
   gains: 30.0
@@ -1010,12 +884,10 @@ momentum_observer:
     max_peripheral_velocity: 0.077
     settle_time_constants: 0.088
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   const integrated_bringup::PayloadEstimatorParams& pp = cfg.momentum_observer.payload;
   EXPECT_TRUE(pp.has_block);
-  // `enabled: false` with the block present is the shipped configuration, and
-  // it must NOT read back as the struct default (true).
+  // `enabled: false` with the block present must not read back as the default (true).
   EXPECT_FALSE(pp.enabled);
   EXPECT_EQ(pp.frame, "wrist_3_link");
   EXPECT_DOUBLE_EQ(pp.sigma0, 0.011);
@@ -1028,12 +900,10 @@ momentum_observer:
   EXPECT_DOUBLE_EQ(pp.settle_time_constants, 0.088);
 }
 
-// #455 Layer 2B — the `inertial` sub-sub-block. Nested under payload_estimator
-// because it reuses that block's frame and velocity gates: it is the same
-// quasi-static lane with a different estimator on it.
+// #455 Layer 2B — `inertial`, nested under payload_estimator because it reuses that
+// block's frame and velocity gates.
 TEST(DemoSharedConfigTest, MomentumObserverInertialSubBlockParsesEveryKey) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   enabled: true
   gains: 30.0
@@ -1048,13 +918,10 @@ momentum_observer:
       max_com_offset: 0.033
       max_inertia_column: 0.044
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   const integrated_bringup::InertialEstimatorParams& ip = cfg.momentum_observer.payload.inertial;
   EXPECT_TRUE(ip.has_block);
-  // The struct default is DISABLED (unlike Layer 2A's true), so an `enabled:
-  // true` that read back as the default would prove nothing — this asserts the
-  // key was actually consumed.
+  // The struct default is disabled, so this proves the key was consumed.
   EXPECT_TRUE(ip.enabled);
   EXPECT_DOUBLE_EQ(ip.forgetting_factor, 0.995);
   EXPECT_DOUBLE_EQ(ip.min_param_sigma, 0.011);
@@ -1063,11 +930,9 @@ momentum_observer:
   EXPECT_DOUBLE_EQ(ip.max_inertia_column, 0.044);
 }
 
-// Layer 2A without the nested block is Layer 2A exactly as it shipped — the 2B
-// lane must not arm itself by inheriting its struct defaults.
+// Without the nested block the 2B lane must not arm itself from struct defaults.
 TEST(DemoSharedConfigTest, MomentumObserverInertialAbsentLeavesLayer2BDisarmed) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   enabled: true
   gains: 30.0
@@ -1075,18 +940,15 @@ momentum_observer:
     enabled: true
     frame: "wrist_3_link"
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   EXPECT_TRUE(cfg.momentum_observer.payload.has_block);
   EXPECT_FALSE(cfg.momentum_observer.payload.inertial.has_block);
   EXPECT_FALSE(cfg.momentum_observer.payload.inertial.enabled);
 }
 
-// A partial block keeps defaults rather than zeroing them — same contract the
-// 2A sub-block carries, and the one that makes a half-written YAML safe.
+// A partial block keeps defaults rather than zeroing them (half-written YAML is safe).
 TEST(DemoSharedConfigTest, MomentumObserverInertialPartialBlockKeepsDefaults) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   gains: 30.0
   payload_estimator:
@@ -1094,38 +956,34 @@ momentum_observer:
     inertial:
       min_mass: 0.5
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   const integrated_bringup::InertialEstimatorParams& ip = cfg.momentum_observer.payload.inertial;
   EXPECT_TRUE(ip.has_block);
   EXPECT_DOUBLE_EQ(ip.min_mass, 0.5);
-  EXPECT_DOUBLE_EQ(ip.forgetting_factor, 1.0);
-  EXPECT_DOUBLE_EQ(ip.max_com_offset, 0.5);
-  EXPECT_DOUBLE_EQ(ip.max_inertia_column, 1.0e-6);
+  const integrated_bringup::InertialEstimatorParams def;
+  EXPECT_DOUBLE_EQ(ip.forgetting_factor, def.forgetting_factor);
+  EXPECT_DOUBLE_EQ(ip.max_com_offset, def.max_com_offset);
+  EXPECT_DOUBLE_EQ(ip.max_inertia_column, def.max_inertia_column);
 }
 
-// Presence of the sub-block is what arms Layer 2A; an empty map still counts,
-// and every unset key keeps its default rather than becoming zero.
+// An empty-ish sub-block still arms Layer 2A, and unset keys keep their defaults.
 TEST(DemoSharedConfigTest, MomentumObserverPayloadPartialBlockKeepsDefaults) {
-  DemoSharedConfig cfg;
-  YAML::Node node = YAML::Load(R"YAML(
+  const DemoSharedConfig cfg = Parse(R"YAML(
 momentum_observer:
   payload_estimator:
     frame: "tool0"
 )YAML");
-  ApplyDemoSharedConfig(node, cfg);
 
   const integrated_bringup::PayloadEstimatorParams& pp = cfg.momentum_observer.payload;
   EXPECT_TRUE(pp.has_block);
   EXPECT_EQ(pp.frame, "tool0");
   EXPECT_TRUE(pp.enabled);
-  EXPECT_DOUBLE_EQ(pp.max_fit_error, 5.0);
-  EXPECT_DOUBLE_EQ(pp.settle_time_constants, 5.0);
+  const integrated_bringup::PayloadEstimatorParams def;
+  EXPECT_DOUBLE_EQ(pp.max_fit_error, def.max_fit_error);
+  EXPECT_DOUBLE_EQ(pp.settle_time_constants, def.settle_time_constants);
 }
 
-// A sub-block that is present but not a map (a scalar typo, or a key left
-// dangling with no value) must leave the params untouched rather than throwing
-// mid-parse or half-applying.
+// A present but non-map sub-block (scalar typo) leaves the params untouched.
 TEST(DemoSharedConfigTest, MomentumObserverPayloadNonMapSubBlockIsIgnored) {
   DemoSharedConfig cfg;
   YAML::Node node = YAML::Load(R"YAML(

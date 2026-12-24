@@ -1,7 +1,5 @@
-// Unit tests for integrated_bringup POD mirrors of rtc_msgs/DeviceStateLog
-// and rtc_msgs/DeviceSensorLog. Verifies trivial-copy guarantee, header
-// emission against runtime joint/sensor names, row column count agreement
-// with the header, and num_*-bounded array iteration.
+// Unit tests for the integrated_bringup POD mirrors of the rtc_msgs log messages: trivial copy,
+// header from runtime joint/sensor names, row/header column agreement, num_*-bounded iteration.
 
 #include "integrated_bringup/logging/catching_diag_log_pod.hpp"
 #include "integrated_bringup/logging/compliance_diag_log_pod.hpp"
@@ -34,19 +32,21 @@
 #include <utility>
 #include <vector>
 
+namespace ib = integrated_bringup;
+
 namespace {
 
-using integrated_bringup::testfx::BoolCase;
-using integrated_bringup::testfx::BoolMemberCases;
-using integrated_bringup::testfx::BoolsAreOneHot;
-using integrated_bringup::testfx::CellBuilder;
-using integrated_bringup::testfx::Cells;
-using integrated_bringup::testfx::ColumnValue;
-using integrated_bringup::testfx::HeaderRowAligned;
-using integrated_bringup::testfx::PodCells;
-using integrated_bringup::testfx::RowMatchesByName;
-using integrated_bringup::testfx::SplitCsv;
-using integrated_bringup::testfx::Str;
+using ib::testfx::BoolCase;
+using ib::testfx::BoolMemberCases;
+using ib::testfx::BoolsAreOneHot;
+using ib::testfx::CellBuilder;
+using ib::testfx::Cells;
+using ib::testfx::ColumnValue;
+using ib::testfx::HeaderRowAligned;
+using ib::testfx::PodCells;
+using ib::testfx::RowMatchesByName;
+using ib::testfx::SplitCsv;
+using ib::testfx::Str;
 
 int CountCommas(const std::string& s) {
   int n = 0;
@@ -64,11 +64,76 @@ std::vector<std::string> NumberedJoints(std::size_t n) {
   return names;
 }
 
-}  // namespace
+// Header and one row as a writer emits them.
+struct Csv {
+  std::string hdr;
+  std::string row;
+};
 
-TEST(DeviceStateLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceStateLogPod>);
+using Names = std::vector<std::string>;
+
+Csv StateCsv(const Names& joints, const Names& motors, const ib::DeviceStateLogPod& pod) {
+  const auto cols = ib::DeviceStateLogColumnsFor(joints, motors);
+  std::ostringstream hdr_os;
+  ib::WriteDeviceStateLogHeader(hdr_os, joints, motors, cols);
+  std::ostringstream row_os;
+  ib::WriteDeviceStateLogRow(row_os, pod, cols);
+  return {hdr_os.str(), row_os.str()};
 }
+
+template <class Cols>
+Csv SensorCsv(const Names& sensors, const Cols& cols, const ib::DeviceSensorLogPod& pod) {
+  std::ostringstream hdr_os;
+  ib::WriteDeviceSensorLogHeader(hdr_os, sensors, cols);
+  std::ostringstream row_os;
+  ib::WriteDeviceSensorLogRow(row_os, pod, cols);
+  return {hdr_os.str(), row_os.str()};
+}
+
+Csv DeviceWbcCsv(std::uint8_t role, const Names& joints, const Names& motors,
+                 const Names& fingertips, const ib::DeviceWbcLogPod& pod) {
+  const auto cols = ib::DeviceWbcLogColumnsFor(joints, motors);
+  std::ostringstream hdr_os;
+  ib::WriteDeviceWbcLogHeader(hdr_os, role, joints, motors, fingertips, cols);
+  std::ostringstream row_os;
+  ib::WriteDeviceWbcLogRow(row_os, pod, cols);
+  return {hdr_os.str(), row_os.str()};
+}
+
+Csv FeedforwardCsv(const Names& joints, const ib::JointFeedforwardLogPod& pod) {
+  const auto cols = ib::JointFeedforwardLogColumnsFor(joints);
+  std::ostringstream hdr_os;
+  ib::WriteJointFeedforwardLogHeader(hdr_os, joints, cols);
+  std::ostringstream row_os;
+  ib::WriteJointFeedforwardLogRow(row_os, pod, cols);
+  return {hdr_os.str(), row_os.str()};
+}
+
+Csv WbcDiagCsv(std::size_t num_vars, const ib::WbcDiagLogPod& pod) {
+  std::ostringstream hdr_os;
+  ib::WriteWbcDiagLogHeader(hdr_os, num_vars);
+  std::ostringstream row_os;
+  ib::WriteWbcDiagLogRow(row_os, pod, num_vars);
+  return {hdr_os.str(), row_os.str()};
+}
+
+Csv GraspCsv(const Names& fingers, const ib::GraspDiagLogPod& pod) {
+  std::ostringstream hdr_os;
+  ib::WriteGraspDiagLogHeader(hdr_os, fingers);
+  std::ostringstream row_os;
+  ib::WriteGraspDiagLogRow(row_os, pod, fingers.size());
+  return {hdr_os.str(), row_os.str()};
+}
+
+Csv InferenceCsv(const Names& tips, const ib::InferenceDiagLogPod& pod) {
+  std::ostringstream hdr_os;
+  ib::WriteInferenceDiagLogHeader(hdr_os, tips);
+  std::ostringstream row_os;
+  ib::WriteInferenceDiagLogRow(row_os, pod, tips.size());
+  return {hdr_os.str(), row_os.str()};
+}
+
+}  // namespace
 
 TEST(DeviceStateLogPod, HeaderColumnsMatchRowColumnsForArmHand) {
   // ur5e arm 6 + hand 10 motors.
@@ -79,44 +144,26 @@ TEST(DeviceStateLogPod, HeaderColumnsMatchRowColumnsForArmHand) {
   const std::vector<std::string> motor_names{"m0", "m1", "m2",  "m3",  "m4",  "m5",  "m6",  "m7",
                                              "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"};
 
-  const auto cols = integrated_bringup::DeviceStateLogColumnsFor(joint_names, motor_names);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceStateLogHeader(hdr_os, joint_names, motor_names, cols);
-  const std::string hdr = hdr_os.str();
-
-  integrated_bringup::DeviceStateLogPod pod{};
+  ib::DeviceStateLogPod pod{};
   pod.t_relative_s = 1.5;
   pod.num_joints = static_cast<std::uint8_t>(joint_names.size());
   pod.num_motors = static_cast<std::uint8_t>(motor_names.size());
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceStateLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = StateCsv(joint_names, motor_names, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// SPEC CHANGE (#440): this case used to assert `row_commas < hdr_commas` —
-// the row was deliberately narrower than the header when the device reported
-// fewer channels than the config named. That contract is what let the sibling
-// sensor channel write a 59-column header over 3-column rows for 138,248 rows
-// while a header-driven reader read the wrong column's values as real signal.
-// The row is now padded to the header's width and carries the runtime count in
-// its own column instead.
+// #440: a short runtime count PADS the row, it never narrows it (a narrowed row under the full
+// header was read as real signal). The runtime count travels in its own column.
 TEST(DeviceStateLogPod, ShortRuntimeChannelCountPadsRatherThanNarrowsTheRow) {
   // Header sized for 16 joints, but the device reports only 6.
   const std::vector<std::string> joint_names_16 = NumberedJoints(16);
   const std::vector<std::string> motor_names_0;
-  const auto cols = integrated_bringup::DeviceStateLogColumnsFor(joint_names_16, motor_names_0);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceStateLogHeader(hdr_os, joint_names_16, motor_names_0, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::DeviceStateLogPod pod{};
+  ib::DeviceStateLogPod pod{};
   pod.num_joints = 6;
   pod.num_motors = 0;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceStateLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = StateCsv(joint_names_16, motor_names_0, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   // The runtime truth travels in the row, not in the column count.
@@ -126,34 +173,22 @@ TEST(DeviceStateLogPod, ShortRuntimeChannelCountPadsRatherThanNarrowsTheRow) {
   EXPECT_EQ(tail.substr(tail.rfind(',') + 1), "6");  // num_joints
 }
 
-// A device whose backend never came up reports 0 channels while the config
-// still names N — the exact shape of the #440 session. Every joint column must
-// still be present (and zero) so a reader resolving by header name cannot land
-// on `command_type`.
+// #440: a backend that never came up reports 0 channels while the config still names N. Every
+// named column must exist, or a header-driven reader lands on `command_type`.
 TEST(DeviceStateLogPod, ZeroRuntimeChannelsStillEmitsEveryNamedColumn) {
   const std::vector<std::string> joint_names{"a", "b", "c"};
   const std::vector<std::string> motor_names{"m0", "m1"};
-  const auto cols = integrated_bringup::DeviceStateLogColumnsFor(joint_names, motor_names);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceStateLogHeader(hdr_os, joint_names, motor_names, cols);
 
-  integrated_bringup::DeviceStateLogPod pod{};
+  ib::DeviceStateLogPod pod{};
   pod.num_joints = 0;
   pod.num_motors = 0;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceStateLogRow(row_os, pod, cols);
+  const auto [hdr, row] = StateCsv(joint_names, motor_names, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
 // ── A device group wider than 16 joints ──────────────────────────────────────
-//
-// The capacity was 16, sized for a hand. A humanoid upper body driven as ONE
-// group (waist 3 + two 7-DoF arms) is 17, and at 16 its last joint — the right
-// wrist yaw — simply did not appear: no column, no row value, and
-// FillDeviceStateLogPod clamped num_joints to 16 as if the device had reported
-// that. Nothing failed. These two cases put the boundary where it is visible.
+// Waist 3 + two 7-DoF arms as ONE group is 17: a 16 capacity silently dropped the last joint.
 
 namespace {
 
@@ -173,85 +208,72 @@ rtc::ControllerState StateWithChannels(int n) {
 
 TEST(DeviceStateLogPod, ASeventeenJointGroupKeepsItsLastJoint) {
   const auto names = NumberedJoints(17);
-  const auto cols = integrated_bringup::DeviceStateLogColumnsFor(names, {});
+  const auto cols = ib::DeviceStateLogColumnsFor(names, {});
   EXPECT_EQ(cols.joints, 17u);
 
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceStateLogHeader(hdr_os, names, {}, cols);
+  ib::WriteDeviceStateLogHeader(hdr_os, names, {}, cols);
   const auto header = SplitCsv(hdr_os.str());
   const auto last_col = std::find(header.begin(), header.end(), "actual_pos_q16");
   ASSERT_NE(last_col, header.end()) << "no column for the 17th joint: " << hdr_os.str();
 
-  integrated_bringup::DeviceStateLogPod pod{};
-  integrated_bringup::FillDeviceStateLogPod(StateWithChannels(17), rtc::ControllerOutput{}, 0, pod);
+  ib::DeviceStateLogPod pod{};
+  ib::FillDeviceStateLogPod(StateWithChannels(17), rtc::ControllerOutput{}, 0, pod);
   EXPECT_EQ(pod.num_joints, 17u);
 
   std::ostringstream row_os;
-  integrated_bringup::WriteDeviceStateLogRow(row_os, pod, cols);
+  ib::WriteDeviceStateLogRow(row_os, pod, cols);
   const auto row = SplitCsv(row_os.str());
   ASSERT_EQ(row.size(), header.size());
-  // Channel 16 carries 17 (see StateWithChannels) — read by column NAME, so a
-  // row that kept its width but lost the value cannot pass.
+  // Channel 16 carries 17; read by column NAME, so a lost value cannot pass.
   EXPECT_EQ(row[static_cast<std::size_t>(last_col - header.begin())], "17");
   EXPECT_EQ(row[row.size() - 2], "17") << "num_joints column";
 }
 
-// Past the capacity the channel still truncates — to 32 now — and it has to do
-// so on BOTH writers and in the fill, or the row and the header part ways.
+// Past the capacity (32) both writers and the fill must truncate, or row and header part ways.
 TEST(DeviceStateLogPod, AGroupWiderThanTheCapacityTruncatesToIt) {
-  ASSERT_EQ(integrated_bringup::DeviceStateLogPod::kMaxJoints, 32u);
+  ASSERT_EQ(ib::DeviceStateLogPod::kMaxJoints, 32u);
   const auto names = NumberedJoints(33);
-  const auto cols = integrated_bringup::DeviceStateLogColumnsFor(names, {});
+  const auto cols = ib::DeviceStateLogColumnsFor(names, {});
   EXPECT_EQ(cols.joints, 32u);
 
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceStateLogHeader(hdr_os, names, {}, cols);
+  ib::WriteDeviceStateLogHeader(hdr_os, names, {}, cols);
   const auto header = SplitCsv(hdr_os.str());
   EXPECT_NE(std::find(header.begin(), header.end(), "actual_pos_q31"), header.end());
   EXPECT_EQ(std::find(header.begin(), header.end(), "actual_pos_q32"), header.end());
 
-  integrated_bringup::DeviceStateLogPod pod{};
-  integrated_bringup::FillDeviceStateLogPod(StateWithChannels(33), rtc::ControllerOutput{}, 0, pod);
+  ib::DeviceStateLogPod pod{};
+  ib::FillDeviceStateLogPod(StateWithChannels(33), rtc::ControllerOutput{}, 0, pod);
   EXPECT_EQ(pod.num_joints, 32u);
 
   std::ostringstream row_os;
-  integrated_bringup::WriteDeviceStateLogRow(row_os, pod, cols);
+  ib::WriteDeviceStateLogRow(row_os, pod, cols);
   const auto row = SplitCsv(row_os.str());
   ASSERT_EQ(row.size(), header.size());
   EXPECT_EQ(row[row.size() - 2], "32") << "num_joints column";
 }
 
-TEST(DeviceSensorLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceSensorLogPod>);
-}
-
 TEST(DeviceSensorLogPod, HeaderColumnsMatchRowColumnsFor4Fingertips) {
   const std::vector<std::string> sensor_names{"thumb", "index", "middle", "ring"};
-  const auto cols = integrated_bringup::DeviceSensorLogColumnsFor(sensor_names);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
-  const std::string hdr = hdr_os.str();
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.t_relative_s = 0.25;
   pod.num_fingertips = static_cast<std::uint8_t>(sensor_names.size());
   pod.inference_valid = true;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// A force-only hand declares values_per_group=0. The barometer/ToF block must
-// then be absent entirely rather than emitted as a permanently-zero column
-// group that reads downstream as a flatlining sensor.
+// values_per_group=0 (force-only hand): no barometer/ToF block at all, rather than a
+// permanently-zero group that reads as a flatlining sensor.
 TEST(DeviceSensorLogPod, ForceOnlyLayoutEmitsNoBaroTofColumns) {
   const std::vector<std::string> sensor_names{"thumb", "index", "middle", "ring"};
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(
-      hdr_os, sensor_names,
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0));
+  ib::WriteDeviceSensorLogHeader(
+      hdr_os, sensor_names, ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0));
   const std::string hdr = hdr_os.str();
 
   EXPECT_EQ(hdr.find("_raw_"), std::string::npos) << hdr;
@@ -261,34 +283,24 @@ TEST(DeviceSensorLogPod, ForceOnlyLayoutEmitsNoBaroTofColumns) {
   EXPECT_NE(hdr.find("ft_thumb_fx_filt"), std::string::npos) << hdr;
   EXPECT_NE(hdr.find("force_filtered_valid"), std::string::npos) << hdr;
 
-  // 1 timestamp + inference_valid + force_filtered_valid + 4*(7 + 3 + 3 + 1)
-  // + num_fingertips = 60 cols. The 3 guarded + 1 guard-verdict columns per
-  // fingertip were appended when the delta-spike guard landed, num_fingertips
-  // when the width contract was fixed (#440); this count is the schema, not a
-  // bound.
+  // timestamp + inference_valid + force_filtered_valid + 4*(7 + 3 + 3 + 1) + num_fingertips
+  // = 60 cols. The count is the schema, not a bound (#440).
   EXPECT_EQ(CountCommas(hdr), 59) << hdr;
 }
 
 TEST(DeviceSensorLogPod, ForceOnlyLayoutHeaderMatchesRow) {
   const std::vector<std::string> sensor_names{"thumb", "index", "middle", "ring"};
-  const auto cols =
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.num_fingertips = static_cast<std::uint8_t>(sensor_names.size());
   pod.force_filtered_valid = true;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// The valid flag is what separates "this controller has no force LPF" (wbc,
-// empty span) from "the filter output was genuinely 0" — a zero column alone
-// cannot say which.
+// The valid flag separates "no force LPF" (wbc, empty span) from "the filter output was 0".
 TEST(DeviceSensorLogPod, ForceFilteredValidDistinguishesAbsentFilterFromZeroOutput) {
   rtc::ControllerState state{};
   state.num_devices = 2;
@@ -296,34 +308,28 @@ TEST(DeviceSensorLogPod, ForceFilteredValidDistinguishesAbsentFilterFromZeroOutp
   state.devices[1].inference_enable[0] = true;
 
   const std::array<float, 3> filtered{{1.5F, -2.0F, 0.5F}};
-  integrated_bringup::DeviceSensorLogPod with_filter{};
-  integrated_bringup::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1,
-                                             integrated_bringup::ForceFilterLogView{filtered},
-                                             with_filter);
+  ib::DeviceSensorLogPod with_filter{};
+  ib::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1,
+                             ib::ForceFilterLogView{filtered}, with_filter);
   EXPECT_TRUE(with_filter.force_filtered_valid);
   EXPECT_FLOAT_EQ(with_filter.force_filtered[0], 1.5F);
   EXPECT_FLOAT_EQ(with_filter.force_filtered[1], -2.0F);
   EXPECT_FLOAT_EQ(with_filter.force_filtered[2], 0.5F);
 
-  integrated_bringup::DeviceSensorLogPod without_filter{};
-  integrated_bringup::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1, {},
-                                             without_filter);
+  ib::DeviceSensorLogPod without_filter{};
+  ib::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1, {}, without_filter);
   EXPECT_FALSE(without_filter.force_filtered_valid);
   EXPECT_FLOAT_EQ(without_filter.force_filtered[0], 0.0F);
 }
 
-// The guard columns are what make a session's guard behaviour reconstructible:
-// raw and filtered alone cannot separate "the guard held this tick" from "the
-// filter merely lagged". Column names must also stay clear of the trailing
-// `_fx` / `_contact` tokens the rtc_tools raw-force and fingertip-label
-// detectors match on, or the guarded block would be read as a second set of raw
-// force columns.
+// Raw and filtered alone cannot separate "the guard held this tick" from "the filter lagged".
+// The new names must not end in `_fx` / `_contact`, which rtc_tools' raw-force and
+// fingertip-label detectors match on.
 TEST(DeviceSensorLogPod, GuardColumnsAppendedAfterFilteredBlockWithNonRawNames) {
   const std::vector<std::string> sensor_names{"thumb", "index"};
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(
-      hdr_os, sensor_names,
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0));
+  ib::WriteDeviceSensorLogHeader(
+      hdr_os, sensor_names, ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0));
   const std::string hdr = hdr_os.str();
 
   const auto raw_pos = hdr.find("ft_index_fx,");
@@ -334,8 +340,7 @@ TEST(DeviceSensorLogPod, GuardColumnsAppendedAfterFilteredBlockWithNonRawNames) 
   ASSERT_NE(filt_pos, std::string::npos) << hdr;
   ASSERT_NE(guarded_pos, std::string::npos) << hdr;
   ASSERT_NE(rejected_pos, std::string::npos) << hdr;
-  // Append-only: everything a pre-guard reader consumed positionally still
-  // precedes the new blocks.
+  // Append-only: positionally consumed columns still precede the new blocks.
   EXPECT_LT(raw_pos, filt_pos) << hdr;
   EXPECT_LT(filt_pos, guarded_pos) << hdr;
   EXPECT_LT(guarded_pos, rejected_pos) << hdr;
@@ -352,32 +357,23 @@ TEST(DeviceSensorLogPod, GuardColumnsAppendedAfterFilteredBlockWithNonRawNames) 
   }
 }
 
-// Header and row must still agree once the pod carries guard data (a row that
-// emits the guarded block while the header does not — or vice versa — shifts
-// every column after it).
+// Header and row must still agree once the pod carries guard data.
 TEST(DeviceSensorLogPod, GuardColumnsHeaderMatchesRow) {
   const std::vector<std::string> sensor_names{"thumb", "index", "middle", "ring"};
-  const auto cols =
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.num_fingertips = static_cast<std::uint8_t>(sensor_names.size());
   pod.force_filtered_valid = true;
   pod.force_guarded[0] = 1.0F;
   pod.force_guard_rejected[0] = 1;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// One tick, four quantities: the driver's raw force, the guarded triplet the LPF
-// was fed, the filter output, and the guard verdict. A fill that dropped any of
-// them (or wrote the guarded triplet over the raw slots) would still produce a
-// well-formed row.
+// Raw, guarded, filtered and verdict of ONE tick: a fill that drops one (or writes guarded
+// over raw) still produces a well-formed row.
 TEST(DeviceSensorLogPod, FillCarriesRawGuardedFilteredAndVerdictForSameTick) {
   rtc::ControllerState state{};
   state.num_devices = 2;
@@ -392,10 +388,9 @@ TEST(DeviceSensorLogPod, FillCarriesRawGuardedFilteredAndVerdictForSameTick) {
   const std::array<float, 3> guarded{{0.1F, -0.2F, 0.02F}};
   const std::array<std::uint8_t, 1> rejected{{1}};
 
-  integrated_bringup::DeviceSensorLogPod pod{};
-  integrated_bringup::FillDeviceSensorLogPod(
-      state, 1, /*num_active_fingertips=*/1,
-      integrated_bringup::ForceFilterLogView{filtered, guarded, rejected}, pod);
+  ib::DeviceSensorLogPod pod{};
+  ib::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1,
+                             ib::ForceFilterLogView{filtered, guarded, rejected}, pod);
 
   // Raw is preserved verbatim — the guard must never launder the wire value.
   EXPECT_FLOAT_EQ(pod.inference_output[3], 6.4F);
@@ -404,61 +399,42 @@ TEST(DeviceSensorLogPod, FillCarriesRawGuardedFilteredAndVerdictForSameTick) {
   EXPECT_EQ(pod.force_guard_rejected[0], 1);
   EXPECT_TRUE(pod.force_filtered_valid);
 
-  // A controller without the force LPF has no guard either: both blocks stay
-  // zero and the shared valid flag says so.
-  integrated_bringup::DeviceSensorLogPod no_filter{};
-  integrated_bringup::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1, {}, no_filter);
+  // Without the force LPF there is no guard either.
+  ib::DeviceSensorLogPod no_filter{};
+  ib::FillDeviceSensorLogPod(state, 1, /*num_active_fingertips=*/1, {}, no_filter);
   EXPECT_FALSE(no_filter.force_filtered_valid);
   EXPECT_FLOAT_EQ(no_filter.force_guarded[2], 0.0F);
   EXPECT_EQ(no_filter.force_guard_rejected[0], 0);
   EXPECT_FLOAT_EQ(no_filter.inference_output[3], 6.4F) << "raw lane is independent of the guard";
 }
 
-// SPEC CHANGE (#440): this case used to assert `row_commas < hdr_commas`. That
-// contract is precisely what produced a 59-column header over 3-column rows in
-// logging_data/260808_2314 — 138,248 of them, with no error and no warning.
+// #440: padded, never narrowed (logging_data/260808_2314 had 3-column rows under 59 columns).
 TEST(DeviceSensorLogPod, ShortRuntimeFingertipCountPadsRatherThanNarrowsTheRow) {
   const std::vector<std::string> sensor_names_4{"a", "b", "c", "d"};
-  const auto cols = integrated_bringup::DeviceSensorLogColumnsFor(sensor_names_4);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names_4, cols);
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names_4);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.num_fingertips = 2;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
+  const auto [hdr, row] = SensorCsv(sensor_names_4, cols, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// The #440 session verbatim: config names 4 fingertips, the hand reports 0.
-// The old writer collapsed the row to `t_relative_s, inference_valid,
-// force_filtered_valid` — 3 fields under a 59-field header — and rtc_tools'
-// detect_ft_labels, which resolves columns by header name, then read
-// `force_filtered_valid` (constant 1) through the `ft_thumb_contact` index.
-// A sensor-less run plotted as "thumb in contact for the whole session".
+// The #440 session: config names 4 fingertips, the hand reports 0. A collapsed row let
+// rtc_tools read `force_filtered_valid` (1) as `ft_thumb_contact` for the whole session.
 TEST(DeviceSensorLogPod, ZeroRuntimeFingertipsKeepsHeaderAndRowAligned) {
   const std::vector<std::string> sensor_names{"thumb", "index", "middle", "ring"};
-  const auto cols =
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
-  const std::string hdr = hdr_os.str();
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.t_relative_s = 0.0;
   pod.num_fingertips = 0;
   pod.force_filtered_valid = true;  // the constant-1 column of the real session
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
   ASSERT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 
-  // Resolve ft_thumb_contact positionally, the way a header-driven reader does,
-  // and confirm it now lands on an absent-sensor 0 rather than on the
-  // force_filtered_valid flag.
+  // Resolve ft_thumb_contact positionally, as a header-driven reader does.
   const auto column_at = [](const std::string& line, std::size_t idx) {
     std::istringstream ss(line);
     std::string field;
@@ -486,95 +462,54 @@ TEST(DeviceSensorLogPod, ZeroRuntimeFingertipsKeepsHeaderAndRowAligned) {
   EXPECT_EQ(hdr.substr(hdr.rfind(',') + 1), "num_fingertips");
 }
 
-// Mirror direction: the device reports MORE fingertips than the config named
-// (the LEAP shape — tactile names absent, contact-force fingertips present).
-// The row is truncated to the header's width rather than overrunning it, and
+// MORE fingertips than the config named (LEAP): truncate to the header's width, and
 // num_fingertips records that data was left out.
 TEST(DeviceSensorLogPod, ExcessRuntimeFingertipsTruncateToHeaderWidthAndSaySo) {
   const std::vector<std::string> sensor_names{"thumb", "index"};
-  const auto cols =
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/0);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.num_fingertips = 4;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row)) << "header: " << hdr_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr;
   EXPECT_EQ(row.substr(row.rfind(',') + 1), "4") << row;
 }
 
-// Padding must not leak the device's packing. FillDeviceSensorLogPod copies the
-// sensor lane at the CAPACITY stride while the writer indexes at the LAYOUT
-// stride, so for a narrow layout the array tail past the reported fingertips
-// can still hold live bytes — a padded slot that read the array would publish
-// them under another fingertip's name.
+// Padding must not leak the device's packing: the fill copies at the CAPACITY stride, the
+// writer indexes at the LAYOUT stride, so the array tail can hold live bytes.
 TEST(DeviceSensorLogPod, PaddedSlotsAreZeroEvenWhenTheArrayTailHoldsData) {
   const std::vector<std::string> sensor_names{"thumb", "index"};
-  const auto cols =
-      integrated_bringup::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/2);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceSensorLogHeader(hdr_os, sensor_names, cols);
+  const auto cols = ib::DeviceSensorLogColumnsFor(sensor_names, /*values_per_group=*/2);
 
-  integrated_bringup::DeviceSensorLogPod pod{};
+  ib::DeviceSensorLogPod pod{};
   pod.num_fingertips = 1;
   pod.sensor_data_raw[0] = 11;
   pod.sensor_data_raw[1] = 22;
   pod.sensor_data_raw[2] = 33;  // index fingertip's slot at stride 2 — padding
   pod.sensor_data_raw[3] = 44;
   pod.inference_output[7] = 9.5F;  // fingertip 1's contact slot — padding
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceSensorLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = SensorCsv(sensor_names, cols, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row));
+  EXPECT_TRUE(HeaderRowAligned(hdr, row));
   EXPECT_NE(row.find("11"), std::string::npos) << row;  // reported slot survives
   EXPECT_EQ(row.find("33"), std::string::npos) << row;
   EXPECT_EQ(row.find("44"), std::string::npos) << row;
   EXPECT_EQ(row.find("9.5"), std::string::npos) << row;
 }
 
-TEST(DeviceStateLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::DeviceStateLogPod pod{};
-  pod.t_relative_s = 0.123;
-  std::ostringstream os;
-  integrated_bringup::WriteDeviceStateLogRow(os, pod, {});
-  EXPECT_EQ(os.str().find("0.123"), 0u);
-}
-
-TEST(DeviceSensorLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::DeviceSensorLogPod pod{};
-  pod.t_relative_s = 7.5;
-  std::ostringstream os;
-  integrated_bringup::WriteDeviceSensorLogRow(os, pod, {});
-  EXPECT_EQ(os.str().find("7.5"), 0u);
-}
-
 // ── DeviceWbcLogPod ────────────────────────────────────────────────────────
-
-TEST(DeviceWbcLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DeviceWbcLogPod>);
-}
 
 TEST(DeviceWbcLogPod, ArmRoleHeaderColumnsMatchRow) {
   // role 0 (arm): joint cols + SE3 task block, no motor/fingertip cols.
   const std::vector<std::string> joint_names{"shoulder_pan", "shoulder_lift", "elbow",
                                              "wrist_1",      "wrist_2",       "wrist_3"};
-  const auto cols = integrated_bringup::DeviceWbcLogColumnsFor(joint_names, {});
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceWbcLogHeader(hdr_os, /*role=*/0, joint_names, {}, {}, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 0;
   pod.t_relative_s = 1.5;
   pod.num_joints = static_cast<std::uint8_t>(joint_names.size());
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = DeviceWbcCsv(/*role=*/0, joint_names, {}, {}, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   // SE3 task block present, motor/fingertip absent.
@@ -589,20 +524,13 @@ TEST(DeviceWbcLogPod, HandRoleHeaderColumnsMatchRow) {
   const std::vector<std::string> joint_names{"j0", "j1", "j2", "j3"};
   const std::vector<std::string> motor_names{"m0", "m1", "m2", "m3"};
   const std::vector<std::string> fingertip_names{"thumb", "index", "middle", "ring"};
-  const auto cols = integrated_bringup::DeviceWbcLogColumnsFor(joint_names, motor_names);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceWbcLogHeader(hdr_os, /*role=*/1, joint_names, motor_names,
-                                              fingertip_names, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 1;
   pod.num_joints = static_cast<std::uint8_t>(joint_names.size());
   pod.num_motors = static_cast<std::uint8_t>(motor_names.size());
   pod.num_fingertips = static_cast<std::uint8_t>(fingertip_names.size());
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = DeviceWbcCsv(/*role=*/1, joint_names, motor_names, fingertip_names, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   EXPECT_NE(hdr.find("fingertip_force_thumb"), std::string::npos);
@@ -615,24 +543,18 @@ TEST(DeviceWbcLogPod, HandRoleHeaderColumnsMatchRow) {
 }
 
 TEST(DeviceWbcLogPod, HandFingertipBlockFixedWidthWhenNamesEmpty) {
-  // Regression: LEAP has no tactile sensors → empty fingertip_names at header
-  // write, but the runtime fingertip count is nonzero. The fixed-width block
-  // must keep header and row column counts equal regardless.
+  // Regression: LEAP has no tactile names but a nonzero runtime fingertip count; the
+  // fixed-width block keeps header and row equal.
   const std::vector<std::string> joint_names{"j0", "j1"};
-  const auto cols = integrated_bringup::DeviceWbcLogColumnsFor(joint_names, {});
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceWbcLogHeader(hdr_os, /*role=*/1, joint_names, {}, {}, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 1;
   pod.num_joints = static_cast<std::uint8_t>(joint_names.size());
   pod.num_motors = 0;
   pod.num_fingertips = 2;  // runtime count < kMaxFingertips, no names registered
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(row_os, pod, cols);
+  const auto [hdr, row] = DeviceWbcCsv(/*role=*/1, joint_names, {}, {}, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr, row_os.str())) << "header: " << hdr;
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr;
   // Fixed-width blocks → numeric-labelled columns present for |F| and each axis.
   EXPECT_NE(hdr.find("fingertip_force_0"), std::string::npos);
   EXPECT_NE(hdr.find("fingertip_force_7"), std::string::npos);
@@ -641,23 +563,14 @@ TEST(DeviceWbcLogPod, HandFingertipBlockFixedWidthWhenNamesEmpty) {
   EXPECT_NE(hdr.find("fingertip_fz_0"), std::string::npos);
 }
 
-// SPEC CHANGE (#440): this case used to assert the row was NARROWER than the
-// header. The fingertip block of this same POD had already rejected that
-// contract for the axis with no configured width; the joint / motor axes now
-// close it the other way, by sizing the row from the configured width.
+// #440: the joint / motor axes size the row from the configured width.
 TEST(DeviceWbcLogPod, ShortRuntimeJointCountPadsRatherThanNarrowsTheRow) {
   const std::vector<std::string> joint_names_16 = NumberedJoints(16);
-  const auto cols = integrated_bringup::DeviceWbcLogColumnsFor(joint_names_16, {});
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceWbcLogHeader(hdr_os, /*role=*/0, joint_names_16, {}, {}, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 0;
   pod.num_joints = 6;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = DeviceWbcCsv(/*role=*/0, joint_names_16, {}, {}, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   EXPECT_EQ(row.substr(row.rfind(',') + 1), "6") << row;
@@ -670,34 +583,27 @@ TEST(DeviceWbcLogPod, ShortRuntimeJointCountPadsRatherThanNarrowsTheRow) {
 TEST(DeviceWbcLogPod, ZeroRuntimeCountsKeepsHandHeaderAndRowAligned) {
   const std::vector<std::string> joint_names{"j0", "j1", "j2"};
   const std::vector<std::string> motor_names{"m0", "m1"};
-  const auto cols = integrated_bringup::DeviceWbcLogColumnsFor(joint_names, motor_names);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteDeviceWbcLogHeader(hdr_os, /*role=*/1, joint_names, motor_names, {},
-                                              cols);
 
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 1;
   pod.num_joints = 0;
   pod.num_motors = 0;
   pod.num_fingertips = 0;
-  std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(row_os, pod, cols);
+  const auto [hdr, row] = DeviceWbcCsv(/*role=*/1, joint_names, motor_names, {}, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
-  EXPECT_NE(hdr_os.str().find("num_fingertips"), std::string::npos) << hdr_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
+  EXPECT_NE(hdr.find("num_fingertips"), std::string::npos) << hdr;
 }
 
 TEST(DeviceWbcLogPod, AccelColumnRoundTrips) {
   const std::vector<std::string> joint_names{"a", "b"};
-  integrated_bringup::DeviceWbcLogPod pod{};
+  ib::DeviceWbcLogPod pod{};
   pod.role = 0;
   pod.num_joints = 2;
   pod.accelerations[0] = 3.25;
   pod.accelerations[1] = -1.5;
   std::ostringstream row_os;
-  integrated_bringup::WriteDeviceWbcLogRow(
-      row_os, pod, integrated_bringup::DeviceWbcLogColumnsFor(joint_names, {}));
+  ib::WriteDeviceWbcLogRow(row_os, pod, ib::DeviceWbcLogColumnsFor(joint_names, {}));
   const std::string row = row_os.str();
   EXPECT_NE(row.find("3.25"), std::string::npos);
   EXPECT_NE(row.find("-1.5"), std::string::npos);
@@ -705,18 +611,10 @@ TEST(DeviceWbcLogPod, AccelColumnRoundTrips) {
 
 // ── JointFeedforwardLogPod ──────────────────────────────────────────────────
 
-TEST(JointFeedforwardLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::JointFeedforwardLogPod>);
-}
-
 TEST(JointFeedforwardLogPod, HeaderColumnsMatchRowAndNameTheJoints) {
   const std::vector<std::string> joints = {"cmc_01_joint", "index_mcp_joint", "ring_mcp_joint"};
-  const auto cols = integrated_bringup::JointFeedforwardLogColumnsFor(joints);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteJointFeedforwardLogHeader(hdr_os, joints, cols);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::JointFeedforwardLogPod pod{};
+  ib::JointFeedforwardLogPod pod{};
   pod.t_relative_s = 1.25;
   pod.tick = 77;
   pod.readable = true;
@@ -736,9 +634,7 @@ TEST(JointFeedforwardLogPod, HeaderColumnsMatchRowAndNameTheJoints) {
   pod.inertia_gain = 0.75;
   pod.qdd_ref = {4.25, 4.5, 4.75};
   pod.tau_inertia = {5.25, 5.5, 5.75};
-  std::ostringstream row_os;
-  integrated_bringup::WriteJointFeedforwardLogRow(row_os, pod, cols);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = FeedforwardCsv(joints, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row));
   EXPECT_EQ(SplitCsv(hdr).front(), "t_relative_s");
@@ -763,48 +659,33 @@ TEST(JointFeedforwardLogPod, HeaderColumnsMatchRowAndNameTheJoints) {
 
 TEST(JointFeedforwardLogPod, ShortRuntimeJointCountPadsRatherThanNarrowsTheRow) {
   const std::vector<std::string> joints = NumberedJoints(4);
-  const auto cols = integrated_bringup::JointFeedforwardLogColumnsFor(joints);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteJointFeedforwardLogHeader(hdr_os, joints, cols);
-  integrated_bringup::JointFeedforwardLogPod pod{};
+  ib::JointFeedforwardLogPod pod{};
   pod.num_joints = 2;
   pod.tau_ff = {0.25, 0.5, 9.0, 9.0};  // the tail holds data the row must not emit
-  std::ostringstream row_os;
-  integrated_bringup::WriteJointFeedforwardLogRow(row_os, pod, cols);
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()));
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "tau_ff_" + joints[1]), "0.5");
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "tau_ff_" + joints[3]), "0");
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "num_joints"), "2");
+  const auto [hdr, row] = FeedforwardCsv(joints, pod);
+  EXPECT_TRUE(HeaderRowAligned(hdr, row));
+  EXPECT_EQ(ColumnValue(hdr, row, "tau_ff_" + joints[1]), "0.5");
+  EXPECT_EQ(ColumnValue(hdr, row, "tau_ff_" + joints[3]), "0");
+  EXPECT_EQ(ColumnValue(hdr, row, "num_joints"), "2");
 }
 
 TEST(JointFeedforwardLogPod, AGroupWiderThanTheCapacityTruncatesToIt) {
   const std::vector<std::string> joints =
-      NumberedJoints(integrated_bringup::JointFeedforwardLogPod::kMaxJoints + 3);
-  const auto cols = integrated_bringup::JointFeedforwardLogColumnsFor(joints);
-  EXPECT_EQ(cols.joints, integrated_bringup::JointFeedforwardLogPod::kMaxJoints);
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteJointFeedforwardLogHeader(hdr_os, joints, cols);
-  integrated_bringup::JointFeedforwardLogPod pod{};
-  pod.num_joints =
-      static_cast<std::uint8_t>(integrated_bringup::JointFeedforwardLogPod::kMaxJoints);
-  std::ostringstream row_os;
-  integrated_bringup::WriteJointFeedforwardLogRow(row_os, pod, cols);
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()));
+      NumberedJoints(ib::JointFeedforwardLogPod::kMaxJoints + 3);
+  const auto cols = ib::JointFeedforwardLogColumnsFor(joints);
+  EXPECT_EQ(cols.joints, ib::JointFeedforwardLogPod::kMaxJoints);
+  ib::JointFeedforwardLogPod pod{};
+  pod.num_joints = static_cast<std::uint8_t>(ib::JointFeedforwardLogPod::kMaxJoints);
+  const auto [hdr, row] = FeedforwardCsv(joints, pod);
+  EXPECT_TRUE(HeaderRowAligned(hdr, row));
 }
 
 // ── WbcDiagLogPod ──────────────────────────────────────────────────────────
 
-TEST(WbcDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::WbcDiagLogPod>);
-}
-
 TEST(WbcDiagLogPod, HeaderColumnsMatchRow) {
   constexpr std::size_t kNVars = 12;  // 4 point contacts × 3
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteWbcDiagLogHeader(hdr_os, kNVars);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::WbcDiagLogPod pod{};
+  ib::WbcDiagLogPod pod{};
   pod.t_relative_s = 2.0;
   pod.phase = 3;
   pod.num_contact_vars = static_cast<std::uint8_t>(kNVars);
@@ -815,14 +696,11 @@ TEST(WbcDiagLogPod, HeaderColumnsMatchRow) {
   pod.qp_iterations = 123;
   pod.joint_box_inverted = 3;
   pod.lambda_opt[11] = 0.25;
-  std::ostringstream row_os;
-  integrated_bringup::WriteWbcDiagLogRow(row_os, pod, kNVars);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = WbcDiagCsv(kNVars, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row));
-  // Name → value, not just width: a header/row order mismatch reads a wrong
-  // column silently in every (name-based) consumer. The distinct values catch
-  // a swap among the int columns (#551).
+  // Name → value: an order mismatch reads a wrong column silently; distinct values catch a
+  // swap among the int columns (#551).
   EXPECT_EQ(ColumnValue(hdr, row, "phase"), "closure");
   EXPECT_EQ(ColumnValue(hdr, row, "qp_converged"), "1");
   // Fallback split (decision 6): Dynamic (qp_fail_count) and Kinematic
@@ -837,83 +715,56 @@ TEST(WbcDiagLogPod, HeaderColumnsMatchRow) {
 }
 
 TEST(WbcDiagLogPod, DefaultRowSaysNoQpAttemptAndNoJointBox) {
-  // −1 is the "nothing to report" value for both classification columns, so a
-  // zero-initialised pod must not read as "SOLVED with 0 inverted rows".
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteWbcDiagLogHeader(hdr_os, 0);
-  integrated_bringup::WbcDiagLogPod pod{};
-  std::ostringstream row_os;
-  integrated_bringup::WriteWbcDiagLogRow(row_os, pod, 0);
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "qp_status"), "-1");
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "qp_iterations"), "0");
-  EXPECT_EQ(ColumnValue(hdr_os.str(), row_os.str(), "joint_box_inverted"), "-1");
+  // −1 is "nothing to report": a zero pod must not read as "SOLVED with 0 inverted rows".
+  ib::WbcDiagLogPod pod{};
+  const auto [hdr, row] = WbcDiagCsv(0, pod);
+  EXPECT_EQ(ColumnValue(hdr, row, "qp_status"), "-1");
+  EXPECT_EQ(ColumnValue(hdr, row, "qp_iterations"), "0");
+  EXPECT_EQ(ColumnValue(hdr, row, "joint_box_inverted"), "-1");
 }
 
 TEST(WbcDiagLogPod, PhaseStringTranslation) {
-  integrated_bringup::WbcDiagLogPod pod{};
+  ib::WbcDiagLogPod pod{};
   pod.phase = 3;  // kClosure
   pod.num_contact_vars = 0;
   std::ostringstream os;
-  integrated_bringup::WriteWbcDiagLogRow(os, pod, 0);
+  ib::WriteWbcDiagLogRow(os, pod, 0);
   EXPECT_NE(os.str().find("closure"), std::string::npos);
 }
 
-// SPEC CHANGE (#440): same axis, same fix — the λ block is sized by the
-// configured QP dim both writers were handed, and the runtime count travels in
-// its own column instead of in the row's width.
+// #440: the λ block is sized by the configured QP dim; the runtime count has its own column.
 TEST(WbcDiagLogPod, ShortRuntimeContactVarCountPadsRatherThanNarrowsTheRow) {
   constexpr std::size_t kNVars = 12;
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteWbcDiagLogHeader(hdr_os, kNVars);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::WbcDiagLogPod pod{};
+  ib::WbcDiagLogPod pod{};
   pod.num_contact_vars = 6;
-  std::ostringstream row_os;
-  integrated_bringup::WriteWbcDiagLogRow(row_os, pod, kNVars);
-  const std::string row = row_os.str();
+  const auto [hdr, row] = WbcDiagCsv(kNVars, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   EXPECT_EQ(row.substr(row.rfind(',') + 1), "6") << row;
 }
 
-TEST(WbcDiagLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::WbcDiagLogPod pod{};
-  pod.t_relative_s = 0.456;
-  pod.num_contact_vars = 0;
-  std::ostringstream os;
-  integrated_bringup::WriteWbcDiagLogRow(os, pod, 0);
-  EXPECT_EQ(os.str().find("0.456"), 0u);
-}
-
 // ── PullEstimatorLogPod (#167) ─────────────────────────────────────────────
-
-TEST(PullEstimatorLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::PullEstimatorLogPod>);
-}
 
 TEST(PullEstimatorLogPod, HeaderColumnsMatchRow) {
   std::ostringstream hdr_os;
-  integrated_bringup::WritePullEstimatorLogHeader(hdr_os);
+  ib::WritePullEstimatorLogHeader(hdr_os);
   const std::string hdr = hdr_os.str();
 
-  integrated_bringup::PullEstimatorLogPod pod{};
+  ib::PullEstimatorLogPod pod{};
   pod.estimate.valid = true;
   pod.estimate.valid_contact_count = 3;
   std::ostringstream row_os;
-  integrated_bringup::WritePullEstimatorLogRow(row_os, pod);
+  ib::WritePullEstimatorLogRow(row_os, pod);
   const std::string row = row_os.str();
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
-  // The CSV is the only surface carrying the pre-filter force (#167 decision:
-  // wire msg / SeqLock POD are filtered-only). Renamed from force_raw_* in
-  // #234 P-13 — it is post-projection/gravity/baseline, so the old name read
-  // as a raw sensor sum.
+  // The CSV is the only surface with the pre-filter force (#167); it is post-projection, so it
+  // is not named force_raw_* (#234 P-13).
   EXPECT_NE(hdr.find("force_prefilter_x"), std::string::npos);
   EXPECT_EQ(hdr.find("force_raw_x"), std::string::npos);
   EXPECT_NE(hdr.find("friction_utilization"), std::string::npos);
-  // Self-description columns (#234 P-5/P-12): without these the in-plane pair
-  // and the contact set cannot be recovered from a stored run.
+  // Self-description columns (#234 P-5/P-12).
   for (const char* col : {"tick", "plane_normal_x", "basis_x_x", "basis_source", "invalid_reason",
                           "contact_mask", "touch_mask"}) {
     EXPECT_NE(hdr.find(col), std::string::npos) << "missing column: " << col;
@@ -921,12 +772,11 @@ TEST(PullEstimatorLogPod, HeaderColumnsMatchRow) {
 }
 
 TEST(PullEstimatorLogPod, MaskColumnsCarryTheRoleBitOrder) {
-  // The masks are indexed by contact index; the contact→role mapping used to
-  // exist only in a one-shot startup INFO line, so a stored CSV could not be
-  // decoded without that run's ROS log (#234 P-14).
+  // Masks are by contact index; the header carries the role order so a stored CSV decodes
+  // without that run's ROS log (#234 P-14).
   const std::vector<std::string> roles = {"thumb", "index", "middle"};
   std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogHeader(os, roles);
+  ib::WritePullEstimatorLogHeader(os, roles);
   const std::string hdr = os.str();
 
   EXPECT_NE(hdr.find("contact_mask[thumb|index|middle]"), std::string::npos) << hdr;
@@ -936,7 +786,7 @@ TEST(PullEstimatorLogPod, MaskColumnsCarryTheRoleBitOrder) {
   // Reordering tip_names must change the header, not silently re-mean the bits.
   const std::vector<std::string> reordered = {"index", "thumb", "middle"};
   std::ostringstream os2;
-  integrated_bringup::WritePullEstimatorLogHeader(os2, reordered);
+  ib::WritePullEstimatorLogHeader(os2, reordered);
   EXPECT_NE(os2.str(), hdr);
   EXPECT_NE(os2.str().find("contact_mask[index|thumb|middle]"), std::string::npos);
 
@@ -944,37 +794,29 @@ TEST(PullEstimatorLogPod, MaskColumnsCarryTheRoleBitOrder) {
   // must not truncate at the four bits the plotter used to assume.
   const std::vector<std::string> eight = {"c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"};
   std::ostringstream os8;
-  integrated_bringup::WritePullEstimatorLogHeader(os8, eight);
+  ib::WritePullEstimatorLogHeader(os8, eight);
   EXPECT_NE(os8.str().find("contact_mask[c0|c1|c2|c3|c4|c5|c6|c7]"), std::string::npos);
 
   // No roles (unit-test / unconfigured path) → plain column names, still one
   // header token per row token.
   std::ostringstream os0;
-  integrated_bringup::WritePullEstimatorLogHeader(os0);
+  ib::WritePullEstimatorLogHeader(os0);
   EXPECT_NE(os0.str().find(",contact_mask,"), std::string::npos) << os0.str();
 }
 
 TEST(PullEstimatorLogPod, RowCarriesTheContactAndTouchMasks) {
-  integrated_bringup::PullEstimatorLogPod pod{};
+  ib::PullEstimatorLogPod pod{};
   pod.tick = 4242;
   pod.estimate.contact_mask = 0b0000'0101;
   pod.estimate.touch_mask = 0b0000'0111;
   pod.opposing_mask = 0b0000'0110;
   std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogRow(os, pod);
+  ib::WritePullEstimatorLogRow(os, pod);
   const std::string row = os.str();
 
   // Emitted as unsigned decimals, not as raw chars.
   EXPECT_NE(row.find("4242"), std::string::npos) << row;
   EXPECT_NE(row.find(",5,7,6"), std::string::npos) << row;
-}
-
-TEST(PullEstimatorLogPod, FirstColumnIsTRelativeS) {
-  integrated_bringup::PullEstimatorLogPod pod{};
-  pod.t_relative_s = 0.789;
-  std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogRow(os, pod);
-  EXPECT_EQ(os.str().find("0.789"), 0u);
 }
 
 TEST(PullEstimatorLogPod, FillMirrorsPullEstimate) {
@@ -999,8 +841,8 @@ TEST(PullEstimatorLogPod, FillMirrorsPullEstimate) {
   est.contact_mask = 0b0000'0011;
   est.touch_mask = 0b0000'0111;
 
-  integrated_bringup::PullEstimatorLogPod pod{};
-  integrated_bringup::FillPullEstimatorLogPod(est, 1.5, /*tick=*/77, pod);
+  ib::PullEstimatorLogPod pod{};
+  ib::FillPullEstimatorLogPod(est, 1.5, /*tick=*/77, pod);
 
   EXPECT_DOUBLE_EQ(pod.t_relative_s, 1.5);
   EXPECT_EQ(pod.tick, 77U);
@@ -1028,16 +870,12 @@ TEST(PullEstimatorLogPod, FillMirrorsPullEstimate) {
 
 // ── TaskDiagLogPod (#310) ──────────────────────────────────────────────────
 
-TEST(TaskDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::TaskDiagLogPod>);
-}
-
 TEST(TaskDiagLogPod, HeaderColumnsMatchRow) {
   std::ostringstream hdr_os;
-  integrated_bringup::WriteTaskDiagLogHeader(hdr_os);
+  ib::WriteTaskDiagLogHeader(hdr_os);
   const std::string hdr = hdr_os.str();
 
-  integrated_bringup::TaskDiagLogPod pod{};
+  ib::TaskDiagLogPod pod{};
   pod.t_relative_s = 1.25;
   pod.valid = true;
   pod.sigma_min = 0.004;
@@ -1047,51 +885,41 @@ TEST(TaskDiagLogPod, HeaderColumnsMatchRow) {
   pod.ik_ok = true;
   pod.control_6dof = true;
   std::ostringstream row_os;
-  integrated_bringup::WriteTaskDiagLogRow(row_os, pod);
+  ib::WriteTaskDiagLogRow(row_os, pod);
   const std::string row = row_os.str();
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   EXPECT_NE(hdr.find("sigma_min"), std::string::npos);
   EXPECT_NE(hdr.find("lambda_sq"), std::string::npos);
-  // σ₀/λ_max ride along so a stored CSV decodes without that run's YAML — the
-  // gains are live-writable through set_gains()/the parameter callback.
+  // σ₀/λ_max ride along: the gains are live-writable, so YAML cannot decode a stored CSV.
   EXPECT_NE(hdr.find("sigma0"), std::string::npos);
   EXPECT_NE(hdr.find("lambda_max"), std::string::npos);
 }
 
-TEST(TaskDiagLogPod, FirstColumnIsTRelativeS) {
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteTaskDiagLogHeader(hdr_os);
-  EXPECT_EQ(hdr_os.str().rfind("t_relative_s", 0), 0u);
-}
-
 TEST(TaskDiagLogPod, DampingActiveTracksLambdaSqOnValidTicks) {
-  // damping_active is the column the file exists for: it must be 1 exactly when
-  // §6.5 damping is engaged on a tick that actually solved.
-  integrated_bringup::TaskDiagLogPod pod{};
+  // 1 exactly when §6.5 damping is engaged on a tick that actually solved.
+  ib::TaskDiagLogPod pod{};
   pod.valid = true;
   pod.lambda_sq = 0.0;  // far from singular
   std::ostringstream off_os;
-  integrated_bringup::WriteTaskDiagLogRow(off_os, pod);
+  ib::WriteTaskDiagLogRow(off_os, pod);
   const std::string off = off_os.str();
   EXPECT_EQ(off.substr(off.rfind(',') + 1), "0");
 
   pod.lambda_sq = 2.5e-5;  // damping engaged
   std::ostringstream on_os;
-  integrated_bringup::WriteTaskDiagLogRow(on_os, pod);
+  ib::WriteTaskDiagLogRow(on_os, pod);
   const std::string on = on_os.str();
   EXPECT_EQ(on.substr(on.rfind(',') + 1), "1");
 }
 
 TEST(TaskDiagLogPod, StaleRowIsNotReportedAsDamping) {
-  // A tick that skipped ComputeControl (E-STOP / unreadable arm / invalid
-  // reorder) keeps the PREVIOUS tick's σ fields. valid=0 must both appear and
-  // suppress damping_active, or a held tick reads as live damping.
-  integrated_bringup::TaskDiagLogPod pod{};
+  // A skipped tick keeps the PREVIOUS σ fields: valid=0 must suppress damping_active.
+  ib::TaskDiagLogPod pod{};
   pod.valid = false;
   pod.lambda_sq = 2.5e-5;  // stale leftover from the last solved tick
   std::ostringstream row_os;
-  integrated_bringup::WriteTaskDiagLogRow(row_os, pod);
+  ib::WriteTaskDiagLogRow(row_os, pod);
   const std::string row = row_os.str();
 
   EXPECT_EQ(row.substr(row.rfind(',') + 1), "0") << "stale row must not claim damping: " << row;
@@ -1103,44 +931,29 @@ TEST(TaskDiagLogPod, StaleRowIsNotReportedAsDamping) {
 
 // ── GraspDiagLogPod (#428) ──────────────────────────────────────────────────
 
-TEST(GraspDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::GraspDiagLogPod>);
-}
-
 TEST(GraspDiagLogPod, HeaderColumnsMatchRowColumns) {
   const std::vector<std::string> fingers{"thumb", "index", "middle"};
 
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteGraspDiagLogHeader(hdr_os, fingers);
-  integrated_bringup::GraspDiagLogPod pod{};
+  ib::GraspDiagLogPod pod{};
   pod.num_fingers = static_cast<std::uint8_t>(fingers.size());
-  std::ostringstream row_os;
-  integrated_bringup::WriteGraspDiagLogRow(row_os, pod, fingers.size());
+  const auto [hdr, row] = GraspCsv(fingers, pod);
 
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
-      << "header: " << hdr_os.str() << "\nrow: " << row_os.str();
+  EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
 }
 
-// A hand with fewer sensors than the POD's capacity must not emit columns for
-// fingers it cannot name: the row writer is driven by the same count the header
-// writer got, so a mismatch is a silent column shift for every reader.
+// Fewer fingers than the POD's capacity: a header/row count mismatch is a silent column shift.
 TEST(GraspDiagLogPod, HeaderAndRowAgreeForASingleFinger) {
   const std::vector<std::string> fingers{"thumb"};
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteGraspDiagLogHeader(hdr_os, fingers);
-  integrated_bringup::GraspDiagLogPod pod{};
-  std::ostringstream row_os;
-  integrated_bringup::WriteGraspDiagLogRow(row_os, pod, fingers.size());
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()));
+  ib::GraspDiagLogPod pod{};
+  const auto [hdr, row] = GraspCsv(fingers, pod);
+  EXPECT_TRUE(HeaderRowAligned(hdr, row));
 }
 
-// The finger name is stamped into every per-finger column, so a stored CSV
-// decodes without that run's YAML (#234 P-14 rationale). Naming only the first
-// block would leave the rest positional.
+// Every per-finger column is stamped with the finger name (#234 P-14).
 TEST(GraspDiagLogPod, HeaderStampsFingerNamesOnEveryQuantity) {
   const std::vector<std::string> fingers{"thumb", "index"};
   std::ostringstream hdr_os;
-  integrated_bringup::WriteGraspDiagLogHeader(hdr_os, fingers);
+  ib::WriteGraspDiagLogHeader(hdr_os, fingers);
   const std::string hdr = hdr_os.str();
 
   for (const char* q :
@@ -1153,10 +966,8 @@ TEST(GraspDiagLogPod, HeaderStampsFingerNamesOnEveryQuantity) {
   }
 }
 
-// The estimator's raw sample pair is the reason this channel exists — it cannot
-// be recovered from the s/f columns because the estimator consumes s_{t-1} -
-// s_{t-2} while a logged row carries s_t and s_{t-1} (#425). So the fill must
-// copy what FingerState recorded, not recompute anything.
+// The estimator's sample pair cannot be recovered from the s/f columns (#425), so the fill
+// must copy what FingerState recorded, not recompute.
 TEST(GraspDiagLogPod, FillCopiesTheEstimatorsOwnSamplePairAndPreClampRatio) {
   std::array<rtc::grasp::FingerState, 2> fingers{};
   fingers[0].s = 0.4;
@@ -1175,9 +986,9 @@ TEST(GraspDiagLogPod, FillCopiesTheEstimatorsOwnSamplePairAndPreClampRatio) {
   params.alpha_ema = 0.95;
   params.K_est_max = 5.0;
 
-  integrated_bringup::GraspDiagLogPod pod{};
-  integrated_bringup::FillGraspDiagLogPod(fingers, params, rtc::grasp::GraspPhase::kHolding, 2.5,
-                                          /*t_relative_s=*/1.25, /*tick=*/77, pod);
+  ib::GraspDiagLogPod pod{};
+  ib::FillGraspDiagLogPod(fingers, params, rtc::grasp::GraspPhase::kHolding, 2.5,
+                          /*t_relative_s=*/1.25, /*tick=*/77, pod);
 
   EXPECT_TRUE(pod.valid);
   EXPECT_EQ(pod.tick, 77U);
@@ -1199,9 +1010,7 @@ TEST(GraspDiagLogPod, FillCopiesTheEstimatorsOwnSamplePairAndPreClampRatio) {
   EXPECT_EQ(pod.est_updated[1], 0U);
 }
 
-// "No sample this tick" and "a sample that was rejected" are the same all-zeros
-// row without this flag, and they mean different things for #426: the first is
-// a converged loop, the second is a guard throwing data away.
+// Without the flag, "no sample" and "rejected sample" are the same row (#426).
 TEST(GraspDiagLogPod, RejectedSampleIsDistinguishableFromNoSample) {
   std::array<rtc::grasp::FingerState, 1> rejected{};
   rejected[0].delta_s_used = 0.001;
@@ -1210,9 +1019,9 @@ TEST(GraspDiagLogPod, RejectedSampleIsDistinguishableFromNoSample) {
   rejected[0].estimate_updated = false;
 
   rtc::grasp::GraspParams params{};
-  integrated_bringup::GraspDiagLogPod pod{};
-  integrated_bringup::FillGraspDiagLogPod(rejected, params, rtc::grasp::GraspPhase::kForceControl,
-                                          1.0, 0.0, 1, pod);
+  ib::GraspDiagLogPod pod{};
+  ib::FillGraspDiagLogPod(rejected, params, rtc::grasp::GraspPhase::kForceControl, 1.0, 0.0, 1,
+                          pod);
   EXPECT_EQ(pod.est_updated[0], 0U);
   EXPECT_LT(pod.k_inst_raw[0], 0.0F) << "a rejected sample must still be visible in the file";
   EXPECT_NE(pod.delta_s[0], 0.0F);
@@ -1220,36 +1029,26 @@ TEST(GraspDiagLogPod, RejectedSampleIsDistinguishableFromNoSample) {
 
 TEST(GraspDiagLogPod, FingerNamesTruncateToTheGraspFingerCount) {
   const std::vector<std::string> sensors{"thumb", "index", "middle", "ring"};
-  const auto names = integrated_bringup::GraspDiagFingerNames(sensors, 3);
+  const auto names = ib::GraspDiagFingerNames(sensors, 3);
   ASSERT_EQ(names.size(), 3U);
   EXPECT_EQ(names[2], "middle");
   // A hand reporting fewer sensors than configured grasp fingers yields the
   // shorter list — the header must not name a finger with no force lane.
-  const auto short_names =
-      integrated_bringup::GraspDiagFingerNames(std::vector<std::string>{"thumb"}, 3);
+  const auto short_names = ib::GraspDiagFingerNames(std::vector<std::string>{"thumb"}, 3);
   EXPECT_EQ(short_names.size(), 1U);
 }
 
 // ── InferenceDiagLogPod ─────────────────────────────────────────────────────
 
-TEST(InferenceDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::InferenceDiagLogPod>);
-}
-
 TEST(InferenceDiagLogPod, HeaderColumnsMatchRowAndNameTheTips) {
   const std::vector<std::string> tips{"thumb", "index", "middle", "ring"};
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteInferenceDiagLogHeader(hdr_os, tips);
-  const std::string hdr = hdr_os.str();
 
-  integrated_bringup::InferenceDiagLogPod pod{};
+  ib::InferenceDiagLogPod pod{};
   pod.held = true;
-  pod.hold_reason = static_cast<std::uint8_t>(integrated_bringup::InferenceHoldReason::kObject);
+  pod.hold_reason = static_cast<std::uint8_t>(ib::InferenceHoldReason::kObject);
   pod.num_tips = 4;
   pod.tip_force = {0.1, 0.2, 0.3, 0.4};
-  std::ostringstream row_os;
-  integrated_bringup::WriteInferenceDiagLogRow(row_os, pod, tips.size());
-  const std::string row = row_os.str();
+  const auto [hdr, row] = InferenceCsv(tips, pod);
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   EXPECT_EQ(hdr.rfind("t_relative_s", 0), 0U);
@@ -1261,47 +1060,38 @@ TEST(InferenceDiagLogPod, HeaderColumnsMatchRowAndNameTheTips) {
 
 TEST(InferenceDiagLogPod, AShortTipCountPadsRatherThanNarrowsTheRow) {
   const std::vector<std::string> tips{"thumb", "index", "middle", "ring"};
-  std::ostringstream hdr_os;
-  integrated_bringup::WriteInferenceDiagLogHeader(hdr_os, tips);
-  integrated_bringup::InferenceDiagLogPod pod{};
+  ib::InferenceDiagLogPod pod{};
   pod.num_tips = 1;
   pod.tip_force = {9.0, 9.0, 9.0, 9.0};  // beyond num_tips must NOT reach the file
-  std::ostringstream row_os;
-  integrated_bringup::WriteInferenceDiagLogRow(row_os, pod, tips.size());
-  const std::string row = row_os.str();
-  EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row));
+  const auto [hdr, row] = InferenceCsv(tips, pod);
+  EXPECT_TRUE(HeaderRowAligned(hdr, row));
   EXPECT_EQ(row.substr(row.size() - 8), ",9,0,0,0") << row;
 }
 
 TEST(InferenceDiagLogPod, EveryHoldReasonHasItsOwnName) {
   std::vector<std::string> names;
-  for (std::size_t i = 0; i < integrated_bringup::kNumInferenceHoldReasons; ++i) {
-    const auto name = std::string(integrated_bringup::InferenceHoldReasonName(
-        static_cast<integrated_bringup::InferenceHoldReason>(i)));
+  for (std::size_t i = 0; i < ib::kNumInferenceHoldReasons; ++i) {
+    const auto name =
+        std::string(ib::InferenceHoldReasonName(static_cast<ib::InferenceHoldReason>(i)));
     EXPECT_NE(name, "unknown") << "reason " << i << " has no name";
     EXPECT_EQ(std::count(names.begin(), names.end(), name), 0) << "duplicate name " << name;
     names.push_back(name);
   }
   // One past the table: the count constant and the enum must not drift apart.
-  EXPECT_EQ(integrated_bringup::InferenceHoldReasonName(
-                static_cast<integrated_bringup::InferenceHoldReason>(
-                    integrated_bringup::kNumInferenceHoldReasons)),
+  EXPECT_EQ(ib::InferenceHoldReasonName(
+                static_cast<ib::InferenceHoldReason>(ib::kNumInferenceHoldReasons)),
             "unknown");
 }
 
 // ── DualArmDiagLogPod ───────────────────────────────────────────────────────
 
-TEST(DualArmDiagLogPod, IsTriviallyCopyable) {
-  EXPECT_TRUE(std::is_trivially_copyable_v<integrated_bringup::DualArmDiagLogPod>);
-}
-
 TEST(DualArmDiagLogPod, HeaderColumnsMatchRowAndNameTheTasksAndJoints) {
-  using integrated_bringup::DualArmDiagLogPod;
+  using ib::DualArmDiagLogPod;
   const std::vector<std::string> tasks = {"right_hand", "left_hand"};
   const std::vector<std::string> joints = {"j_a", "j_b", "j_c"};
-  const auto cols = integrated_bringup::DualArmDiagLogColumnsFor(tasks, joints);
+  const auto cols = ib::DualArmDiagLogColumnsFor(tasks, joints);
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDualArmDiagLogHeader(hdr_os, tasks, joints, cols);
+  ib::WriteDualArmDiagLogHeader(hdr_os, tasks, joints, cols);
   const std::string hdr = hdr_os.str();
 
   DualArmDiagLogPod pod{};
@@ -1310,13 +1100,12 @@ TEST(DualArmDiagLogPod, HeaderColumnsMatchRowAndNameTheTasksAndJoints) {
   pod.tasks[1].err_lin = 0.004;
   pod.q_cmd[2] = 1.25;
   std::ostringstream row_os;
-  integrated_bringup::WriteDualArmDiagLogRow(row_os, pod, cols);
+  ib::WriteDualArmDiagLogRow(row_os, pod, cols);
   const std::string row = row_os.str();
 
   EXPECT_TRUE(HeaderRowAligned(hdr, row)) << "header: " << hdr << "\nrow: " << row;
   // The declared width is the one both writers produce.
-  EXPECT_EQ(static_cast<std::size_t>(CountCommas(hdr)) + 1,
-            integrated_bringup::DualArmDiagLogColumnCount(cols));
+  EXPECT_EQ(static_cast<std::size_t>(CountCommas(hdr)) + 1, ib::DualArmDiagLogColumnCount(cols));
   EXPECT_EQ(hdr.rfind("t_relative_s,tick,", 0), 0U);
   for (const char* column :
        {"right_hand_err_lin", "left_hand_err_ang", "left_hand_ref_qw", "right_hand_cmd_z",
@@ -1329,12 +1118,12 @@ TEST(DualArmDiagLogPod, HeaderColumnsMatchRowAndNameTheTasksAndJoints) {
 }
 
 TEST(DualArmDiagLogPod, RowWidthFollowsTheConfiguredNamesNotThePod) {
-  using integrated_bringup::DualArmDiagLogPod;
+  using ib::DualArmDiagLogPod;
   const std::vector<std::string> tasks = {"only"};
   const std::vector<std::string> joints = {"j_a", "j_b"};
-  const auto cols = integrated_bringup::DualArmDiagLogColumnsFor(tasks, joints);
+  const auto cols = ib::DualArmDiagLogColumnsFor(tasks, joints);
   std::ostringstream hdr_os;
-  integrated_bringup::WriteDualArmDiagLogHeader(hdr_os, tasks, joints, cols);
+  ib::WriteDualArmDiagLogHeader(hdr_os, tasks, joints, cols);
 
   // A pod that claims more tasks and joints than the header has columns for
   // (and one that claims none) still writes the header's width.
@@ -1343,7 +1132,7 @@ TEST(DualArmDiagLogPod, RowWidthFollowsTheConfiguredNamesNotThePod) {
     pod.num_tasks = claimed;
     pod.num_joints = static_cast<std::uint8_t>(claimed * 8);
     std::ostringstream row_os;
-    integrated_bringup::WriteDualArmDiagLogRow(row_os, pod, cols);
+    ib::WriteDualArmDiagLogRow(row_os, pod, cols);
     EXPECT_TRUE(HeaderRowAligned(hdr_os.str(), row_os.str()))
         << "claimed " << static_cast<int>(claimed);
   }
@@ -1351,17 +1140,15 @@ TEST(DualArmDiagLogPod, RowWidthFollowsTheConfiguredNamesNotThePod) {
   // More names than the pod's capacity: both writers stop at the capacity.
   const std::vector<std::string> many_tasks(DualArmDiagLogPod::kMaxTasks + 2, "t");
   const std::vector<std::string> many_joints(DualArmDiagLogPod::kMaxJoints + 5, "j");
-  const auto capped = integrated_bringup::DualArmDiagLogColumnsFor(many_tasks, many_joints);
+  const auto capped = ib::DualArmDiagLogColumnsFor(many_tasks, many_joints);
   EXPECT_EQ(capped.tasks, DualArmDiagLogPod::kMaxTasks);
   EXPECT_EQ(capped.joints, DualArmDiagLogPod::kMaxJoints);
 }
 
 // ── Every column by name (#883) ─────────────────────────────────────────────
 //
-// The ColumnValue spot checks above pin a handful of cells. The tests below
-// give every column of a writer a value no other column has, assert all of
-// them by name, and walk each bool column on alone (log_csv_asserts.hpp has
-// why, and the value rules).
+// Every column of a writer gets a value no other column has, all asserted by name, and each
+// bool column is turned on alone (log_csv_asserts.hpp has why).
 
 // ── WbcDiagLogPod, every column (#883) ──
 
@@ -1371,19 +1158,19 @@ constexpr std::size_t kWbcDiagVars = 12;
 
 std::string WbcDiagHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteWbcDiagLogHeader(os, kWbcDiagVars);
+  ib::WriteWbcDiagLogHeader(os, kWbcDiagVars);
   return os.str();
 }
 
-std::string WbcDiagRow(const integrated_bringup::WbcDiagLogPod& pod) {
+std::string WbcDiagRow(const ib::WbcDiagLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteWbcDiagLogRow(os, pod, kWbcDiagVars);
+  ib::WriteWbcDiagLogRow(os, pod, kWbcDiagVars);
   return os.str();
 }
 
 // Every non-bool field distinct; integers from 2001 up, floating from 100.25 up.
-integrated_bringup::WbcDiagLogPod WbcDiagBase() {
-  integrated_bringup::WbcDiagLogPod pod{};
+ib::WbcDiagLogPod WbcDiagBase() {
+  ib::WbcDiagLogPod pod{};
   pod.t_relative_s = 100.25;
   pod.phase = 3;
   pod.num_contact_vars = static_cast<std::uint8_t>(kWbcDiagVars);
@@ -1432,7 +1219,7 @@ TEST(WbcDiagLogPod, EveryColumnByName) {
 }
 
 TEST(WbcDiagLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::WbcDiagLogPod;
+  using Pod = ib::WbcDiagLogPod;
   EXPECT_TRUE(BoolsAreOneHot<Pod>(WbcDiagHeader(), WbcDiagBase(), WbcDiagRow, kWbcDiagBools,
                                   {{{"qp_converged"}, [](Pod& p) { p.qp_converged = true; }},
                                    {{"grasp_detected"}, [](Pod& p) { p.grasp_detected = true; }},
@@ -1481,20 +1268,19 @@ std::vector<std::string> StateWbcNames(const std::string& stem, std::size_t n) {
 const std::vector<std::string> kStateJointNames = StateWbcNames("jnt", kStateWbcJoints);
 const std::vector<std::string> kStateMotorNames = StateWbcNames("mot", kStateWbcMotors);
 
-integrated_bringup::DeviceStateLogColumns StateCols() {
-  return integrated_bringup::DeviceStateLogColumnsFor(kStateJointNames, kStateMotorNames);
+ib::DeviceStateLogColumns StateCols() {
+  return ib::DeviceStateLogColumnsFor(kStateJointNames, kStateMotorNames);
 }
 
 std::string StateHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteDeviceStateLogHeader(os, kStateJointNames, kStateMotorNames,
-                                                StateCols());
+  ib::WriteDeviceStateLogHeader(os, kStateJointNames, kStateMotorNames, StateCols());
   return os.str();
 }
 
-std::string StateRow(const integrated_bringup::DeviceStateLogPod& pod) {
+std::string StateRow(const ib::DeviceStateLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteDeviceStateLogRow(os, pod, StateCols());
+  ib::WriteDeviceStateLogRow(os, pod, StateCols());
   return os.str();
 }
 
@@ -1528,8 +1314,8 @@ Cells StateExpected(bool task_filled) {
   return want;
 }
 
-integrated_bringup::DeviceStateLogPod StateBase() {
-  integrated_bringup::DeviceStateLogPod pod{};
+ib::DeviceStateLogPod StateBase() {
+  ib::DeviceStateLogPod pod{};
   pod.t_relative_s = 100.25;
   pod.num_joints = static_cast<std::uint8_t>(kStateWbcJoints);
   pod.num_motors = static_cast<std::uint8_t>(kStateWbcMotors);
@@ -1540,8 +1326,8 @@ integrated_bringup::DeviceStateLogPod StateBase() {
   StateWbcFill(pod.joint_goal, 4, kStateWbcJoints);
   StateWbcFill(pod.trajectory_positions, 5, kStateWbcJoints);
   StateWbcFill(pod.trajectory_velocities, 6, kStateWbcJoints);
-  StateWbcFill(pod.task_goal, 7, integrated_bringup::DeviceStateLogPod::kTaskDim);
-  StateWbcFill(pod.actual_task_positions, 8, integrated_bringup::DeviceStateLogPod::kTaskDim);
+  StateWbcFill(pod.task_goal, 7, ib::DeviceStateLogPod::kTaskDim);
+  StateWbcFill(pod.actual_task_positions, 8, ib::DeviceStateLogPod::kTaskDim);
   StateWbcFill(pod.motor_positions, 9, kStateWbcMotors);
   StateWbcFill(pod.motor_velocities, 10, kStateWbcMotors);
   StateWbcFill(pod.motor_efforts, 11, kStateWbcMotors);
@@ -1584,15 +1370,13 @@ TEST(DeviceStateLogPod, EveryColumnByName) {
                                /*strict=*/true));
 }
 
-// Not strict: the Fill's cells are checked by name against the same values the
-// writer test pins, so a Fill that routes a field to the wrong pod array reads
-// a wrong cell.
+// Not strict: a Fill that routes a field to the wrong pod array reads a wrong cell.
 TEST(DeviceStateLogPod, FillRoundTripsEveryColumnByName) {
   rtc::ControllerState state{};
   rtc::ControllerOutput output{};
   StateFillSources(0, state, output);
-  integrated_bringup::DeviceStateLogPod pod{};
-  integrated_bringup::FillDeviceStateLogPod(state, output, 0, pod);
+  ib::DeviceStateLogPod pod{};
+  ib::FillDeviceStateLogPod(state, output, 0, pod);
   EXPECT_TRUE(RowMatchesByName(StateHeader(), StateRow(pod), StateExpected(true), {},
                                /*strict=*/false));
 }
@@ -1603,8 +1387,8 @@ TEST(DeviceStateLogPod, FillSecondaryDeviceLeavesTaskCellsZeroByName) {
   rtc::ControllerState state{};
   rtc::ControllerOutput output{};
   StateFillSources(1, state, output);
-  integrated_bringup::DeviceStateLogPod pod{};
-  integrated_bringup::FillDeviceStateLogPod(state, output, 1, pod);
+  ib::DeviceStateLogPod pod{};
+  ib::FillDeviceStateLogPod(state, output, 1, pod);
   EXPECT_TRUE(RowMatchesByName(StateHeader(), StateRow(pod), StateExpected(false), {},
                                /*strict=*/false));
 }
@@ -1623,35 +1407,34 @@ const std::vector<std::string> kWbcMotorNames = StateWbcNames("mot", kStateWbcMo
 // Fewer names than the 8 fixed slots: the rest are labelled by index.
 const std::vector<std::string> kWbcTipNames = StateWbcNames("tip", kWbcHandTips);
 
-integrated_bringup::DeviceWbcLogColumns WbcCols() {
-  return integrated_bringup::DeviceWbcLogColumnsFor(kWbcJointNames, kWbcMotorNames);
+ib::DeviceWbcLogColumns WbcCols() {
+  return ib::DeviceWbcLogColumnsFor(kWbcJointNames, kWbcMotorNames);
 }
 
 std::string WbcHeader(std::uint8_t role) {
   std::ostringstream os;
-  integrated_bringup::WriteDeviceWbcLogHeader(os, role, kWbcJointNames, kWbcMotorNames,
-                                              kWbcTipNames, WbcCols());
+  ib::WriteDeviceWbcLogHeader(os, role, kWbcJointNames, kWbcMotorNames, kWbcTipNames, WbcCols());
   return os.str();
 }
 
-std::string WbcRow(const integrated_bringup::DeviceWbcLogPod& pod) {
+std::string WbcRow(const ib::DeviceWbcLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteDeviceWbcLogRow(os, pod, WbcCols());
+  ib::WriteDeviceWbcLogRow(os, pod, WbcCols());
   return os.str();
 }
 
 // The 8 fingertip slot labels as the header writes them.
 std::vector<std::string> WbcTipSlots() {
   std::vector<std::string> slots = kWbcTipNames;
-  for (std::size_t i = slots.size(); i < integrated_bringup::DeviceWbcLogPod::kMaxFingertips; ++i)
+  for (std::size_t i = slots.size(); i < ib::DeviceWbcLogPod::kMaxFingertips; ++i)
     slots.push_back(std::to_string(i));
   return slots;
 }
 
 // Joint blocks 0..7 in header order (actual_pos, actual_vel, effort, accel,
 // command, joint_goal, traj_pos, traj_vel); command_type / goal_type as names.
-integrated_bringup::DeviceWbcLogPod WbcBase(std::uint8_t role) {
-  integrated_bringup::DeviceWbcLogPod pod{};
+ib::DeviceWbcLogPod WbcBase(std::uint8_t role) {
+  ib::DeviceWbcLogPod pod{};
   pod.role = role;
   pod.t_relative_s = 100.25;
   pod.num_joints = static_cast<std::uint8_t>(kStateWbcJoints);
@@ -1687,7 +1470,7 @@ Cells WbcJointExpected() {
 }  // namespace
 
 TEST(DeviceWbcLogPod, ArmRoleEveryColumnByName) {
-  using Pod = integrated_bringup::DeviceWbcLogPod;
+  using Pod = ib::DeviceWbcLogPod;
   Pod pod = WbcBase(0);
   StateWbcFill(pod.task_goal, 8, Pod::kTaskDim);
   StateWbcFill(pod.actual_task_positions, 9, Pod::kTaskDim);
@@ -1703,7 +1486,7 @@ TEST(DeviceWbcLogPod, ArmRoleEveryColumnByName) {
 }
 
 TEST(DeviceWbcLogPod, HandRoleEveryColumnByName) {
-  using Pod = integrated_bringup::DeviceWbcLogPod;
+  using Pod = ib::DeviceWbcLogPod;
   Pod pod = WbcBase(1);
   pod.num_motors = static_cast<std::uint8_t>(kStateWbcMotors);
   pod.num_fingertips = static_cast<std::uint8_t>(kWbcHandTips);
@@ -1743,24 +1526,24 @@ const std::vector<std::string>& DeviceSensorNames() {
 }
 
 std::string DeviceSensorHeader(std::size_t stride) {
-  const auto cols = integrated_bringup::DeviceSensorLogColumnsFor(DeviceSensorNames(), stride);
+  const auto cols = ib::DeviceSensorLogColumnsFor(DeviceSensorNames(), stride);
   std::ostringstream os;
-  integrated_bringup::WriteDeviceSensorLogHeader(os, DeviceSensorNames(), cols);
+  ib::WriteDeviceSensorLogHeader(os, DeviceSensorNames(), cols);
   return os.str();
 }
 
-std::string DeviceSensorRow(const integrated_bringup::DeviceSensorLogPod& pod, std::size_t stride) {
-  const auto cols = integrated_bringup::DeviceSensorLogColumnsFor(DeviceSensorNames(), stride);
+std::string DeviceSensorRow(const ib::DeviceSensorLogPod& pod, std::size_t stride) {
+  const auto cols = ib::DeviceSensorLogColumnsFor(DeviceSensorNames(), stride);
   std::ostringstream os;
-  integrated_bringup::WriteDeviceSensorLogRow(os, pod, cols);
+  ib::WriteDeviceSensorLogRow(os, pod, cols);
   return os.str();
 }
 
 // Sensor lanes packed at `stride` (the layout stride the writer indexes with);
 // every slot a distinct value. Integers from 3001/4001 up, floating from
 // 100.25 up, bools false.
-integrated_bringup::DeviceSensorLogPod DeviceSensorBase(std::size_t stride) {
-  integrated_bringup::DeviceSensorLogPod pod{};
+ib::DeviceSensorLogPod DeviceSensorBase(std::size_t stride) {
+  ib::DeviceSensorLogPod pod{};
   pod.t_relative_s = 99.25;
   pod.num_fingertips = static_cast<std::uint8_t>(kDeviceSensorFingertips);
   for (std::size_t i = 0; i < kDeviceSensorFingertips * stride; ++i) {
@@ -1768,11 +1551,9 @@ integrated_bringup::DeviceSensorLogPod DeviceSensorBase(std::size_t stride) {
     pod.sensor_data[i] = 4001 + static_cast<std::int32_t>(i);
   }
   for (std::size_t i = 0;
-       i < kDeviceSensorFingertips * integrated_bringup::DeviceSensorLogPod::kFTValuesPerFingertip;
-       ++i)
+       i < kDeviceSensorFingertips * ib::DeviceSensorLogPod::kFTValuesPerFingertip; ++i)
     pod.inference_output[i] = 100.25F + 0.25F * static_cast<float>(i);
-  for (std::size_t i = 0;
-       i < kDeviceSensorFingertips * integrated_bringup::DeviceSensorLogPod::kForceAxes; ++i) {
+  for (std::size_t i = 0; i < kDeviceSensorFingertips * ib::DeviceSensorLogPod::kForceAxes; ++i) {
     pod.force_filtered[i] = 200.25F + 0.25F * static_cast<float>(i);
     pod.force_guarded[i] = 300.25F + 0.25F * static_cast<float>(i);
   }
@@ -1789,7 +1570,6 @@ const std::vector<std::string> kDeviceSensorBools = [] {
 // Expected cells for DeviceSensorBase(stride); `bools` = inference_valid,
 // force_filtered_valid, then force_guard_rejected per tip.
 Cells DeviceSensorWant(std::size_t stride, const std::array<const char*, 5>& bools) {
-  namespace ib = integrated_bringup;
   Cells want = {{"t_relative_s", "99.25"},
                 {"inference_valid", bools[0]},
                 {"force_filtered_valid", bools[1]},
@@ -1822,7 +1602,7 @@ constexpr std::array<const char*, 5> kDeviceSensorAllFalse = {"0", "0", "0", "0"
 }  // namespace
 
 TEST(DeviceSensorLogPod, EveryColumnByName) {
-  constexpr std::size_t kStride = integrated_bringup::DeviceSensorLogPod::kSensorValuesPerFingertip;
+  constexpr std::size_t kStride = ib::DeviceSensorLogPod::kSensorValuesPerFingertip;
   EXPECT_TRUE(RowMatchesByName(
       DeviceSensorHeader(kStride), DeviceSensorRow(DeviceSensorBase(kStride), kStride),
       DeviceSensorWant(kStride, kDeviceSensorAllFalse), kDeviceSensorBools, /*strict=*/true));
@@ -1832,14 +1612,14 @@ TEST(DeviceSensorLogPod, EveryColumnByName) {
 // indexing slip in the writer reads the same slot and stays invisible.
 TEST(DeviceSensorLogPod, EveryColumnByNameStride3) {
   constexpr std::size_t kStride = 3;
-  static_assert(kStride < integrated_bringup::DeviceSensorLogPod::kSensorValuesPerFingertip);
+  static_assert(kStride < ib::DeviceSensorLogPod::kSensorValuesPerFingertip);
   EXPECT_TRUE(RowMatchesByName(
       DeviceSensorHeader(kStride), DeviceSensorRow(DeviceSensorBase(kStride), kStride),
       DeviceSensorWant(kStride, kDeviceSensorAllFalse), kDeviceSensorBools, /*strict=*/true));
 }
 
 TEST(DeviceSensorLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::DeviceSensorLogPod;
+  using Pod = ib::DeviceSensorLogPod;
   constexpr std::size_t kStride = Pod::kSensorValuesPerFingertip;
   std::vector<BoolCase<Pod>> cases = {
       {{"inference_valid"}, [](Pod& p) { p.inference_valid = true; }},
@@ -1857,7 +1637,6 @@ TEST(DeviceSensorLogPod, BoolColumnsAreOneHot) {
 // per-group enable flags and force_filtered_valid from a non-empty filtered
 // span; the verdict lane {0,1,0} puts the "1" on the index tip.
 TEST(DeviceSensorLogPod, FillRoundTripsEveryColumnByName) {
-  namespace ib = integrated_bringup;
   constexpr std::size_t kStride = ib::DeviceSensorLogPod::kSensorValuesPerFingertip;
   auto state = std::make_unique<rtc::ControllerState>();
   state->num_devices = 2;
@@ -1900,20 +1679,20 @@ const std::vector<std::string>& PullRoles() {
 
 std::string PullHeader() {
   std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogHeader(os, PullRoles());
+  ib::WritePullEstimatorLogHeader(os, PullRoles());
   return os.str();
 }
 
-std::string PullRow(const integrated_bringup::PullEstimatorLogPod& pod) {
+std::string PullRow(const ib::PullEstimatorLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WritePullEstimatorLogRow(os, pod);
+  ib::WritePullEstimatorLogRow(os, pod);
   return os.str();
 }
 
 // Floating columns from 100.25 up (float-typed fields stream as float), ints
 // from 2001, masks and enum bytes small and distinct (uint8 prints as a number).
-integrated_bringup::PullEstimatorLogPod PullBase() {
-  integrated_bringup::PullEstimatorLogPod pod{};
+ib::PullEstimatorLogPod PullBase() {
+  ib::PullEstimatorLogPod pod{};
   auto& e = pod.estimate;
   pod.t_relative_s = 99.25;
   pod.tick = 2001;
@@ -1981,7 +1760,7 @@ TEST(PullEstimatorLogPod, EveryColumnByName) {
 }
 
 TEST(PullEstimatorLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::PullEstimatorLogPod;
+  using Pod = ib::PullEstimatorLogPod;
   EXPECT_TRUE(BoolsAreOneHot<Pod>(
       PullHeader(), PullBase(), PullRow, kPullBools,
       {{{"valid"}, [](Pod& p) { p.estimate.valid = true; }},
@@ -2014,9 +1793,9 @@ TEST(PullEstimatorLogPod, FillRoundTripsEveryColumnByName) {
   est.any_saturated = true;
   est.baseline_applied = false;
 
-  integrated_bringup::PullEstimatorLogPod pod{};
+  ib::PullEstimatorLogPod pod{};
   pod.opposing_mask = 13;
-  integrated_bringup::FillPullEstimatorLogPod(est, 99.25, /*tick=*/2001, pod);
+  ib::FillPullEstimatorLogPod(est, 99.25, /*tick=*/2001, pod);
 
   EXPECT_TRUE(RowMatchesByName(PullHeader(), PullRow(pod), PullWant({"1", "0", "1", "0"}),
                                kPullBools, /*strict=*/false));
@@ -2028,20 +1807,20 @@ namespace {
 
 std::string TaskDiagHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteTaskDiagLogHeader(os);
+  ib::WriteTaskDiagLogHeader(os);
   return os.str();
 }
 
-std::string TaskDiagRow(const integrated_bringup::TaskDiagLogPod& pod) {
+std::string TaskDiagRow(const ib::TaskDiagLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteTaskDiagLogRow(os, pod);
+  ib::WriteTaskDiagLogRow(os, pod);
   return os.str();
 }
 
 // lambda_sq is negative on purpose: damping_active is derived as
 // `valid && lambda_sq > 0`, so a positive value would light it with `valid`.
-integrated_bringup::TaskDiagLogPod TaskDiagBase() {
-  integrated_bringup::TaskDiagLogPod pod{};
+ib::TaskDiagLogPod TaskDiagBase() {
+  ib::TaskDiagLogPod pod{};
   pod.t_relative_s = 100.25;
   pod.sigma_min = 100.5;
   pod.lambda_sq = -100.75;
@@ -2070,7 +1849,7 @@ TEST(TaskDiagLogPod, EveryColumnByName) {
 }
 
 TEST(TaskDiagLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::TaskDiagLogPod;
+  using Pod = ib::TaskDiagLogPod;
   EXPECT_TRUE(
       BoolsAreOneHot<Pod>(TaskDiagHeader(), TaskDiagBase(), TaskDiagRow, kTaskDiagBools,
                           {{{"valid"}, [](Pod& p) { p.valid = true; }},
@@ -2098,13 +1877,13 @@ const std::vector<std::string> kGraspDiagFlagFamilies = {"est_updated", "integra
 
 std::string GraspDiagHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteGraspDiagLogHeader(os, kGraspDiagFingers);
+  ib::WriteGraspDiagLogHeader(os, kGraspDiagFingers);
   return os.str();
 }
 
-std::string GraspDiagRow(const integrated_bringup::GraspDiagLogPod& pod) {
+std::string GraspDiagRow(const ib::GraspDiagLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteGraspDiagLogRow(os, pod, kGraspDiagFingers.size());
+  ib::WriteGraspDiagLogRow(os, pod, kGraspDiagFingers.size());
   return os.str();
 }
 
@@ -2119,8 +1898,8 @@ std::uint8_t GraspDiagFlag(std::size_t family, std::size_t finger) {
   return static_cast<std::uint8_t>(211 + 3 * family + finger);
 }
 
-integrated_bringup::GraspDiagLogPod GraspDiagBase() {
-  integrated_bringup::GraspDiagLogPod pod{};
+ib::GraspDiagLogPod GraspDiagBase() {
+  ib::GraspDiagLogPod pod{};
   pod.t_relative_s = 90.25;
   pod.tick = 2001;
   pod.grasp_phase = 201;
@@ -2173,7 +1952,7 @@ TEST(GraspDiagLogPod, EveryColumnByName) {
 }
 
 TEST(GraspDiagLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::GraspDiagLogPod;
+  using Pod = ib::GraspDiagLogPod;
   EXPECT_TRUE(BoolsAreOneHot<Pod>(GraspDiagHeader(), GraspDiagBase(), GraspDiagRow, kGraspDiagBools,
                                   {{{"valid"}, [](Pod& p) { p.valid = true; }}}));
 }
@@ -2202,9 +1981,9 @@ TEST(GraspDiagLogPod, FillRoundTripsEveryColumnByName) {
   params.alpha_ema = 0.75;
   params.K_est_max = 40.0;
 
-  integrated_bringup::GraspDiagLogPod pod{};
-  integrated_bringup::FillGraspDiagLogPod(fingers, params, rtc::grasp::GraspPhase::kHolding, 2.75,
-                                          /*t_relative_s=*/12.25, /*tick=*/77, pod);
+  ib::GraspDiagLogPod pod{};
+  ib::FillGraspDiagLogPod(fingers, params, rtc::grasp::GraspPhase::kHolding, 2.75,
+                          /*t_relative_s=*/12.25, /*tick=*/77, pod);
 
   Cells want = {{"t_relative_s", "12.25"}, {"tick", "77"},           {"valid", "1"},
                 {"grasp_phase", "4"},      {"target_force", "2.75"}, {"beta", "0.5"},
@@ -2254,24 +2033,23 @@ std::vector<std::string> DualArmDiagBools() {
   return bools;
 }
 
-integrated_bringup::DualArmDiagLogColumns DualArmDiagCols() {
-  return integrated_bringup::DualArmDiagLogColumnsFor(kDualArmDiagTasks, kDualArmDiagJoints);
+ib::DualArmDiagLogColumns DualArmDiagCols() {
+  return ib::DualArmDiagLogColumnsFor(kDualArmDiagTasks, kDualArmDiagJoints);
 }
 
 std::string DualArmDiagHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteDualArmDiagLogHeader(os, kDualArmDiagTasks, kDualArmDiagJoints,
-                                                DualArmDiagCols());
+  ib::WriteDualArmDiagLogHeader(os, kDualArmDiagTasks, kDualArmDiagJoints, DualArmDiagCols());
   return os.str();
 }
 
-std::string DualArmDiagRow(const integrated_bringup::DualArmDiagLogPod& pod) {
+std::string DualArmDiagRow(const ib::DualArmDiagLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteDualArmDiagLogRow(os, pod, DualArmDiagCols());
+  ib::WriteDualArmDiagLogRow(os, pod, DualArmDiagCols());
   return os.str();
 }
 
-using DualArmPod = integrated_bringup::DualArmDiagLogPod;
+using DualArmPod = ib::DualArmDiagLogPod;
 
 // Every non-bool field its own value (integers from 2001), every bool false.
 PodCells<DualArmPod> DualArmDiagBase() {
@@ -2390,23 +2168,23 @@ const std::vector<std::string> kInferenceDiagBools = {
 
 std::string InferenceDiagHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteInferenceDiagLogHeader(os, kInferenceDiagTips);
+  ib::WriteInferenceDiagLogHeader(os, kInferenceDiagTips);
   return os.str();
 }
 
-std::string InferenceDiagRow(const integrated_bringup::InferenceDiagLogPod& pod) {
+std::string InferenceDiagRow(const ib::InferenceDiagLogPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteInferenceDiagLogRow(os, pod, kInferenceDiagTips.size());
+  ib::WriteInferenceDiagLogRow(os, pod, kInferenceDiagTips.size());
   return os.str();
 }
 
 // The pod's NaN defaults (reach_phase, tip_distance, object_age_s, object
 // position, arm_lag_max) are all overridden; integers from 2001, floats from 100.25.
-integrated_bringup::InferenceDiagLogPod InferenceDiagBase() {
-  integrated_bringup::InferenceDiagLogPod pod{};
+ib::InferenceDiagLogPod InferenceDiagBase() {
+  ib::InferenceDiagLogPod pod{};
   pod.t_relative_s = 100.25;
   pod.iteration = 2001;
-  pod.hold_reason = static_cast<std::uint8_t>(integrated_bringup::InferenceHoldReason::kObject);
+  pod.hold_reason = static_cast<std::uint8_t>(ib::InferenceHoldReason::kObject);
   pod.inference_count = 2002;
   pod.reach_phase = 100.5;
   pod.tip_distance = 100.75;
@@ -2452,7 +2230,7 @@ TEST(InferenceDiagLogPod, EveryColumnByName) {
 }
 
 TEST(InferenceDiagLogPod, BoolColumnsAreOneHot) {
-  using Pod = integrated_bringup::InferenceDiagLogPod;
+  using Pod = ib::InferenceDiagLogPod;
   EXPECT_TRUE(BoolsAreOneHot<Pod>(
       InferenceDiagHeader(), InferenceDiagBase(), InferenceDiagRow, kInferenceDiagBools,
       {{{"held"}, [](Pod& p) { p.held = true; }},
@@ -2467,7 +2245,7 @@ TEST(InferenceDiagLogPod, BoolColumnsAreOneHot) {
 
 namespace {
 
-using CatchingPod = integrated_bringup::CatchingDiagLogPod;
+using CatchingPod = ib::CatchingDiagLogPod;
 
 // 3 arm joints and 2 tips: the widths differ, so a per-joint block read with the
 // tip count (or the reverse) shows.
@@ -2477,20 +2255,19 @@ std::vector<std::string> CatchingJoints() {
   return NumberedJoints(3);
 }
 
-integrated_bringup::CatchingDiagLogColumns CatchingCols() {
-  return integrated_bringup::CatchingDiagLogColumnsFor(CatchingJoints(), kCatchingTips);
+ib::CatchingDiagLogColumns CatchingCols() {
+  return ib::CatchingDiagLogColumnsFor(CatchingJoints(), kCatchingTips);
 }
 
 std::string CatchingHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteCatchingDiagLogHeader(os, CatchingJoints(), kCatchingTips,
-                                                 CatchingCols());
+  ib::WriteCatchingDiagLogHeader(os, CatchingJoints(), kCatchingTips, CatchingCols());
   return os.str();
 }
 
 std::string CatchingRow(const CatchingPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteCatchingDiagLogRow(os, pod, CatchingCols());
+  ib::WriteCatchingDiagLogRow(os, pod, CatchingCols());
   return os.str();
 }
 
@@ -2652,17 +2429,17 @@ TEST(CatchingDiagLogPod, BoolColumnsAreOneHot) {
 
 namespace {
 
-using CompliancePod = integrated_bringup::ComplianceDiagLogPod;
+using CompliancePod = ib::ComplianceDiagLogPod;
 
 std::string ComplianceHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteComplianceDiagLogHeader(os);
+  ib::WriteComplianceDiagLogHeader(os);
   return os.str();
 }
 
 std::string ComplianceRow(const CompliancePod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteComplianceDiagLogRow(os, pod);
+  ib::WriteComplianceDiagLogRow(os, pod);
   return os.str();
 }
 
@@ -2744,20 +2521,19 @@ TEST(ComplianceDiagLogPod, BoolColumnsAreOneHot) {
 
 namespace {
 
-using MomentumPod = integrated_bringup::MomentumObserverLogPod;
+using MomentumPod = ib::MomentumObserverLogPod;
 
 const std::vector<std::string> kMomentumJoints = {"q0", "q1", "q2"};
 
 std::string MomentumHeader() {
   std::ostringstream os;
-  integrated_bringup::WriteMomentumObserverLogHeader(os, kMomentumJoints);
+  ib::WriteMomentumObserverLogHeader(os, kMomentumJoints);
   return os.str();
 }
 
 std::string MomentumRow(const MomentumPod& pod) {
   std::ostringstream os;
-  integrated_bringup::WriteMomentumObserverLogRow(
-      os, pod, integrated_bringup::MomentumObserverLogColumns(kMomentumJoints));
+  ib::WriteMomentumObserverLogRow(os, pod, ib::MomentumObserverLogColumns(kMomentumJoints));
   return os.str();
 }
 

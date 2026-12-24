@@ -1,13 +1,6 @@
-"""Unit tests for the demo GUI's cached parameter reader (#852).
-
-The Grasp tab's mode readout and the Virtual TCP panel read their parameters
-through one ``CachedParamReadout``; #852 was the two keeping separate copies of
-these rules and the grasp copy falling behind. Every test here runs over both
-panels' specs, so a rule that holds for one and not the other cannot pass.
-
-The panel-side halves (what a paint does to the widgets, the send path, a poll
-landing while a forced read is in flight) stay in ``test_demo_gui_grasp_mode``
-and ``test_demo_gui_vtcp``.
+"""The demo GUI's ``CachedParamReadout`` (#852: the Grasp and Virtual TCP panels kept
+separate copies of its rules and one fell behind), so every test runs over both specs.
+The panel-side halves are in ``test_demo_gui_grasp_mode`` / ``test_demo_gui_vtcp``.
 """
 
 from __future__ import annotations
@@ -16,6 +9,7 @@ import types
 from typing import Any, NamedTuple
 
 import pytest
+from gui_fakes import FakeLogger, param_value as _value
 from rcl_interfaces.msg import ParameterType
 
 from integrated_bringup.demo_gui.config import (
@@ -33,12 +27,6 @@ from integrated_bringup.demo_gui.vtcp import (
 )
 
 WBC = "demo_wbc_controller"  # declares neither panel's parameters
-
-
-def _value(type_: int, string_value: str = "", double_array_value=()):
-    return types.SimpleNamespace(
-        type=type_, string_value=string_value, double_array_value=list(double_array_value)
-    )
 
 
 _STRING = ParameterType.PARAMETER_STRING
@@ -124,19 +112,11 @@ class _Client:
         return future
 
 
-class _Logger:
-    def __init__(self):
-        self.lines = []
-
-    def __getattr__(self, level):
-        return lambda msg: self.lines.append((level, msg))
-
-
 def _reader(spec, *, ready=True, answer=None, raises=None):
     painted = []
     deferred = []
     client = _Client(ready, answer, raises)
-    logger = _Logger()
+    logger = FakeLogger()
     reader = CachedParamReadout(
         spec,
         {},
@@ -149,9 +129,8 @@ def _reader(spec, *, ready=True, answer=None, raises=None):
 
 
 def test_each_spec_covers_its_panels_full_owner_set():
-    """config.py extends GRASP_MODE_OWNERS after its first definition; a spec
-    built before that line would hold the shorter set and never query the
-    controller added later."""
+    """config.py extends GRASP_MODE_OWNERS after defining it; a spec built before that
+    line would never query the later controller."""
     assert GRASP_MODE_READOUT.owners == GRASP_MODE_OWNERS
     assert GRASP_MODE_READOUT.params == (GRASP_MODE_PARAM,)
     assert GRASP_MODE_READOUT.unknown == GRASP_MODE_UNKNOWN
@@ -162,8 +141,7 @@ def test_each_spec_covers_its_panels_full_owner_set():
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_a_cache_hit_paints_without_a_round_trip(case):
-    """A cache hit must not reach the parameter service — that is what keeps the
-    5 s catalog poll and every radio click off it."""
+    """Keeps the 5 s catalog poll and every radio click off the parameter service."""
     reader, client, painted, _ = _reader(case.spec, answer=case.answer)
     reader.cache[case.owner] = case.value
     reader.refresh(case.owner)
@@ -183,10 +161,8 @@ def test_a_non_owner_is_painted_unknown_and_not_queried(case):
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_a_miss_paints_unknown_and_caches_nothing_while_services_are_down(case):
-    """Two properties at once: the panel drops to unknown rather than keep
-    showing the previous controller's value while a read is pending, and a
-    read that never happened is not cached — that is what makes the next
-    catalog poll retry once the CM comes up."""
+    """Unknown, not the previous controller's value; and nothing cached, so the next
+    catalog poll retries once the CM is up."""
     reader, client, painted, _ = _reader(case.spec, ready=False, answer=case.answer)
     reader.refresh(case.owner)
 
@@ -197,9 +173,8 @@ def test_a_miss_paints_unknown_and_caches_nothing_while_services_are_down(case):
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_a_forced_refresh_paints_nothing_until_its_answer_lands(case):
-    """Neither the cached value (the one being re-checked) nor unknown, which
-    would blank the panel's request widgets. The cache stays, so a poll that
-    lands before the answer repaints it."""
+    """Not the value being re-checked, nor unknown (blanks the request widgets); the
+    cache stays for a poll landing before the answer."""
     reader, client, painted, deferred = _reader(case.spec, answer=case.answer)
     reader.cache[case.owner] = case.other
     reader.refresh(case.owner, force=True)
@@ -242,8 +217,7 @@ def test_an_unreadable_answer_is_cached_as_nothing(case):
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_a_failed_forced_read_stops_claiming_the_cached_value(case):
-    """A forced read follows a change, so the cached value may be the one that
-    changed."""
+    """A forced read follows a change: the cached value may be the one that changed."""
     reader, client, _, deferred = _reader(case.spec, raises=RuntimeError("service died"))
     reader.cache[case.owner] = case.other
     reader.refresh(case.owner, force=True)
@@ -265,9 +239,8 @@ def test_an_empty_controller_key_is_ignored(case):
 
 @pytest.mark.parametrize("case", _CASES, ids=_IDS)
 def test_a_forced_read_that_was_never_sent_is_sent_by_the_next_poll(case):
-    """The forced read after a set returns early while the services are not
-    ready. The cache still holds the value from before the set, so without this
-    every later poll would hit it and keep painting the old value for good."""
+    """The post-set forced read returns early while services are down; the pre-set value
+    stays cached, so without this every poll would paint it for good."""
     reader, client, painted, _ = _reader(case.spec, ready=False, answer=case.answer)
     reader.cache[case.owner] = case.other
     reader.refresh(case.owner, force=True)

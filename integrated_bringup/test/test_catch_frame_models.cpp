@@ -1,30 +1,21 @@
-// ── Shipped catch frames on the real robot models ────────────────────────────
-// Reads urdf.extra_frames from the SHIPPED robot configs (not a copy), builds
-// the same model topology the RT node builds, and checks:
-//   - the catch frame exists in every derived model at the declared placement
-//     relative to its parent (full / sub / tree / actuated),
-//   - its +z is the palm's outward normal: flexing every non-arm joint moves
-//     the fingertip centroid toward +z (the FK argument the axis proposal
-//     rests on),
+// Shipped catch frames on the real robot models: reads urdf.extra_frames from
+// the SHIPPED robot configs, builds the RT node's model topology, and checks
+//   - the catch frame is in every derived model (full / sub / tree / actuated)
+//     at the declared placement on its parent,
+//   - its +z is the palm's outward normal: flexing every non-arm joint moves the
+//     fingertip centroid toward +z,
 //   - it is not provisional (the user confirmed it in sim),
 //   - the model dimensions (iiwa7_leap full nv 23).
 //
-// Only robots whose model this repository owns are listed. ur5e_p1b ships a
-// catch frame too, but its hand belongs to `hand_description` (#682), and the
-// test model's hand is synthetic: checking that ITS fingers flex towards the
-// frame's +z would say nothing about the real one.
-// That the declared frame reaches every derived model is this test's concern
-// only for iiwa7_leap; the mechanism itself is rtc_urdf_bridge's
-// test_extra_frames.
+// Only robots whose model this repository owns are listed: ur5e_p1b's hand is
+// `hand_description`'s (#682) and the test model's hand is synthetic, so its
+// flexion would say nothing about the real one.
 //
-// g1_p1b is here for ONE thing this repository does own (#640): the
-// profile's own declaration of two planner models — the search chain
-// `sub_models.g1_catch` and the device tree `tree_models.g1` — and that the
-// catch frame is the same frame in both. Its model is `hand_description`'s
-// too, so that case runs on the profile's test model (p1b_surrogate_models.hpp:
-// the G1 body, a synthetic hand) — what it checks does not depend on the hand.
-// The checks of the hand (the four fingertips, `provisional == false`) are NOT
-// made for it: the frame is still provisional on that robot.
+// g1_p1b is here for ONE thing this repository owns (#640): its declaration of
+// two planner models (search chain `sub_models.g1_catch`, device tree
+// `tree_models.g1`) with the same catch frame in both. It runs on the profile's
+// test model (p1b_surrogate_models.hpp), and the hand checks (fingertips,
+// `provisional == false`) are NOT made: its frame is still provisional.
 #include "p1b_surrogate_models.hpp"
 #include "rtc_urdf_bridge/pinocchio_model_builder.hpp"
 
@@ -122,16 +113,26 @@ const rub::ExtraFrameConfig* FindCatchFrame(const rub::ModelConfig& cfg) {
   return nullptr;
 }
 
+/// `catch_frame` is in `model`, at the declared placement on its parent.
+void ExpectDeclaredPlacement(const pinocchio::Model& model, const rub::ExtraFrameConfig& cf,
+                             const std::string& what) {
+  const pinocchio::SE3 expected(pinocchio::rpy::rpyToMatrix(cf.rpy.x(), cf.rpy.y(), cf.rpy.z()),
+                                cf.xyz);
+  ASSERT_TRUE(model.existFrame("catch_frame")) << what;
+  ASSERT_TRUE(model.existFrame(cf.parent)) << what;
+  pinocchio::Data data(model);
+  pinocchio::framesForwardKinematics(model, data, pinocchio::neutral(model));
+  const pinocchio::SE3 rel =
+      data.oMf[model.getFrameId(cf.parent)].actInv(data.oMf[model.getFrameId("catch_frame")]);
+  EXPECT_TRUE(rel.isApprox(expected, 1e-12)) << what;
+}
+
 void CheckRobot(const RobotCase& rc) {
   const rub::ModelConfig cfg = MakeConfig(rc);
   const rub::ExtraFrameConfig* cf = FindCatchFrame(cfg);
   ASSERT_NE(cf, nullptr) << rc.label << ": no urdf.extra_frames.catch_frame in " << rc.config_rel;
-  // This once asserted `provisional == true`, as a tripwire against shipping a
-  // confirmed-looking catch frame before the offset was measured and the user
-  // had checked it in sim. Both happened, so the tripwire now points the other
-  // way: what ships must be the confirmed state. A new robot profile copied from
-  // these, or a revert to the placeholder, goes red here and has to be thought
-  // about rather than inherited.
+  // What ships must be the confirmed state: a new profile copied from these, or a
+  // revert to the placeholder, goes red here.
   EXPECT_FALSE(cf->provisional)
       << rc.label
       << ": catch frame back to provisional — the measurement and the user check are done";
@@ -147,24 +148,15 @@ void CheckRobot(const RobotCase& rc) {
     models.emplace_back("actuated", actuated);
   }
 
-  const pinocchio::SE3 expected(pinocchio::rpy::rpyToMatrix(cf->rpy.x(), cf->rpy.y(), cf->rpy.z()),
-                                cf->xyz);
   for (const auto& [label, model] : models) {
-    ASSERT_TRUE(model->existFrame("catch_frame")) << rc.label << " " << label;
-    pinocchio::Data data(*model);
-    pinocchio::framesForwardKinematics(*model, data, pinocchio::neutral(*model));
-    const pinocchio::SE3 rel =
-        data.oMf[model->getFrameId(cf->parent)].actInv(data.oMf[model->getFrameId("catch_frame")]);
-    EXPECT_TRUE(rel.isApprox(expected, 1e-12)) << rc.label << " " << label;
+    ASSERT_NO_FATAL_FAILURE(
+        ExpectDeclaredPlacement(*model, *cf, std::string(rc.label) + " " + label));
   }
 
-  // +z is the palm's outward normal: bending every hand joint from straight
-  // (q = 0) toward the limit FARTHER from 0 moves the fingertip centroid toward
-  // catch-frame +z. "Farther limit", not "upper": P1b flexion runs negative
-  // ([-π/2, 0]), LEAP positive, and interpolating lower → upper would measure
-  // extension on one hand and flexion on the other. Checked at 25 % and 50 %
-  // only — beyond that the spanning-tree P1b fingers (loop-passive joints moved
-  // independently) curl back and the centroid is no longer monotone.
+  // +z is the palm's outward normal: bending every hand joint from q = 0 toward
+  // the limit FARTHER from 0 moves the fingertip centroid toward catch-frame +z.
+  // Not "upper": P1b flexion is negative, LEAP positive. Only 25 % and 50 %:
+  // beyond, the spanning-tree P1b fingers curl back (not monotone).
   const pinocchio::Model& full = *builder.GetFullModel();
   pinocchio::Data data(full);
   auto centroid_in_catch = [&](double frac) {
@@ -206,11 +198,8 @@ TEST(CatchFrameModels, Iiwa7Leap) {
   EXPECT_EQ(builder.GetFullModel()->nv, 23);  // iiwa7 7 + LEAP 16
 }
 
-// ── g1_p1b: one catch frame, two planner models ──────────────────────────────
-
-// The profile's `urdf:` block as a ModelConfig — its sub-models, tree models
-// and extra frames as shipped, on the profile's test model
-// (p1b_surrogate_models.hpp: the shipped one is not in this workspace).
+// The profile's `urdf:` block as a ModelConfig, as shipped, on the profile's
+// test model (the shipped one is not in this workspace).
 rub::ModelConfig ShippedG1Config() {
   const YAML::Node urdf =
       YAML::LoadFile(kConfigDir + "/g1_p1b/_base.yaml")["/**"]["ros__parameters"]["urdf"];
@@ -237,10 +226,9 @@ rub::ModelConfig ShippedG1Config() {
   return cfg;
 }
 
-// The search runs on `g1_catch` (pelvis → the right palm, 10 joints) and the
-// segments on `g1` (17). What makes the two one problem: the catch frame is in
-// both, fixed to the chain's tip, at the same place for the same joint angles —
-// and in the tree it does not move with a joint the chain lacks.
+// The search runs on `g1_catch` (10 joints), the segments on `g1` (17). One
+// problem only if the catch frame is in both, on the chain's tip, at the same
+// place for the same joint angles, and unmoved by a joint the chain lacks.
 TEST(CatchFrameModels, G1P1bTheSearchChainAndTheDeviceTreeCarryTheSameCatchFrame) {
   const rub::ModelConfig cfg = ShippedG1Config();
   const rub::ExtraFrameConfig* cf = FindCatchFrame(cfg);
@@ -263,18 +251,10 @@ TEST(CatchFrameModels, G1P1bTheSearchChainAndTheDeviceTreeCarryTheSameCatchFrame
   ASSERT_EQ(tree->nq, tree->nv);
 
   // The declared placement on the parent, in every derived model.
-  const pinocchio::SE3 expected(pinocchio::rpy::rpyToMatrix(cf->rpy.x(), cf->rpy.y(), cf->rpy.z()),
-                                cf->xyz);
   for (const auto& [label, model] :
        std::vector<std::pair<std::string, std::shared_ptr<const pinocchio::Model>>>{
            {"full", builder.GetFullModel()}, {"sub:g1_catch", chain}, {"tree:g1", tree}}) {
-    ASSERT_TRUE(model->existFrame("catch_frame")) << label;
-    ASSERT_TRUE(model->existFrame(cf->parent)) << label;
-    pinocchio::Data data(*model);
-    pinocchio::framesForwardKinematics(*model, data, pinocchio::neutral(*model));
-    const pinocchio::SE3 rel =
-        data.oMf[model->getFrameId(cf->parent)].actInv(data.oMf[model->getFrameId("catch_frame")]);
-    EXPECT_TRUE(rel.isApprox(expected, 1e-12)) << label;
+    ASSERT_NO_FATAL_FAILURE(ExpectDeclaredPlacement(*model, *cf, label));
   }
 
   // Every joint of the chain is a joint of the tree; the tree's index of each.
@@ -336,7 +316,7 @@ TEST(CatchFrameModels, G1P1bTheSearchChainAndTheDeviceTreeCarryTheSameCatchFrame
 }
 
 // The test-model table refuses a profile whose shipped model it does not stand
-// in for, so a model that moves cannot leave the stand-in silently in place.
+// in for, so a moved model cannot leave the stand-in silently in place.
 TEST(CatchFrameModels, TheTestModelTableFollowsTheShippedModel) {
   const itf::ModelFiles own =
       itf::TestModelFiles("iiwa7_leap", "robot_descriptions", "robots/a.urdf", "");

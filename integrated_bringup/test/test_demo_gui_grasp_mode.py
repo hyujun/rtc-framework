@@ -1,32 +1,22 @@
-"""Unit tests for the demo GUI's grasp-mode readout, switch and Grasp/Release
-gating.
+"""Demo GUI grasp-mode readout, mode switch and Grasp/Release gating.
 
-The Grasp tab's ``▶ Grasp`` / ``■ Release`` buttons drive the controller's
-``~/grasp_command`` srv, which only reaches a GraspController while that
-controller is running ``grasp_controller_type: "force_pi"``. In the other two
-whitelist modes the srv answers with a rejection and the hand does nothing. The
-GUI used to carry a fixed ``(requires grasp_controller_type: "force_pi" in
-YAML)`` hint — right about the rule, silent about the run — so an operator on a
-``contact_stop`` or ``none`` build pressed a live-looking button and got nothing
-but a throttled WARN on ``/rosout``.
-
-The controllers publish the resolved mode as a parameter, and the GUI gates on
-it. That parameter is now also *writable* while the hand is quiet, so the tab
-carries a mode combobox + ``Set Mode``: the second half of these tests covers
-the request path, the reason a refusal carries, and the forced re-read that
-keeps the readout from asserting a mode the GUI only asked for.
-
-The decision itself lives in ``demo_gui.config`` as a pure function so it is
-testable without a display or a ROS graph; the ``app.py`` halves are driven as
-unbound methods over a duck-typed state object (the pattern from
-``test_demo_gui_task_frame``).
+``~/grasp_command`` only reaches a GraspController under
+``grasp_controller_type: "force_pi"``; in the other modes the GUI used to offer a
+live-looking button whose press did nothing but a throttled WARN. The decision is
+a pure function in ``demo_gui.config``; the ``app.py`` halves are driven as unbound
+methods over a duck-typed state (the ``test_demo_gui_task_frame`` pattern).
 """
 
 from __future__ import annotations
 
 import inspect
+import re
+import types
+from pathlib import Path
 
 import pytest
+from gui_fakes import DeferrableFuture, bind as _bind, demo_gui as _gui
+from rclpy.parameter import Parameter
 
 from integrated_bringup.demo_gui.config import (
     GRASP_MODE_FG_ACTIVE,
@@ -34,39 +24,30 @@ from integrated_bringup.demo_gui.config import (
     GRASP_MODE_FG_UNKNOWN,
     GRASP_MODE_OWNERS,
     GRASP_MODE_PARAM,
+    GRASP_MODE_READOUT,
     GRASP_MODE_UNKNOWN,
     GRASP_MODES,
     NO_EXTERNAL_COMMAND_CONTROLLERS,
     grasp_command_enabled,
     grasp_mode_fg,
 )
+from integrated_bringup.demo_gui.param_readout import CachedParamReadout
 
 JOINT = "demo_joint_controller"
 TASK = "demo_task_controller"
 WBC = "demo_wbc_controller"
-# Policy-driven: switchable from the GUI, but it subscribes to no joint_goal and
-# declares no grasp_command srv, so every authoring widget is inert for it.
+# Policy-driven: no joint_goal subscription and no grasp_command srv.
 INFERENCE = "demo_inference_controller"
-# #469 S2: duplicates the task controller's hand lane, so it declares
-# grasp_controller_type and is gated by the mode exactly the same way.
+# #469 S2: duplicates the task controller's hand lane, so gated the same way.
 COMPLIANCE = "demo_compliance_controller"
 
-# Every controller that owns the parameter, written out rather than derived from
-# GRASP_MODE_OWNERS — a list read from the same place the GUI reads it would
-# agree with the GUI no matter what either one did, the same reason BLOCKED_MODES
-# below is literal. test_mode_gated_set_matches_the_gui_config is what ties the
-# two together, so a controller added to one and not the other fails loudly
-# instead of going untested.
+# Literal, not derived from GRASP_MODE_OWNERS / the GUI whitelist: a list read from
+# where the GUI reads it would agree with the GUI whatever either one did.
 MODE_GATED = [JOINT, TASK, COMPLIANCE]
-
-# The whitelist enforced by ParseGraspHandMode (demo_shared_config.cpp). Kept
-# literal rather than imported: this is the contract the C++ side publishes,
-# and a test that derived it from the same place the GUI reads it would agree
-# with the GUI no matter what either one did.
+# The non-force_pi part of ParseGraspHandMode's whitelist (demo_shared_config.cpp).
 BLOCKED_MODES = ["contact_stop", "none"]
 
-
-# ── the decision function ────────────────────────────────────────────────────
+_PACKAGE = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)
@@ -79,26 +60,29 @@ def test_force_pi_enables_the_buttons(ctrl):
 @pytest.mark.parametrize("ctrl", MODE_GATED)
 @pytest.mark.parametrize("mode", BLOCKED_MODES)
 def test_non_force_pi_disables_the_buttons(ctrl, mode):
-    """The whole point: in these modes the srv is inert, so the button must be
-    too — and the label has to name the mode that is actually running, not
-    repeat the rule."""
+    """The srv is inert here, and the label must name the mode actually running."""
     enabled, text = grasp_command_enabled(ctrl, mode)
     assert enabled is False
     assert mode in text
 
 
-def test_mode_gated_set_matches_the_gui_config():
-    """The parametrisations above enumerate the gated controllers by hand. This
-    is where that hand-written list is confronted with the one the GUI actually
-    consults, so adding a controller to either side alone cannot pass."""
-    assert set(MODE_GATED) == set(GRASP_MODE_OWNERS)
+def test_the_mode_owners_are_the_controllers_that_declare_the_parameter():
+    """An owner that does not declare it can never be read; a declarer that is not an
+    owner gets live Grasp/Release buttons in an inert mode. MODE_GATED must cover them."""
+    declaring = {
+        f"demo_{d.name}_controller"
+        for d in (_PACKAGE / "src" / "controllers").iterdir()
+        if (d / "parameters.cpp").is_file()
+        and re.search(
+            rf'declare[\w<>:]*\(\s*"{GRASP_MODE_PARAM}"', (d / "parameters.cpp").read_text()
+        )
+    }
+    assert declaring == GRASP_MODE_OWNERS
+    assert set(MODE_GATED) == declaring
 
 
 def test_wbc_is_not_gated_by_the_mode():
-    """demo_wbc_controller runs its own 6-state FSM and handles GraspCommand
-    directly, so grasp_controller_type says nothing about whether its buttons
-    work. It does not even declare the parameter — gating it on the sentinel
-    would disable a control that works."""
+    """WBC handles GraspCommand in its own FSM and never declares the parameter."""
     assert WBC not in GRASP_MODE_OWNERS
     for mode in [GRASP_MODE_UNKNOWN, "force_pi", *BLOCKED_MODES]:
         enabled, _ = grasp_command_enabled(WBC, mode)
@@ -106,38 +90,25 @@ def test_wbc_is_not_gated_by_the_mode():
 
 
 def test_inference_has_no_grasp_path_and_does_not_fail_open():
-    """demo_inference_controller is the third shape: not mode-gated like
-    JOINT/TASK/COMPLIANCE, and not self-driven-but-reachable like WBC. It
-    declares no ``grasp_command`` srv at all, so a click produces neither motion
-    nor a rejection — the two states that make an enabled button honest.
-
-    This is deliberately the opposite call from ``test_unknown_mode_fails_open``:
-    that fail-open exists so the GUI never blocks a command the controller would
-    have honoured. Here the absence is structural, not a failed query, so the
-    UNKNOWN sentinel must NOT reopen the buttons.
-    """
+    """No ``grasp_command`` srv at all: the absence is structural, not a failed
+    query, so unlike test_unknown_mode_fails_open UNKNOWN must not reopen it."""
     assert INFERENCE not in GRASP_MODE_OWNERS
     for mode in [GRASP_MODE_UNKNOWN, "force_pi", *BLOCKED_MODES]:
         enabled, text = grasp_command_enabled(INFERENCE, mode)
         assert enabled is False, f"inference Grasp/Release enabled on mode={mode!r}"
         assert text, "a disabled button must carry its reason"
-    # and the label is painted as inert rather than as an unresolved fetch
+    # painted as inert rather than as an unresolved fetch
     assert grasp_mode_fg(INFERENCE, GRASP_MODE_UNKNOWN) == GRASP_MODE_FG_BLOCKED
 
 
 def test_no_external_command_set_is_disjoint_from_the_mode_owners():
-    """A controller cannot be both gated by grasp_controller_type and have no
-    grasp path — the first branch of grasp_command_enabled would shadow the
-    second and the mode readout would go dead with no warning."""
+    """Overlap would let grasp_command_enabled's first branch shadow the second."""
     assert not (NO_EXTERNAL_COMMAND_CONTROLLERS & GRASP_MODE_OWNERS)
 
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)
 def test_unknown_mode_fails_open(ctrl):
-    """An unreachable parameter service is not evidence that the controller
-    would refuse the command. The GUI must not become a second gate that
-    blocks what the controller would have honoured — the controller already
-    replies with a precise reason when it will not act."""
+    """An unreachable parameter service must not make the GUI a second gate."""
     enabled, text = grasp_command_enabled(ctrl, GRASP_MODE_UNKNOWN)
     assert enabled is True
     assert "unknown" in text.lower()
@@ -147,13 +118,9 @@ def test_mode_colours_separate_the_three_states():
     assert grasp_mode_fg(JOINT, "force_pi") == GRASP_MODE_FG_ACTIVE
     assert grasp_mode_fg(JOINT, "contact_stop") == GRASP_MODE_FG_BLOCKED
     assert grasp_mode_fg(JOINT, "none") == GRASP_MODE_FG_BLOCKED
-    # Unknown gets its own colour rather than the green it shares an
-    # enabled-ness with — fail-open must not *look* like a confirmed force_pi.
+    # fail-open must not *look* like a confirmed force_pi
     assert grasp_mode_fg(JOINT, GRASP_MODE_UNKNOWN) == GRASP_MODE_FG_UNKNOWN
     assert grasp_mode_fg(WBC, GRASP_MODE_UNKNOWN) == GRASP_MODE_FG_ACTIVE
-
-
-# ── app.py wiring ────────────────────────────────────────────────────────────
 
 
 class _FakeVar:
@@ -175,49 +142,44 @@ class _FakeWidget:
         self.kwargs.update(kwargs)
 
 
-class _FakeCombo(_FakeWidget):
-    """Combobox stand-in: a widget that also carries a selection."""
+class _FakeCombo(_FakeWidget, _FakeVar):
+    """A widget that also carries a selection."""
 
     def __init__(self):
         super().__init__()
         self.value = GRASP_MODE_UNKNOWN
 
-    def set(self, v):
-        self.value = v
 
-    def get(self):
-        return self.value
+class _FakeLogger:
+    def __init__(self):
+        self.lines = []
+        for level in ("info", "warn", "error", "debug"):
+            setattr(self, level, lambda msg, level=level: self.lines.append((level, msg)))
 
 
 def _gui_state(selected: str):
-    """Minimal duck-typed stand-in for the Tk widgets _apply_grasp_mode drives."""
-
-    class _State:
-        pass
-
-    state = _State()
-    state.selected_ctrl = _FakeVar()
+    """Duck-typed stand-in for the Tk widgets _apply_grasp_mode drives."""
+    state = types.SimpleNamespace(
+        selected_ctrl=_FakeVar(),
+        _grasp_mode_var=_FakeVar(),
+        _grasp_mode_label=_FakeWidget(),
+        _grasp_btn=_FakeWidget(),
+        _release_btn=_FakeWidget(),
+        _grasp_modes={},
+        _grasp_mode_combo=_FakeCombo(),
+        _grasp_mode_apply_btn=_FakeWidget(),
+        _grasp_mode_result_var=_FakeVar(),
+        _grasp_mode_result_label=_FakeWidget(),
+        _grasp_mode_seeded=None,
+    )
     state.selected_ctrl.set(selected)
-    state._grasp_mode_var = _FakeVar()
-    state._grasp_mode_label = _FakeWidget()
-    state._grasp_btn = _FakeWidget()
-    state._release_btn = _FakeWidget()
-    state._grasp_modes = {}
-    # Mode-switch half of the tab.
-    state._grasp_mode_combo = _FakeCombo()
-    state._grasp_mode_apply_btn = _FakeWidget()
-    state._grasp_mode_result_var = _FakeVar()
-    state._grasp_mode_result_label = _FakeWidget()
-    state._grasp_mode_seeded = None
     return state
 
 
 @pytest.mark.parametrize("mode", BLOCKED_MODES)
 def test_apply_disables_both_buttons(mode):
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     state = _gui_state(JOINT)
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, mode)
+    _gui()._apply_grasp_mode(state, JOINT, mode)
 
     assert state._grasp_btn.kwargs["state"] == "disabled"
     assert state._release_btn.kwargs["state"] == "disabled", "Release left live"
@@ -226,136 +188,76 @@ def test_apply_disables_both_buttons(mode):
 
 
 def test_apply_enables_both_buttons_on_force_pi():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     state = _gui_state(TASK)
-    DemoControllerGUI._apply_grasp_mode(state, TASK, "force_pi")
+    _gui()._apply_grasp_mode(state, TASK, "force_pi")
 
     assert state._grasp_btn.kwargs["state"] == "normal"
     assert state._release_btn.kwargs["state"] == "normal"
 
 
 def test_apply_ignores_a_result_for_a_deselected_controller():
-    """The fetch is async. If it lands after the user moved to another
-    controller, painting it would show one controller's mode over another's
-    buttons — and could enable buttons the current selection must not have."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """The fetch is async: a late result must not paint over another controller."""
     state = _gui_state(TASK)
-    DemoControllerGUI._apply_grasp_mode(state, TASK, "contact_stop")
+    _gui()._apply_grasp_mode(state, TASK, "contact_stop")
     assert state._grasp_btn.kwargs["state"] == "disabled"
 
-    # A late force_pi result for the controller we navigated away from.
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "force_pi")
+    _gui()._apply_grasp_mode(state, JOINT, "force_pi")  # late, navigated away
     assert state._grasp_btn.kwargs["state"] == "disabled", "stale result re-enabled the button"
     assert "contact_stop" in state._grasp_mode_var.get()
 
 
-def test_the_static_yaml_hint_is_gone():
-    """The old label claimed the same thing on every run. If it comes back
-    alongside the live readout the tab states the rule twice and the run once."""
-    from integrated_bringup.demo_gui import app
-
-    source = inspect.getsource(app)
-    assert "requires grasp_controller_type" not in source
-
-
-def test_selection_change_refreshes_the_mode():
-    """The buttons dispatch to the *selected* controller (_send_grasp_command
-    reads selected_ctrl), so the gate has to follow the same selection."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    source = inspect.getsource(DemoControllerGUI._on_ctrl_radio_change)
-    assert "_refresh_grasp_mode" in source
-
-
-# ── the mode switch (combobox + Set Mode) ────────────────────────────────────
-
-
 def test_the_offered_modes_are_the_whitelist_in_enum_order():
-    """The combobox values are the controller's whitelist. A GUI-only mode would
-    reach the controller as an off-whitelist string and be refused — the failure
-    would show up at the operator, not here, which is why the list is pinned.
+    """A sequence, not a set: GraspHandMode declaration order is what the operator
+    reads, and a reorder or duplicate must not pass."""
+    header = (_PACKAGE / "include/integrated_bringup/support/demo_shared_config.hpp").read_text()
+    source = (_PACKAGE / "src/support/demo_shared_config.cpp").read_text()
+    enum = re.search(r"enum class GraspHandMode \{([^}]*)\}", header).group(1)
+    names = dict(re.findall(r'case GraspHandMode::(\w+):\s*return "(\w+)";', source))
+    whitelist = [names[e.strip()] for e in enum.split(",") if e.strip()]
 
-    Pinned as a sequence, not a set: the values are what the operator reads top to
-    bottom, and they follow the GraspHandMode enum declaration order
-    (kContactStop, kForcePi, kNone). A set comparison would let a reordering — or
-    a duplicate — through silently."""
-    assert list(GRASP_MODES) == ["contact_stop", "force_pi", "none"]
-    # And the same names the rest of this file talks about, so the two literal
-    # copies of the whitelist cannot drift apart.
-    assert set(GRASP_MODES) == {"force_pi", *BLOCKED_MODES}
+    assert list(GRASP_MODES) == whitelist
+    # the modes parametrised above as blocked are all of the others
+    assert set(BLOCKED_MODES) == set(whitelist) - {"force_pi"}
 
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)
 def test_apply_seeds_the_combobox_and_enables_the_switch(ctrl):
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     state = _gui_state(ctrl)
-    DemoControllerGUI._apply_grasp_mode(state, ctrl, "contact_stop")
+    _gui()._apply_grasp_mode(state, ctrl, "contact_stop")
 
     assert state._grasp_mode_combo.get() == "contact_stop"
-    # contact_stop disables Grasp/Release, and it is also the mode you switch
-    # out of — gating the switch on that would lock the operator in.
+    # contact_stop is also the mode you switch out of: gating the switch locks you in
     assert state._grasp_btn.kwargs["state"] == "disabled"
     assert state._grasp_mode_combo.kwargs["state"] == "readonly"
     assert state._grasp_mode_apply_btn.kwargs["state"] == "normal"
 
 
-def test_apply_leaves_an_unapplied_pick_alone_when_the_poll_repeats():
-    """The catalog poll lands here every 5 s with an unchanged mode. Re-seeding
-    on each of those would delete the mode the operator picked seconds before
-    reaching for Set Mode."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+@pytest.mark.parametrize(
+    ("ctrl", "mode", "expected"),
+    [
+        # The 5 s catalog poll repeats an unchanged mode and must keep the pick.
+        pytest.param(JOINT, "force_pi", "none", id="leaves_an_unapplied_pick_on_repeat_poll"),
+        # Someone else's `ros2 param set`: the box has to show where the world moved.
+        pytest.param(JOINT, "contact_stop", "contact_stop", id="reseeds_when_mode_changed"),
+        # Keyed by (controller, mode): else Set Mode sends one's pick to another.
+        pytest.param(TASK, "force_pi", "force_pi", id="reseeds_when_selection_moves"),
+    ],
+)
+def test_apply_over_an_unapplied_pick(ctrl, mode, expected):
     state = _gui_state(JOINT)
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "force_pi")
+    _gui()._apply_grasp_mode(state, JOINT, "force_pi")
     state._grasp_mode_combo.set("none")  # operator picks, does not apply yet
 
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "force_pi")  # poll repaint
+    state.selected_ctrl.set(ctrl)
+    _gui()._apply_grasp_mode(state, ctrl, mode)
 
-    assert state._grasp_mode_combo.get() == "none"
-
-
-def test_apply_reseeds_when_the_mode_actually_changed():
-    """A mode change the GUI did not ask for (another operator's `ros2 param
-    set`) is the one case where discarding the pending pick is right: the world
-    moved, and the box has to show where it moved to."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _gui_state(JOINT)
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "force_pi")
-    state._grasp_mode_combo.set("none")
-
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "contact_stop")
-
-    assert state._grasp_mode_combo.get() == "contact_stop"
-
-
-def test_apply_reseeds_when_the_selection_moves_to_another_controller():
-    """The dirty-check is keyed by (controller, mode), not mode alone. Keyed by
-    mode alone, a pick made against the joint controller would stay in the box
-    after switching to the task controller and Set Mode would send one
-    controller's pick to another."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _gui_state(JOINT)
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "force_pi")
-    state._grasp_mode_combo.set("none")
-
-    state.selected_ctrl.set(TASK)
-    DemoControllerGUI._apply_grasp_mode(state, TASK, "force_pi")
-
-    assert state._grasp_mode_combo.get() == "force_pi"
+    assert state._grasp_mode_combo.get() == expected
 
 
 def test_apply_kills_the_switch_for_a_non_owner():
-    """WBC does not declare the parameter, so there is nothing to set — unlike
-    its Grasp/Release buttons, which work and stay live."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """WBC has no parameter to set, yet its Grasp/Release buttons work."""
     state = _gui_state(WBC)
-    DemoControllerGUI._apply_grasp_mode(state, WBC, GRASP_MODE_UNKNOWN)
+    _gui()._apply_grasp_mode(state, WBC, GRASP_MODE_UNKNOWN)
 
     assert state._grasp_mode_combo.kwargs["state"] == "disabled"
     assert state._grasp_mode_apply_btn.kwargs["state"] == "disabled"
@@ -365,43 +267,13 @@ def test_apply_kills_the_switch_for_a_non_owner():
 
 @pytest.mark.parametrize("mode", [GRASP_MODE_UNKNOWN, "quantum_grip"])
 def test_apply_blanks_the_combobox_for_a_mode_it_cannot_name(mode):
-    """Unknown (service down) and off-whitelist (a controller newer than this
-    GUI) both leave the box empty rather than proposing a value. The switch
-    itself stays live for an owner — an unreadable parameter is not evidence
-    that the controller would refuse the write."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """Unknown or off-whitelist: propose no value, but keep an owner's switch live."""
     state = _gui_state(JOINT)
     state._grasp_mode_combo.set("force_pi")
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, mode)
+    _gui()._apply_grasp_mode(state, JOINT, mode)
 
     assert state._grasp_mode_combo.get() == GRASP_MODE_UNKNOWN
     assert state._grasp_mode_apply_btn.kwargs["state"] == "normal"
-
-
-class _FakeLogger:
-    def __init__(self):
-        self.lines = []
-
-    def info(self, msg):
-        self.lines.append(("info", msg))
-
-    def warn(self, msg):
-        self.lines.append(("warn", msg))
-
-    def error(self, msg):
-        self.lines.append(("error", msg))
-
-    def debug(self, msg):
-        self.lines.append(("debug", msg))
-
-
-class _FakeRoot:
-    """Tk root stand-in: runs the marshalled callback inline so a done-callback
-    can be driven to completion inside the test."""
-
-    def after(self, _delay, fn, *args):
-        fn(*args)
 
 
 def _send_state(
@@ -414,73 +286,27 @@ def _send_state(
     defer: bool = False,
     raises: Exception | None = None,
 ):
-    """State for the Set Mode path. The fake future fires its done-callback
-    synchronously, so one _send_grasp_mode call exercises the whole chain.
-
-    The three methods of that chain are bound to the state for real, so the test
-    drives the actual hand-offs (request → done-callback → outcome + refetch)
-    instead of a re-implementation of them. Only the collaborators outside the
-    chain are faked: the parameter client, the logger, the Tk root and the
-    refetch."""
-    import types
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """State for the Set Mode path, with the request → done-callback → outcome
+    chain bound for real and only its collaborators faked. The done-callback runs
+    synchronously unless ``defer``, which holds it for ``state.fire()`` so the
+    selection can change between request and outcome."""
     state = _gui_state(selected)
-    for name in ("_send_grasp_mode", "_after_grasp_mode_set", "_set_grasp_mode_result"):
-        setattr(state, name, types.MethodType(getattr(DemoControllerGUI, name), state))
+    _bind(state, "_send_grasp_mode", "_after_grasp_mode_set", "_set_grasp_mode_result")
     state._grasp_mode_combo.set(pick)
-    state.root = _FakeRoot()
+    state.root = types.SimpleNamespace(after=lambda _delay, fn, *args: fn(*args))
     state._logger = _FakeLogger()
     state.get_logger = lambda: state._logger
-    state.sent_params = []
-    state.refreshes = []
-    state.refresh_kwargs = []
-    state.pending = []
+    state.sent_params, state.reads = [], []
+    state.refreshes, state.refresh_kwargs, state.pending = [], [], []
 
-    # Record the cache *as seen by the refetch*, so a test can tell a bypassed
-    # cache from a dropped one. The kwargs are recorded separately so the
-    # force decision is observable.
+    # Records the cache *as seen by the refetch* (bypassed vs dropped) and the kwargs.
     def _fake_refresh(c, **kwargs):
         state.refreshes.append((c, dict(state._grasp_modes)))
         state.refresh_kwargs.append(kwargs)
 
     state._refresh_grasp_mode = _fake_refresh
 
-    class _Future:
-        def __init__(self, resp):
-            self._resp = resp
-
-        def result(self):
-            if raises is not None:
-                raise raises
-            return self._resp
-
-        def add_done_callback(self, cb):
-            # `defer` models the real thing: the response lands on the executor
-            # thread some time after the press, which is the only way to put a
-            # selection change *between* the request and the outcome.
-            if defer:
-                state.pending.append(lambda: cb(self))
-            else:
-                cb(self)
-
     state.fire = lambda: [cb() for cb in state.pending]
-
-    class _Result:
-        successful = None
-        reason = None
-
-    class _Response:
-        pass
-
-    class _NeverAnswered:
-        """A read still in flight — for a test that binds the real refetch."""
-
-        def add_done_callback(self, cb):
-            pass
-
-    state.reads = []
 
     class _Client:
         def services_are_ready(self):
@@ -491,26 +317,40 @@ def _send_state(
 
         def get_parameters(self, names):
             state.reads.append(names)
-            return _NeverAnswered()
+            # a read still in flight, for a test that binds the real refetch
+            return types.SimpleNamespace(add_done_callback=lambda cb: None)
 
         def set_parameters_atomically(self, params):
             state.sent_params.append(params)
-            res = _Result()
-            res.successful = successful
-            res.reason = reason
-            resp = _Response()
-            resp.result = res
-            return _Future(resp)
+            res = types.SimpleNamespace(successful=successful, reason=reason)
+            return DeferrableFuture(
+                types.SimpleNamespace(result=res), raises, state if defer else None
+            )
 
     state._get_param_client = lambda c: _Client()
     return state
 
 
-def test_send_refuses_a_non_owner_without_a_round_trip():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
+def _send(selected: str, *, cached: str | None = None, **kwargs):
+    """Press Set Mode once, optionally with a mode already cached."""
+    state = _send_state(selected, **kwargs)
+    if cached is not None:
+        state._grasp_modes[selected] = cached
+    _gui()._send_grasp_mode(state)
+    return state
 
-    state = _send_state(WBC)
-    DemoControllerGUI._send_grasp_mode(state)
+
+def _reply_after_navigating_away(**kwargs):
+    """Send for JOINT, move to TASK, then let the reply land."""
+    state = _send(JOINT, cached="contact_stop", defer=True, **kwargs)
+    state._grasp_mode_result_var.set("")  # drop the in-flight line
+    state.selected_ctrl.set(TASK)
+    state.fire()
+    return state
+
+
+def test_send_refuses_a_non_owner_without_a_round_trip():
+    state = _send(WBC)
 
     assert state.sent_params == []
     assert GRASP_MODE_PARAM in state._grasp_mode_result_var.get()
@@ -518,22 +358,15 @@ def test_send_refuses_a_non_owner_without_a_round_trip():
 
 
 def test_send_refuses_a_blank_selection_without_a_round_trip():
-    """Blank means the live mode has not been read yet. Sending a guessed
-    default would switch the hand's control law on the operator's behalf."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, pick=GRASP_MODE_UNKNOWN)
-    DemoControllerGUI._send_grasp_mode(state)
+    """Sending a guessed default would switch the hand's control law unasked."""
+    state = _send(JOINT, pick=GRASP_MODE_UNKNOWN)
 
     assert state.sent_params == []
     assert "select a mode" in state._grasp_mode_result_var.get()
 
 
 def test_send_reports_unreachable_parameter_services():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, services_ready=False)
-    DemoControllerGUI._send_grasp_mode(state)
+    state = _send(JOINT, services_ready=False)
 
     assert state.sent_params == []
     assert state.refreshes == [], "a dropped request must not repaint from a refetch"
@@ -542,12 +375,7 @@ def test_send_reports_unreachable_parameter_services():
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)
 def test_send_transmits_the_selected_mode_as_a_string_parameter(ctrl):
-    from rclpy.parameter import Parameter
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(ctrl, pick="contact_stop")
-    DemoControllerGUI._send_grasp_mode(state)
+    state = _send(ctrl, pick="contact_stop")
 
     assert len(state.sent_params) == 1
     (param,) = state.sent_params[0]
@@ -557,17 +385,9 @@ def test_send_transmits_the_selected_mode_as_a_string_parameter(ctrl):
 
 
 def test_a_successful_set_rereads_past_the_cache():
-    """The switch is only real once the controller confirms it, so the readout
-    is repainted from a fresh read rather than from the request. The refetch has
-    to bypass the cache: a cache hit would leave the tab showing the mode the
-    controller just moved away from. Bypassing, not dropping — the cached mode
-    stays on screen until the answer replaces it."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, pick="force_pi")
-    state._grasp_modes[JOINT] = "contact_stop"
-
-    DemoControllerGUI._send_grasp_mode(state)
+    """Readout repaints from a fresh read, not the request: the refetch bypasses
+    the cache without dropping it, so the old mode stays up until the answer."""
+    state = _send(JOINT, cached="contact_stop", pick="force_pi")
 
     assert state.refreshes == [(JOINT, {JOINT: "contact_stop"})]
     assert state.refresh_kwargs == [{"force": True}]
@@ -576,17 +396,10 @@ def test_a_successful_set_rereads_past_the_cache():
 
 
 def test_a_refusal_shows_the_controller_reason_verbatim_and_still_refetches():
-    """The reason names what to do next (open the hand vs release the PI grasp)
-    and is the controller's wording, not a paraphrase. The refetch matters on
-    this path too: the gate decided against the controller's current mode, which
-    is not necessarily the one the cache holds."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """The reason says what to do next; the refetch is needed because the gate
+    judged the controller's current mode, not necessarily the cached one."""
     reason = "hand is holding (contact_stop latch engaged) — release it first"
-    state = _send_state(JOINT, successful=False, reason=reason)
-    state._grasp_modes[JOINT] = "contact_stop"
-
-    DemoControllerGUI._send_grasp_mode(state)
+    state = _send(JOINT, cached="contact_stop", successful=False, reason=reason)
 
     assert reason in state._grasp_mode_result_var.get()
     assert state._grasp_mode_result_label.kwargs["fg"] == GRASP_MODE_FG_BLOCKED
@@ -595,17 +408,8 @@ def test_a_refusal_shows_the_controller_reason_verbatim_and_still_refetches():
 
 
 def test_a_refusal_keeps_the_operators_pick_in_the_combobox():
-    """The refusal is the case where the pick matters most: the operator opens the
-    hand and presses Set Mode again. Blanking the box on the way back — which is
-    what an unknown paint does — makes them re-choose the mode they already
-    chose, and the tab briefly claims it does not know the current mode either.
-    The forced refetch skips that paint; test_a_poll_before_the_reread_lands_
-    keeps_the_pick covers the poll that lands while it is in flight."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, successful=False, reason="hand is holding", pick="contact_stop")
-
-    DemoControllerGUI._send_grasp_mode(state)
+    """An unknown paint would blank the pick the operator is about to re-apply."""
+    state = _send(JOINT, successful=False, reason="hand is holding", pick="contact_stop")
 
     assert state._grasp_mode_combo.get() == "contact_stop"
     assert state.refresh_kwargs == [{"force": True}], (
@@ -614,19 +418,8 @@ def test_a_refusal_keeps_the_operators_pick_in_the_combobox():
 
 
 def test_an_outcome_for_a_deselected_controller_is_not_painted():
-    """Late-callback rule, same as _apply_grasp_mode's. The set is async: if the
-    response lands after the user moved on, the refusal belongs to a controller
-    whose widgets are no longer on screen. The forced re-read still runs — it is
-    about that controller's state, not about what is displayed."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, successful=False, reason="hand is holding", defer=True)
-    state._grasp_modes[JOINT] = "contact_stop"
-    DemoControllerGUI._send_grasp_mode(state)
-    state._grasp_mode_result_var.set("")  # drop the in-flight line
-
-    state.selected_ctrl.set(TASK)  # the user navigates away, then the reply lands
-    state.fire()
+    """A late refusal stays off screen, but that controller is still re-read."""
+    state = _reply_after_navigating_away(successful=False, reason="hand is holding")
 
     assert state._grasp_mode_result_var.get() == "", "painted another controller's refusal"
     assert state.refreshes == [(JOINT, {JOINT: "contact_stop"})], (
@@ -636,49 +429,28 @@ def test_an_outcome_for_a_deselected_controller_is_not_painted():
 
 
 def test_the_apply_guard_names_a_widget_the_method_drives():
-    """The builder creates the readout before the switch row, so guarding on
-    _grasp_mode_var alone would pass in a window where the combobox does not exist
-    yet. Unreachable today by construction — this keeps it that way through a
-    builder reorder."""
-    import inspect
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    source = inspect.getsource(DemoControllerGUI._apply_grasp_mode)
+    """Guarding on _grasp_mode_var alone would pass, after a builder reorder,
+    while the combobox does not exist yet."""
+    source = inspect.getsource(_gui()._apply_grasp_mode)
     guarded = source.split('hasattr(self, "')[1].split('"')[0]
     assert guarded == "_grasp_mode_apply_btn"
     assert f"self.{guarded}.config" in source, "guard names a widget the method never drives"
 
 
 def test_the_refusal_reason_survives_a_catalog_poll_repaint():
-    """The reason has its own label for this reason: the poll repaints the mode
-    readout every 5 s, so a reason parked there would vanish before it was
-    read."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """It has its own label: the 5 s poll repaints the mode readout."""
     reason = "force_pi grasp is in progress — release it first"
-    state = _send_state(JOINT, successful=False, reason=reason)
-    DemoControllerGUI._send_grasp_mode(state)
+    state = _send(JOINT, successful=False, reason=reason)
 
-    DemoControllerGUI._apply_grasp_mode(state, JOINT, "contact_stop")  # poll
+    _gui()._apply_grasp_mode(state, JOINT, "contact_stop")  # poll
 
     assert reason in state._grasp_mode_result_var.get()
 
 
 def test_a_failed_call_is_reported_only_for_its_controller_and_still_rereads():
-    """The exception path used to write its line straight into the outcome label,
-    so a failure that landed after the operator moved on was shown under the
-    newly selected controller, and the controller that failed was never re-read —
-    though a failed call may or may not have landed."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, raises=RuntimeError("service died"), defer=True)
-    state._grasp_modes[JOINT] = "contact_stop"
-    DemoControllerGUI._send_grasp_mode(state)
-    state._grasp_mode_result_var.set("")  # drop the in-flight line
-
-    state.selected_ctrl.set(TASK)  # the user navigates away, then the failure lands
-    state.fire()
+    """The exception path used to paint under the newly selected controller and
+    skip the re-read, though a failed call may or may not have landed."""
+    state = _reply_after_navigating_away(raises=RuntimeError("service died"))
 
     assert state._grasp_mode_result_var.get() == "", "JOINT's failure painted under TASK"
     assert state.refreshes == [(JOINT, {JOINT: "contact_stop"})]
@@ -687,29 +459,17 @@ def test_a_failed_call_is_reported_only_for_its_controller_and_still_rereads():
 
 
 def test_a_failed_call_for_the_selected_controller_says_so():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _send_state(JOINT, raises=RuntimeError("service died"))
-    DemoControllerGUI._send_grasp_mode(state)
+    state = _send(JOINT, raises=RuntimeError("service died"))
 
     assert state._grasp_mode_result_var.get() == "set failed: service died"
     assert state._grasp_mode_result_label.kwargs["fg"] == GRASP_MODE_FG_BLOCKED
 
 
 def test_a_poll_before_the_reread_lands_keeps_the_pick():
-    """The race from #852: a refused set used to drop the cache and re-read, so a
-    catalog poll that landed before the answer found no cache, painted unknown
-    and blanked the combobox — taking the pick the operator was about to re-apply
-    with it. The real refetch is bound here, with a read that never answers."""
-    import types
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-    from integrated_bringup.demo_gui.config import GRASP_MODE_READOUT
-    from integrated_bringup.demo_gui.param_readout import CachedParamReadout
-
+    """#852 race: a refused set dropped the cache, so a catalog poll before the
+    answer painted unknown and blanked the pick. Real refetch, unanswered read."""
     state = _send_state(JOINT, successful=False, reason="hand is holding")
-    for name in ("_refresh_grasp_mode", "_apply_grasp_mode"):
-        setattr(state, name, types.MethodType(getattr(DemoControllerGUI, name), state))
+    _bind(state, "_refresh_grasp_mode", "_apply_grasp_mode")
     state._grasp_mode_reader = CachedParamReadout(
         GRASP_MODE_READOUT,
         state._grasp_modes,
@@ -722,7 +482,7 @@ def test_a_poll_before_the_reread_lands_keeps_the_pick():
     state._apply_grasp_mode(JOINT, "contact_stop")
     state._grasp_mode_combo.set("force_pi")  # the operator's pick
 
-    DemoControllerGUI._send_grasp_mode(state)
+    _gui()._send_grasp_mode(state)
     assert state.reads == [[GRASP_MODE_PARAM]], "the refused set must still re-read"
 
     state._refresh_grasp_mode(JOINT)  # the poll, while that read is in flight
@@ -730,34 +490,26 @@ def test_a_poll_before_the_reread_lands_keeps_the_pick():
 
 
 def test_no_service_wait_blocks_the_tk_thread():
-    """Every parameter-service call in the GUI is made from the Tk thread, where a
-    timed wait freezes the window for its whole timeout whenever the CM is down.
-    The readiness check is non-blocking; a not-ready service is reported and the
-    operator presses again."""
+    """A timed wait on the Tk thread freezes the window whenever the CM is down."""
     from integrated_bringup.demo_gui import app
 
     assert "wait_for_services" not in inspect.getsource(app)
 
 
 def test_an_in_flight_request_is_not_painted_as_accepted():
-    """A request that has left the GUI is not a switch that happened. The
-    pending line therefore cannot wear the accepted colour — the one that would
-    be there if the set had succeeded."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+    """The pending line cannot wear the accepted colour."""
     state = _send_state(JOINT)
     pending = []
     real = state._set_grasp_mode_result
 
-    # Watch the sequence rather than the end state: the done-callback fires
-    # synchronously here, so by the time _send_grasp_mode returns the label
+    # Watch the sequence: the done-callback fires synchronously, so the end state
     # already shows the final outcome.
     def _capture(text, ok):
         pending.append((text, ok))
         real(text, ok)
 
     state._set_grasp_mode_result = _capture
-    DemoControllerGUI._send_grasp_mode(state)
+    _gui()._send_grasp_mode(state)
 
     assert pending[0][1] is None, f"in-flight state painted with ok={pending[0][1]!r}"
     assert "setting" in pending[0][0]

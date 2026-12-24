@@ -1,41 +1,38 @@
-// ── test_device_backends_registered.cpp ─────────────────────────────────────
-// Smoke test: confirm that the 3 backend translation units in
-// integrated_bringup (mujoco_native / ur_driver_native / udp_hand_native)
-// reach DeviceBackendRegistry at static-init time. Failure here means the
-// linker stripped the registration TUs (--whole-archive is missing somewhere)
-// or the registry wiring is broken.
-// ─────────────────────────────────────────────────────────────────────────────
+// The 3 backend TUs (mujoco_native / ur_driver_native / udp_hand_native) reach
+// DeviceBackendRegistry at static init. Failure means the linker stripped the registration
+// TUs (--whole-archive missing) or the registry wiring is broken.
 #include <rtc_controller_manager/device_backend_registry.hpp>
 
 #include <gtest/gtest.h>
 
+namespace {
+
+void ExpectFactoryBuilds(const char* name) {
+  const auto* entry = rtc::DeviceBackendRegistry::Instance().Find(name);
+  ASSERT_NE(entry, nullptr) << name;
+  ASSERT_TRUE(static_cast<bool>(entry->factory)) << name;
+  EXPECT_NE(entry->factory(), nullptr) << name;
+}
+
+}  // namespace
+
 TEST(DeviceBackendsRegisteredTest, MujocoNative) {
-  const auto* entry = rtc::DeviceBackendRegistry::Instance().Find("mujoco_native");
-  ASSERT_NE(entry, nullptr);
-  ASSERT_TRUE(static_cast<bool>(entry->factory));
-  EXPECT_NE(entry->factory(), nullptr);
+  ASSERT_NO_FATAL_FAILURE(ExpectFactoryBuilds("mujoco_native"));
 }
 
 TEST(DeviceBackendsRegisteredTest, UrDriverNative) {
-  const auto* entry = rtc::DeviceBackendRegistry::Instance().Find("ur_driver_native");
-  ASSERT_NE(entry, nullptr);
-  ASSERT_TRUE(static_cast<bool>(entry->factory));
-  EXPECT_NE(entry->factory(), nullptr);
+  ASSERT_NO_FATAL_FAILURE(ExpectFactoryBuilds("ur_driver_native"));
 }
 
 TEST(DeviceBackendsRegisteredTest, UdpHandNative) {
-  const auto* entry = rtc::DeviceBackendRegistry::Instance().Find("udp_hand_native");
-  ASSERT_NE(entry, nullptr);
-  ASSERT_TRUE(static_cast<bool>(entry->factory));
-  EXPECT_NE(entry->factory(), nullptr);
+  ASSERT_NO_FATAL_FAILURE(ExpectFactoryBuilds("udp_hand_native"));
 }
 
 TEST(DeviceBackendsRegisteredTest, AllReportCorrectCapabilities) {
   auto mujoco = rtc::DeviceBackendRegistry::Instance().Create("mujoco_native");
   ASSERT_NE(mujoco, nullptr);
   EXPECT_FALSE(mujoco->HasMotorState());
-  // Fingertip wrench lane added — sensor lane is now populated from
-  // geometry_msgs/WrenchStamped subscriptions (see MujocoNativeBackend).
+  // Sensor lane: fingertip geometry_msgs/WrenchStamped subscriptions.
   EXPECT_TRUE(mujoco->HasSensorState());
 
   auto ur = rtc::DeviceBackendRegistry::Instance().Create("ur_driver_native");

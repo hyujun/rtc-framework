@@ -105,6 +105,13 @@ ResidualContactObserver::Config Cfg() {
   return c;
 }
 
+loco::ContactGateConfig LateGateConfig() {
+  loco::ContactGateConfig gc;
+  gc.late = true;
+  gc.late_timeout_ticks = 100;
+  return gc;
+}
+
 class ResidualObserverTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -125,15 +132,13 @@ class ResidualObserverTest : public ::testing::Test {
     Stand(0.5);
   }
 
-  // The joint torques that hold the robot still on its soles, `left` of the
-  // weight on the left sole (each sole's wrench the least-norm one that does).
+  // Joint torques holding the robot still on its soles, `left` of the weight on
+  // the left sole (each sole's wrench the least-norm one that does).
   void Stand(double left) {
     cache_.Update(q_, v_);
     const Eigen::VectorXd& g = cache_.g;
-    const double mg = TotalMass(*model_) * model_->gravity.linear().norm();
-    // Each sole carries its share of the weight and the moment that keeps the
-    // base still: solve the base rows for the two wrenches, least norm, with
-    // the vertical forces fixed.
+    const double mg = Weight();
+    // Solve the base rows for the two wrenches, least norm, vertical forces fixed.
     Eigen::MatrixXd b(6, 12);
     for (std::size_t c = 0; c < 2; ++c) {
       b.block(0, static_cast<Eigen::Index>(6 * c), 6, 6) =
@@ -169,14 +174,21 @@ class ResidualObserverTest : public ::testing::Test {
     }
   }
 
-  ContactObservation Tick() {
-    cache_.Update(q_, v_);
+  double Weight() const { return TotalMass(*model_) * model_->gravity.linear().norm(); }
+
+  // The input of one sample, with the model (cache_ as last updated).
+  loco::ContactObserverInput Input(std::uint64_t sequence) {
     loco::ContactObserverInput in;
     in.body = &body_;
     in.model = &cache_;
-    in.sequence = ++sequence_;
+    in.sequence = sequence;
     in.state_epoch = epoch_;
-    return observer_->Update(in);
+    return in;
+  }
+
+  ContactObservation Tick() {
+    cache_.Update(q_, v_);
+    return observer_->Update(Input(++sequence_));
   }
 
   ContactObservation Ticks(int n) {
@@ -205,7 +217,7 @@ class ResidualObserverTest : public ::testing::Test {
 
 TEST_F(ResidualObserverTest, AStandingRobotsSoleLoadsAreReadBack) {
   const ContactObservation o = Ticks(100);
-  const double mg = TotalMass(*model_) * model_->gravity.linear().norm();
+  const double mg = Weight();
   EXPECT_NEAR(observer_->NormalForce(0) + observer_->NormalForce(1), mg, 1e-3 * mg);
   EXPECT_NEAR(observer_->NormalForce(0), Fz(0), 1e-3 * mg);
   EXPECT_NEAR(observer_->NormalForce(1), Fz(1), 1e-3 * mg);
@@ -218,7 +230,7 @@ TEST_F(ResidualObserverTest, AStandingRobotsSoleLoadsAreReadBack) {
 TEST_F(ResidualObserverTest, AFootInTheAirReadsNoLoad) {
   Stand(1.0);
   const ContactObservation o = Ticks(100);
-  const double mg = TotalMass(*model_) * model_->gravity.linear().norm();
+  const double mg = Weight();
   EXPECT_NEAR(observer_->NormalForce(0), mg, 1e-3 * mg);
   EXPECT_NEAR(observer_->NormalForce(1), 0.0, 1e-3 * mg);
   EXPECT_EQ(o.loaded, 0b01U);
@@ -238,8 +250,7 @@ TEST_F(ResidualObserverTest, TheLoadVerdictIsDebounced) {
   EXPECT_GE(ticks, Cfg().confirm_ticks - 1);
 }
 
-// After a seed the residual rises from zero: no verdict for the warm-up, the
-// contacts flagged warming, then a verdict.
+// After a seed the residual rises from zero: warming and no verdict, then a verdict.
 TEST_F(ResidualObserverTest, AFreshEstimateWarmsUpWithoutAVerdict) {
   EXPECT_EQ(observer_->WarmupTicks(), 8) << "ceil(3 / (200 · 0.002))";
   for (int k = 0; k < observer_->WarmupTicks(); ++k) {
@@ -280,13 +291,10 @@ TEST_F(ResidualObserverTest, EveryBreakInTheStateStreamStartsTheEstimateAnew) {
   Tick();
   fresh("long skip");
   settled();
-  // A tick without the model, the effort lane, a started estimator: no verdict
-  // on it, and a fresh estimate after it.
+  // A tick without the model: no verdict, and a fresh estimate after it.
   {
-    loco::ContactObserverInput in;
-    in.body = &body_;
-    in.sequence = ++sequence_;
-    in.state_epoch = epoch_;
+    loco::ContactObserverInput in = Input(++sequence_);
+    in.model = nullptr;
     EXPECT_EQ(observer_->Update(in).valid, 0U);
     EXPECT_EQ(observer_->SeedTicks(), -1);
     Tick();
@@ -302,11 +310,7 @@ TEST_F(ResidualObserverTest, EveryBreakInTheStateStreamStartsTheEstimateAnew) {
   settled();
   {
     cache_.Update(q_, v_);
-    loco::ContactObserverInput in;
-    in.body = &body_;
-    in.model = &cache_;
-    in.sequence = ++sequence_;
-    in.state_epoch = epoch_;
+    loco::ContactObserverInput in = Input(++sequence_);
     in.estimator_ready = false;
     EXPECT_EQ(observer_->Update(in).valid, 0U);
     Tick();
@@ -329,11 +333,7 @@ TEST_F(ResidualObserverTest, ASkipWithinTheGapIsIntegratedAndARepeatIsNotStepped
   EXPECT_EQ(o.valid, 0b11U);
   // The same sample again: the last verdict, nothing stepped.
   cache_.Update(q_, v_);
-  loco::ContactObserverInput in;
-  in.body = &body_;
-  in.model = &cache_;
-  in.sequence = sequence_;
-  in.state_epoch = epoch_;
+  loco::ContactObserverInput in = Input(sequence_);
   const ContactObservation again = observer_->Update(in);
   EXPECT_EQ(observer_->SeedTicks(), seeded + 1);
   EXPECT_EQ(again.valid, o.valid);
@@ -345,8 +345,8 @@ TEST_F(ResidualObserverTest, ASkipWithinTheGapIsIntegratedAndARepeatIsNotStepped
   EXPECT_EQ(observer_->SeedTicks(), seeded + 3);
 }
 
-// A solve that fails (here: a contact frame's placement not finite) gives no
-// verdict on its tick, and the estimate goes on; one tick of it is waited out.
+// A solve that fails (a contact frame placement not finite) gives no verdict on
+// its tick and the estimate goes on.
 TEST_F(ResidualObserverTest, AFailedSolveGivesNoVerdictAndKeepsTheEstimate) {
   ASSERT_EQ(Ticks(50).loaded, 0b11U);
   const std::int32_t seeded = observer_->SeedTicks();
@@ -354,12 +354,7 @@ TEST_F(ResidualObserverTest, AFailedSolveGivesNoVerdictAndKeepsTheEstimate) {
   pinocchio::SE3 bad = cache_.contact_frames[0].oMf;
   bad.rotation()(2, 2) = std::numeric_limits<double>::quiet_NaN();
   cache_.contact_frames[0].oMf = bad;
-  loco::ContactObserverInput in;
-  in.body = &body_;
-  in.model = &cache_;
-  in.sequence = ++sequence_;
-  in.state_epoch = epoch_;
-  const ContactObservation o = observer_->Update(in);
+  const ContactObservation o = observer_->Update(Input(++sequence_));
   EXPECT_EQ(o.valid, 0U);
   EXPECT_EQ(o.warming, 0b11U) << "a hole shorter than the warm-up";
   EXPECT_EQ(observer_->SeedTicks(), seeded + 1) << "the estimate went on";
@@ -420,9 +415,9 @@ TEST_F(ResidualObserverTest, TheTouchIsASlowFootOrASlowedDescent) {
   EXPECT_EQ(Tick().touch, 0U);
 }
 
-// Ticks without a verdict in a row are `warming` as long as the warm-up is: a
-// hole of a few ticks is waited out, not taken as the observer gone (a waiting
-// contact would take its anchor on it, in the air or not); a longer one is.
+// Ticks without a verdict are `warming` for as long as the warm-up is: a short
+// hole is waited out (a waiting contact would otherwise take its anchor on it,
+// in the air or not), a longer one is the observer gone.
 TEST_F(ResidualObserverTest, AHoleIsWaitedOutNoLongerThanTheWarmUp) {
   ASSERT_EQ(Ticks(50).valid, 0b11U);
   body_.effort_hole_mask = 1U;
@@ -440,8 +435,7 @@ TEST_F(ResidualObserverTest, AHoleIsWaitedOutNoLongerThanTheWarmUp) {
   EXPECT_EQ(Tick().warming, 0b11U);
 }
 
-// A start anew (an epoch, a sequence jump) forgets the touch history with the
-// estimate: the window would span the jump.
+// An epoch or sequence jump forgets the touch history (the window would span it).
 TEST_F(ResidualObserverTest, EveryStartAnewForgetsTheTouchHistory) {
   const auto descending = [this] {
     v_.setZero();
@@ -521,10 +515,7 @@ TEST(ResidualObserverConfig, ConstructionRefusesWhatItCannotRun) {
 
 TEST(ObservationForGate, ALoadOnASwingFootCountsOnlyWithATouch) {
   loco::ContactGate gate;
-  loco::ContactGateConfig gc;
-  gc.late = true;
-  gc.late_timeout_ticks = 100;
-  gate.Configure(gc, 2);
+  gate.Configure(LateGateConfig(), 2);
   ContactObservation obs;
   obs.valid = 0b11U;
   obs.loaded = 0b11U;
@@ -548,10 +539,7 @@ TEST(ObservationForGate, ALoadOnASwingFootCountsOnlyWithATouch) {
 // other contact has no verdict and follows the plan.
 TEST(ObservationForGate, AWaitingContactKeepsWaitingWhileTheObserverWarmsUp) {
   loco::ContactGate gate;
-  loco::ContactGateConfig gc;
-  gc.late = true;
-  gc.late_timeout_ticks = 100;
-  gate.Configure(gc, 2);
+  gate.Configure(LateGateConfig(), 2);
   ContactObservation seen;
   seen.valid = 0b11U;
   seen.loaded = 0b01U;
@@ -569,7 +557,7 @@ TEST(ObservationForGate, AWaitingContactKeepsWaitingWhileTheObserverWarmsUp) {
   EXPECT_EQ(gate.TimeoutCount(), 0);
   // Without the override "no verdict" would have taken the anchor at once.
   loco::ContactGate bare;
-  bare.Configure(gc, 2);
+  bare.Configure(LateGateConfig(), 2);
   static_cast<void>(bare.Step(0b01U, seen));
   static_cast<void>(bare.Step(0b11U, seen));
   EXPECT_NE(bare.Step(0b11U, warming).relatch & 0b10U, 0U);

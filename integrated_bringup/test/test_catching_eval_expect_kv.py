@@ -1,9 +1,8 @@
 """tools/catching_eval (#822): a unit that measures a value, from overlay to record.
 
-``expect_kv.py`` turns a unit's EXPECT_KV into the approach grid it must start with
-(the EXPECT_NPRE / EXPECT_DTPRE ``run_unit.sh`` checks the mirror and the startup line
-against), and reads the EXPECT_KV ``mk_overlay.py --set`` wrote into an overlay. What
-``run_unit.sh`` records of the unit for ``summarize.py --vary`` is pinned on its text.
+``expect_kv.py`` turns EXPECT_KV into the approach grid the unit must start with and reads
+the one ``mk_overlay.py --set`` wrote into an overlay; what ``run_unit.sh`` records for
+``summarize.py --vary`` is pinned on its text.
 """
 
 import subprocess
@@ -83,7 +82,6 @@ def test_the_command_line_is_what_run_unit_sh_reads(tmp_path):
     assert clash.returncode == 2 and "the overlay's header 8" in clash.stderr
 
 
-# ── run_unit.sh ──────────────────────────────────────────────────────────────
 def _text():
     return (TOOLS / "run_unit.sh").read_text()
 

@@ -1,27 +1,10 @@
-// ── test_pull_estimator_known_wrench.cpp ─────────────────────────────────────
 // #177 crit#4, consumer half: what the SHIPPED iiwa7_leap profile does with a
-// fingertip force lane that is carrying a known external load.
-//
-// WHY THIS EXISTS SEPARATELY FROM test_pull_estimator_wiring.cpp. That file
-// builds its own inline YAML with a fixed plane normal and identity fingertip
-// rotations. It is a good unit test of the wiring and a poor test of the
-// deployed system: the value that actually decides which way the arm will be
-// pushed — the resolved per-tip `force_sign` in
-// config/iiwa7_leap/controllers/demo_shared.yaml — was read by no test in this
-// repo, so changing it shipped green (measured: 217 tests across five suites
-// stayed passing when the then-shipped -1.0 was flipped).
-//
-// That -1.0 is gone. rtc_mujoco_sim used to negate MuJoCo's
-// geom1-on-environment netforce into the ROS env-on-link convention while the
-// estimator sums finger-on-object, and the profile bridged the gap per tip.
-// The simulator now publishes link-on-environment, the two agree, and the
-// profile takes the +1 default — so what this file pins flipped from "the
-// inversion is present" to "no inversion is present", with the same load-based
-// oracle underneath either way.
-//
-// The physics, the fixture and how the simulator half composes with this one
-// are documented in pull_known_load_fixture.hpp.
-// ─────────────────────────────────────────────────────────────────────────────
+// fingertip force lane carrying a known external load. Unlike
+// test_pull_estimator_wiring.cpp (inline YAML, identity rotations), this reads
+// the resolved per-tip `force_sign` from the shipped demo_shared.yaml, which
+// decides which way the arm is pushed. The simulator publishes
+// link-on-environment, which matches the estimator, so no inversion may be
+// present. Physics, fixture and sim half: pull_known_load_fixture.hpp.
 #include "pull_known_load_fixture.hpp"
 
 #include <Eigen/Core>
@@ -43,8 +26,7 @@ using integrated_bringup::DemoSharedConfig;
 using integrated_bringup::PullEstimatorWiring;
 namespace fx = integrated_bringup::testfx;
 
-// Ticks to settle: past the estimator's one-tick axis lag and well past the
-// profile's 5 Hz output filter at 500 Hz.
+// Past the one-tick axis lag and the profile's 5 Hz output filter at 500 Hz.
 constexpr int kSettleTicks = 1500;
 
 class ShippedPullEstimator : public ::testing::Test {
@@ -56,9 +38,7 @@ class ShippedPullEstimator : public ::testing::Test {
     ASSERT_TRUE(w_.enabled()) << "the shipped " << fx::kPullProfile
                               << " profile disabled the estimator";
     ASSERT_EQ(w_.num_contacts, 4);
-    // Everything below indexes tips by this order, so it is asserted rather
-    // than assumed: a reordered tip_names block must fail loudly here instead
-    // of quietly re-labelling which tip is the thumb.
+    // Tips are indexed by this order below: a reordered tip_names must fail here.
     const std::vector<std::string> expected_roles = {"thumb", "index", "middle", "ring"};
     ASSERT_EQ(w_.roles, expected_roles);
     for (int k = 0; k < w_.num_contacts; ++k) {
@@ -72,10 +52,8 @@ class ShippedPullEstimator : public ::testing::Test {
   PullEstimatorWiring w_;
 };
 
-// ── 1. The shipped sign, stated where a reader can find it ─────────────────
-//
-// The two behavioural tests below already fail if this value moves, but they
-// fail as a sign error in a vector. This one names the file and the field.
+// The behavioural tests also catch this, but as a vector sign error; this one
+// names the file and field.
 TEST_F(ShippedPullEstimator, EveryTipPassesTheSimLaneThroughUnchanged) {
   ASSERT_EQ(cfg_.num_pull_contacts, 4);
   for (std::size_t i = 0; i < static_cast<std::size_t>(cfg_.num_pull_contacts); ++i) {
@@ -87,13 +65,12 @@ TEST_F(ShippedPullEstimator, EveryTipPassesTheSimLaneThroughUnchanged) {
            "gate: that is the 2026-07-22 p1b failure, where a solid grasp published "
            "an all-zero estimate.";
   }
-  // The gravity model must stay off, or the identity this file tests acquires a
-  // second, silently-configured term (the profile keeps it zero because
-  // use_baseline_subtraction already removes in-plane gravity).
+  // The gravity model stays off (baseline subtraction already removes in-plane
+  // gravity), else a second term enters the identity under test.
   EXPECT_TRUE(cfg_.pull_estimator_params.gravity_force.isZero(0.0));
 }
 
-// ── 2. Known load → P∥L, sign, frame and magnitude at once ─────────────────
+// Known load → P∥L: sign, frame and magnitude at once.
 TEST_F(ShippedPullEstimator, KnownLoadOnTheLaneBecomesItsInPlanePart) {
   const rtc::grasp::PullEstimate& est =
       fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
@@ -107,31 +84,24 @@ TEST_F(ShippedPullEstimator, KnownLoadOnTheLaneBecomesItsInPlanePart) {
   // The observed pinch axis is the one the fixture built.
   EXPECT_NEAR((est.plane_normal - fx::kPinchNormal).norm(), 0.0, 1e-6);
 
-  // force_raw is the law's output before the output filter — exact up to the
-  // float32 the fingertip lane is carried in.
+  // Before the output filter: exact up to the float32 lane.
   EXPECT_NEAR(est.force_raw.x(), fx::kExpectedInPlane.x(), 1e-4);
   EXPECT_NEAR(est.force_raw.y(), fx::kExpectedInPlane.y(), 1e-4);
   EXPECT_NEAR(est.force_raw.z(), fx::kExpectedInPlane.z(), 1e-4);
 
-  // force_filtered is what a consumer reads (#469 D-A2 feeds exactly this into
-  // the admittance law), so it is checked too, after the 5 Hz Bessel settles.
+  // What a consumer reads (#469 D-A2), after the 5 Hz Bessel settles.
   EXPECT_NEAR(est.force_filtered.x(), fx::kExpectedInPlane.x(), 1e-3);
   EXPECT_NEAR(est.force_filtered.y(), fx::kExpectedInPlane.y(), 1e-3);
   EXPECT_NEAR(est.force_filtered.z(), fx::kExpectedInPlane.z(), 1e-3);
 
-  // The out-of-plane part really was removed, and really was there to remove —
-  // otherwise P∥ would be untested and the estimate would just be L.
+  // There was an out-of-plane part to remove, else P∥ is untested.
   EXPECT_NEAR(est.force_filtered.dot(fx::kPinchNormal), 0.0, 1e-3);
   EXPECT_GT((fx::kLoad - fx::kExpectedInPlane).norm(), 0.5)
       << "the load is nearly in-plane, so this fixture does not exercise the projection";
 }
 
-// ── 3. With the profile's baseline armed, the estimate is the CHANGE in load ─
-//
-// The shipped profile runs `use_baseline_subtraction: true`, so the absolute
-// reading above is not the path the robot takes: the snapshot arms on the grasp
-// rising edge and everything after it is a delta. Pinning only the absolute
-// case would leave the deployed path uncovered.
+// The shipped profile subtracts a baseline captured on the grasp rising edge, so
+// the deployed estimate is the CHANGE in load.
 TEST_F(ShippedPullEstimator, BaselineArmedOnTheGraspEdgeMakesTheEstimateADelta) {
   ASSERT_TRUE(w_.use_baseline) << "the shipped profile no longer subtracts a baseline — "
                                   "this test is asserting the wrong contract";
@@ -149,9 +119,7 @@ TEST_F(ShippedPullEstimator, BaselineArmedOnTheGraspEdgeMakesTheEstimateADelta) 
   fx::RunPullLoad(w_, preload, /*grasp_detected=*/true, 1);
   EXPECT_TRUE(w_.estimator->estimate().baseline_applied);
 
-  // Now change the load. What survives the subtraction is the change, and the
-  // change was chosen to be the same kLoad as the test above — so the expected
-  // answer is the same vector, reached down the deployed path.
+  // The change is the same kLoad, so the expected vector is the same.
   const rtc::grasp::PullEstimate& after =
       fx::RunPullLoad(w_, loaded, /*grasp_detected=*/true, kSettleTicks);
   ASSERT_TRUE(after.valid);

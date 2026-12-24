@@ -1,29 +1,25 @@
-// ── The planner thread and the RT plan lane ─────────────────────────────────
+// The planner thread and the RT plan lane.
 //
-// Two halves, because they fail for different reasons.
+// THE THREAD (no controller): it polls and plans when the accepted-trajectory
+// counter moved or the re-plan interval lapsed. Asked of it: coalescing (any
+// number of trajectories between two wakes is ONE plan of the newest, the rest
+// counted missed; empty polls plan nothing), a trajectory accepted during the
+// plan that sees a trial reset is planned at the next wake, a pause is not a
+// miss, and Join returns within a poll.
 //
-// THE THREAD (no controller). It polls on its own timer and plans when the
-// accepted-trajectory counter moved or the re-plan interval lapsed. What is
-// asked of it is coalescing: any number of trajectories between two wakes is
-// ONE plan, of the newest snapshot, and the rest are counted missed; empty
-// polls plan nothing. Also: a trajectory accepted during the plan that sees a
-// trial reset is planned at the next wake (it belongs to the new trial), a
-// pause is not a miss but its newest is planned at the resume, and Join
-// returns within a poll.
-//
-// THE LANE (real UR5e+P1b model, CM's configure path). The RT loads the plan
-// box every tick and adopts a plan only when JudgePlan admits it. The cases
-// drive the refusals that matter for safety through the CONTROLLER, not just
-// the pure function: a plan from the previous activation (the deactivate /
-// Pause race), a plan published before an E-STOP reset (which moves
-// no generation), and the oracle — which reaches the law through the
-// same box, so its regression suites exercise the adoption path.
+// THE LANE (real UR5e+P1b model, CM's configure path): the RT adopts a plan only
+// when JudgePlan admits it. The safety refusals are driven through the
+// CONTROLLER, not just the pure function: a previous-activation plan (the
+// deactivate / Pause race), a plan published before an E-STOP reset (which moves
+// no generation), and the oracle, which reaches the law through the same box.
 
 #include "catching_cloud_fixture.hpp"
 #include "catching_planner_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/catching/planner_thread.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
+#include "log_capture_fixture.hpp"
 #include "rtc_base/threading/seqlock.hpp"
 #include "rtc_base/threading/thread_utils.hpp"
 #include "rtc_controllers/catching/planner_cycle.hpp"
@@ -41,14 +37,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -57,6 +51,7 @@
 
 namespace {
 
+using integrated_bringup::CatchingParkReason;
 using integrated_bringup::CatchingPlannerThread;
 using integrated_bringup::DemoCatchingController;
 using integrated_bringup::testfx::CatchFrameOracle;
@@ -77,74 +72,21 @@ using rtc::catching::PlannerRtState;
 using rtc::catching::PlanRefusal;
 using rtc::catching::PlanSnapshot;
 using rtc::catching::TrajectorySnapshot;
+using Return = DemoCatchingController::CallbackReturn;
 
 using namespace std::chrono_literals;
 
-/// Collects the text of every WARN-or-worse log line while alive, chained to the
-/// previous handler so a local run still shows the controller's log. The
+/// Collects the whole text of every WARN-or-worse log line while alive, chained
+/// to the previous handler so a local run still shows the controller's log. The
 /// observable of "configure does not warn about X" — the WARN is only a log.
-class WarnCapture {
+class WarnCapture : public integrated_bringup::testfx::LogCapture {
  public:
-  WarnCapture() {
-    Lines().clear();
-    Previous() = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(&WarnCapture::Handler);
-  }
-
-  ~WarnCapture() { rcutils_logging_set_output_handler(Previous()); }
-
-  WarnCapture(const WarnCapture&) = delete;
-  WarnCapture& operator=(const WarnCapture&) = delete;
+  WarnCapture()
+      : LogCapture(RCUTILS_LOG_SEVERITY_WARN, RCUTILS_LOG_SEVERITY_FATAL, /*forward=*/true,
+                   kWholeLine) {}
 
   /// Whether a captured line contains `needle`.
-  [[nodiscard]] static bool Contains(const std::string& needle) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    return std::any_of(Lines().begin(), Lines().end(), [&](const std::string& line) {
-      return line.find(needle) != std::string::npos;
-    });
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* location, int severity, const char* name,
-                      rcutils_time_point_value_t timestamp, const char* format, va_list* args) {
-    if (severity >= RCUTILS_LOG_SEVERITY_WARN) {
-      va_list sizing;
-      va_copy(sizing, *args);
-      const int n = std::vsnprintf(nullptr, 0, format, sizing);
-      va_end(sizing);
-      if (n > 0) {
-        std::string text(static_cast<std::size_t>(n) + 1, '\0');
-        va_list copy;
-        va_copy(copy, *args);
-        std::vsnprintf(text.data(), text.size(), format, copy);
-        va_end(copy);
-        text.resize(static_cast<std::size_t>(n));
-        const std::lock_guard<std::mutex> lock(Mutex());
-        Lines().push_back(std::move(text));
-      }
-    }
-    if (Previous() != nullptr) {
-      va_list forward;
-      va_copy(forward, *args);
-      Previous()(location, severity, name, timestamp, format, &forward);
-      va_end(forward);
-    }
-  }
-
-  static std::vector<std::string>& Lines() {
-    static std::vector<std::string> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  static rcutils_logging_output_handler_t& Previous() {
-    static rcutils_logging_output_handler_t prev = nullptr;
-    return prev;
-  }
+  [[nodiscard]] static bool Contains(const std::string& needle) { return Said(needle); }
 };
 
 class RclcppScope : public ::testing::Environment {
@@ -174,8 +116,6 @@ bool WaitUntil(Pred pred, std::chrono::milliseconds limit = 2000ms) {
   }
   return true;
 }
-
-// ── The thread ──────────────────────────────────────────────────────────────
 
 struct ThreadRig {
   rtc::SeqLock<TrajectorySnapshot> traj{};
@@ -221,9 +161,8 @@ TEST(CatchingPlannerThread, TrajectoriesBetweenTwoWakesAreOnePlanOfTheNewestAndT
   auto rig = std::make_unique<ThreadRig>();
   rig->Tracking();
   rig->Trajectory(1);
-  // A long poll and a longer re-plan interval: after the first plan the test
-  // has ~200 ms before the next wake, and every plan inside the window is an
-  // input one.
+  // A long poll and a longer re-plan interval: every plan inside the ~200 ms
+  // before the next wake is an input one.
   CatchingPlannerThread thread(rig->cycle, rig->accepted, /*poll_period_s=*/0.2,
                                /*replan_interval_s=*/0.5, rig->timing, rig->events);
   thread.StartWith(PlainThread());
@@ -299,11 +238,10 @@ void AcceptDuringSearch(void* raw) noexcept {
 }
 
 TEST(CatchingPlannerThread, ATrajectoryAcceptedDuringAResetPlanIsPlannedAtTheNextWake) {
-  // A trajectory accepted DURING the plan that first sees a reset belongs to
-  // the new trial, and dropping it would delay that trial's first plan by a
-  // whole re-plan interval — /code-review 2026-09-23 found an earlier version
-  // doing exactly that. The counter is read before the plan, so it is new to
-  // the next wake.
+  // A trajectory accepted DURING the plan that first sees a reset belongs to the
+  // new trial; dropping it would delay that trial's first plan by a whole
+  // re-plan interval. The counter is read before the plan, so it is new to the
+  // next wake.
   auto rig = std::make_unique<ThreadRig>();
   rig->Tracking(/*reset_epoch=*/7);
   rig->Trajectory(1);
@@ -368,9 +306,8 @@ void PauseOverThreeTrajectories(ThreadRig& rig, CatchingPlannerThread& thread) {
 }
 
 TEST(CatchingPlannerThread, APauseShorterThanTheIntervalPlansTheNewestAtTheResume) {
-  // The old eventfd kept a signal raised while paused, so the first wake after
-  // the resume planned; a review found the polling version waiting out the
-  // re-plan interval instead (up to 50 ms shipped).
+  // The first wake after a resume plans; it must not wait out the re-plan
+  // interval.
   auto rig = std::make_unique<ThreadRig>();
   CatchingPlannerThread thread(rig->cycle, rig->accepted, 0.002, 0.5, rig->timing, rig->events);
   ASSERT_NO_FATAL_FAILURE(PauseOverThreeTrajectories(*rig, thread));
@@ -384,9 +321,8 @@ TEST(CatchingPlannerThread, APauseShorterThanTheIntervalPlansTheNewestAtTheResum
 }
 
 TEST(CatchingPlannerThread, ATrajectoryAcceptedRightAfterTheResumeIsInput) {
-  // Accepted after ResumeFromNow but likely before its first wake — a review
-  // found an earlier version taking the count at that wake, so this one was
-  // counted as seen while paused.
+  // Accepted after ResumeFromNow but likely before its first wake: taking the
+  // count at that wake would count it as seen while paused.
   auto rig = std::make_unique<ThreadRig>();
   CatchingPlannerThread thread(rig->cycle, rig->accepted, 0.002, 0.5, rig->timing, rig->events);
   ASSERT_NO_FATAL_FAILURE(PauseOverThreeTrajectories(*rig, thread));
@@ -398,19 +334,62 @@ TEST(CatchingPlannerThread, ATrajectoryAcceptedRightAfterTheResumeIsInput) {
   EXPECT_EQ(thread.MissedSnapshotCount(), 0U) << "a pause is not a missed trajectory";
 }
 
+/// The cells of one CSV line, trailing newline dropped.
+std::vector<std::string> SplitCsv(std::string line) {
+  while (!line.empty() && line.back() == '\n') {
+    line.pop_back();
+  }
+  std::vector<std::string> out;
+  std::istringstream in(line);
+  for (std::string cell; std::getline(in, cell, ',');) {
+    out.push_back(cell);
+  }
+  return out;
+}
+
+std::vector<std::string> CsvLines(const std::string& text) {
+  std::vector<std::string> out;
+  std::istringstream in(text);
+  for (std::string line; std::getline(in, line);) {
+    out.push_back(line);
+  }
+  return out;
+}
+
+std::ptrdiff_t CsvWidth(const std::string& s) {
+  return std::count(s.begin(), s.end(), ',') + 1;
+}
+
+std::string EventsHeader() {
+  std::ostringstream os;
+  integrated_bringup::WritePlannerEventsHeader(os);
+  return os.str();
+}
+
+std::string EventsRow(const rtc::catching::PlannerCycleRecord& rec) {
+  std::ostringstream os;
+  integrated_bringup::WritePlannerEventsRow(os, rec);
+  return os.str();
+}
+
+/// `rec`'s events.csv row split into cells; a row not `width` cells wide fails.
+std::vector<std::string> EventCells(const rtc::catching::PlannerCycleRecord& rec,
+                                    std::size_t width) {
+  const std::vector<std::string> cells = SplitCsv(EventsRow(rec));
+  EXPECT_EQ(cells.size(), width);
+  return cells;
+}
+
 TEST(PlannerEventsCsv, EveryRowHasTheHeadersWidthAndIdleWakesAreSkipped) {
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
+  const std::string header = EventsHeader();
   rtc::catching::PlannerCycleRecord rec{};
   rec.outcome = CycleOutcome::kPublished;
   rec.traj_recv_ns = 100;
   rec.publish_ns = 2'000'100;
   rec.search.chosen_rank_mask = rtc::catching::kRankReach | rtc::catching::kRankGamma;
-  std::ostringstream row;
-  integrated_bringup::WritePlannerEventsRow(row, rec);
-  const auto columns = [](const std::string& s) { return std::count(s.begin(), s.end(), ',') + 1; };
-  EXPECT_EQ(columns(header.str()), columns(row.str()));
-  EXPECT_NE(row.str().find(",2,published,"), std::string::npos) << "latency 2 ms: " << row.str();
+  const std::string row = EventsRow(rec);
+  EXPECT_EQ(CsvWidth(header), CsvWidth(row));
+  EXPECT_NE(row.find(",2,published,"), std::string::npos) << "latency 2 ms: " << row;
   EXPECT_TRUE(integrated_bringup::PlannerEventWorthRecording(rec));
   rtc::catching::PlannerCycleRecord idle{};
   EXPECT_FALSE(integrated_bringup::PlannerEventWorthRecording(idle));
@@ -419,17 +398,16 @@ TEST(PlannerEventsCsv, EveryRowHasTheHeadersWidthAndIdleWakesAreSkipped) {
 }
 
 TEST(PlannerEventsCsv, ASegmentStepEarnsARowOnlyWhenItDidSomething) {
-  // The segment columns are appended (readers select by name), and
-  // a wake whose segment step only waited does not earn a row on its own.
+  // Columns are appended (readers select by name), and a wake whose segment step
+  // only waited does not earn a row on its own.
   using rtc::catching::SegmentOutcome;
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  EXPECT_NE(header.str().find(",max_catchable,segment_outcome,"), std::string::npos);
-  // The search's own validity beside the published plan's, and the
-  // segment record after the segment columns.
-  EXPECT_NE(header.str().find(",plan_valid,search_valid,plan_reason,"), std::string::npos);
-  EXPECT_NE(header.str().find(",segment_tau_ratio_max,segment_kind,"), std::string::npos);
-  EXPECT_NE(header.str().find(",segment_catch_v_rel,segment_slack_v,"), std::string::npos);
+  const std::string header = EventsHeader();
+  EXPECT_NE(header.find(",max_catchable,segment_outcome,"), std::string::npos);
+  // The search's own validity beside the published plan's, and the segment
+  // record after the segment columns.
+  EXPECT_NE(header.find(",plan_valid,search_valid,plan_reason,"), std::string::npos);
+  EXPECT_NE(header.find(",segment_tau_ratio_max,segment_kind,"), std::string::npos);
+  EXPECT_NE(header.find(",segment_catch_v_rel,segment_slack_v,"), std::string::npos);
   rtc::catching::PlannerCycleRecord rec{};
   for (const SegmentOutcome waited :
        {SegmentOutcome::kOff, SegmentOutcome::kUpToDate, SegmentOutcome::kPastReplanWindow}) {
@@ -445,98 +423,61 @@ TEST(PlannerEventsCsv, ASegmentStepEarnsARowOnlyWhenItDidSomething) {
         << rtc::catching::SegmentOutcomeName(acted);
   }
   rec.segment.outcome = SegmentOutcome::kPublished;
-  std::ostringstream row;
-  integrated_bringup::WritePlannerEventsRow(row, rec);
-  const auto columns = [](const std::string& s) { return std::count(s.begin(), s.end(), ',') + 1; };
-  EXPECT_EQ(columns(header.str()), columns(row.str()));
-  EXPECT_NE(row.str().find(",published,"), std::string::npos) << row.str();
+  const std::string row = EventsRow(rec);
+  EXPECT_EQ(CsvWidth(header), CsvWidth(row));
+  EXPECT_NE(row.find(",published,"), std::string::npos) << row;
   // A default record's kind is written by name, its uncomputed values as nan.
-  // (The row goes on after `segment_source_seq` — later columns were appended; the
-  // test below reads those by name.)
-  EXPECT_NE(row.str().find(",none,0,0,0,0,nan,nan,nan,nan,nan,nan,nan,nan,nan,0,nan,0,"),
+  EXPECT_NE(row.find(",none,0,0,0,0,nan,nan,nan,nan,nan,nan,nan,nan,nan,0,nan,0,"),
             std::string::npos)
-      << row.str();
+      << row;
 }
 
-// #803: before which QP the docking core's deadline cut a solve — a name in
-// the wake's row and in each candidate's.
+// #803: before which QP the docking core's deadline cut a solve — a name in the
+// wake's row and in each candidate's.
 TEST(PlannerEventsCsv, TheCutSiteIsWrittenByNameForTheSegmentAndForEachCandidate) {
   using rtc::catching::MpcDockingCutSite;
-  const auto split = [](const std::string& line) {
-    std::vector<std::string> out;
-    std::istringstream in(line);
-    for (std::string cell; std::getline(in, cell, ',');) {
-      out.push_back(cell);
-    }
-    return out;
-  };
-  const auto lines = [](const std::string& text) {
-    std::vector<std::string> out;
-    std::istringstream in(text);
-    for (std::string line; std::getline(in, line);) {
-      out.push_back(line);
-    }
-    return out;
-  };
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  const std::vector<std::string> names = split(lines(header.str()).at(0));
+  const std::vector<std::string> names = SplitCsv(EventsHeader());
   const auto at = std::find(names.begin(), names.end(), "segment_cut_site");
   ASSERT_NE(at, names.end());
   const auto column = static_cast<std::size_t>(at - names.begin());
-  const auto cut_site_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, rec);
-    const std::vector<std::string> cells = split(lines(row.str()).at(0));
-    EXPECT_EQ(cells.size(), names.size());
-    return column < cells.size() ? cells[column] : std::string("<short row>");
+  const auto cell_at = [&](const rtc::catching::PlannerCycleRecord& record, std::size_t col) {
+    const std::vector<std::string> cells = EventCells(record, names.size());
+    return col < cells.size() ? cells[col] : std::string("<short row>");
   };
   rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(cut_site_of(rec), "none");
+  EXPECT_EQ(cell_at(rec, column), "none");
   // Cut before its initialisation QP a solve has no iterate (`ran` false): the
   // name is written all the same.
   rec.segment.docking.cut_site_name =
       rtc::catching::MpcDockingCutSiteName(MpcDockingCutSite::kInitQp);
-  EXPECT_EQ(cut_site_of(rec), "init_qp");
+  EXPECT_EQ(cell_at(rec, column), "init_qp");
   rec.segment.docking.ran = true;
   rec.segment.docking.cut_site_name =
       rtc::catching::MpcDockingCutSiteName(MpcDockingCutSite::kPenaltyProbe);
-  EXPECT_EQ(cut_site_of(rec), "penalty_probe");
+  EXPECT_EQ(cell_at(rec, column), "penalty_probe");
   // Beside it: whether a first solve started from the planner's memory.
   const auto memory_at = std::find(names.begin(), names.end(), "segment_start_from_memory");
   ASSERT_NE(memory_at, names.end());
   const auto memory_column = static_cast<std::size_t>(memory_at - names.begin());
-  const auto from_memory_of = [&](const rtc::catching::PlannerCycleRecord& record) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, record);
-    const std::vector<std::string> cells = split(lines(row.str()).at(0));
-    return memory_column < cells.size() ? cells[memory_column] : std::string("<short row>");
-  };
-  EXPECT_EQ(from_memory_of(rec), "0");
+  EXPECT_EQ(cell_at(rec, memory_column), "0");
   rec.segment.start_from_memory = true;
-  EXPECT_EQ(from_memory_of(rec), "1");
-  // ... and next to that: whether it started from the search's solution of a
-  // chain, widened. A column of its own — the other does not move.
+  EXPECT_EQ(cell_at(rec, memory_column), "1");
+  // ... and next to that, its own column: whether it started from the search's
+  // solution of a chain, widened.
   ASSERT_NE(memory_at + 1, names.end());
   EXPECT_EQ(*(memory_at + 1), "segment_start_from_search");
-  const auto from_search_of = [&](const rtc::catching::PlannerCycleRecord& record) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, record);
-    const std::vector<std::string> cells = split(lines(row.str()).at(0));
-    return memory_column + 1 < cells.size() ? cells[memory_column + 1] : std::string("<short row>");
-  };
   rec.segment.start_from_memory = false;
-  EXPECT_EQ(from_search_of(rec), "0");
+  EXPECT_EQ(cell_at(rec, memory_column + 1), "0");
   rec.segment.start_from_search = true;
-  EXPECT_EQ(from_search_of(rec), "1");
-  EXPECT_EQ(from_memory_of(rec), "0");
+  EXPECT_EQ(cell_at(rec, memory_column + 1), "1");
+  EXPECT_EQ(cell_at(rec, memory_column), "0");
   rec.segment.start_from_search = false;
   rec.segment.start_from_memory = true;
 
   // nlp_candidates.csv: one row per candidate, the name last.
   std::ostringstream cand_header;
   integrated_bringup::WriteNlpCandidatesHeader(cand_header);
-  const std::vector<std::string> cand_names = split(lines(cand_header.str()).at(0));
+  const std::vector<std::string> cand_names = SplitCsv(CsvLines(cand_header.str()).at(0));
   EXPECT_EQ(cand_names.back(), "cut_site");
   EXPECT_EQ(std::set<std::string>(cand_names.begin(), cand_names.end()).size(), cand_names.size());
   rec.search.nlp.ran = true;
@@ -545,11 +486,11 @@ TEST(PlannerEventsCsv, TheCutSiteIsWrittenByNameForTheSegmentAndForEachCandidate
   rec.search.nlp.cands[1].cut_site = static_cast<std::uint8_t>(MpcDockingCutSite::kInitQp);
   std::ostringstream cand_rows;
   integrated_bringup::WriteNlpCandidatesRows(cand_rows, rec);
-  const std::vector<std::string> rows = lines(cand_rows.str());
+  const std::vector<std::string> rows = CsvLines(cand_rows.str());
   ASSERT_EQ(rows.size(), 3U);
   const std::array<const char*, 3> want{"cold_retry", "init_qp", "none"};
   for (std::size_t i = 0; i < rows.size(); ++i) {
-    const std::vector<std::string> cells = split(rows[i]);
+    const std::vector<std::string> cells = SplitCsv(rows[i]);
     ASSERT_EQ(cells.size(), cand_names.size()) << rows[i];
     EXPECT_EQ(cells.back(), want[i]) << rows[i];
   }
@@ -564,34 +505,17 @@ TEST(PlannerEventsCsv, TheCutSiteIsWrittenByNameForTheSegmentAndForEachCandidate
   EXPECT_EQ(distinct.size(), 6U);
 }
 
-// The NLP search's block, the docking core's block and the replacement
-// columns, read back by NAME — the way every reader selects them.
+// The NLP search's block, the docking core's block and the replacement columns,
+// read back by NAME — the way every reader selects them.
 TEST(PlannerEventsCsv, TheNlpDockingAndReplacementColumnsCarryTheRecordByName) {
-  const auto split = [](std::string s) {
-    while (!s.empty() && s.back() == '\n') {
-      s.pop_back();
-    }
-    std::vector<std::string> out;
-    std::istringstream in(s);
-    for (std::string cell; std::getline(in, cell, ',');) {
-      out.push_back(cell);
-    }
-    return out;
-  };
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  const std::vector<std::string> names = split(header.str());
-  // #798 appended cov_n and chosen_sigma_c after the replacement columns, #713
-  // the stop columns after those, #716 the mpc core's split and the closing
-  // window's path after those, #642 the collision rows' block after those.
+  const std::vector<std::string> names = SplitCsv(EventsHeader());
+  // The tail: later blocks (#798, #713, #716, #642) were appended after the
+  // replacement columns.
   EXPECT_EQ(names.back(), "segment_ball_inert_nodes");
   // No name twice: a reader that selects by name would take one of them.
   EXPECT_EQ(std::set<std::string>(names.begin(), names.end()).size(), names.size());
   const auto row_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, rec);
-    const std::vector<std::string> cells = split(row.str());
-    EXPECT_EQ(cells.size(), names.size());
+    const std::vector<std::string> cells = EventCells(rec, names.size());
     std::map<std::string, std::string> out;
     for (std::size_t i = 0; i < std::min(cells.size(), names.size()); ++i) {
       out[names[i]] = cells[i];
@@ -733,163 +657,6 @@ TEST(PlannerEventsCsv, TheNlpDockingAndReplacementColumnsCarryTheRecordByName) {
   }
 }
 
-// #713: the stop against the ball's line — nine columns after chosen_sigma_c
-// (the tail until #716 appended four), read back by NAME. They are the wake's own solve's
-// (`segment`), never the withheld replacement's, and a record nothing filled writes them as NaN.
-TEST(PlannerEventsCsv, TheStopColumnsCarryTheSegmentRecordByName) {
-  const auto split = [](std::string s) {
-    while (!s.empty() && s.back() == '\n') {
-      s.pop_back();
-    }
-    std::vector<std::string> out;
-    std::istringstream in(s);
-    for (std::string cell; std::getline(in, cell, ',');) {
-      out.push_back(cell);
-    }
-    return out;
-  };
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  const std::vector<std::string> names = split(header.str());
-  const std::vector<std::string> stop = {
-      "segment_stop_line_p_x", "segment_stop_line_p_y", "segment_stop_line_p_z",
-      "segment_stop_line_d_x", "segment_stop_line_d_y", "segment_stop_line_d_z",
-      "segment_stop_dev_max",  "segment_stop_dev_end",  "segment_stop_along_end"};
-  const auto first = std::find(names.begin(), names.end(), stop.front());
-  ASSERT_LE(first - names.begin() + 9, static_cast<std::ptrdiff_t>(names.size()));
-  ASSERT_NE(first, names.begin());
-  EXPECT_EQ(std::vector<std::string>(first, first + 9), stop);
-  EXPECT_EQ(*(first - 1), "chosen_sigma_c");
-  const std::ptrdiff_t at = first - names.begin();
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, rec);
-    const std::vector<std::string> cells = split(row.str());
-    EXPECT_EQ(cells.size(), names.size());
-    return cells.size() < names.size()
-               ? cells
-               : std::vector<std::string>(cells.begin() + at, cells.begin() + at + 9);
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(9, "nan"));
-
-  // A line without a solution: the three distances stay NaN.
-  rec.segment.stop_line_p = {0.5, -0.25, 1.5};
-  rec.segment.stop_line_d = {0.0, 0.5, -0.75};
-  // The replacement's first solve has a record of its own; it is not written here.
-  rec.replacement.stop_line_p = {9.0, 9.0, 9.0};
-  rec.replacement.stop_dev_end = 9.0;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0.5", "-0.25", "1.5", "0", "0.5", "-0.75",
-                                                    "nan", "nan", "nan"}));
-  rec.segment.stop_dev_max = 0.125;
-  rec.segment.stop_dev_end = 0.0625;
-  rec.segment.stop_along_end = -0.25;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0.5", "-0.25", "1.5", "0", "0.5", "-0.75",
-                                                    "0.125", "0.0625", "-0.25"}));
-}
-
-// #716: where the mpc core spent the wake's own solve — four columns right
-// after the stop columns, read back by NAME. A record nothing filled writes
-// them as NaN, and the withheld replacement's are not written.
-TEST(PlannerEventsCsv, TheMpcSplitColumnsCarryTheSegmentRecordByName) {
-  const auto split = [](std::string s) {
-    while (!s.empty() && s.back() == '\n') {
-      s.pop_back();
-    }
-    std::vector<std::string> out;
-    std::istringstream in(s);
-    for (std::string cell; std::getline(in, cell, ',');) {
-      out.push_back(cell);
-    }
-    return out;
-  };
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  const std::vector<std::string> names = split(header.str());
-  const std::vector<std::string> mpc = {"segment_mpc_presolve_us", "segment_mpc_linearize_us",
-                                        "segment_mpc_condense_us", "segment_mpc_qp_us"};
-  const auto first = std::find(names.begin(), names.end(), mpc.front());
-  ASSERT_LE(first - names.begin() + 4, static_cast<std::ptrdiff_t>(names.size()));
-  ASSERT_NE(first, names.begin());
-  EXPECT_EQ(std::vector<std::string>(first, first + 4), mpc);
-  EXPECT_EQ(*(first - 1), "segment_stop_along_end");
-  const std::ptrdiff_t at = first - names.begin();
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, rec);
-    const std::vector<std::string> cells = split(row.str());
-    EXPECT_EQ(cells.size(), names.size());
-    return cells.size() < names.size()
-               ? cells
-               : std::vector<std::string>(cells.begin() + at, cells.begin() + at + 4);
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(4, "nan"));
-  rec.replacement.mpc_qp_us = 9.0;
-  EXPECT_EQ(tail_of(rec), std::vector<std::string>(4, "nan"));
-  rec.segment.mpc_presolve_us = 0.0;
-  rec.segment.mpc_linearize_us = 125.5;
-  rec.segment.mpc_condense_us = 2048.25;
-  rec.segment.mpc_qp_us = 21000.5;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "125.5", "2048.25", "21000.5"}));
-}
-
-// #716: the closing window's path — four columns at the tail, read back by
-// NAME. A record nothing filled writes the counts as 0 and the distances as
-// NaN, and the withheld replacement's are not written.
-TEST(PlannerEventsCsv, ThePathColumnsCarryTheSegmentRecordByName) {
-  const auto split = [](std::string s) {
-    while (!s.empty() && s.back() == '\n') {
-      s.pop_back();
-    }
-    std::vector<std::string> out;
-    std::istringstream in(s);
-    for (std::string cell; std::getline(in, cell, ',');) {
-      out.push_back(cell);
-    }
-    return out;
-  };
-  std::ostringstream header;
-  integrated_bringup::WritePlannerEventsHeader(header);
-  const std::vector<std::string> names = split(header.str());
-  const std::vector<std::string> path = {"segment_path_window", "segment_path_nodes",
-                                         "segment_path_dev_max", "segment_path_dev_mean"};
-  // The block sits after the mpc split and before the collision rows' block
-  // (#642 appended nine columns after it): found by name, as a reader would.
-  const auto first = std::find(names.begin(), names.end(), path.front());
-  ASSERT_NE(first, names.end());
-  const auto at = static_cast<std::size_t>(first - names.begin());
-  ASSERT_GE(names.size(), at + path.size());
-  EXPECT_EQ(std::vector<std::string>(first, first + 4), path);
-  EXPECT_EQ(names[at - 1], "segment_mpc_qp_us");
-  EXPECT_EQ(names[at + 4], "segment_coll_rows");
-  const auto tail_of = [&](const rtc::catching::PlannerCycleRecord& rec) {
-    std::ostringstream row;
-    integrated_bringup::WritePlannerEventsRow(row, rec);
-    const std::vector<std::string> cells = split(row.str());
-    EXPECT_EQ(cells.size(), names.size());
-    return cells.size() < at + 4
-               ? cells
-               : std::vector<std::string>(cells.begin() + static_cast<std::ptrdiff_t>(at),
-                                          cells.begin() + static_cast<std::ptrdiff_t>(at + 4));
-  };
-
-  rtc::catching::PlannerCycleRecord rec{};
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "0", "nan", "nan"}));
-  rec.replacement.path_window = 9;
-  rec.replacement.path_dev_max = 9.0;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"0", "0", "nan", "nan"}));
-  rec.segment.path_window = 3;
-  rec.segment.path_nodes = 2;
-  rec.segment.path_dev_max = 0.0125;
-  rec.segment.path_dev_mean = 0.00625;
-  EXPECT_EQ(tail_of(rec), (std::vector<std::string>{"3", "2", "0.0125", "0.00625"}));
-}
-
-// ── The lane ────────────────────────────────────────────────────────────────
-
 class CatchingPlanLaneTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -913,50 +680,40 @@ class CatchingPlanLaneTest : public ::testing::Test {
   /// leaves the box without a writer, so a case can play the planner.
   void BringUp(bool oracle, bool planner = false,
                const std::function<void(YAML::Node&)>& tweak = nullptr) {
-    ctrl_ = std::make_unique<DemoCatchingController>("");
-    ctrl_->SetSystemModelConfig(model_cfg_);
-    ctrl_->SetSharedModelBuilder(builder_);
-    ctrl_->SetDeviceNameConfigs(sim_axis_ ? SimAxisConfigs()
-                                          : integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
-    YAML::Node yaml = YAML::Load(
-        TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+    MakeController(model_cfg_, sim_axis_ ? SimAxisConfigs()
+                                         : integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+    YAML::Node yaml = TrackingProfile();
     yaml["diagnostic"]["oracle_plan"]["enabled"] = oracle;
     yaml["catching"]["planner"]["enabled"] = planner;
     if (planner) {
-      // The shipped ur5e_p1b planner values. The fixture's model config
-      // mirrors the shipped robot config, `ur5e_catch` included.
+      // The shipped ur5e_p1b planner values (the fixture's model config mirrors
+      // the shipped robot config, `ur5e_catch` included).
       YAML::Node pl = yaml["catching"]["planner"];
       pl["sub_model"] = "ur5e_catch";
-      // NOT the shipped wait pose: the supervisor HOMES to it, and
-      // this fixture holds the measured arm at kUr5eHome without a servo, so
-      // the homing could never arrive. TrackingYaml's wait pose is that home
-      // (the arm waits where it is), which is also the pose the reachable-
-      // ball cases below build their ball from.
+      // NOT the shipped wait pose: the supervisor HOMES to it, and this fixture
+      // holds the measured arm at kUr5eHome without a servo, so the homing
+      // could never arrive. TrackingYaml's wait pose is that home, which the
+      // reachable-ball cases build their ball from.
       pl["freeze"]["T_freeze"] = 0.36;
       pl["search"]["grid"]["hand"]["d_eff"] = 0.2815;
       pl["search"]["grid"]["hand"]["r_cap"] = 0.024;
       pl["wake_timeout_s"] = 0.02;
       pl["search"]["grid"]["n_settle"] = 1;
-      // Cleared like every other provisional flag in TrackingYaml: this
-      // fixture is judged on the REAL-ARM axis (its devices declare no
-      // backend), where a provisional planner block parks the controller.
+      // Cleared like TrackingYaml's other provisional flags: this fixture's
+      // devices declare no backend (the REAL-ARM axis), where a provisional
+      // planner block parks the controller.
       pl["provisional"] = false;
     }
     if (tweak) {
       tweak(yaml);
     }
     const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), Return::SUCCESS);
     ASSERT_FALSE(ctrl_->IsSimOnlyDisabled());
-    ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-    node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
+    ASSERT_EQ(ctrl_->on_activate(prev), Return::SUCCESS);
+    Enable();
     if (!executor_) {
-      executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-      executor_->add_node(node_->get_node_base_interface());
-      rclcpp::QoS qos{rclcpp::KeepLast(1)};
-      qos.best_effort();
-      pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+      integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
     }
     state_ = MakeState();
   }
@@ -975,19 +732,45 @@ class CatchingPlanLaneTest : public ::testing::Test {
   }
 
   static ControllerState MakeState() {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    auto& a = state.devices[0];
-    a.num_channels = kUr5eArmDof;
-    a.valid = true;
+    return integrated_bringup::testfx::MakeArmHandState(kUr5eHome, kP1bHandDof, kDt);
+  }
+
+  /// A fresh controller on `model` and the shared builder.
+  void MakeController(const rtc_urdf_bridge::ModelConfig& model,
+                      const std::map<std::string, rtc::DeviceNameConfig>& configs =
+                          integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs()) {
+    ctrl_ = std::make_unique<DemoCatchingController>("");
+    ctrl_->SetSystemModelConfig(model);
+    ctrl_->SetSharedModelBuilder(builder_);
+    ctrl_->SetDeviceNameConfigs(configs);
+  }
+
+  /// The tracking suite's profile.
+  YAML::Node TrackingProfile() const {
+    return YAML::Load(
+        TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+  }
+
+  void Enable() {
+    node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
+  }
+
+  /// The catch frame's pose with the arm at kUr5eHome.
+  pinocchio::SE3 HomeCatchPose() const {
+    CatchFrameOracle oracle(*builder_);
+    std::array<double, 64> home{};
     for (int i = 0; i < kUr5eArmDof; ++i) {
-      a.positions[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
+      home[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
     }
-    auto& h = state.devices[1];
-    h.num_channels = kP1bHandDof;
-    h.valid = true;
-    return state;
+    return oracle.PoseAt(
+        integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names, home,
+        kUr5eArmDof);
+  }
+
+  void SetBall(const Eigen::Vector3d& p0, const Eigen::Vector3d& vel) {
+    ball_set_ = true;
+    ball_p0_ = {p0.x(), p0.y(), p0.z()};
+    ball_vel_ = {vel.x(), vel.y(), vel.z()};
   }
 
   void Publish(std::uint64_t sequence, std::uint64_t generation = 42) {
@@ -1015,11 +798,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
       }
     }
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - 5'000'000;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);
@@ -1047,18 +826,15 @@ class CatchingPlanLaneTest : public ::testing::Test {
   /// Configure a fresh controller on the planner profile plus `tweak`, with
   /// `configs` as its devices, and report what configure decided.
   struct ConfigureVerdict {
-    DemoCatchingController::CallbackReturn ret{DemoCatchingController::CallbackReturn::ERROR};
+    Return ret{Return::ERROR};
     bool parked{false};
-    integrated_bringup::CatchingParkReason reason{integrated_bringup::CatchingParkReason::kNone};
+    CatchingParkReason reason{CatchingParkReason::kNone};
   };
 
   ConfigureVerdict ConfigureOnly(bool planner, const std::function<void(YAML::Node&)>& tweak,
                                  std::map<std::string, rtc::DeviceNameConfig> configs =
                                      integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs()) {
-    ctrl_ = std::make_unique<DemoCatchingController>("");
-    ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
-    ctrl_->SetSharedModelBuilder(builder_);
-    ctrl_->SetDeviceNameConfigs(configs);
+    MakeController(MakeConfigWithCatchFrame(), configs);
     YAML::Node yaml = ConfigureOnlyYaml(planner);
     if (tweak) {
       tweak(yaml);
@@ -1086,8 +862,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
   /// ConfigureOnly's profile: mode mpc, the segment MPC (with its approach grid)
   /// as `planner` says.
   YAML::Node ConfigureOnlyYaml(bool planner) const {
-    YAML::Node yaml = YAML::Load(
-        TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+    YAML::Node yaml = TrackingProfile();
     yaml["diagnostic"]["oracle_plan"]["enabled"] = !planner;
     YAML::Node pl = yaml["catching"]["planner"];
     pl["enabled"] = planner;
@@ -1108,8 +883,8 @@ class CatchingPlanLaneTest : public ::testing::Test {
   void RealClockPairCase(bool docking);
 
   /// Tick with a fresh prediction until the supervisor reaches `mode` (or the
-  /// tick budget runs out). Returns whether it did.
-  bool TickUntil(Mode mode, int budget = 200) {
+  /// tick budget runs out), `pace` apart. Returns whether it did.
+  bool TickUntil(Mode mode, int budget = 200, std::chrono::milliseconds pace = 0ms) {
     for (int t = 0; t < budget; ++t) {
       if (t % 10 == 0) {
         Publish(next_seq_++);
@@ -1118,6 +893,7 @@ class CatchingPlanLaneTest : public ::testing::Test {
       if (ctrl_->GetMode() == mode) {
         return true;
       }
+      std::this_thread::sleep_for(pace);
     }
     return false;
   }
@@ -1210,16 +986,16 @@ TEST_F(CatchingPlanLaneTest, ThePlannerStateIsStoredEveryTickFromThatTick) {
 }
 
 TEST_F(CatchingPlanLaneTest, APlanFromThePreviousActivationIsNeverConsumed) {
-  // The planner's Pause does not stop a wake in flight, so a plan
-  // can land after on_deactivate. It must not be followed after re-activation.
+  // The planner's Pause does not stop a wake in flight, so a plan can land after
+  // on_deactivate. It must not be followed after re-activation.
   ASSERT_NO_FATAL_FAILURE(BringUp(/*oracle=*/false));
   static_cast<void>(Tick());
   const PlanSnapshot stale = AdmissiblePlan(1);  // stamped with THIS activation
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_deactivate(prev), Return::SUCCESS);
   ctrl_->PlanBoxForTesting().Store(stale);  // "published after deactivate"
-  ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
+  ASSERT_EQ(ctrl_->on_activate(prev), Return::SUCCESS);
+  Enable();
 
   ASSERT_TRUE(TickUntil(Mode::kTracking));
   for (int t = 0; t < 20; ++t) {
@@ -1249,7 +1025,7 @@ TEST_F(CatchingPlanLaneTest, APlanPublishedBeforeAnEstopResetIsNotTakenAfterIt) 
   static_cast<void>(Tick());
   ctrl_->ClearEstop();
   static_cast<void>(Tick());
-  node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
+  Enable();
   ASSERT_TRUE(TickUntil(Mode::kTracking, 60)) << "precondition: re-armed inside the age bound";
   static_cast<void>(Tick());
   EXPECT_NE(ctrl_->GetMode(), Mode::kApproach);
@@ -1258,9 +1034,9 @@ TEST_F(CatchingPlanLaneTest, APlanPublishedBeforeAnEstopResetIsNotTakenAfterIt) 
 }
 
 TEST_F(CatchingPlanLaneTest, WithNoCatchablePointThePlannerKeepsTrackingOnNoCatchablePlan) {
-  // The default prediction (the decode suite's diagonal) carries no catch
-  // point: every candidate is outside the catch box or the horizon. The RT sees
-  // "no plan", refused as invalid, TRACKING self-looping on NO_CATCHABLE_PLAN.
+  // The default prediction (the decode suite's diagonal) carries no catch point,
+  // so the RT sees "no plan": refused as invalid, TRACKING self-looping on
+  // NO_CATCHABLE_PLAN.
   ASSERT_NO_FATAL_FAILURE(BringUp(/*oracle=*/false, /*planner=*/true));
   ASSERT_TRUE(ctrl_->IsGridCatchSearchConfigured()) << "the real model gave the search no model";
   const CatchingPlannerThread* thread = ctrl_->GetPlannerThread();
@@ -1284,55 +1060,35 @@ TEST_F(CatchingPlanLaneTest, WithNoCatchablePointThePlannerKeepsTrackingOnNoCatc
   EXPECT_EQ(ctrl_->GetLastPlanRefusal(), PlanRefusal::kInvalid);
   EXPECT_EQ(ctrl_->GetMode(), Mode::kTracking);
   EXPECT_EQ(ctrl_->GetLastReason(), rtc::catching::Reason::kNoCatchablePlan);
-  // The tick record (hence the state message) says WHY — the
-  // planner's first bottleneck — with the planner's id, and no plan.
+  // The tick record (hence the state message) says WHY — the planner's first
+  // bottleneck — with the planner's id, and no plan.
   const auto record = ctrl_->GetLastTickRecord();
   EXPECT_FALSE(record.plan_valid);
   EXPECT_GT(record.plan_id, 0U);
   EXPECT_NE(record.plan_reason, static_cast<std::uint8_t>(rtc::catching::PlanReason::kNone));
 
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_deactivate(prev), Return::SUCCESS);
   EXPECT_TRUE(thread->Paused());
 }
 
 TEST_F(CatchingPlanLaneTest, ThePlannerFindsAReachableCatchPointAndTheRtFollowsIt) {
-  // End to end on the real UR5e+P1b model: a ball whose prediction
-  // passes through a point the catch frame can reach, facing the palm. The
-  // planner's search must publish a valid plan for it and the RT must adopt
-  // it (TRACKING → APPROACH) through the same admission path the oracle uses.
-  const pinocchio::SE3 pose = [&] {
-    CatchFrameOracle oracle(*builder_);
-    std::array<double, 64> home{};
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      home[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    return oracle.PoseAt(
-        integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names, home,
-        kUr5eArmDof);
-  }();
+  // End to end on the real UR5e+P1b model: a ball predicted through a point the
+  // catch frame can reach, facing the palm. The planner must publish a valid
+  // plan and the RT adopt it through the oracle's admission path.
+  const pinocchio::SE3 pose = HomeCatchPose();
   // Ball moving INTO the palm (against the catch frame's +z) at 1.5 m/s,
   // passing 3 cm in front of the current catch point 0.5 s after the stamp.
   const Eigen::Vector3d z = pose.rotation().col(2);
   const Eigen::Vector3d target = pose.translation() + 0.03 * z;
   const Eigen::Vector3d vel = -1.5 * z;
   const Eigen::Vector3d p0 = target - 0.5 * vel;
-  ball_set_ = true;
-  ball_p0_ = {p0.x(), p0.y(), p0.z()};
-  ball_vel_ = {vel.x(), vel.y(), vel.z()};
+  SetBall(p0, vel);
   cloud_n_ = 20;  // 0.95 s of prediction: the slice window is [T_freeze, 0.95]
 
   ASSERT_NO_FATAL_FAILURE(BringUp(/*oracle=*/false, /*planner=*/true));
   ASSERT_TRUE(ctrl_->IsGridCatchSearchConfigured());
-  bool approached = false;
-  for (int t = 0; t < 600 && !approached; ++t) {
-    if (t % 10 == 0) {
-      Publish(next_seq_++);
-    }
-    static_cast<void>(Tick());
-    std::this_thread::sleep_for(1ms);
-    approached = ctrl_->GetMode() == Mode::kApproach;
-  }
+  const bool approached = TickUntil(Mode::kApproach, 600, 1ms);
   const auto record = ctrl_->GetPlannerThread()->LastRecord();
   ASSERT_TRUE(approached) << "no plan was adopted; last planner record: outcome "
                           << rtc::catching::CycleOutcomeName(record.outcome) << ", reason "
@@ -1352,35 +1108,24 @@ TEST_F(CatchingPlanLaneTest, ThePlannerFindsAReachableCatchPointAndTheRtFollowsI
   EXPECT_NEAR(a_d.dot(z), 1.0, 1e-9);
 }
 
-// ── The segment MPC on the planner thread ───────────────────────────────────
-
 TEST_F(CatchingPlanLaneTest, TheMpcSegmentPlannerIsParkedWithoutThePlanner) {
-  ctrl_ = std::make_unique<DemoCatchingController>("");
-  ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
-  ctrl_->SetSharedModelBuilder(builder_);
-  ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
-  YAML::Node yaml = YAML::Load(
-      TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+  MakeController(MakeConfigWithCatchFrame());
+  YAML::Node yaml = TrackingProfile();
   yaml["catching"]["planner"]["enabled"] = false;
   yaml["diagnostic"]["oracle_plan"]["enabled"] = false;  // no other writer of the segment box
   // The mpc segment planner's keys are read only under the law that follows them.
   yaml["catching"]["planner"]["segment"]["mode"] = "mpc";
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), Return::SUCCESS);
   EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kSegmentModeUnmet);
-  EXPECT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kSegmentModeUnmet);
+  EXPECT_EQ(ctrl_->on_activate(prev), Return::FAILURE);
 }
 
 TEST_F(CatchingPlanLaneTest, TheMpcSegmentTorqueBoxAndSlackMustFitTheCliksTorqueBox) {
   // η'_τ + slack_max ≤ joint_cmd.eta_tau under the dynamic CLIK form.
-  ctrl_ = std::make_unique<DemoCatchingController>("");
-  ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
-  ctrl_->SetSharedModelBuilder(builder_);
-  ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
-  YAML::Node yaml = YAML::Load(
-      TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+  MakeController(MakeConfigWithCatchFrame());
+  YAML::Node yaml = TrackingProfile();
   yaml["diagnostic"]["oracle_plan"]["enabled"] = false;  // one writer for the plan box
   YAML::Node pl = yaml["catching"]["planner"];
   pl["enabled"] = true;
@@ -1390,10 +1135,9 @@ TEST_F(CatchingPlanLaneTest, TheMpcSegmentTorqueBoxAndSlackMustFitTheCliksTorque
   yaml["catching"]["joint_cmd"]["eta_tau"] = 0.8;
   yaml["catching"]["planner"]["segment"]["mode"] = "mpc";  // as above
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), Return::SUCCESS);
   EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kMpcSegmentInvalid);
+  EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kMpcSegmentInvalid);
 }
 
 TEST_F(CatchingPlanLaneTest, AFittingMpcSegmentTorqueBoxConfiguresUnderTheDynamicClik) {
@@ -1407,11 +1151,7 @@ TEST_F(CatchingPlanLaneTest, AFittingMpcSegmentTorqueBoxConfiguresUnderTheDynami
   EXPECT_TRUE(ctrl_->IsSegmentPlannerConfigured());
 }
 
-// ── planner.segment.mode ────────────────────────────────────────────────────
-
 TEST_F(CatchingPlanLaneTest, EachMissingMpcPrerequisiteParksTheController) {
-  using integrated_bringup::CatchingParkReason;
-  using Return = DemoCatchingController::CallbackReturn;
   const auto expect_park = [this](const char* what, bool planner,
                                   const std::function<void(YAML::Node&)>& tweak,
                                   std::map<std::string, rtc::DeviceNameConfig> configs =
@@ -1436,8 +1176,8 @@ TEST_F(CatchingPlanLaneTest, EachMissingMpcPrerequisiteParksTheController) {
     y["catching"]["planner"]["search"]["grid"]["gamma"]["eta_v"] = 1.0;
     y["catching"]["planner"]["segment"]["mpc"]["eta_v"] = 1.0;  // the key the mpc gate reads
   });
-  // A plan goes out only with a segment that starts before
-  // t_c, so without a pre-catch grid there is no MPC segment planner to build.
+  // A plan goes out only with a segment that starts before t_c, so without a
+  // pre-catch grid there is no MPC segment planner to build.
   expect_park("an MPC segment planner without the pre-catch grid", true, [](YAML::Node& y) {
     y["catching"]["planner"]["segment"]["mpc"]["approach"]["n_pre_max"] = 0;
   });
@@ -1451,13 +1191,10 @@ TEST_F(CatchingPlanLaneTest, EachMissingMpcPrerequisiteParksTheController) {
 }
 
 TEST_F(CatchingPlanLaneTest, EachMissingMpcDockingPrerequisiteParksAndNamesItsOwnKey) {
-  // SegmentModeUnmet's docking branch: the same three prerequisites
-  // the mpc test above parks on, read from the keys of the planner the arm
-  // follows — and the log says which key. Under the shipped docking design
-  // (the hand's capture set and the planner's fragment) the profile itself
-  // configures, on both writers of the plan box.
-  using integrated_bringup::CatchingParkReason;
-  using Return = DemoCatchingController::CallbackReturn;
+  // SegmentModeUnmet's docking branch: the mpc test's three prerequisites, read
+  // from the keys of the planner the arm follows — and the log says which key.
+  // Under the shipped docking design the profile itself configures, on both
+  // writers of the plan box.
   const auto docking = [](YAML::Node& y) {
     integrated_bringup::testfx::ApplyShippedDocking(y);
     y["catching"]["planner"]["segment"]["mode"] = "mpc_docking";
@@ -1488,10 +1225,8 @@ TEST_F(CatchingPlanLaneTest, EachMissingMpcDockingPrerequisiteParksAndNamesItsOw
     const rclcpp_lifecycle::State prev;
     EXPECT_EQ(ctrl_->on_activate(prev), Return::FAILURE) << what;
   };
-  // eta_v >= 1 cannot reach SegmentModeUnmet's docking branch: the planner's
-  // own parse refuses the key first, and that is a configure FAILURE, not a
-  // park (the mpc key is not parsed that way). The branch's eta_v line is
-  // unreachable through this key.
+  // eta_v >= 1 cannot reach the docking branch: the planner's own parse refuses
+  // the key first — a configure FAILURE, not a park.
   {
     const WarnCapture log;
     const ConfigureVerdict v = ConfigureOnly(
@@ -1505,8 +1240,8 @@ TEST_F(CatchingPlanLaneTest, EachMissingMpcDockingPrerequisiteParksAndNamesItsOw
     EXPECT_TRUE(WarnCapture::Contains("planner.segment.mpc_docking.eta_v"));
   }
   // The admission age bound is 50 ms (kSegmentAdmissionMaxAgeNs): a replan
-  // budget plus three control periods that reaches it would refuse the
-  // segments that wait in the box for the pending slot.
+  // budget plus three control periods reaching it would refuse the segments
+  // that wait in the box for the pending slot.
   expect_park("replan_s + 3 periods at the age bound", true,
               "planner.segment.mpc_docking.budget.replan_s", [](YAML::Node& y) {
                 y["catching"]["planner"]["segment"]["mpc_docking"]["budget"]["replan_s"] = 0.05;
@@ -1516,7 +1251,6 @@ TEST_F(CatchingPlanLaneTest, EachMissingMpcDockingPrerequisiteParksAndNamesItsOw
 }
 
 TEST_F(CatchingPlanLaneTest, AMalformedSegmentModeOrSwitchMarginFailsTheConfigure) {
-  using Return = DemoCatchingController::CallbackReturn;
   EXPECT_EQ(ConfigureOnly(
                 true, [](YAML::Node& y) { y["catching"]["planner"]["segment"]["mode"] = "mcp"; })
                 .ret,
@@ -1539,7 +1273,7 @@ TEST_F(CatchingPlanLaneTest, ClosedFormBuildsNoMpcSegmentCoresEvenWhenTheyAreEna
         y["catching"]["planner"]["segment"]["mode"] = mode;
       }
     });
-    ASSERT_EQ(v.ret, DemoCatchingController::CallbackReturn::SUCCESS) << mode;
+    ASSERT_EQ(v.ret, Return::SUCCESS) << mode;
     EXPECT_FALSE(v.parked) << mode;
     EXPECT_EQ(ctrl_->GetSegmentMode(), rtc::catching::CatchingSegmentMode::kClosedForm) << mode;
     EXPECT_FALSE(ctrl_->IsSegmentPlannerConfigured()) << "mode '" << mode << "'";
@@ -1547,10 +1281,8 @@ TEST_F(CatchingPlanLaneTest, ClosedFormBuildsNoMpcSegmentCoresEvenWhenTheyAreEna
 }
 
 TEST_F(CatchingPlanLaneTest, ClosedFormDoesNotParkOnAnMpcSegmentSettingItNeverReads) {
-  // Under closed_form no MPC segment core is built,
-  // so an MPC segment torque box that would not fit the CLIK's is not a profile
-  // mistake there — only the WARN that the MPC is not built. Under mpc the
-  // same setting parks.
+  // Under closed_form no MPC segment core is built, so a torque box that would
+  // not fit the CLIK's is not a profile mistake there. Under mpc it parks.
   const auto misfit = [](const char* mode) {
     return [mode](YAML::Node& y) {
       y["catching"]["planner"]["segment"]["mode"] = mode;
@@ -1561,21 +1293,19 @@ TEST_F(CatchingPlanLaneTest, ClosedFormDoesNotParkOnAnMpcSegmentSettingItNeverRe
     };
   };
   const ConfigureVerdict closed = ConfigureOnly(true, misfit("closed_form"));
-  ASSERT_EQ(closed.ret, DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(closed.ret, Return::SUCCESS);
   EXPECT_FALSE(closed.parked) << "park reason " << static_cast<int>(closed.reason);
   EXPECT_FALSE(ctrl_->IsSegmentPlannerConfigured());
 
   const ConfigureVerdict mpc = ConfigureOnly(true, misfit("mpc"));
-  ASSERT_EQ(mpc.ret, DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(mpc.ret, Return::SUCCESS);
   EXPECT_TRUE(mpc.parked);
-  EXPECT_EQ(mpc.reason, integrated_bringup::CatchingParkReason::kMpcSegmentInvalid);
+  EXPECT_EQ(mpc.reason, CatchingParkReason::kMpcSegmentInvalid);
 }
 
 TEST_F(CatchingPlanLaneTest, TheLawIsChosenByPlannerSegmentModeAlone) {
-  // There is no `enabled` switch — the planner solves the segment
-  // MPC exactly when `planner.segment.mode` is mpc.
-  using integrated_bringup::CatchingParkReason;
-  using Return = DemoCatchingController::CallbackReturn;
+  // There is no `enabled` switch — the planner solves the segment MPC exactly
+  // when `planner.segment.mode` is mpc.
 
   // closed_form: no MPC segment core, and no WARN about the segment MPC either.
   {
@@ -1595,8 +1325,8 @@ TEST_F(CatchingPlanLaneTest, TheLawIsChosenByPlannerSegmentModeAlone) {
     EXPECT_FALSE(v.parked) << "reason " << static_cast<int>(v.reason);
     EXPECT_TRUE(ctrl_->IsSegmentPlannerConfigured());
   }
-  // mpc + planner off + the oracle plan profile: configures (a test writes
-  // the box), with no MPC segment planner of its own.
+  // mpc + planner off + the oracle plan profile: configures (a test writes the
+  // box), with no MPC segment planner of its own.
   {
     const ConfigureVerdict v = ConfigureOnly(false, nullptr);
     ASSERT_EQ(v.ret, Return::SUCCESS);
@@ -1615,12 +1345,9 @@ TEST_F(CatchingPlanLaneTest, TheLawIsChosenByPlannerSegmentModeAlone) {
 }
 
 TEST_F(CatchingPlanLaneTest, ALeftoverDecelMpcKeyParksUnderEitherMode) {
-  // `planner.decel_mpc` moved to `planner.segment.mpc` (#711) and is no longer
-  // read. A profile that still writes it — its long-removed `enabled` switch
-  // included, whatever the value — would run the shipped MPC values under its
-  // own name, so it parks under either mode and the ERROR names both paths.
-  using integrated_bringup::CatchingParkReason;
-  using Return = DemoCatchingController::CallbackReturn;
+  // `planner.decel_mpc` moved to `planner.segment.mpc` (#711) and is not read. A
+  // profile that still writes it would run the shipped MPC values under its own
+  // name, so it parks under either mode and the ERROR names both paths.
   for (const char* mode : {"mpc", "closed_form"}) {
     for (const int stale : {0, 1}) {
       const std::string tag =
@@ -1640,9 +1367,7 @@ TEST_F(CatchingPlanLaneTest, ALeftoverDecelMpcKeyParksUnderEitherMode) {
   }
 }
 
-// ── #711: a function is handed its own keys ─────────────────────────────────
-
-namespace {
+// #711: a function is handed its own keys.
 
 /// `root` with the dotted `path` set to `value` (maps created on the way).
 void SetCatchingPath(YAML::Node root, const std::string& path, double value) {
@@ -1654,14 +1379,11 @@ void SetCatchingPath(YAML::Node root, const std::string& path, double value) {
   SetCatchingPath(root[path.substr(0, dot)], path.substr(dot + 1), value);
 }
 
-}  // namespace
-
 TEST_F(CatchingPlanLaneTest, EachFunctionIsHandedItsOwnKeysAndNoOtherFunctions) {
-  // The search and the mpc segment planner each read their numbers from their
-  // own map, and two of those numbers used to be one key for both. Moving one
-  // key must move the constant of the function that owns it, and nothing else
-  // either function was handed — a read wired to the other function's key, or
-  // to the closed_form law's, shows as the wrong column moving (or none).
+  // The search and the mpc segment planner read their numbers from their own
+  // maps: moving one key must move the constant of the function that owns it and
+  // nothing else — a read wired to the other function's key, or to the
+  // closed_form law's, shows as the wrong column moving (or none).
   enum Seen : std::size_t {
     kGridEtaV,
     kGridVMax,
@@ -1682,8 +1404,7 @@ TEST_F(CatchingPlanLaneTest, EachFunctionIsHandedItsOwnKeysAndNoOtherFunctions) 
   // warns there, so every function is built and can be read.
   const auto seen_with = [this](const std::function<void(YAML::Node&)>& tweak, Values& out) {
     const ConfigureVerdict v = ConfigureOnly(true, tweak);
-    if (v.ret != DemoCatchingController::CallbackReturn::SUCCESS || v.parked ||
-        !ctrl_->IsSegmentPlannerConfigured()) {
+    if (v.ret != Return::SUCCESS || v.parked || !ctrl_->IsSegmentPlannerConfigured()) {
       return false;
     }
     const auto& grid = ctrl_->GetGridCatchSearchConstantsForTesting();
@@ -1709,7 +1430,7 @@ TEST_F(CatchingPlanLaneTest, EachFunctionIsHandedItsOwnKeysAndNoOtherFunctions) 
       {"planner.search.grid.reference.a_max", 25.0, {kGridAMax}},
       {"planner.segment.mpc.eta_v", 0.7, {kMpcEtaV, kGateEtaV}},
       {"planner.segment.mpc.v_eps", 1.0e-3, {kMpcVEps}},
-      // The keys these used to be read from reach neither function now.
+      // Other keys of the same names reach neither function.
       {"planner.search.grid.ik.v_eps", 2.0e-3, {}},
       {"reference.v_max", 2.5, {}},
       {"reference.omega", 12.0, {}},
@@ -1735,13 +1456,11 @@ TEST_F(CatchingPlanLaneTest, EachFunctionIsHandedItsOwnKeysAndNoOtherFunctions) 
 }
 
 TEST_F(CatchingPlanLaneTest, ASearchCopyThatDiffersParksUnderClosedFormAndOnlyWarnsUnderMpc) {
-  // The search rolls a candidate out on its own copies of the closed_form
-  // law's values. Under closed_form the arm follows that law, so a copy that
-  // differs ranks candidates by a motion the arm will not make: park, naming
-  // the pair. Under mpc they are two functions' values: a warning, then run.
-  // (zeta has no second legal value — the validator refuses anything but 1.)
-  using integrated_bringup::CatchingParkReason;
-  using Return = DemoCatchingController::CallbackReturn;
+  // The search rolls a candidate out on its own copies of the closed_form law's
+  // values. Under closed_form the arm follows that law, so a differing copy
+  // ranks candidates by a motion the arm will not make: park, naming the pair.
+  // Under mpc they are two functions' values: warn and run. (zeta has no second
+  // legal value — the validator refuses anything but 1.)
 
   struct Pair {
     const char* copy;
@@ -1799,7 +1518,6 @@ TEST_F(CatchingPlanLaneTest, ASearchCopyThatDiffersParksUnderClosedFormAndOnlyWa
 }
 
 TEST_F(CatchingPlanLaneTest, AnMpcEtaVThatDiffersFromTheSearchsWarnsUnderMpcOnly) {
-  using Return = DemoCatchingController::CallbackReturn;
   const std::string needle =
       "'catching.planner.segment.mpc.eta_v' (0.7) differs from "
       "'catching.planner.search.grid.gamma.eta_v' (0.9)";
@@ -1817,17 +1535,16 @@ TEST_F(CatchingPlanLaneTest, AnMpcEtaVThatDiffersFromTheSearchsWarnsUnderMpcOnly
 }
 
 TEST_F(CatchingPlanLaneTest, AReconfigureToClosedFormClearsTheMpcSegmentPlannersBox) {
-  // The box getters report THIS configuration (/code-review 2026-09-30): a
-  // closed_form re-configure builds no MPC segment planner, so the box is zero.
-  ASSERT_EQ(ConfigureOnly(true, nullptr).ret, DemoCatchingController::CallbackReturn::SUCCESS);
+  // The box getters report THIS configuration: a closed_form re-configure builds
+  // no MPC segment planner, so the box is zero.
+  ASSERT_EQ(ConfigureOnly(true, nullptr).ret, Return::SUCCESS);
   ASSERT_TRUE(ctrl_->IsSegmentPlannerConfigured());
   ASSERT_NE(ctrl_->GetMpcSegmentPlannerQMaxForTesting()[0], 0.0);
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_cleanup(prev), Return::SUCCESS);
   YAML::Node yaml = ConfigureOnlyYaml(true);
   yaml["catching"]["planner"]["segment"]["mode"] = "closed_form";
-  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), Return::SUCCESS);
   EXPECT_FALSE(ctrl_->IsSegmentPlannerConfigured());
   for (int d = 0; d < kUr5eArmDof; ++d) {
     const auto u = static_cast<std::size_t>(d);
@@ -1837,11 +1554,10 @@ TEST_F(CatchingPlanLaneTest, AReconfigureToClosedFormClearsTheMpcSegmentPlanners
 }
 
 TEST_F(CatchingPlanLaneTest, TheMpcSegmentPlannersBoxSitsInsideTheCliksMarginedBox) {
-  // The fixture's elbow limit (±3.14) is inside the URDF's (±π), so the
-  // CLIK's margined box (±3.09) is the binding side there — the case the
-  // shipped iiwa7 A7 is on (device 3.0543 < URDF 3.05433).
+  // The fixture's elbow limit (±3.14) is inside the URDF's (±π), so the CLIK's
+  // margined box (±3.09) binds — as on the shipped iiwa7 A7.
   const ConfigureVerdict v = ConfigureOnly(true, nullptr);
-  ASSERT_EQ(v.ret, DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(v.ret, Return::SUCCESS);
   ASSERT_FALSE(v.parked);
   ASSERT_TRUE(ctrl_->IsSegmentPlannerConfigured());
   const auto& lo = ctrl_->GetMarginedArmQMinForTesting();
@@ -1857,26 +1573,15 @@ TEST_F(CatchingPlanLaneTest, TheMpcSegmentPlannersBoxSitsInsideTheCliksMarginedB
 }
 
 void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
-  // Planner in the loop, under mpc and the real
-  // MpcDockingSegmentPlanner: a reachable throw, the
-  // APPROACH–stop grid on, the arm servoed so the trial runs to its
-  // end. The planner publishes the plan TOGETHER with its first segment — one
-  // publish_ns, the segment starting before t_c — and the RT takes the two on
-  // one tick. From there it reports the segment it holds, the planner replans
-  // from that report alone, and the arm follows the planner's
-  // segments from APPROACH through DECEL into HOLD. Structural claims — which
-  // segment was taken and followed, and that the planner always found its
-  // source — because a loaded host moves every timing here.
-  const pinocchio::SE3 pose = [&] {
-    CatchFrameOracle oracle(*builder_);
-    std::array<double, 64> home{};
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      home[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    return oracle.PoseAt(
-        integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names, home,
-        kUr5eArmDof);
-  }();
+  // Planner in the loop, on the real clock: a reachable throw, the APPROACH–stop
+  // grid on, the arm servoed so the trial runs to its end. The planner publishes
+  // the plan TOGETHER with its first segment (one publish_ns, the segment
+  // starting before t_c) and the RT takes both on one tick; then the planner
+  // replans from the RT's report alone and the arm follows its segments from
+  // APPROACH through DECEL into HOLD. Claims are structural — which segment was
+  // taken and followed, that the planner always found its source — because a
+  // loaded host moves every timing here.
+  const pinocchio::SE3 pose = HomeCatchPose();
   const Eigen::Vector3d z = pose.rotation().col(2);
   // mpc: the throw of the case's origin — 1.5 m/s down the approach axis, the
   // catch point 3 cm out, reached 0.5 s after every message.
@@ -1887,14 +1592,12 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
     // The docking planner runs on the sim axis only as shipped
     // (robot.hand.docking.provisional).
     sim_axis_ = true;
-    // mpc_docking: the ball the HAND'S capture set holds — a closing speed in
-    // the identified band (robot.hand.docking.speed, c 0.5 - 0.6 m/s; 1.5 m/s
-    // is outside it, the planner would refuse every candidate) and a line
-    // that crosses the entrance plane (s_ent) at the lateral set's reference
-    // point rho_ref, whose faces are millimetres wide. It flies: the planner
-    // replans against a ball whose crossing time must not slide with every
-    // message. Its prediction is as tight as that set needs (the cloud's own
-    // (5 mm)² would leave the chance rows no lateral room).
+    // The ball the HAND'S capture set holds: a closing speed in the identified
+    // band (robot.hand.docking.speed; 1.5 m/s is outside it) and a line that
+    // crosses the entrance plane (s_ent) at the lateral set's reference point
+    // rho_ref, whose faces are millimetres wide. It flies (its crossing time
+    // must not slide with every message), with a prediction as tight as that set
+    // needs (the cloud's own (5 mm)² leaves the chance rows no lateral room).
     const YAML::Node hand = YAML::LoadFile(
         ament_index_cpp::get_package_share_directory("integrated_bringup") +
         "/config/ur5e_p1b/controllers/demo_catching_controller.yaml")["demo_catching_controller"]
@@ -1908,24 +1611,19 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
     ball_advances_ = true;
     ball_cov_ = std::array<double, 6>{1e-10, 1e-10, 1e-10, 1e-10, 1e-10, 1e-10};
   }
-  ball_set_ = true;
-  ball_p0_ = {p0.x(), p0.y(), p0.z()};
-  ball_vel_ = {vel.x(), vel.y(), vel.z()};
+  SetBall(p0, vel);
   cloud_n_ = docking ? 40 : 20;
   servo_ = true;
   ASSERT_NO_FATAL_FAILURE(BringUp(/*oracle=*/false, /*planner=*/true, [docking](YAML::Node& y) {
-    // Head-room for a loaded host: this case is about what is published,
-    // taken and followed, not how fast. The replan budget stays inside the
-    // admission age bound (replan_s + 3 ticks < 50 ms, or configure parks).
+    // Head-room for a loaded host: this case is about what is published, taken
+    // and followed, not how fast. The replan budget stays inside the admission
+    // age bound (replan_s + 3 ticks < 50 ms, or configure parks).
     y["catching"]["planner"]["search"]["grid"]["budget_s"] = 0.03;
     if (docking) {
-      // The shipped docking design, with the fixture's budgets: the shipped
-      // budget.first_s (0.035 s) is below a docking first solve on a loaded
-      // host (in the #743 sim runs none finished inside it, and none inside
-      // 0.080 s either — the times recorded there are where the deadline
-      // cut the solve), so it is 0.15 s — a first segment's node 0 is
-      // first_s + 2h past the wake, well inside the 1.2 s flight. replan_s
-      // 0.04 is as for mpc.
+      // The shipped docking design with the fixture's budgets: the shipped
+      // budget.first_s (0.035 s) is below a docking first solve on a loaded host
+      // (#743), so it is 0.15 s — node 0 then lies first_s + 2h past the wake,
+      // well inside the 1.2 s flight. replan_s 0.04 is as for mpc.
       integrated_bringup::testfx::ApplyShippedDocking(y);
       YAML::Node d = y["catching"]["planner"]["segment"]["mpc_docking"];
       d["budget"]["first_s"] = 0.15;
@@ -1938,9 +1636,8 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
       d["budget"]["replan_s"] = 0.04;
       y["catching"]["planner"]["segment"]["mode"] = "mpc";
     }
-    // The shipped CLIK form: the MPC bounds acceleration by torque
-    // rows, so the CLIK that executes its segments must too — under the
-    // fixture's constant box the command falls behind the segment.
+    // The shipped CLIK form: the MPC bounds acceleration by torque rows, so the
+    // CLIK executing its segments must too, or the command falls behind.
     y["catching"]["joint_cmd"]["accel_constraint"] = "dynamic";
     y["catching"]["joint_cmd"]["eta_tau"] = 0.8;
   }));
@@ -2005,12 +1702,10 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
                           wake.segment.outcome != rtc::catching::SegmentOutcome::kOff;
       const bool no_source =
           replan && wake.segment.outcome == rtc::catching::SegmentOutcome::kNotFollowed;
-      // A docking replan during the first segment's wait: its budget
-      // (replan_s) is shorter than the first segment's (first_s, which has to
-      // cover a cold solve), so the first lattice point it reaches can lie
-      // before the waiting segment's node 0 — nothing the RT reports covers
-      // it yet. Counted apart and reported; every other wake has to find its
-      // source.
+      // A docking replan during the first segment's wait: replan_s is shorter
+      // than first_s, so the first lattice point it reaches can lie before the
+      // waiting segment's node 0, which nothing the RT reports covers yet.
+      // Counted apart and reported; every other wake has to find its source.
       if (docking && no_source && rt.segment_pending && !rt.segment_active) {
         ++not_followed_while_waiting;
       } else {
@@ -2060,9 +1755,8 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
                                << end_record.segment_gate_joint << "), last segment step "
                                << rtc::catching::SegmentOutcomeName(planner.segment.outcome)
                                << " / " << planner.segment.core_reason_name;
-  // Followed from APPROACH to the stop — DECEL is the same chain going on.
-  // (Where node 0 falls — APPROACH or just past the freeze — is the throw's
-  // lead; before it the command is held with the segment reported pending.)
+  // Followed from APPROACH to the stop, DECEL included. (Where node 0 falls,
+  // APPROACH or just past the freeze, is the throw's lead.)
   EXPECT_GE(followed_in.count(Mode::kApproach) + followed_in.count(Mode::kCommitted), 1U)
       << "events " << counts.str();
   EXPECT_EQ(followed_in.count(Mode::kClosing), 1U);
@@ -2072,16 +1766,14 @@ void CatchingPlanLaneTest::RealClockPairCase(bool docking) {
   // The planner replanned from what the RT reported, every time.
   EXPECT_EQ(not_followed, 0) << "a replan wake found no source while the RT held a segment";
   EXPECT_GT(replans_with_a_source, 0) << "no replan wake was sampled while the plan was followed";
-  // The stop's end is fixed: t_c + N_s·Δ_s, whichever segment ends it
-  // — 0.35 s on both shipped grids (7 × 50 ms the mpc planner's, 4 × 87.5 ms
-  // the docking planner's).
+  // The stop's end is fixed: t_c + N_s·Δ_s, whichever segment ends it — 0.35 s
+  // on both shipped grids (7 × 50 ms mpc, 4 × 87.5 ms docking).
   const rtc::catching::SegmentSnapshot final_seg = ctrl_->GetFollowedSegmentForTesting();
   const PlanSnapshot plan = ctrl_->GetFollowedPlanForTesting();
   ASSERT_TRUE(final_seg.valid);
   EXPECT_EQ(rtc::catching::SegmentNodeTimeNs(final_seg, final_seg.n_nodes),
             plan.t_c_ns + 7 * 50'000'000LL);
-  // The solves ran on the planner thread: still exactly one mpc_main (no
-  // thread of its own — E-7).
+  // The solves ran on the planner thread: still exactly one mpc_main (E-7).
   EXPECT_EQ(
       integrated_bringup::testfx::ThreadsNamed(rtc::SelectThreadConfigs().mpc.main.name).size(),
       1U);
@@ -2104,7 +1796,7 @@ TEST_F(CatchingPlanLaneTest,
   RealClockPairCase(/*docking=*/true);
 }
 
-// ── Vision world → model world (#779) ───────────────────────────────────────
+// Vision world → model world (#779).
 
 class CatchingVisionFrameTest : public CatchingPlanLaneTest {
  protected:
@@ -2128,56 +1820,25 @@ class CatchingVisionFrameTest : public CatchingPlanLaneTest {
     builder_ = std::make_shared<rtc_urdf_bridge::PinocchioModelBuilder>(model_cfg_);
   }
 
-  /// The reachable-throw case of the test above, with the prediction written
-  /// in the VISION world the sim publishes in. On ur5e_p1b the model root is
-  /// `base_link`, a 180° turn about z from `base`; with scene_world on `base`
-  /// at its origin, p_world = (−x, −y, z) of the model-world point.
+  /// The reachable throw above, predicted in the VISION world the sim publishes
+  /// in. On ur5e_p1b the model root `base_link` is a 180° turn about z from
+  /// `base`, so with scene_world on `base` p_world = (−x, −y, z).
   void SetUpWorldFrameBall() {
-    CatchFrameOracle oracle(*builder_);
-    std::array<double, 64> home{};
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      home[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    const pinocchio::SE3 pose = oracle.PoseAt(
-        integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names, home,
-        kUr5eArmDof);
+    const pinocchio::SE3 pose = HomeCatchPose();
     const Eigen::Vector3d z = pose.rotation().col(2);
     vel_model_ = -1.5 * z;
     p0_model_ = pose.translation() + 0.03 * z - 0.5 * vel_model_;
     const auto to_world = [](const Eigen::Vector3d& m) {
       return Eigen::Vector3d(-m.x(), -m.y(), m.z());
     };
-    const Eigen::Vector3d p0_w = to_world(p0_model_);
-    const Eigen::Vector3d vel_w = to_world(vel_model_);
-    ball_set_ = true;
-    ball_p0_ = {p0_w.x(), p0_w.y(), p0_w.z()};
-    ball_vel_ = {vel_w.x(), vel_w.y(), vel_w.z()};
+    SetBall(to_world(p0_model_), to_world(vel_model_));
     cloud_n_ = 20;
   }
 
-  bool RunUntilApproach() {
-    for (int t = 0; t < 600; ++t) {
-      if (t % 10 == 0) {
-        Publish(next_seq_++);
-      }
-      static_cast<void>(Tick());
-      std::this_thread::sleep_for(1ms);
-      if (ctrl_->GetMode() == Mode::kApproach) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// Configure only, on `model_cfg_` / `builder_`, with `tweak` on the YAML.
-  DemoCatchingController::CallbackReturn ConfigureOnly(
-      const std::function<void(YAML::Node&)>& tweak = nullptr) {
-    ctrl_ = std::make_unique<DemoCatchingController>("");
-    ctrl_->SetSystemModelConfig(model_cfg_);
-    ctrl_->SetSharedModelBuilder(builder_);
-    ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
-    YAML::Node yaml = YAML::Load(
-        TrackingYaml(topic_, Eigen::Vector3d(0.5, 0.2, 0.4), Eigen::Vector3d::UnitZ(), 0.0, 1.0));
+  Return ConfigureOnly(const std::function<void(YAML::Node&)>& tweak = nullptr) {
+    MakeController(model_cfg_);
+    YAML::Node yaml = TrackingProfile();
     if (tweak) {
       tweak(yaml);
     }
@@ -2206,7 +1867,8 @@ TEST_F(CatchingVisionFrameTest, AWorldFramePredictionReachesThePlannerInModelCoo
     EXPECT_NEAR(cfg.t_model_world[k], 0.0, 1e-12) << k;
   }
 
-  ASSERT_TRUE(RunUntilApproach()) << "the world-frame prediction produced no plan";
+  ASSERT_TRUE(TickUntil(Mode::kApproach, 600, 1ms))
+      << "the world-frame prediction produced no plan";
   const PlanSnapshot followed = ctrl_->GetFollowedPlanForTesting();
   const Eigen::Vector3d p_c(followed.p_c[0], followed.p_c[1], followed.p_c[2]);
   const Eigen::Vector3d off = p_c - p0_model_;
@@ -2215,14 +1877,12 @@ TEST_F(CatchingVisionFrameTest, AWorldFramePredictionReachesThePlannerInModelCoo
 }
 
 // The mirror of rtc_tools (catching_trials.vision_frame_from_params, pinned in
-// rtc_tools/test/test_catching_trials.py with the SAME numbers): an
-// asymmetric scene_world — Rz(0.7)·Rx(0.3) and an offset on every axis — so a
-// transposed rotation or an inverted placement cannot pass (Rz(π) is its own
-// transpose, and the shipped yaw is 0). model_T_world = model_T_base ·
-// [R(rpy) | xyz], with model_T_base = Rz(π) on this URDF.
+// rtc_tools/test/test_catching_trials.py with the SAME numbers): an asymmetric
+// scene_world, so a transposed rotation or an inverted placement cannot pass.
+// model_T_world = model_T_base · [R(rpy) | xyz], model_T_base = Rz(π) here.
 TEST_F(CatchingVisionFrameTest, AnAsymmetricSceneWorldComposesAsTheToolsDo) {
   UseSceneWorld("base", Eigen::Vector3d(0.1, -0.2, -0.7), Eigen::Vector3d(0.3, 0.0, 0.7));
-  ASSERT_EQ(ConfigureOnly(), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ConfigureOnly(), Return::SUCCESS);
   const auto& cfg = ctrl_->GetTrajInputConfig();
   ASSERT_TRUE(cfg.to_model);
   // Computed once, outside both implementations (python pinocchio:
@@ -2246,21 +1906,20 @@ TEST_F(CatchingVisionFrameTest, AnAsymmetricSceneWorldComposesAsTheToolsDo) {
 }
 
 TEST_F(CatchingVisionFrameTest, WithoutASceneWorldTheVisionLaneIsInert) {
-  // #779 V3, replacing "without the frame keys the prediction is read as
-  // model coordinates — behind the arm": no world, no
-  // prediction. Configure still succeeds (the CM refuses every controller
-  // when one fails), the lane never subscribes, and no plan is ever made.
+  // #779 V3: no world, no prediction. Configure still succeeds (the CM refuses
+  // every controller when one fails), the lane never subscribes, and no plan is
+  // ever made.
   UseNoSceneWorld();
   SetUpWorldFrameBall();
   ASSERT_NO_FATAL_FAILURE(BringUp(false, true));
   EXPECT_TRUE(ctrl_->IsVisionInert());
   EXPECT_FALSE(ctrl_->GetTrajInputConfig().to_model);
-  EXPECT_FALSE(RunUntilApproach());
+  EXPECT_FALSE(TickUntil(Mode::kApproach, 600, 1ms));
 }
 
 TEST_F(CatchingVisionFrameTest, AProvisionalSceneWorldIsNotUsed) {
   UseSceneWorld("base", Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), /*provisional=*/true);
-  ASSERT_EQ(ConfigureOnly(), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ConfigureOnly(), Return::SUCCESS);
   EXPECT_TRUE(ctrl_->IsVisionInert());
   EXPECT_FALSE(ctrl_->GetTrajInputConfig().to_model);
 }
@@ -2269,7 +1928,7 @@ TEST_F(CatchingVisionFrameTest, ASceneWorldThatMovesWithTheArmRefusesTheConfigur
   // Malformed, not absent: on a link behind a joint the transform would be a
   // function of q, and the ingress applies one constant.
   UseSceneWorld("wrist_3_link", Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
-  EXPECT_EQ(ConfigureOnly(), DemoCatchingController::CallbackReturn::FAILURE);
+  EXPECT_EQ(ConfigureOnly(), Return::FAILURE);
 }
 
 TEST_F(CatchingVisionFrameTest, WithoutAVisionLaneTheWorldIsNotJudged) {
@@ -2278,16 +1937,15 @@ TEST_F(CatchingVisionFrameTest, WithoutAVisionLaneTheWorldIsNotJudged) {
   // controllers judge scene_world for their own use).
   UseSceneWorld("wrist_3_link", Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero());
   ASSERT_EQ(ConfigureOnly([](YAML::Node& y) { y["catching"]["io"]["traj_topic"] = ""; }),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+            Return::SUCCESS);
   EXPECT_FALSE(ctrl_->IsVisionInert());
   EXPECT_FALSE(ctrl_->GetTrajInputConfig().to_model);
 }
 
 TEST_F(CatchingVisionFrameTest, ASceneWorldOnAFrameTheModelLacksRefusesTheModel) {
-  // #779 V3, replacing "an arm_base_frame the model lacks refuses the
-  // catching configure": the parent is now resolved where the model is built
-  // (the CM's urdf.extra_frames → builder), which refuses the whole bring-up
-  // before any controller configures.
+  // #779 V3: the parent is resolved where the model is built (the CM's
+  // urdf.extra_frames → builder), which refuses the whole bring-up before any
+  // controller configures.
   rtc_urdf_bridge::ModelConfig cfg = MakeConfigWithCatchFrame(/*with_scene_world=*/false);
   rtc_urdf_bridge::ExtraFrameConfig world;
   world.name = "scene_world";
@@ -2303,50 +1961,47 @@ TEST_F(CatchingVisionFrameTest, TheRetiredFrameKeysRefuseTheConfiguration) {
   builder_ = SharedCatchFrameBuilder();
   for (const char* key : {"arm_base_frame", "base_T_world"}) {
     EXPECT_EQ(ConfigureOnly([key](YAML::Node& y) { y["catching"]["io"][key] = "base"; }),
-              DemoCatchingController::CallbackReturn::FAILURE)
+              Return::FAILURE)
         << key;
   }
 }
 
-// ── The thread lives for one configuration (/code-review 2026-09-23) ────────
+// The thread lives for one configuration.
 
 TEST(CatchingPlannerLifecycle, ACleanupJoinsThePlannerAndAnOracleReconfigureHasNoSecondWriter) {
-  // A thread that survived on_cleanup used to be RESUMED by the next
-  // activation whatever the new configuration said — with the oracle enabled
-  // instead, the plan box then had two writers, and interleaved SeqLock
-  // stores can leave its sequence odd and hang the RT tick's Load forever.
+  // A thread surviving on_cleanup and resumed by the next activation would, with
+  // the oracle enabled instead, give the plan box two writers: interleaved
+  // SeqLock stores can leave its sequence odd and hang the RT tick's Load.
   auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_planner_reconf");
   DemoCatchingController ctrl{""};
   ctrl.SetDeviceNameConfigs(integrated_bringup::testfx::PlannerSimDevices());
   const rclcpp_lifecycle::State prev;
   using integrated_bringup::testfx::PlannerMinimalYaml;
 
-  ASSERT_EQ(ctrl.on_configure(prev, node, YAML::Load(PlannerMinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_configure(prev, node, YAML::Load(PlannerMinimalYaml(true))), Return::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(prev), Return::SUCCESS);
   const auto* first = ctrl.GetPlannerThread();
   ASSERT_NE(first, nullptr);
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_deactivate(prev), Return::SUCCESS);
+  ASSERT_EQ(ctrl.on_cleanup(prev), Return::SUCCESS);
   EXPECT_EQ(ctrl.GetPlannerThread(), nullptr) << "the thread outlived its configuration";
 
   // Oracle only: the RT is the box's one writer, and no planner may resume.
   ASSERT_EQ(ctrl.on_configure(prev, node, YAML::Load(PlannerMinimalYaml(false, true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+            Return::SUCCESS);
   ASSERT_FALSE(ctrl.IsSimOnlyDisabled());
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(prev), Return::SUCCESS);
   EXPECT_EQ(ctrl.GetPlannerThread(), nullptr) << "a planner runs beside the oracle";
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_cleanup(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_deactivate(prev), Return::SUCCESS);
+  ASSERT_EQ(ctrl.on_cleanup(prev), Return::SUCCESS);
 
   // And back to the planner: a FRESH thread under the new configuration.
-  ASSERT_EQ(ctrl.on_configure(prev, node, YAML::Load(PlannerMinimalYaml(true))),
-            DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_configure(prev, node, YAML::Load(PlannerMinimalYaml(true))), Return::SUCCESS);
+  ASSERT_EQ(ctrl.on_activate(prev), Return::SUCCESS);
   ASSERT_NE(ctrl.GetPlannerThread(), nullptr);
   EXPECT_TRUE(ctrl.GetPlannerThread()->Running());
   EXPECT_FALSE(ctrl.GetPlannerThread()->Paused());
-  ASSERT_EQ(ctrl.on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl.on_deactivate(prev), Return::SUCCESS);
 }
 
 }  // namespace

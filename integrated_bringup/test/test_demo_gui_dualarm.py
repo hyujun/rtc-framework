@@ -1,15 +1,7 @@
-"""Unit tests for demo_controller_gui's multi-frame CLIK support.
+"""demo_gui multi-frame CLIK support (``demo_gui.dualarm``), no rclpy Node / Tk.
 
-Pure-Python (no rclpy Node / Tk): ``demo_gui.dualarm`` — the YAML-derived spec,
-the gain rows, the task-goal conversions, the measured-pose gate and the status
-readout built from the tail of the controller's per-tick CSV log — plus the two
-places it plugs into: ``config.register_scalar_gain_schema`` and the fault
-fields ``catalog.build_entries`` carries.
-
-Three of the tables under test are hand-written copies of something the C++
-controller owns (parameter names, log columns, enum labels). Those are pinned to
-the producer's source at the end of this file: checked only against themselves
-they stay green when the controller changes.
+The hand-written copies of C++-owned tables (parameter names, log columns, enum labels) are
+pinned to the producer's source at the end of this file.
 """
 
 import math
@@ -18,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from ament_index_python.packages import get_package_share_directory
 
 from integrated_bringup.demo_gui import config as gui_config, dualarm
@@ -104,23 +97,35 @@ def _doc(**overrides):
     return {DUALARM_CONFIG_KEY: root}
 
 
-# ── The spec is read from the controller's own YAML ──────────────────────────
+def test_the_spec_carries_the_yaml_tasks_frames_and_groups(tmp_path):
+    """Goal topics, TF children and the frame choices all come from these fields: a
+    swapped frame/base_frame or a dropped task aims a goal in the wrong frame."""
+    doc = _doc()
+    clik = doc[DUALARM_CONFIG_KEY]["clik"]
+    clik["tasks"].append(
+        {**clik["tasks"][0], "name": "elbow", "frame": "elbow_link", "base_frame": "torso"}
+    )
+    clik["posture_groups"].append({"name": "waist", "joints": ["w"], "gain": 0.5})
+    path = tmp_path / "demo_dualarm_controller.yaml"
+    path.write_text(yaml.safe_dump(doc))
 
+    spec = load_dualarm_spec(str(path))
 
-def test_shipped_config_yields_the_tasks_frames_and_groups(shipped):
-    assert [(t.name, t.frame, t.base_frame) for t in shipped.tasks] == [
-        ("right_hand", "catch_frame", "pelvis"),
-        ("left_hand", "left_rubber_hand", "torso_link"),
+    assert [(t.name, t.frame, t.base_frame) for t in spec.tasks] == [
+        ("tool", "tool_link", "base"),
+        ("elbow", "elbow_link", "torso"),
     ]
-    assert shipped.target_frames == ("world", "pelvis", "torso_link")
-    assert [g.name for g in shipped.posture_groups] == ["waist", "left_arm", "right_arm"]
-    assert shipped.diag_instance == "dualarm_diag"
+    assert spec.target_frames == ("world", "base")
+    assert [(g.name, g.joints) for g in spec.posture_groups] == [
+        ("arm", ("j1", "j2")),
+        ("waist", ("w",)),
+    ]
+    assert spec.diag_instance == "diag"
 
 
 def test_shipped_posture_groups_cover_the_profile_joints_in_order(shipped):
-    """The GUI's Joint Target sends every joint of the first device group as the
-    posture goal. The posture groups partition that same roster — if the two
-    drift, a posture goal names joints no group holds."""
+    """Joint Target sends the first device group as the posture goal; the groups must
+    partition that same roster or the goal names joints no group holds."""
     flat = tuple(j for g in shipped.posture_groups for j in g.joints)
     assert flat == ROBOT_PROFILES[G1].shape.arm_joint_names
 
@@ -177,34 +182,25 @@ def test_a_run_without_the_diag_log_has_no_instance():
     assert parse_dualarm_config(_doc()).diag_instance == "diag"
 
 
-# ── Gain rows ────────────────────────────────────────────────────────────────
+def test_gain_rows_name_the_parameters_after_the_configured_names():
+    """Every parameter the controller declares has its row, seeded from the YAML: a
+    missing row cannot be tuned, a writable row marked read-only is never applied."""
+    source = _source(_PARAMETERS)
+    declared = re.findall(r'declare(_cap)?\(\s*"(trajectory\.\w+)"', source)
+    spec = parse_dualarm_config(_doc())
 
+    rows = {r.param: r for r in gain_rows(spec)}
 
-def test_gain_rows_name_the_parameters_after_the_configured_names(shipped):
-    rows = gain_rows(shipped)
-    assert [r.param for r in rows] == [
-        "tasks.right_hand.gain_linear",
-        "tasks.right_hand.gain_angular",
-        "tasks.left_hand.gain_linear",
-        "tasks.left_hand.gain_angular",
-        "posture.waist.gain",
-        "posture.left_arm.gain",
-        "posture.right_arm.gain",
-        "trajectory.linear_speed",
-        "trajectory.linear_speed_max",
-        "trajectory.angular_speed",
-        "trajectory.angular_speed_max",
-        "trajectory.hand_speed",
-        "trajectory.hand_speed_max",
-    ]
-    # Exactly the caps are read-only: Apply Gains skips them, and a writable
-    # row marked read-only would silently never be applied.
-    assert [r.param for r in rows if r.read_only] == [
-        "trajectory.linear_speed_max",
-        "trajectory.angular_speed_max",
-        "trajectory.hand_speed_max",
-    ]
-    assert [r.default for r in rows[:4]] == [10.0, 5.0, 10.0, 5.0]
+    per_name = {"tasks.tool.gain_linear", "tasks.tool.gain_angular", "posture.arm.gain"}
+    assert set(rows) == per_name | {name for _cap, name in declared}
+    assert {p for p, r in rows.items() if r.read_only} == {n for cap, n in declared if cap}
+    yaml_values = _doc()[DUALARM_CONFIG_KEY]
+    task = yaml_values["clik"]["tasks"][0]
+    assert rows["tasks.tool.gain_linear"].default == task["gain_linear"]
+    assert rows["tasks.tool.gain_angular"].default == task["gain_angular"]
+    assert rows["posture.arm.gain"].default == yaml_values["clik"]["posture_groups"][0]["gain"]
+    for key, value in yaml_values["trajectory"].items():
+        assert rows[f"trajectory.{key}"].default == value, key
 
 
 def test_gain_rows_follow_the_config_not_a_fixed_roster():
@@ -223,14 +219,13 @@ def test_gain_rows_follow_the_config_not_a_fixed_roster():
     assert not [r for r in rows if r.param.startswith("posture.")]
     labels = [r.label for r in rows]
     assert len(set(labels)) == len(labels)
-    # Every group a row is placed in has a box in the layout.
     laid_out = {g for row in gain_group_layout(spec) for g in row}
     assert {r.group for r in rows} == laid_out
 
 
 @pytest.fixture
 def clean_gain_tables():
-    """register_scalar_gain_schema writes process-wide tables — put them back."""
+    """register_scalar_gain_schema writes process-wide tables — restore them."""
     tables = (
         gui_config.GAIN_DEFS,
         gui_config.GAIN_PARAM_DISPATCH,
@@ -250,8 +245,7 @@ def test_registered_schema_is_what_the_gains_panel_reads(shipped, clean_gain_tab
 
     defs = gui_config.GAIN_DEFS[DUALARM_CONFIG_KEY]
     dispatch = gui_config.GAIN_PARAM_DISPATCH[DUALARM_CONFIG_KEY]
-    # One scalar widget per row, in row order: Load Gain fills the widgets by
-    # zipping the dispatch with the parameter reply, so the two orders must agree.
+    # Load Gain zips the dispatch with the parameter reply: the orders must agree.
     assert [d[0] for d in defs] == list(dispatch) == [r.label for r in rows]
     assert all(size == 1 and not is_bool for _, size, _, is_bool, _ in defs)
     assert [dispatch[r.label][0] for r in rows] == [r.param for r in rows]
@@ -261,7 +255,7 @@ def test_registered_schema_is_what_the_gains_panel_reads(shipped, clean_gain_tab
             assert built is None
         else:
             assert built[1] == row.default
-    # It is a joint-space controller to the arm panel: a posture goal, no task half.
+    # A joint-space controller to the arm panel: posture goal, no task half.
     assert gui_config.target_panel_states(DUALARM_CONFIG_KEY) == (True, False)
 
 
@@ -275,13 +269,9 @@ def test_a_built_schema_never_replaces_a_written_one(shipped, clean_gain_tables)
 
 
 def test_static_tables_do_not_name_the_controller():
-    """Its rows carry one robot's task names. Written into the static tables
-    they would be offered as a radio on every profile's offline list."""
+    """Its rows carry one robot's task names; static tables would offer it on every profile."""
     for table in (gui_config.GAIN_DEFS, gui_config.GAIN_PARAM_DISPATCH):
         assert DUALARM_CONFIG_KEY not in table
-
-
-# ── Task goals ───────────────────────────────────────────────────────────────
 
 
 def test_goal_topic_is_per_task():
@@ -308,7 +298,6 @@ def test_the_base_frame_is_offered_even_when_it_is_not_a_goal_frame():
     spec = parse_dualarm_config(doc)
     task = spec.tasks[0]
     assert frame_choices(spec, task) == ("base", "world")
-    # ...and reaches the controller by the one spelling it always accepts.
     assert goal_frame_id(task, "base") == ""
 
 
@@ -361,17 +350,15 @@ def test_the_euler_note_appears_only_next_to_the_singularity():
     assert euler_note(math.radians(88.0)) != ""
 
 
-# ── Measured poses ───────────────────────────────────────────────────────────
-
-
 def _pose(parent="pelvis", stamp=10.0):
     return MeasuredPose(parent=parent, xyz=(0.1, 0.2, 0.3), rpy=(0.0, 0.1, 0.2), stamp_s=stamp)
 
 
 def test_measured_frame_is_the_actual_suffixed_task_frame(shipped):
+    owner = _source(_PARAMETERS.parents[2] / "support" / "owned_topics.cpp")
+    suffix = re.search(r'return link \+ "(\w+)";', owner).group(1)
     assert [measured_child_frame(t) for t in shipped.tasks] == [
-        "catch_frame_actual",
-        "left_rubber_hand_actual",
+        t.frame + suffix for t in shipped.tasks
     ]
 
 
@@ -389,14 +376,10 @@ def test_a_pose_stops_being_current_once_the_broadcast_stops():
 def test_copy_is_allowed_only_into_the_frame_the_pose_is_expressed_in():
     pose = _pose(parent="pelvis")
     assert copy_allowed("pelvis", pose)
-    # The GUI has no transform between these: a copy would be a guess that reads
-    # as "stay here".
+    # No transform between these: a copy would be a guess that reads as "stay here".
     assert not copy_allowed("torso_link", pose)
     assert not copy_allowed("world", pose)
     assert not copy_allowed("pelvis", None)
-
-
-# ── Finding the log ──────────────────────────────────────────────────────────
 
 
 def test_session_resolution_order(tmp_path):
@@ -413,8 +396,7 @@ def test_session_resolution_order(tmp_path):
 
 
 def test_the_search_prefers_the_newest_session_that_has_the_log(tmp_path):
-    """Any tool that starts a session makes a newer directory. Following it
-    would blank the readout of a controller that is still logging into the
+    """A newer session without this log must not blank a controller still logging into an
     older one."""
     root = tmp_path / "logging_data"
     older, newer = root / "261008_1015", root / "261008_1100"
@@ -428,13 +410,11 @@ def test_the_search_prefers_the_newest_session_that_has_the_log(tmp_path):
         str(older),
         "newest session with this log",
     )
-    # No session has it yet: the newest directory, so the readout can name the
-    # file it is waiting for.
+    # No session has it yet: the newest one, so the readout can name the awaited file.
     assert resolve_session_dir(None, None, str(root), "other_log") == (
         str(newer),
         "newest session",
     )
-    # An explicit choice is never second-guessed.
     assert resolve_session_dir(str(newer), None, str(root), "dualarm_diag")[0] == str(newer)
 
 
@@ -450,8 +430,6 @@ def test_diag_csv_path_is_under_the_controllers_own_directory():
         "/s/controllers/demo_dualarm_controller/dualarm_diag.csv"
     )
 
-
-# ── Reading the tail of a file that is still being written ───────────────────
 
 _HEADER = "t_relative_s,tick,hold,clik_ran"
 
@@ -471,8 +449,7 @@ def test_tail_returns_the_last_complete_row(tmp_path):
 
 def test_tail_skips_the_row_still_being_written(tmp_path):
     path = str(tmp_path / "diag.csv")
-    # The writer is mid-row: the last line has no newline. With four of four
-    # cells already out it would pass a cell count, and its last cell is cut.
+    # Mid-row writer (no newline): four of four cells would pass a cell count, last one cut.
     _write(path, f"{_HEADER}\n0.0,1,0,1\n0.002,2,0,1\n0.004,3,0,")
     assert DiagTail().read(path).values["tick"] == "2"
     _write(path, f"{_HEADER}\n0.0,1,0,1\n0.002,2,0,1\n0.004,3,2,0")
@@ -499,8 +476,7 @@ def test_tail_reads_only_the_end_of_a_long_file(tmp_path):
     _write(path, f"{_HEADER}\n{rows}")
     tail = DiagTail(tail_bytes=64)
     assert tail.read(path).values["tick"] == "5000"
-    # A window that starts inside a row: the cut row is at the front of the
-    # chunk and must not be taken for a row, however many cells it has.
+    # A window starting inside a row: the cut front row is not a row.
     for size in range(20, 40):
         sample = DiagTail(tail_bytes=size).read(path)
         assert sample is None or sample.values["tick"] == "5000", size
@@ -516,8 +492,6 @@ def test_tail_follows_a_new_file_with_a_different_header(tmp_path):
     assert tail.read(second).values == {"tick": "9", "hold": "4"}
     assert tail.read(first).values["clik_ran"] == "1"
 
-
-# ── Status rows ──────────────────────────────────────────────────────────────
 
 TASKS = ("right_hand", "left_hand")
 
@@ -592,8 +566,7 @@ def test_no_log_blanks_the_rows_and_says_why():
 
 
 def test_a_log_that_stopped_growing_is_withheld_not_frozen():
-    """The last row of a controller that is no longer running is not its state:
-    shown, it reads as a live solve."""
+    """A stopped controller's last row is not its state — shown, it reads as a live solve."""
     fields = _status(_row(), age_s=dualarm.STALE_AFTER_S + 0.5)
     assert "withheld" in fields["log"].text and fields["log"].level == LEVEL_IDLE
     for key in status_keys(TASKS):
@@ -634,7 +607,7 @@ def test_a_held_tick_names_why_and_shows_no_solve(hold, name, level):
     fields = _status(_row(hold=hold, clik_ran=0, reached_solve=0))
     assert fields["tick"].text.startswith(f"HOLD — {name}")
     assert fields["tick"].level == level
-    # The solve fields of a tick that did not solve are zeros in the file.
+    # A non-solving tick's solve fields are zeros in the file.
     assert fields["solver"].text == PLACEHOLDER
     assert fields["limits"].text == PLACEHOLDER
 
@@ -692,8 +665,7 @@ def test_a_moving_goal_and_a_refused_goal_show_on_the_task_row():
 
 
 def test_counters_are_found_by_prefix_so_a_renamed_cause_still_counts():
-    """An earlier version of the log wrote ``drop_near_pi`` where this one
-    writes ``drop_unusable``. A list of names would read that file as zero."""
+    """``drop_near_pi`` was renamed ``drop_unusable``; a list of names would read it as zero."""
     values = _row()
     del values["right_hand_drop_unusable"]
     values["right_hand_drop_near_pi"] = "3"
@@ -727,8 +699,7 @@ def test_the_controller_row_comes_from_list_controllers():
 
 
 def test_an_old_controller_manager_reply_is_withheld():
-    """The catalog keeps its last roster through a service outage. Read as live
-    state, that is a fault latch and an 'active' that may no longer be true."""
+    """The catalog keeps its last roster through an outage; read as live it may be false."""
     active = CmView("active", True, False, 0, 0)
     fresh = build_status(TASKS, None, 1000.0, active, "x", cm_age_s=4.0)["cm"]
     assert fresh.text.startswith("active") and fresh.level == LEVEL_OK
@@ -753,12 +724,11 @@ def test_the_catalog_reports_how_old_its_last_reply_is():
 
 
 def test_the_grasp_tab_does_not_offer_a_service_the_controller_lacks():
-    """It is selectable and takes hand joint goals, but serves no grasp_command.
-    Left on the default branch the tab reads 'own grasp FSM' with live buttons
-    that reach nothing."""
+    """Selectable, takes hand joint goals, but serves no grasp_command: the default branch
+    would offer live buttons that reach nothing."""
     enabled, text = gui_config.grasp_command_enabled(DUALARM_CONFIG_KEY, "")
     assert enabled is False and "Hand Motor Target" in text
-    # ...while its target panels stay on, which is why it has its own set.
+    # ...while its target panels stay on, hence its own set.
     assert DUALARM_CONFIG_KEY not in gui_config.NO_EXTERNAL_COMMAND_CONTROLLERS
     assert gui_config.target_panel_states(DUALARM_CONFIG_KEY) == (True, False)
     assert gui_config.grasp_mode_fg(DUALARM_CONFIG_KEY, "") == gui_config.GRASP_MODE_FG_BLOCKED
@@ -780,8 +750,7 @@ def test_catalog_entries_carry_the_fault_latch_and_mailbox_counters():
     assert quiet.has_latched_fault is False
 
 
-# ── The producer's source is the owner — pin the copies here to it ───────────
-
+# The producer's source is the owner — pin the copies here to it.
 _PKG = Path(__file__).resolve().parents[1]
 _POD_HEADER = _PKG / "include" / "integrated_bringup" / "logging" / "dualarm_diag_log_pod.hpp"
 _PARAMETERS = _PKG / "src" / "controllers" / "dualarm" / "parameters.cpp"
@@ -801,8 +770,7 @@ _FAULT_LABELS = {
     "kSeedOutsideBox": "seed outside box",
 }
 
-# Columns build_status reads by name. Fixed ones first, then the per-task
-# suffixes (`reject_` / `drop_` are prefixes of a family).
+# Columns build_status reads by name (`reject_` / `drop_` are family prefixes).
 _FIXED_COLUMNS_READ = (
     "tick",
     "hold",
@@ -871,8 +839,7 @@ def test_the_test_row_and_the_reader_use_columns_the_writer_emits():
         assert re.search(rf'[",]{column}[",]', writer), f"writer does not emit '{column}'"
     for suffix in _TASK_SUFFIXES_READ:
         assert suffix in writer, f"writer emits no per-task '{suffix}' column"
-    # ...and _row() above is made of exactly those, so the status tests exercise
-    # the names the file really has.
+    # _row() above is made of exactly those columns.
     row = _row()
     fixed = {k for k in row if not k.startswith(TASKS)}
     assert fixed == set(_FIXED_COLUMNS_READ)
@@ -881,8 +848,7 @@ def test_the_test_row_and_the_reader_use_columns_the_writer_emits():
 
 def test_gain_parameter_names_are_the_ones_the_controller_declares(shipped):
     text = _source(_PARAMETERS)
-    # tasks.<task>.<field> and posture.<group>.gain are assembled; the pieces
-    # are literal.
+    # tasks.<task>.<field> and posture.<group>.gain are assembled from literals.
     assert '"tasks." + task + "." + field' in text
     assert '"posture." + group + ".gain"' in text
     for field in ("gain_linear", "gain_angular"):

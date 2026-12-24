@@ -1,38 +1,23 @@
-// ── DemoJointController on a primary group that is a kinematic TREE ──────────
+// DemoJointController on a primary group that is a kinematic TREE (waist + two
+// arms as ONE device: two ends, no tip, the hand mounted on one branch through a
+// non-identity fixed transform).
 //
-// The controller was written for "one serial arm + one hand": the arm model is
-// a `urdf.sub_models` chain, and its tip is the frame the hand hangs off. A
-// humanoid upper body driven as ONE device group breaks both halves — waist +
-// two arms is a tree with two ends and no tip, and the hand is mounted on one
-// of the branches through a fixed transform that need not be the identity.
+// Pins:
+//   - the primary model is the `urdf.tree_models` entry named after the device
+//     (lookup by the device's name, so other sub_models do not change it);
+//   - the "arm tip" is the link the hand is mounted on (the secondary tree's
+//     root_link), NOT the last link of the branch;
+//   - T_root_fingertip = T_root_tip · T_tip_fingertip;
+//   - the E-STOP tick (arm handle, positions in arrival order) reads the same
+//     pose as the normal tick;
+//   - the TF slots are labelled with those two links.
+// On a CHAIN group too: the E-STOP tick maps a device joint order that is not
+// the model's, and an unknown joint name refuses the configure.
 //
-// What the controller does about it, and what this file pins:
-//   - the primary group's model is the `urdf.tree_models` entry named after the
-//     device (this fixture declares no sub_models at all; a profile may declare
-//     chains under other names beside the tree — g1_p1b's catch search chain —
-//     and the lookup is by the device's name, so they do not change it);
-//   - the "arm tip" is the link the hand is mounted on, read off the secondary
-//     tree's root_link — NOT the last link of the branch, and not a tip of the
-//     primary tree;
-//   - fingertip poses compose through that link:
-//       T_root_fingertip = T_root_tip · T_tip_fingertip
-//   - the E-STOP tick, which feeds the arm handle the device's positions in
-//     arrival order, reads the same pose as the normal tick;
-//   - the TF slots are labelled with those same two links.
-//
-// The oracle is forward kinematics on the FULL model, addressed by joint NAME.
-// It shares no joint-order assumption, no reduced model and no frame id with
-// the code under test.
-//
-// Two things the tree work made true are checked on a CHAIN group as well
-// (JointChainPrimaryGroup): the E-STOP tick maps a device joint order that is
-// not the model's, and a joint name the model does not carry refuses the
-// configure. A chain used to be fed positionally with no check at all.
-//
-// The fixture (rtc_urdf_bridge/test/urdf/dual_arm_tree_hand.urdf) is synthetic
-// and owned by this repository. Each of its asymmetries is what makes one of
-// the assertions below able to fail — see the comment at the top of that file,
-// and FixtureCanTellTheCasesApart, which checks them rather than trusting it.
+// The oracle is FK on the FULL model addressed by joint NAME: no shared
+// joint-order assumption, reduced model or frame id with the code under test.
+// The fixture (rtc_urdf_bridge/test/urdf/dual_arm_tree_hand.urdf) is synthetic;
+// each asymmetry makes an assertion able to fail (FixtureCanTellTheCasesApart).
 
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
 #include "rtc_urdf_bridge/pinocchio_model_builder.hpp"
@@ -65,33 +50,26 @@ constexpr int kHandDof = 5;
 constexpr double kDt = 0.002;
 
 // The BODY's device order is deliberately not the model's (waist, left arm,
-// right arm): a path that feeds the model positions "as they arrive" lands on
-// the wrong joints, and only a name-based mapping gets this right.
+// right arm), so only a name-based mapping gets it right.
 const std::vector<std::string> kBodyJoints = {"waist_yaw", "right_shoulder", "right_elbow",
                                               "left_shoulder", "left_elbow"};
-// The HAND's device order is the model's (fingers a..d) in the rigs that pin the
-// primary group: what those tests can fail on is then the body's order alone.
-// The hand's own order is the secondary group's concern, and has a rig of its
-// own below (kShuffledHandJoints).
+// The HAND's device order is the model's in the primary-group rigs, so those can
+// fail on the body's order alone (the hand order has its own rig below).
 const std::vector<std::string> kHandJoints = {"finger_a_1", "finger_a_2", "finger_b_1",
                                               "finger_c_1", "finger_d_1"};
-// Every joint off zero, and the two arms at different angles: at a symmetric
-// or neutral pose, reading the left arm's joints as the right arm's would
-// change nothing.
+// Every joint off zero, the two arms at different angles, so reading the left
+// arm's joints as the right arm's shows.
 const std::vector<double> kBodyQ = {0.35, -0.50, 0.70, 0.40, -0.60};
 const std::vector<double> kHandQ = {0.30, -0.40, 0.50, 0.20, -0.25};
-// The same hand as a device that lists its joints in another order, no joint in
-// its model slot. Each joint keeps the value it has above, so the fingertips
-// are where they were — unless the values are read off the wrong joints.
+// The same hand listed in another order (no joint in its model slot), each joint
+// keeping its value.
 const std::vector<std::string> kShuffledHandJoints = {"finger_c_1", "finger_a_1", "finger_d_1",
                                                       "finger_b_1", "finger_a_2"};
 const std::vector<double> kShuffledHandQ = {0.20, 0.30, -0.25, 0.50, -0.40};
 
-// The same robot with its primary group declared as ONE CHAIN: pelvis →
-// hand_base, three joints (the left arm is on no device). The model orders
-// them waist_yaw, right_shoulder, right_elbow; the device does not. Each joint
-// keeps the value it has in the tree rig, and no two are equal — read
-// positionally, every one of them lands on another joint.
+// The primary group as ONE CHAIN (pelvis → hand_base). The device order is not
+// the model's and no two values are equal, so a positional read lands each on
+// another joint.
 const std::vector<std::string> kChainJoints = {"right_elbow", "waist_yaw", "right_shoulder"};
 const std::vector<double> kChainQ = {0.70, 0.35, -0.50};
 
@@ -100,7 +78,7 @@ const char* const kRoot = "pelvis";
 const char* const kHandMount = "hand_base";    // what the hand is built on
 const char* const kBranchEnd = "right_wrist";  // the link BEFORE the mount
 
-// ── A rig: one way of declaring the robot, and the devices that go with it ──
+// A rig: one way of declaring the robot, and the devices that go with it.
 
 struct Rig {
   const rub::ModelConfig* model{nullptr};
@@ -196,9 +174,8 @@ rub::ModelConfig MakeChainModelConfig() {
   return cfg;
 }
 
-// The body is a TREE (the case this file is named after). Device configs are
-// what the controller manager resolves: a tree group gets its root_link from
-// the tree model and an EMPTY tip_link.
+// The body is a TREE. Device configs are what the controller manager resolves: a
+// tree group gets the tree model's root_link and an EMPTY tip_link.
 Rig TreeRig(const std::vector<std::string>& body_joints = kBodyJoints) {
   static const rub::ModelConfig cfg = MakeTreeModelConfig();
   static const auto builder = std::make_shared<rub::PinocchioModelBuilder>(cfg);
@@ -269,8 +246,6 @@ ControllerState MakeState(const Rig& rig) {
   return state;
 }
 
-// ── The oracle: full-model FK, by joint name ────────────────────────────────
-
 Eigen::VectorXd FullModelConfiguration(const pinocchio::Model& model, const Rig& rig) {
   Eigen::VectorXd q = pinocchio::neutral(model);
   auto set = [&](const std::string& name, double value) {
@@ -310,6 +285,22 @@ void ExpectSamePose(const pinocchio::SE3& got, const pinocchio::SE3& want, doubl
       << want.translation().transpose();
   EXPECT_LE((got.rotation() - want.rotation()).norm(), tol)
       << what << ": rotation off by " << (got.rotation() - want.rotation()).norm();
+}
+
+void ExpectFingertipsMatch(const Rig& rig, const ControllerOutput& out) {
+  for (std::size_t f = 0; f < kTips.size(); ++f) {
+    ASSERT_TRUE(out.task_link_pose_valid[f]) << kTips[f];
+    ExpectSamePose(ToSe3(out.task_link_poses[f]), RootRelative(rig, kTips[f]), 1e-9, kTips[f]);
+  }
+}
+
+/// The model's configuration index of each of `names`, in the order given.
+void ModelOrder(const pinocchio::Model& model, const std::vector<std::string>& names,
+                std::vector<int>& idx) {
+  for (const auto& n : names) {
+    ASSERT_TRUE(model.existJointName(n)) << n;
+    idx.push_back(static_cast<int>(model.joints[model.getJointId(n)].idx_q()));
+  }
 }
 
 /// A controller with what the controller manager injects before any config is
@@ -352,7 +343,7 @@ ControllerOutput RunNormalTicks(DemoJointController& ctrl, ControllerState& stat
   return out;
 }
 
-// ── Canary: the fixture can actually fail these tests ───────────────────────
+// Canary: the fixture can actually fail these tests.
 
 TEST(JointTreePrimaryGroup, FixtureCanTellTheCasesApart) {
   const Rig rig = TreeRig();
@@ -364,15 +355,10 @@ TEST(JointTreePrimaryGroup, FixtureCanTellTheCasesApart) {
 
   // The body's device order is not the model's order (the hand's is — see
   // kHandJoints).
-  auto model_order = [&](const std::vector<std::string>& names) {
-    std::vector<int> idx;
-    for (const auto& n : names) {
-      idx.push_back(static_cast<int>(full.joints[full.getJointId(n)].idx_q()));
-    }
-    return idx;
-  };
-  const auto body_idx = model_order(kBodyJoints);
-  const auto hand_idx = model_order(kHandJoints);
+  std::vector<int> body_idx;
+  std::vector<int> hand_idx;
+  ASSERT_NO_FATAL_FAILURE(ModelOrder(full, kBodyJoints, body_idx));
+  ASSERT_NO_FATAL_FAILURE(ModelOrder(full, kHandJoints, hand_idx));
   EXPECT_FALSE(std::is_sorted(body_idx.begin(), body_idx.end()));
   EXPECT_TRUE(std::is_sorted(hand_idx.begin(), hand_idx.end()));
 
@@ -384,8 +370,6 @@ TEST(JointTreePrimaryGroup, FixtureCanTellTheCasesApart) {
   pinocchio::framesForwardKinematics(full, data, pinocchio::neutral(full));
   EXPECT_GT(data.oMf[full.getFrameId(kRoot)].translation().norm(), 0.5);
 }
-
-// ── The arm tip is the hand mount, in the tree root ─────────────────────────
 
 TEST(JointTreePrimaryGroup, ArmTipIsTheHandMountInTheTreeRoot) {
   const Rig rig = TreeRig();
@@ -403,40 +387,27 @@ TEST(JointTreePrimaryGroup, FingertipsComposeThroughTheHandMount) {
   auto ctrl = BringUp(rig);
   ControllerState state = MakeState(rig);
   const ControllerOutput out = RunNormalTicks(*ctrl, state);
-
-  for (std::size_t f = 0; f < kTips.size(); ++f) {
-    ASSERT_TRUE(out.task_link_pose_valid[f]) << kTips[f];
-    ExpectSamePose(ToSe3(out.task_link_poses[f]), RootRelative(rig, kTips[f]), 1e-9, kTips[f]);
-  }
+  ExpectFingertipsMatch(rig, out);
 }
 
-// The hand's FK runs on the hand's own tree model, fed the hand device's
-// positions as they arrive. A device order that is not that model's has to be
-// mapped onto it, or every value lands on another joint (#685).
+// The hand's FK runs on its own tree model: a device order that is not that
+// model's has to be mapped onto it (#685).
 TEST(JointTreePrimaryGroup, FingertipsFollowAHandDeviceOrderThatIsNotTheModels) {
   const Rig rig = ShuffledHandTreeRig();
   const pinocchio::Model& hand = *rig.builder->GetTreeModel("hand");
   std::vector<int> idx;
-  for (const auto& n : kShuffledHandJoints) {
-    ASSERT_TRUE(hand.existJointName(n)) << n;
-    idx.push_back(static_cast<int>(hand.joints[hand.getJointId(n)].idx_q()));
-  }
+  ASSERT_NO_FATAL_FAILURE(ModelOrder(hand, kShuffledHandJoints, idx));
   ASSERT_FALSE(std::is_sorted(idx.begin(), idx.end()));
 
   auto ctrl = BringUp(rig);
   ControllerState state = MakeState(rig);
   const ControllerOutput out = RunNormalTicks(*ctrl, state);
-
-  for (std::size_t f = 0; f < kTips.size(); ++f) {
-    ASSERT_TRUE(out.task_link_pose_valid[f]) << kTips[f];
-    ExpectSamePose(ToSe3(out.task_link_poses[f]), RootRelative(rig, kTips[f]), 1e-9, kTips[f]);
-  }
+  ExpectFingertipsMatch(rig, out);
 }
 
-// The E-STOP tick computes the arm tip on a different path (the arm handle, fed
-// the device's positions as they arrive) from the normal tick (the combined
-// model cache, mapped by name). On a tree group those agree only if the handle
-// was given the device's joint order.
+// The E-STOP tick takes the arm handle (positions as they arrive), the normal
+// tick the combined model cache (by name): on a tree group they agree only if
+// the handle was given the device's joint order.
 TEST(JointTreePrimaryGroup, EstopTickReportsTheSameArmTip) {
   const Rig rig = TreeRig();
   auto ctrl = BringUp(rig);
@@ -454,8 +425,6 @@ TEST(JointTreePrimaryGroup, EstopTickReportsTheSameArmTip) {
                  "E-STOP arm tip vs normal tick");
 }
 
-// ── on_configure: frame names, and the refusal ──────────────────────────────
-
 class JointTreePrimaryGroupLifecycle : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -470,11 +439,10 @@ class JointTreePrimaryGroupLifecycle : public ::testing::Test {
     }
   }
 
-  /// The controller manager's bring-up order (rt_controller_node_params.cpp):
-  /// PreConfigure (node + LoadConfig), device configs, on_configure. Going
-  /// through PreConfigure is what keeps on_configure from loading the config a
-  /// second time — which would rebuild the arm handle and the combined cache
-  /// AFTER the device configs wired them, a state the node never reaches.
+  /// The controller manager's bring-up order: PreConfigure (node + LoadConfig),
+  /// device configs, on_configure. PreConfigure keeps on_configure from loading the
+  /// config again, which would rebuild the arm handle AFTER the device configs
+  /// wired it.
   std::unique_ptr<DemoJointController> PreConfigure(const Rig& rig, const char* node_name) {
     rclcpp::NodeOptions opts;
     opts.use_global_arguments(false);
@@ -489,6 +457,12 @@ class JointTreePrimaryGroupLifecycle : public ::testing::Test {
 
   DemoJointController::CallbackReturn Configure(DemoJointController& ctrl, const Rig& rig) {
     return ctrl.on_configure(rclcpp_lifecycle::State{}, node_, YAML::Load(rig.yaml));
+  }
+
+  /// The whole bring-up on `node_name`: what on_configure answers for `rig`.
+  DemoJointController::CallbackReturn BringUpResult(const Rig& rig, const char* node_name) {
+    auto ctrl = PreConfigure(rig, node_name);
+    return Configure(*ctrl, rig);
   }
 
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
@@ -507,9 +481,8 @@ TEST_F(JointTreePrimaryGroupLifecycle, TfSlotsAreNamedAfterTheTreeRootAndTheHand
   EXPECT_EQ(ctrl->OwnedStateFrameIdForTesting(), "pelvis");
 }
 
-// What OnDeviceConfigsSet wired has to survive on_configure: the joint-order
-// map lives on the arm handle, and the handle is rebuilt by any later
-// LoadConfig. Read off the E-STOP tick, the one lane that uses it.
+// What OnDeviceConfigsSet wired has to survive on_configure (the joint-order map
+// lives on the arm handle, rebuilt by any later LoadConfig).
 TEST_F(JointTreePrimaryGroupLifecycle, TheConfiguredControllerStillMapsTheJointOrder) {
   const Rig rig = TreeRig();
   auto ctrl = PreConfigure(rig, "tree_primary_configured_estop");
@@ -519,9 +492,7 @@ TEST_F(JointTreePrimaryGroupLifecycle, TheConfiguredControllerStillMapsTheJointO
                  "E-STOP arm tip after on_configure");
 }
 
-// The same for the hand handle's joint order, on the controller manager's
-// bring-up order — where the hand handle is built before the device configs
-// exist, and only OnDeviceConfigsSet can give it the device's order.
+// The same for the hand handle, built before the device configs exist.
 TEST_F(JointTreePrimaryGroupLifecycle, TheConfiguredControllerMapsTheHandOrder) {
   const Rig rig = ShuffledHandTreeRig();
   auto ctrl = PreConfigure(rig, "tree_primary_configured_hand_order");
@@ -529,64 +500,51 @@ TEST_F(JointTreePrimaryGroupLifecycle, TheConfiguredControllerMapsTheHandOrder) 
 
   ControllerState state = MakeState(rig);
   const ControllerOutput out = RunNormalTicks(*ctrl, state);
-  for (std::size_t f = 0; f < kTips.size(); ++f) {
-    ASSERT_TRUE(out.task_link_pose_valid[f]) << kTips[f];
-    ExpectSamePose(ToSe3(out.task_link_poses[f]), RootRelative(rig, kTips[f]), 1e-9, kTips[f]);
-  }
+  ExpectFingertipsMatch(rig, out);
 }
 
-// A tree group whose joint names do not all resolve on its model has no joint
-// order to give the arm handle, so the E-STOP tick's pose would be read off the
-// wrong joints with nothing else out of place. That is refused at configure —
-// and the control case next to it shows the refusal is about the name, not
-// about this fixture.
+// A joint name the tree does not resolve leaves no joint order for the arm
+// handle, so it is refused at configure; the control case shows the refusal is
+// about the name, not the fixture.
 TEST_F(JointTreePrimaryGroupLifecycle, AJointNameTheTreeDoesNotCarryRefusesConfigure) {
   const Rig good_rig = TreeRig();
-  auto good = PreConfigure(good_rig, "tree_primary_names_ok");
-  EXPECT_EQ(Configure(*good, good_rig), DemoJointController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(BringUpResult(good_rig, "tree_primary_names_ok"),
+            DemoJointController::CallbackReturn::SUCCESS);
 
   std::vector<std::string> names = kBodyJoints;
   names[1] = "finger_a_1";  // a real joint of the robot, but not one of this tree's
   const Rig bad_rig = TreeRig(names);
-  auto bad = PreConfigure(bad_rig, "tree_primary_names_bad");
-  EXPECT_EQ(Configure(*bad, bad_rig), DemoJointController::CallbackReturn::FAILURE);
+  EXPECT_EQ(BringUpResult(bad_rig, "tree_primary_names_bad"),
+            DemoJointController::CallbackReturn::FAILURE);
 }
 
-// A tree has no tip of its own; the arm ends where the hand is mounted. With
-// no hand group nothing says where that is, and both tick lanes would report
-// the tree ROOT's pose as the arm tip, flagged valid. Refused — and the control
-// case, the same hand-less rig with the end named on the device, configures:
-// the refusal is about the missing end, not about the missing hand.
+// With no hand group nothing says where a tree's arm ends, and both tick lanes
+// would report the tree ROOT as the arm tip, flagged valid. Refused; the same
+// hand-less rig with the end named on the device configures.
 TEST_F(JointTreePrimaryGroupLifecycle, ATreeWithNoArmTipRefusesConfigure) {
   const Rig named_rig = HandlessTreeRig(kHandMount);
-  auto named = PreConfigure(named_rig, "tree_primary_tip_named");
-  EXPECT_EQ(Configure(*named, named_rig), DemoJointController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(BringUpResult(named_rig, "tree_primary_tip_named"),
+            DemoJointController::CallbackReturn::SUCCESS);
 
   const Rig bare_rig = HandlessTreeRig("");
-  auto bare = PreConfigure(bare_rig, "tree_primary_tip_missing");
-  EXPECT_EQ(Configure(*bare, bare_rig), DemoJointController::CallbackReturn::FAILURE);
+  EXPECT_EQ(BringUpResult(bare_rig, "tree_primary_tip_missing"),
+            DemoJointController::CallbackReturn::FAILURE);
 
   const Rig wrong_rig = HandlessTreeRig("no_such_link");
-  auto wrong = PreConfigure(wrong_rig, "tree_primary_tip_unknown");
-  EXPECT_EQ(Configure(*wrong, wrong_rig), DemoJointController::CallbackReturn::FAILURE);
+  EXPECT_EQ(BringUpResult(wrong_rig, "tree_primary_tip_unknown"),
+            DemoJointController::CallbackReturn::FAILURE);
 }
-
-// ── The same two guarantees on a CHAIN primary group ────────────────────────
 
 TEST(JointChainPrimaryGroup, FixtureDeviceOrderIsNotTheChainModels) {
   const Rig rig = ChainRig();
   const auto chain = rig.builder->GetReducedModel("body");
   ASSERT_EQ(chain->nv, static_cast<int>(kChainJoints.size()));
   std::vector<int> idx;
-  for (const auto& n : kChainJoints) {
-    ASSERT_TRUE(chain->existJointName(n)) << n;
-    idx.push_back(static_cast<int>(chain->joints[chain->getJointId(n)].idx_q()));
-  }
+  ASSERT_NO_FATAL_FAILURE(ModelOrder(*chain, kChainJoints, idx));
   EXPECT_FALSE(std::is_sorted(idx.begin(), idx.end()));
 }
 
-// The E-STOP tick feeds the arm handle the device's positions as they arrive.
-// On a chain that was simply assumed to be the model's order.
+// A chain used to be assumed to be in model order on the E-STOP tick.
 TEST(JointChainPrimaryGroup, EstopTickMapsADeviceOrderThatIsNotTheModels) {
   const Rig rig = ChainRig();
   auto ctrl = BringUp(rig);
@@ -597,14 +555,14 @@ TEST(JointChainPrimaryGroup, EstopTickMapsADeviceOrderThatIsNotTheModels) {
 
 TEST_F(JointTreePrimaryGroupLifecycle, AJointNameTheChainDoesNotCarryRefusesConfigure) {
   const Rig good_rig = ChainRig();
-  auto good = PreConfigure(good_rig, "chain_primary_names_ok");
-  EXPECT_EQ(Configure(*good, good_rig), DemoJointController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(BringUpResult(good_rig, "chain_primary_names_ok"),
+            DemoJointController::CallbackReturn::SUCCESS);
 
   std::vector<std::string> names = kChainJoints;
   names[0] = "left_elbow";  // a real joint of the robot, but not on this chain
   const Rig bad_rig = ChainRig(names);
-  auto bad = PreConfigure(bad_rig, "chain_primary_names_bad");
-  EXPECT_EQ(Configure(*bad, bad_rig), DemoJointController::CallbackReturn::FAILURE);
+  EXPECT_EQ(BringUpResult(bad_rig, "chain_primary_names_bad"),
+            DemoJointController::CallbackReturn::FAILURE);
 }
 
 }  // namespace

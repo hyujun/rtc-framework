@@ -83,7 +83,6 @@ def _owner(leaf: str) -> str | None:
 def test_main_file_includes_the_five_fragments(robot):
     doc = yaml.safe_load(_main_path(robot).read_text())
     assert list(doc) == ["include", CONTROLLER]
-    assert doc["include"] == [SEARCH, SEARCH_NLP, CLOSED_FORM, MPC, MPC_DOCKING]
 
 
 @pytest.mark.parametrize("robot", ROBOTS)

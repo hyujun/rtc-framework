@@ -1,21 +1,9 @@
-"""catch_population_trials (#821, stage 2): what the command decides, without a sim.
-
-A unit is a sim bringup, and a test cannot run one. What it can pin is everything
-the command DECIDES around the processes — each a function of its arguments:
-
-* the plan: which units, in which order (a run that ends early has every arm);
-* the command lines of the bringup, the estimator and the driver — no overlay
-  file, the arm's two modes as launch arguments;
-* what a unit must read back from the controller (the shipped values with the two
-  modes — held against ``run_unit.sh``'s ``EXPECT_*`` defaults) and the verdict
-  word for each value that is off;
-* the watch verdict while the driver throws, the retry step (a rig failure only),
-  the session checks, which leftover processes are the unit's to kill.
-
-The processes themselves are checked in real runs (the issue's completion rule).
-"""
+"""catch_population_trials (#821, stage 2): what the command decides, without a sim —
+the plan, the command lines, the mirror read-back (held against ``run_unit.sh``),
+the watch verdict, retries, session checks and which leftovers it kills."""
 
 import datetime
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,15 +12,23 @@ import pytest
 import yaml
 
 from integrated_bringup import catch_population_trials as cpt, catching_startup as st
+from integrated_bringup.catch_modes import catch_mode_overrides
+from rtc_tools.analysis.catching_throw_list import write_throw_list
 from rtc_tools.utils.catch_population import Arm, ResultLayout, load_config
+from rtc_tools.utils.controller_config import load_controller_config
+from rtc_tools.utils.session_dir import is_session_dir_name
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 ROBOTS = ("ur5e_p1b", "iiwa7_leap")
 GRID = Arm("grid", "mpc", "segment", None)
 NLP = Arm("nlp", "mpc_docking", "segment", None)
+# The controller's log line prefix in a launch log.
+CATCHING_TAG = (
+    "[integrated_rt_controller-2] [INFO] [1.0] [integrated_bringup.demo_catching_controller]: "
+)
 
 
-# ── the plan ─────────────────────────────────────────────────────────────────
+# ── the plan ──
 def _chunks(tmp_path, arm, n):
     folder = tmp_path / arm / "throws"
     folder.mkdir(parents=True, exist_ok=True)
@@ -91,7 +87,7 @@ def test_max_chunks_and_the_throw_limit_cut_the_plan(tmp_path):
     assert [u.n_throws for u in limited] == [200, 200, 200, 200, 140]
 
 
-# ── resume and retry ─────────────────────────────────────────────────────────
+# ── resume and retry ──
 @pytest.mark.parametrize(
     "status", ["FAIL:host_busy", "FAIL:estimator not activated", "FAIL:startup"]
 )
@@ -121,8 +117,8 @@ def test_an_abnormal_start_is_a_rig_failure_too():
     ],
 )
 def test_any_other_failure_stays_where_it_failed(status):
-    """A unit thrown again for a reason its own throws could cause would choose which
-    outcomes are recorded (run_all.sh, #746)."""
+    """A unit thrown again for a reason its own throws could cause would choose
+    which outcomes are recorded (run_all.sh, #746)."""
     assert cpt.next_step(status, 2) == "stay"
 
 
@@ -174,7 +170,7 @@ def test_a_unit_done_for_another_throw_count_or_file_is_not_this_runs(tmp_path):
     assert "another file" in cpt.done_for_another_run(unit, spec)
 
 
-# ── command lines ────────────────────────────────────────────────────────────
+# ── command lines ──
 def test_the_bringup_takes_the_arm_as_launch_arguments_and_no_overlay():
     command = cpt.launch_command("ur5e_p1b", NLP, viewer=True)
     assert command[:4] == ["ros2", "launch", "integrated_bringup", "sim_ur5e_p1b.launch.py"]
@@ -255,8 +251,8 @@ def test_the_estimators_shell_drops_this_workspace_before_it_sources_its_own():
 
 
 def test_a_viewer_banner_printed_after_the_mirror_is_waited_for(tmp_path, monkeypatch):
-    """The viewer's thread prints it once its window is up, not when the controller is
-    ready (#822 review): a slow display once lost a unit to FAIL:mirror viewer_banner."""
+    """Printed by the viewer's thread after the controller is ready (#822 review):
+    a slow display once lost a unit to FAIL:mirror viewer_banner."""
     log = tmp_path / "launch.log"
     log.write_text("ready\n")
     late = "ready\n" + cpt.VIEWER_INPUT_BANNER + "\n"
@@ -342,7 +338,6 @@ def test_the_driver_throws_the_chunk_file_under_the_configured_rules():
 
 def test_the_drivers_command_line_is_one_the_driver_parses(tmp_path):
     from integrated_bringup.catching_sim_trials import parse_args
-    from rtc_tools.analysis.catching_throw_list import write_throw_list
 
     chunk = tmp_path / "chunk_000.json"
     write_throw_list(chunk, [{"throw_id": 1, "pos": [2.0, 0.0, 1.0], "vel": [-3.0, 0.0, 4.0]}])
@@ -383,31 +378,38 @@ def test_the_switch_is_read_off_the_service_reply():
     assert not cpt.switched("waiting for service to become available...\n")
 
 
-# ── what the controller must have loaded ─────────────────────────────────────
+# ── what the controller must have loaded ──
 def _expect(robot, arm):
     folder = CONFIG / robot
     return cpt.shipped_expectation(folder, folder / "mujoco_simulator.yaml", arm)
 
 
-# run_unit.sh's defaults: EXPECT_COMMIT per robot, EXPECT_TARM, the literal `True` of
-# the lead, EXPECT_CLIK, EXPECT_BALL, EXPECT_NPRE (mpc: per robot, 7 / 6 — #834;
-# mpc_docking: 9), EXPECT_DTPRE, the mpc planner's `n_nodes: 7`.
-@pytest.mark.parametrize(
-    ("robot", "commit", "npre"), [("ur5e_p1b", 0.39, 7), ("iiwa7_leap", 0.19, 6)]
-)
-def test_the_shipped_expectation_is_run_unit_shs_defaults(robot, commit, npre):
-    grid = _expect(robot, GRID)
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_the_shipped_expectation_is_read_from_the_shipped_files(robot):
+    folder = CONFIG / robot
+    controller = folder / "controllers" / "demo_catching_controller.yaml"
+    doc = load_controller_config(controller, config_key="demo_catching_controller")
+    catching = doc["demo_catching_controller"]["catching"]
+    sim = yaml.safe_load((folder / "mujoco_simulator.yaml").read_text())
+    ball = sim["mujoco_simulator"]["ros__parameters"]["projectile_ball"]["ball_type"]
+    lag, segments = catching["joint_cmd"]["lag"], catching["planner"]["segment"]
+
+    grid, nlp = _expect(robot, GRID), _expect(robot, NLP)
     assert (grid.search, grid.segment) == ("grid", "mpc")
-    assert grid.t_freeze == commit
-    assert (grid.t_arm, grid.lead_enable, grid.accel_constraint) == (0.05, True, "dynamic")
-    assert grid.ball_type == "tennis"
-    assert (grid.n_pre_max, grid.dt_pre_s, grid.n_nodes, grid.stop_dt_s) == (npre, 0.1, 7, None)
-    assert grid.grid_line == f"MPC segment planner approach grid: up to {npre} x 0.100 s"
+    for expected in (grid, nlp):
+        assert expected.t_freeze == catching["planner"]["freeze"]["T_freeze"]
+        assert (expected.t_arm, expected.lead_enable) == (lag["T_arm"], lag["lead_enable"])
+        assert expected.accel_constraint == catching["joint_cmd"]["accel_constraint"]
+        assert expected.ball_type == ball
+    mpc, docking = segments["mpc"], segments["mpc_docking"]
+    npre, dt = mpc["approach"]["n_pre_max"], mpc["approach"]["dt_pre_s"]
+    assert (grid.n_pre_max, grid.dt_pre_s) == (npre, dt)
+    assert (grid.n_nodes, grid.stop_dt_s) == (mpc["horizon"]["n_nodes"], None)
+    assert grid.grid_line == f"MPC segment planner approach grid: up to {npre} x {dt:.3f} s"
     assert grid.n_nodes_mirror == "planner.segment.mpc.horizon.n_nodes"
-    nlp = _expect(robot, NLP)
-    assert (nlp.t_freeze, nlp.t_arm, nlp.lead_enable) == (commit, 0.05, True)
-    assert (nlp.n_pre_max, nlp.dt_pre_s) == (9, 0.1)
-    assert nlp.grid_line == "mpc_docking segment planner ready: up to 9 x 0.100 s"
+    npre, dt = docking["approach"]["n_pre_max"], docking["approach"]["dt_pre_s"]
+    assert (nlp.n_pre_max, nlp.dt_pre_s) == (npre, dt)
+    assert nlp.grid_line == f"mpc_docking segment planner ready: up to {npre} x {dt:.3f} s"
     assert nlp.n_nodes_mirror == "planner.segment.mpc_docking.stop.n_nodes"
 
 
@@ -461,11 +463,8 @@ def _unit_state(robot, arm):
     )
     if arm.segment == "mpc_docking":
         mirror["planner.segment.mpc_docking.stop.dt_s"] = expect.stop_dt_s
-    tag = (
-        "[integrated_rt_controller-2] [INFO] [1.0] [integrated_bringup.demo_catching_controller]: "
-    )
     log = "".join(
-        tag + line + "\n"
+        CATCHING_TAG + line + "\n"
         for line in (
             f"search mode: {arm.search} — …",
             f"segment mode: {arm.segment} — takes a plan with its first segment and follows",
@@ -507,8 +506,8 @@ def test_a_mirror_value_that_is_off_is_named_in_run_unit_shs_word(name, value, w
 
 
 def test_the_arms_key_misspelled_in_the_launch_shows_as_the_shipped_modes():
-    """The failure the read-back exists for: a key one level off is created, never
-    read, and the controller runs the shipped pair; the configure only warns."""
+    """The read-back exists for this: a key one level off is created, never read,
+    and the controller runs the shipped pair with only a configure warning."""
     expect, _, _ = _unit_state("ur5e_p1b", NLP)
     _, mirror, log = _unit_state("ur5e_p1b", GRID)  # what the controller then runs
     why = cpt.mirror_failures(mirror, "tennis", log, expect)
@@ -561,8 +560,6 @@ def test_the_mirror_is_recorded_as_ros2_param_get_prints_it():
 
 
 def test_the_units_overlay_record_spells_the_keys_the_launch_wrote():
-    from integrated_bringup.catch_modes import catch_mode_overrides
-
     record = cpt.overrides_as_overlay(catch_mode_overrides("nlp", "mpc_docking"))
     assert record == {
         "integrated_rt_controller": {
@@ -577,7 +574,7 @@ def test_the_units_overlay_record_spells_the_keys_the_launch_wrote():
     }
 
 
-# ── what the logs and the session say ────────────────────────────────────────
+# ── what the logs and the session say ──
 _RT = "[integrated_rt_controller-2] [INFO] [1.0] [integrated_rt_controller]: "
 _LANE = (
     "[mujoco_simulator_node-1] [INFO] [1.0] [mujoco_simulator]: [MuJoCoSimulatorNode] ball "
@@ -617,8 +614,8 @@ def test_a_session_named_to_the_second_is_read_from_either_line():
 
 
 def test_an_earlier_session_of_the_units_minute_is_not_taken():
-    """#1156: with names to the second, a session opened earlier in the same minute is
-    older than the unit's stamp — another run's, as an older minute was before."""
+    """#1156: names to the second — an earlier session of the same minute is older
+    than the unit's stamp, so another run's."""
     session, why = cpt.unit_session(_LANE_SECONDS, "/root/logging_data", "261011_233230")
     assert session is None
     assert "261011_233205, older than this unit's start 261011_233230" in why
@@ -653,15 +650,12 @@ def test_a_log_that_names_no_session_gives_none():
 
 
 def test_the_startup_lines_a_unit_keeps():
-    tag = (
-        "[integrated_rt_controller-2] [INFO] [1.0] [integrated_bringup.demo_catching_controller]: "
-    )
     log = (
-        tag
+        CATCHING_TAG
         + "planner enabled: wake timeout 0.100 s, budget 0.040 s\n"
-        + tag
+        + CATCHING_TAG
         + "mpc_docking segment planner ready: up to 9 x 0.100 s before t_c\n"
-        + tag
+        + CATCHING_TAG
         + "supervisor: trials enabled — commit at t_c − 0.390 s\n"
     )
     assert cpt.planner_budget(log) == "0.040"
@@ -682,8 +676,6 @@ def test_the_startup_lines_a_unit_keeps():
 )
 def test_the_state_logs_are_the_controllers_devices(robot, names):
     """run_unit.sh named them per robot (STATE_RE); the shipped `topics` say them."""
-    from rtc_tools.utils.controller_config import load_controller_config
-
     tree = load_controller_config(
         CONFIG / robot / "controllers" / "demo_catching_controller.yaml",
         config_key="demo_catching_controller",
@@ -732,7 +724,7 @@ def test_a_file_that_is_not_the_controllers_is_refused(tmp_path):
     )
 
 
-# ── while the driver throws ──────────────────────────────────────────────────
+# ── while the driver throws ──
 def _look(**over):
     look = {
         "driver_rc": None,
@@ -789,7 +781,7 @@ def test_a_growing_log_is_read_in_whole_lines_once(tmp_path):
     assert tail.new() == ""
 
 
-# ── shutdown ─────────────────────────────────────────────────────────────────
+# ── shutdown ──
 WS, BALL = "/home/u/rtc_ws/install", "/home/u/ball_ws"
 PATTERNS = cpt.residual_patterns(
     {
@@ -852,14 +844,12 @@ def test_only_the_units_own_sessions_are_left_to_kill():
 
 
 def test_a_process_is_read_in_its_session():
-    import os
-
     from integrated_bringup.catching_sim_trials import process_sessions
 
     assert process_sessions()[os.getpid()] == os.getsid(0)
 
 
-# ── the free second, the revisions, the configuration ────────────────────────
+# ── the free second, the revisions, the configuration ──
 def test_a_unit_never_starts_in_the_second_of_the_previous_launch(tmp_path, monkeypatch):
     stamps = iter(["261011_223805", "261011_223805", "261011_223806"])
     monkeypatch.setattr(cpt, "session_stamp", lambda: next(stamps))
@@ -886,8 +876,6 @@ def test_a_unit_never_starts_in_a_second_that_already_has_a_session(tmp_path, mo
 
 
 def test_the_stamp_is_the_name_a_session_gets():
-    from rtc_tools.utils.session_dir import is_session_dir_name
-
     assert is_session_dir_name(cpt.session_stamp())
     assert len(cpt.session_stamp()) == len(datetime.datetime.now().strftime("%y%m%d_%H%M%S"))
 
@@ -936,7 +924,7 @@ def test_the_result_folders_configuration_must_be_the_one_given(robot, tmp_path)
     assert "cannot be read as a configuration" in cpt.stage1_mismatch(config, copy)[0]
 
 
-# ── the command line ─────────────────────────────────────────────────────────
+# ── the command line ──
 def test_the_estimators_workspace_comes_from_the_argument_or_the_environment(monkeypatch):
     base = ["--config", "c.yaml", "--out", "r"]
     monkeypatch.delenv("BALL_SIM_WS", raising=False)

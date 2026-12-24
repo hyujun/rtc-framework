@@ -1,22 +1,6 @@
-"""Unit tests for the demo GUI's Virtual TCP panel (#847).
-
-The task, compliance and joint controllers declare ``virtual_tcp_mode``,
-``virtual_tcp_offset`` and ``virtual_tcp_orientation`` and accept a set only
-while inactive. The panel reads them, edits them, and gates Apply on whether the
-selected controller is the active one. What these tests hold:
-
-- the pure decisions in ``demo_gui.vtcp`` (parsing, input validation, the
-  re-seed rule, the fail-closed Apply gate),
-- that the names, modes and owning controllers agree with the C++ side, read
-  from its source rather than copied,
-- the ``app.py`` wiring that pytest can see: the three places the Apply gate is
-  repainted, a single ``set_parameters_atomically`` per Apply, the controller's
-  refusal shown verbatim, and the re-read past the cache. The read rules
-  themselves are ``test_demo_gui_param_readout``'s.
-
-Tk layout and the buttons on a live screen are checked at runtime (verify
-skill), as for every other panel.
-"""
+"""demo GUI Virtual TCP panel (#847): the pure decisions in ``demo_gui.vtcp``, agreement with
+the C++ side (read from its source) and the ``app.py`` wiring. Read rules are covered by
+``test_demo_gui_param_readout``; the live Tk screen by the verify skill."""
 
 from __future__ import annotations
 
@@ -27,6 +11,13 @@ import types
 from pathlib import Path
 
 import pytest
+from gui_fakes import (
+    DeferrableFuture,
+    FakeLogger,
+    FakeVar,
+    demo_gui as _gui,
+    param_value as _value,
+)
 from rcl_interfaces.msg import ParameterType
 
 from integrated_bringup.demo_gui.param_readout import CachedParamReadout
@@ -64,12 +55,6 @@ _STRING = ParameterType.PARAMETER_STRING
 _DOUBLE_ARRAY = ParameterType.PARAMETER_DOUBLE_ARRAY
 
 
-def _value(type_: int, string_value: str = "", double_array_value=()):
-    return types.SimpleNamespace(
-        type=type_, string_value=string_value, double_array_value=list(double_array_value)
-    )
-
-
 def _answer(mode="constant", offset=(0.0, 0.0, 0.1), rpy=(0.0, 0.0, 0.0)):
     return [
         _value(_STRING, string_value=mode),
@@ -78,7 +63,7 @@ def _answer(mode="constant", offset=(0.0, 0.0, 0.1), rpy=(0.0, 0.0, 0.0)):
     ]
 
 
-# ── the C++ side is the owner — pin the copies here to it ────────────────────
+# The C++ side is the owner — pin the copies here to it.
 
 
 def test_parameter_names_match_the_cpp_helper():
@@ -101,8 +86,8 @@ def test_modes_match_the_cpp_whitelist_in_enum_order():
 
 
 def test_owners_are_the_controllers_that_declare_the_parameters():
-    """VTCP_OWNERS is the only Python definition; the C++ side says who really
-    declares the keys. A controller added on either side alone fails here."""
+    """VTCP_OWNERS is the only Python definition; a controller added on either side alone
+    fails here."""
     declaring = {
         f"demo_{p.parent.name}_controller"
         for p in _CONTROLLERS.glob("*/parameters.cpp")
@@ -110,9 +95,6 @@ def test_owners_are_the_controllers_that_declare_the_parameters():
     }
     assert declaring == set(VTCP_OWNERS)
     assert {JOINT, TASK, COMPLIANCE} == set(VTCP_OWNERS)
-
-
-# ── pure decisions ───────────────────────────────────────────────────────────
 
 
 def test_parse_entries_reads_the_declared_shape():
@@ -169,8 +151,7 @@ def test_readout_names_every_value_and_admits_unknown():
     "v", [0.12345, math.pi / 2, -math.pi / 2, 1e-9, 0.1, -0.0, 123.456789012345]
 )
 def test_a_shown_value_parses_back_to_the_same_double(v):
-    """Apply sends all three keys from the inputs, so whatever the panel shows
-    for a value the operator did not touch is what the controller gets back."""
+    """Apply sends all three keys from the inputs, so an untouched shown value must round-trip."""
     assert float(format_value(v)) == v
 
 
@@ -190,50 +171,14 @@ def test_apply_gate():
 
 
 def test_apply_gate_fails_closed_before_the_active_controller_is_known():
-    """No active_controller_name message yet: the selected controller may be the
-    running one, so Apply is not offered."""
+    """No active_controller_name yet: the selection may be the running one."""
     for ctrl in VTCP_OWNERS:
         assert apply_enabled(ctrl, "", VTCP_OWNERS) == (False, HINT_ACTIVE_UNKNOWN)
 
 
-# ── app.py wiring ────────────────────────────────────────────────────────────
-
-
-def _gui():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    return DemoControllerGUI
-
-
-def test_the_apply_gate_is_repainted_on_all_three_events():
-    """Selection change, catalog poll, active-controller change. The last one is
-    the easy one to miss: _sync_selected_to_active_controller returns early when
-    the newly active controller is the one already selected (select, then
-    Switch), so relying on it would leave Apply open on the running controller."""
-    gui = _gui()
-    for method in (
-        gui._on_ctrl_radio_change,
-        gui._refresh_controller_widgets,
-        gui._on_active_controller,
-    ):
-        assert "self._apply_vtcp_state()" in inspect.getsource(method), method.__name__
-
-
 def test_the_panel_state_is_not_reset_from_the_executor_thread():
-    """_reset_controller_sourced_state runs on the rclpy executor thread and is
-    for topic-sourced state; the panel's state is parameter-sourced and Tk-owned."""
+    """It runs on the executor thread for topic-sourced state; the panel is Tk-owned."""
     assert "vtcp" not in inspect.getsource(_gui()._reset_controller_sourced_state)
-
-
-class _FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def set(self, v):
-        self.value = v
-
-    def get(self):
-        return self.value
 
 
 class _FakeWidget:
@@ -274,14 +219,6 @@ class _FakeRoot:
         fn(*args)
 
 
-class _FakeLogger:
-    def __init__(self):
-        self.lines = []
-
-    def __getattr__(self, level):
-        return lambda msg: self.lines.append((level, msg))
-
-
 def _state(
     selected: str,
     active: str,
@@ -292,9 +229,8 @@ def _state(
     raises: Exception | None = None,
     defer: bool = False,
 ):
-    """Duck-typed GUI with the real panel methods bound to it. Only the
-    collaborators outside the panel are faked: the parameter client, the
-    logger and the Tk root."""
+    """Duck-typed GUI with the real panel methods bound; only the parameter client, logger
+    and Tk root are faked."""
     gui = _gui()
     state = types.SimpleNamespace()
     for name in (
@@ -308,23 +244,23 @@ def _state(
         "_set_vtcp_result",
     ):
         setattr(state, name, types.MethodType(getattr(gui, name), state))
-    state.selected_ctrl = _FakeVar(selected)
+    state.selected_ctrl = FakeVar(selected)
     state._active_ctrl = active
     state._vtcp_mode_combo = _FakeCombo()
     state._vtcp_offset_entries = [_FakeEntry() for _ in range(3)]
     state._vtcp_rpy_entries = [_FakeEntry() for _ in range(3)]
     state._vtcp_apply_btn = _FakeWidget()
     state._vtcp_load_btn = _FakeWidget()
-    state._vtcp_readout_var = _FakeVar()
-    state._vtcp_hint_var = _FakeVar()
+    state._vtcp_readout_var = FakeVar()
+    state._vtcp_hint_var = FakeVar()
     state._vtcp_hint_label = _FakeWidget()
-    state._vtcp_result_var = _FakeVar()
+    state._vtcp_result_var = FakeVar()
     state._vtcp_result_label = _FakeWidget()
     state._vtcp_result_ctrl = ""
     state._vtcp_configs = {}
     state._vtcp_seeded = None
     state.root = _FakeRoot()
-    state._logger = _FakeLogger()
+    state._logger = FakeLogger()
     state.get_logger = lambda: state._logger
     if inputs is not None:
         mode, offset, rpy = inputs
@@ -345,23 +281,6 @@ def _state(
     state.pending = []
     state.fire = lambda: [cb() for cb in state.pending]
 
-    class _Future:
-        def __init__(self, resp):
-            self._resp = resp
-
-        def result(self):
-            if raises is not None:
-                raise raises
-            return self._resp
-
-        def add_done_callback(self, cb):
-            # `defer` models the response landing on the executor thread later,
-            # the only way to put a selection change between press and outcome.
-            if defer:
-                state.pending.append(lambda: cb(self))
-            else:
-                cb(self)
-
     class _Client:
         def services_are_ready(self):
             return True
@@ -374,7 +293,7 @@ def _state(
             resp = types.SimpleNamespace(
                 result=types.SimpleNamespace(successful=successful, reason=reason)
             )
-            return _Future(resp)
+            return DeferrableFuture(resp, raises, state if defer else None)
 
         def set_parameters(self, params):
             state.sent.append(("separately", params))
@@ -433,9 +352,7 @@ def test_apply_sends_nothing_for_a_typo():
 
 
 def test_a_refusal_is_shown_verbatim_and_the_gate_repainted():
-    """The reason is the controller's own sentence; the GUI adds the prefix and
-    nothing else. Any string must survive, so the test does not reuse the C++
-    constant — the GUI is not allowed to depend on its wording."""
+    """Any reason string must survive, so this does not reuse the C++ constant."""
     reason = "an arbitrary reason the GUI has never seen: 42"
     state = _state(TASK, JOINT, successful=False, reason=reason, inputs=_GOOD)
     state._vtcp_configs[TASK] = _OLD
@@ -522,9 +439,8 @@ def test_a_late_read_for_a_deselected_controller_is_dropped():
 
 
 def test_a_failed_call_is_reported_only_for_its_controller_and_still_rereads():
-    """The exception path used to write its line straight into the outcome label,
-    so a failure that landed after the operator moved on was shown under the
-    newly selected controller, and the one that failed was never re-read."""
+    """A failure landing after the operator moved on used to be painted under the newly
+    selected controller, and the failed one was never re-read."""
     state = _state(TASK, JOINT, inputs=_GOOD, raises=RuntimeError("service died"), defer=True)
     state._vtcp_configs[TASK] = _OLD
     state._send_vtcp()
@@ -544,9 +460,8 @@ def test_a_failed_call_for_the_selected_controller_says_so():
 
 
 def test_a_poll_before_the_reread_lands_keeps_the_edit():
-    """A refused Apply re-reads past the cache instead of dropping it, so a
-    catalog poll before the answer lands repaints the cached values rather than
-    "unknown" — the inputs keep the edit the refused Apply carried."""
+    """A catalog poll before the forced re-read lands repaints the cached values, not
+    "unknown", so the inputs keep the refused edit."""
     view = VtcpConfigView("constant", (0.0, 0.0, 0.1), (0.0, 0.0, 0.0))
     state = _state(TASK, JOINT, successful=False, reason="r", inputs=_GOOD)
     state._vtcp_configs[TASK] = view

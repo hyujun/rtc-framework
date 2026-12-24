@@ -1,19 +1,13 @@
 // MuJoCo ↔ pinocchio floating-base conventions (W0-F02, #976).
 //
-// The header is the ONE place the quaternion order (wxyz ↔ xyzw) and the
-// twist frame (world ↔ base) are converted, and both mistakes are silent: a
-// swapped quaternion is still unit, a world twist is still finite. Two kinds
-// of case pin it:
-//   - directed cases whose answer is known by hand — a yaw of 90° turns the
-//     world x axis into the body's −y, and q = (.5,.5,.5,.5) is the cyclic
-//     axis permutation x→y→z, so a sign or an axis-order slip lands on a
-//     DIFFERENT finite vector rather than a nearby one;
-//   - 1000 seeded random pose/twist pairs through the forward and inverse
-//     maps, which catch what the directed cases cannot (a transposed R, an
-//     active/passive mix-up that happens to agree on the directed inputs).
-// 1e-12 is the Sprint's tolerance: double round-off of one rotation and one
-// reorder is ~1e-15, so it leaves three orders of headroom while refusing a
-// float32 detour (~1e-7).
+// The header is the ONE place quaternion order (wxyz ↔ xyzw) and twist frame (world ↔ base)
+// are converted, and both mistakes are silent: a swapped quaternion is still unit, a world
+// twist still finite. Pinned by
+//   - directed cases known by hand (90° yaw; the (.5,.5,.5,.5) axis permutation), where a
+//     sign or axis-order slip lands on a DIFFERENT finite vector;
+//   - 1000 seeded random pose/twist pairs, which catch what those cannot (a transposed R,
+//     an active/passive mix-up that agrees on the directed inputs).
+// 1e-12 is the Sprint's tolerance: round-off here is ~1e-15, a float32 detour ~1e-7.
 
 #include "integrated_bringup/backends/floating_base_conventions.hpp"
 
@@ -34,8 +28,6 @@ constexpr double kTol = 1e-12;
 
 using Vec3 = std::array<double, 3>;
 using Quat4 = std::array<double, 4>;
-
-// ── Directed: quaternion order ──────────────────────────────────────────────
 
 TEST(FloatingBaseConventions, QuaternionOrderIsWxyzToXyzw) {
   // Components all distinct so any permutation other than the right one is
@@ -61,11 +53,8 @@ TEST(FloatingBaseConventions, PositionIsCopiedVerbatim) {
   EXPECT_DOUBLE_EQ(s.pose[2], 0.75);
 }
 
-// ── Directed: twist frame ───────────────────────────────────────────────────
-
-// Yaw +90° about z: the body's x axis points along world +y, so a world
-// velocity along +x is seen from the body as −y. An un-transposed R (active
-// instead of passive) gives +y — the same magnitude, the opposite sign.
+// Yaw +90° about z: a world +x velocity is body −y. An un-transposed R (active instead of
+// passive) gives +y.
 TEST(FloatingBaseConventions, Yaw90WorldXBecomesBodyMinusY) {
   const double h = std::sqrt(0.5);
   const Quat4 q_wxyz = {h, 0.0, 0.0, h};  // w, x, y, z
@@ -80,10 +69,8 @@ TEST(FloatingBaseConventions, Yaw90WorldXBecomesBodyMinusY) {
   EXPECT_NEAR(s.twist[5], 2.0, kTol);
 }
 
-// q = (.5,.5,.5,.5) is the 120° rotation about (1,1,1): R maps x→y, y→z, z→x.
-// Rᵀ therefore maps world x → body z (and y → x, z → y). An axis-order slip
-// in the quaternion constructor, or R used in place of Rᵀ, both land on a
-// different unit axis — never on a near miss.
+// q = (.5,.5,.5,.5) rotates 120° about (1,1,1): Rᵀ maps world x → body z (y → x, z → y). A
+// quaternion axis-order slip, or R for Rᵀ, lands on a different unit axis.
 TEST(FloatingBaseConventions, CyclicPermutationQuaternionOrdersAxes) {
   const Quat4 q_wxyz = {0.5, 0.5, 0.5, 0.5};
   const auto s =
@@ -106,7 +93,7 @@ TEST(FloatingBaseConventions, IdentityLeavesTwistUnchanged) {
   }
 }
 
-// ── Round trip: 1000 seeded random pose / twist pairs ───────────────────────
+// Round trip: 1000 seeded random pose / twist pairs
 
 TEST(FloatingBaseConventions, RoundTrip1000RandomWithin1e12) {
   std::mt19937_64 rng(0x5EED'F02ULL);  // fixed seed — a failure is reproducible
@@ -157,8 +144,6 @@ TEST(FloatingBaseConventions, RoundTrip1000RandomWithin1e12) {
   RecordProperty("worst_abs_err", std::to_string(worst));
   EXPECT_GT(worst, 0.0) << "1000 random samples cannot all round-trip to exactly 0";
 }
-
-// ── Guard ───────────────────────────────────────────────────────────────────
 
 TEST(FloatingBaseConventions, UnitQuaternionGuard) {
   EXPECT_TRUE(rtc::IsUnitQuaternionWxyz({1.0, 0.0, 0.0, 0.0}));

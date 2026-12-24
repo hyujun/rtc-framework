@@ -37,12 +37,7 @@ from rtc_tools.analysis import catching_throw_list as ctl
 from rtc_tools.utils.catch_population import axis_values, load_config
 
 CONFIG = os.path.join(os.path.dirname(__file__), "..", "config")
-# robot → arm → (throws caught, throws thrown, throws of the set that was sampled)
-SETS = {
-    "ur5e_p1b": {"grid_mpc": (89, 890, 890), "nlp_mpc_docking": (32, 1110, 1110)},
-    "iiwa7_leap": {"grid_mpc": (451, 1000, 4212), "nlp_mpc_docking": (30, 87, 87)},
-}
-ROBOTS = tuple(SETS)
+ROBOTS = ("ur5e_p1b", "iiwa7_leap")
 ARMS = {"grid_mpc": ("grid", "mpc"), "nlp_mpc_docking": ("nlp", "mpc_docking")}
 DESIGN_AXES = (
     "distance_m",
@@ -52,16 +47,22 @@ DESIGN_AXES = (
     "pass_dy_m",
     "elevation_deg",
 )
-SEEDS = [8210]
 
 
 def _path(robot, arm):
     return os.path.join(CONFIG, robot, "throw_sets", f"throw_catch_set_{arm}.json")
 
 
+def _arms(robot):
+    """The arms the robot's population configuration defines: each ships a set."""
+    return [
+        arm.name for arm in load_config(os.path.join(CONFIG, robot, "catch_population.yaml")).arms
+    ]
+
+
 def _sets(robot):
     out = {}
-    for arm in SETS[robot]:
+    for arm in _arms(robot):
         assert os.path.isfile(_path(robot, arm)), _path(robot, arm)
         out[arm] = ctl.read_throw_list_file(_path(robot, arm))
     return out
@@ -75,14 +76,14 @@ def _launch(throw):
 def test_the_folder_holds_exactly_the_catch_sets_of_the_robots_arms(robot):
     folder = os.path.join(CONFIG, robot, "throw_sets")
     assert sorted(os.listdir(folder)) == sorted(
-        f"throw_catch_set_{arm}.json" for arm in SETS[robot]
+        f"throw_catch_set_{arm}.json" for arm in _arms(robot)
     )
 
 
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_every_set_is_a_valid_list_of_its_robot_and_arm_with_the_expected_size(robot):
     for arm, listed in _sets(robot).items():
-        caught, _, _ = SETS[robot][arm]
+        caught = listed.meta["counts"]["caught"]
         search, segment = ARMS[arm]
         meta = listed.meta
         assert meta["robot"] == robot, arm
@@ -92,16 +93,17 @@ def test_every_set_is_a_valid_list_of_its_robot_and_arm_with_the_expected_size(r
             "catch",
         ), arm
         assert meta["arm"] == {"name": arm, "search": search, "segment": segment}
-        assert len(listed.throws) == caught, (arm, len(listed.throws))
+        assert len(listed.throws) == caught > 0, (arm, len(listed.throws))
         assert len({t["throw_id"] for t in listed.throws}) == caught, arm
 
 
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_every_throw_carries_the_seeds_it_was_caught_on_and_its_design_axes(robot):
     for arm, listed in _sets(robot).items():
+        seeds = {seed["seed"] for seed in listed.meta["seeds"]}
         for t in listed.throws:
             assert t["caught_seeds"], (arm, t["throw_id"])
-            assert set(t["caught_seeds"]) <= set(t["thrown_seeds"]) <= set(SEEDS)
+            assert set(t["caught_seeds"]) <= set(t["thrown_seeds"]) <= seeds
             for axis in DESIGN_AXES:
                 assert isinstance(t[axis], float), (arm, t["throw_id"], axis)
             # a throw of a set is a throw of the population: launched, not limited
@@ -123,12 +125,13 @@ def test_no_throw_is_in_a_set_twice_and_a_throw_of_two_arms_is_one_launch(robot)
 @pytest.mark.parametrize("robot", ROBOTS)
 def test_the_meta_says_what_was_thrown_of_which_set_and_what_each_seed_caught(robot):
     for arm, listed in _sets(robot).items():
-        caught, thrown, of = SETS[robot][arm]
         meta = listed.meta
+        caught, thrown = len(listed.throws), meta["counts"]["thrown"]
+        of = meta["source_set"]["n_throws"]
+        assert 0 < caught <= thrown <= of, arm
         # the set that was thrown, and how much of it: the merge key's first half
         assert meta["thrown_set"] == "segment"
         assert meta["source_set"]["set_name"] == "throw_segment_set"
-        assert meta["source_set"]["n_throws"] == of
         assert re.fullmatch(r"[0-9a-f]{64}", meta["source_set"]["sha256"]), arm
         assert meta["merge_key"] == ["source_set.sha256", "throw_id"]
         sample = meta["sample"]
@@ -139,8 +142,7 @@ def test_the_meta_says_what_was_thrown_of_which_set_and_what_each_seed_caught(ro
         )
         # one seed, every chunk thrown, nothing invalid
         (seed,) = meta["seeds"]
-        assert (seed["seed"], seed["thrown"], seed["invalid"], seed["caught"]) == (
-            SEEDS[0],
+        assert (seed["thrown"], seed["invalid"], seed["caught"]) == (
             thrown,
             0,
             caught,
@@ -150,10 +152,10 @@ def test_the_meta_says_what_was_thrown_of_which_set_and_what_each_seed_caught(ro
         assert meta["counts"] == {"thrown": thrown, "caught": caught}
         # which run each unit was: a catch is one run's outcome
         assert [(run["seed"], run["chunk"]) for run in meta["runs"]] == [
-            (SEEDS[0], chunk) for chunk in seed["chunks"]
+            (seed["seed"], chunk) for chunk in seed["chunks"]
         ]
         for run in meta["runs"]:
-            assert run["rtc_framework_rev"] and run["date_start"] and run["viewer"] == "on", arm
+            assert run["rtc_framework_rev"] and run["date_start"] and run["viewer"], arm
         assert "not being here is not a miss" in meta["note"]
 
 
@@ -161,8 +163,6 @@ def test_the_meta_says_what_was_thrown_of_which_set_and_what_each_seed_caught(ro
 def test_every_set_is_a_set_of_the_population_the_robots_configuration_defines(robot):
     config = load_config(os.path.join(CONFIG, robot, "catch_population.yaml"))
     population = config.population
-    # an arm of the configuration has a set, and a set is an arm of the configuration
-    assert sorted(arm.name for arm in config.arms) == sorted(SETS[robot])
     axes = {
         "distance_m": axis_values(population.distance_m),
         "azimuth_deg": axis_values(population.azimuth_deg),

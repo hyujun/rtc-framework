@@ -1,13 +1,11 @@
-// ── The reach bound on the shipped catch sub-models ──────────────────────────
+// The reach bound on the shipped catch sub-models
 //
-// The searches refuse a candidate whose IK target is farther from the arm than
-// the bound, without running the IK. That is only sound if the bound is a
-// NECESSARY condition on the models the planner is actually handed:
+// The searches refuse a candidate whose IK target is past the bound without running the IK,
+// which is sound only if the bound is NECESSARY on the shipped models:
 //
 //   1. no posture inside the joint limits puts the catch frame outside it;
-//   2. a target the filter refuses is one the shipped catch-pose IK refuses
-//      too — with the grid search's options and with the NLP search's, seeded
-//      on the shipped wait pose as both searches seed it;
+//   2. a target the filter refuses is one the shipped catch-pose IK refuses too — with the
+//      grid and the NLP search's options, seeded on the shipped wait pose as both are;
 //   3. it is not idle: some posture comes within a few percent of the radius.
 #include "rtc_controllers/catching/catch_pose_ik.hpp"
 #include "rtc_controllers/catching/catch_pose_ik_params.hpp"

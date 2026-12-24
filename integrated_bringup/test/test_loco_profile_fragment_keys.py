@@ -1,11 +1,9 @@
 """The locomotion profiles' controller fragments carry the same keys.
 
-b7_loco's robot model lives outside this repository, so no in-repo test
-configures that profile: a key g1_loco's fragments gained and b7_loco's did not
-would surface only on a machine with the model, at configure. This test holds
-the two key trees together without a model. A key one profile has and the other
-lacks must be listed in ``ONLY_IN`` with its reason; where the keys are names
-(joints, device groups) the names must be the profile's own roster.
+b7_loco's model lives outside the repo, so no test configures it: a key g1_loco gained and
+b7_loco did not would surface only at configure on a machine with the model. A one-sided key
+must be listed in ``ONLY_IN`` with its reason; name-keyed maps (joints, device groups) must
+name the profile's own roster.
 """
 
 from __future__ import annotations
@@ -160,9 +158,8 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_contact_rectangle_is_inside_the_qp_patch_and_holds_the_origin(profile):
-    # The MPC plans the CoP inside the rectangle; the whole-body QP bounds it to
-    # its patch. A rectangle outside the patch plans what the QP cannot do, and
-    # the OCP refuses a rectangle that does not hold the contact frame's origin.
+    # A CoP rectangle outside the QP's patch plans what the QP cannot do; the OCP refuses one
+    # that does not hold the contact frame's origin.
     _, tree = _load(profile)
     rect = tree["mpc"]["kinodynamic"]["constraints"]["contact_rectangle"]
     patch = tree["whole_body_qp"]["contact"]
@@ -183,10 +180,8 @@ def test_the_command_starts_at_the_stand_height_inside_its_range(profile):
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_lockstep_tick_ratios_are_whole(profile):
-    # Either sync mode needs the MPC period to be a whole number of control
-    # ticks (the RT tick requests each solve on that grid; the controller
-    # refuses it at configure — with a model), the lock-step the command step
-    # too. Held here from the files: period_nodes · dt · control_rate.
+    # The MPC period (and, lock-step, the command step) must be whole control ticks; the
+    # controller refuses otherwise only at configure, with a model.
     _, tree = _load(profile)
     with open(os.path.join(SHARE, "config", profile, "_base.yaml")) as stream:
         rate = yaml.safe_load(stream)["/**"]["ros__parameters"]["control_rate"]

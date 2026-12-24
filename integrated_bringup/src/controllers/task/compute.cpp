@@ -1,6 +1,7 @@
 #include "integrated_bringup/controllers/demo_task_controller.hpp"
 #include "integrated_bringup/controllers/fingertip_counts.hpp"
 #include "integrated_bringup/logging/pod_fill.hpp"
+#include "integrated_bringup/support/jacobian_frame.hpp"
 #include "rtc_base/tracing/trace_scope.hpp"
 #include "rtc_base/utils/clamp_commands.hpp"
 #include "rtc_controller_interface/device_readability.hpp"
@@ -267,8 +268,7 @@ void DemoTaskController::ComputeControl(const ControllerState& state, double dt,
       // (rotation-only, matching the base-relative pose convention below).
       const Eigen::Matrix3d R_root_T =
           frames[static_cast<std::size_t>(task_base_frame_idx_)].oMf.rotation().transpose();
-      J_full_.topRows(3) = R_root_T * J_full_.topRows(3);
-      J_full_.bottomRows(3) = R_root_T * J_full_.bottomRows(3);
+      RotateJacobianInPlace(R_root_T, J_full_);
     }
     J_pos_.noalias() = J_full_.topRows(3);
   }
@@ -318,14 +318,13 @@ void DemoTaskController::ComputeControl(const ControllerState& state, double dt,
     // skew(offset) * J_tcp_ang
     const Eigen::Vector3d offset = vtcp_pose_.translation() - tcp_pose.translation();
     skew_buf_ << 0.0, -offset(2), offset(1), offset(2), 0.0, -offset(0), -offset(1), offset(0), 0.0;
-    J_full_.topRows(3) -= skew_buf_ * J_full_.bottomRows(3);
+    ShiftJacobianPointInPlace(skew_buf_, J_full_);
 
     // Rotate full Jacobian from world-aligned frame to vtcp frame
     // J_full_ is LOCAL_WORLD_ALIGNED (world frame) → R_vtcp^T * J for vtcp
     // frame
     const Eigen::Matrix3d R_vtcp_T = vtcp_pose_.rotation().transpose();
-    J_full_.topRows(3) = R_vtcp_T * J_full_.topRows(3);
-    J_full_.bottomRows(3) = R_vtcp_T * J_full_.bottomRows(3);
+    RotateJacobianInPlace(R_vtcp_T, J_full_);
 
     J_pos_.noalias() = J_full_.topRows(3);
   }

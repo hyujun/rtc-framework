@@ -1063,7 +1063,7 @@ class DemoControllerGUI(Node):
                         reordered[idx[name]] = msg.position[mi]
                 self.current_hand_positions = reordered
             else:
-                self.current_hand_positions = list(msg.joint_positions[:hand_dof])
+                self.current_hand_positions = list(msg.position[:hand_dof])
             self._hand_state_stamp = time.monotonic()
 
     def _estop_cb(self, msg: Bool):
@@ -1997,6 +1997,21 @@ class DemoControllerGUI(Node):
         for key, text in render.values.items():
             self._set_pull_field(key, text, render.colors.get(key, VALUE_FG))
 
+    def _seed_task_target_once(self, task_live: bool) -> None:
+        """Seed the task target panel once per rewire (#292).
+
+        Called from the Tk refresh rather than _on_switch_controller: this is
+        the first moment a live pose in the right frame exists. The panel's
+        enabled state follows the same gate, so it also un-disables the entries
+        the instant the frame settles.
+        """
+        idx = self.selected_ctrl.get()
+        if idx and task_live and not self._task_frame.seeded():
+            if self._task_space_ready(idx):
+                self._set_task_target_entries(self._task_pose_in_goal_frame())
+                self._update_target_inputs_state(idx)
+            self._task_frame.mark_seeded()
+
     def _refresh_current_display(self):
         """Update display labels with dirty checking. Only redraws changed values."""
         # ── Arm Joint Positions ──
@@ -2024,17 +2039,7 @@ class DemoControllerGUI(Node):
                 self._prev_task[i] = text
                 self._task_state_labels_values[i].config(text=text)
 
-        # #292: seed the task target panel once per rewire, here rather than in
-        # _on_switch_controller — this is the first moment a live pose in the
-        # right frame exists. The panel's enabled state follows the same gate,
-        # so re-running it also un-disables the entries the instant the frame
-        # settles.
-        idx = self.selected_ctrl.get()
-        if idx and task_live and not self._task_frame.seeded():
-            if self._task_space_ready(idx):
-                self._set_task_target_entries(self._task_pose_in_goal_frame())
-                self._update_target_inputs_state(idx)
-            self._task_frame.mark_seeded()
+        self._seed_task_target_once(task_live)
 
         # ── Hand state ──
         for i in range(self._shape.hand_dof):

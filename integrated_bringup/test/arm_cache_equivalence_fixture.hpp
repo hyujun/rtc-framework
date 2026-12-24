@@ -1,9 +1,6 @@
-// Shared pieces of the arm-TCP cache-equivalence suites (unified kin&dyn
-// Phases 2, 4, 5): test_wbc_arm_tcp_cache_equivalence,
-// test_task_arm_cache_equivalence, test_joint_arm_cache_equivalence. Each
-// proves that its controller's arm_handle_ reads and the combined-model
-// PinocchioCache it moved onto agree; the profiles, the model config, the
-// matched joint configs and the 1e-12 comparison are the same for all three.
+// Pieces of test_wbc_arm_tcp_cache_equivalence: it proves that a controller's
+// arm_handle_ reads and the combined-model PinocchioCache agree. The profiles,
+// the model config, the matched joint configs and the 1e-12 comparison.
 
 #pragma once
 

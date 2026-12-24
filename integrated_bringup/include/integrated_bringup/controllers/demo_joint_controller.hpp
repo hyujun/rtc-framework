@@ -517,6 +517,11 @@ class DemoJointController final : public RTControllerInterface {
   /// derived state. Called from the constructor and from LoadConfig.
   void InitFingertipForceFilters(double cutoff_hz, double grasp_cutoff_hz);
   void ComputeControl(const ControllerState& state, double dt) noexcept;
+  /// @brief Make the hold position the hand goal, trajectory and this tick's
+  ///        command. Called when the contact latch is dropped without a fresh
+  ///        goal (mode-switch closure, hand E-STOP).
+  /// @note RT-safe: no allocation; the RT tick is the sole writer of the target.
+  void ReseedHandGoalToHold() noexcept;
   // WriteOutput was split into 3 explicit-intent methods. The Compute()
   // dispatcher calls them in this order:
   //   1) WriteJointCommand — wire-bound fields only (devices[i].commands,
@@ -778,9 +783,18 @@ class DemoJointController final : public RTControllerInterface {
   std::array<int, rtc::grasp::kMaxGraspFingers> release_gate_sign_{{+1, -1, -1}};
 
   /// contact_stop hold latch (RT-thread-only). Set when contact first engages,
-  /// cleared only by the release-phase gate, E-STOP, or the mode-switch race
-  /// closure — so the hand keeps its position after contact drops, rather than
-  /// snapping back to the trajectory.
+  /// cleared only by the release-phase gate, a hand E-STOP, or the mode-switch
+  /// race closure — so the hand keeps its position after contact drops, rather
+  /// than snapping back to the trajectory.
+  /// @note Contract: a hand E-STOP clears it and re-seeds the hand goal to
+  ///       the hold position, so after the clear the hand stays where it was
+  ///       held until a fresh goal arrives — never the pre-contact goal. A
+  ///       goal that arrives while the hand E-STOP is up and the latch is set
+  ///       is replaced by the hold; send it again after the clear.
+  /// @note Contract: an arm E-STOP does NOT clear it. The latch outlives the
+  ///       stop, so the first tick after the clear still holds, and a mode
+  ///       switch that landed during the stop is still closed by the race
+  ///       closure (which re-seeds the hand goal off a set latch).
   bool contact_latched_{false};
   /// Non-RT-readable mirror of contact_latched_, stored once per tick by the
   /// grasp block. The parameter callback's quiet gate has to know whether the

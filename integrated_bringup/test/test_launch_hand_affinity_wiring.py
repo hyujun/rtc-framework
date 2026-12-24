@@ -1,19 +1,11 @@
-"""The robot launches hand ``use_cpu_affinity`` and the tier slots down to udp_hand_node.
+"""The robot launches forward hand ``use_cpu_affinity`` and the tier slots to udp_hand_node.
 
-The hand process now pins its own threads: the main thread to the ``hand_driver``
-slot and ``hand_aux_io`` to the aux slot. Those pins live inside the process, so
-the launch-level ``use_cpu_affinity`` switch no longer reaches them by itself —
-it has to be forwarded as a node parameter. Forget the forward and everything
-still launches, the topics still publish, and ``use_cpu_affinity:=false`` quietly
-keeps pinning: the exact silent-drift shape that made #344's wiring tests
-necessary in the first place.
+The hand process pins its own threads, so the launch switch reaches it only as a
+node parameter: forget the forward and everything launches while
+``use_cpu_affinity:=false`` quietly keeps pinning (the silent drift of #344).
 
-Structural (AST) for the same reason as ``test_launch_shield_wiring``: what
-drifts is which arguments a launch file passes, and the source says that
-directly. Not because behaviour is out of reach — the "a real launch description
-needs a running ROS graph" this file used to claim is false, and believing it is
-part of why #397 went unnoticed. ``test_launch_description_evaluates`` evaluates
-all five launches without one.
+AST checks, as in ``test_launch_shield_wiring``: what drifts is which arguments a
+launch file passes. ``test_launch_description_evaluates`` evaluates the launches (#397).
 """
 
 from __future__ import annotations
@@ -26,8 +18,7 @@ from pathlib import Path
 import pytest
 from ament_index_python.packages import get_package_share_directory
 
-# Only the robot launches own the hand driver process. The sim launches bring up
-# no udp_hand_node, which the sanity test at the bottom pins.
+# Only the robot launches own the hand driver process.
 HAND_LAUNCH_FILES = [
     "robot_ur5e_p1a.launch.py",
     "robot_ur5e_p1b.launch.py",
@@ -54,14 +45,9 @@ _UDP_HAND_NODE_HPP = (
 def _aux_thread_name() -> str:
     """The aux-lane thread name as C++ spells it (``kHandAuxIoConfig.name``).
 
-    The name crosses a language boundary: udp_hand_node applies it with
-    pthread_setname_np, and the launch files hand the same literal to
-    pin_dds_threads_to_slot so the DDS sweep skips that TID. Nothing but this
-    test couples the two — hand_aux_io is package-local, so it sits outside the
-    RTC_OWNED_THREAD_NAMES ↔ thread_config.hpp mirror that protects every
-    framework-owned thread. Rename one side and the compiler stays silent while
-    the sweep drags the aux lane back onto the hand_driver core (the failure
-    #345 actually shipped into and had to back out).
+    The launch files hand the same literal to pin_dds_threads_to_slot; hand_aux_io is
+    package-local (outside the RTC_OWNED_THREAD_NAMES mirror), so only this test couples
+    them: a one-sided rename drags the aux lane onto the hand_driver core (#345).
     """
     text = _UDP_HAND_NODE_HPP.read_text()
     block = re.search(r"kHandAuxIoConfig\s*\{(.*?)\}", text, re.DOTALL)
@@ -92,18 +78,20 @@ def _hand_node_call(source: str) -> ast.Call | None:
     return None
 
 
-def _parameter_keys(call: ast.Call) -> set[str]:
-    """String keys of every dict literal inside the call's ``parameters=[...]``."""
-    keys: set[str] = set()
+def _parameter_dicts(call: ast.Call):
+    """Every dict literal inside the call's ``parameters=[...]``."""
     for kw in call.keywords:
-        if kw.arg != "parameters":
-            continue
-        for element in ast.walk(kw.value):
-            if isinstance(element, ast.Dict):
-                for key in element.keys:
-                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                        keys.add(key.value)
-    return keys
+        if kw.arg == "parameters":
+            yield from (e for e in ast.walk(kw.value) if isinstance(e, ast.Dict))
+
+
+def _parameter_keys(call: ast.Call) -> set[str]:
+    return {
+        key.value
+        for element in _parameter_dicts(call)
+        for key in element.keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    }
 
 
 @pytest.mark.parametrize("filename", HAND_LAUNCH_FILES)
@@ -126,32 +114,18 @@ def test_hand_node_receives_use_cpu_affinity(filename: str) -> None:
 
 def _parameter_expr(call: ast.Call, key: str) -> ast.expr | None:
     """The value expression bound to ``key`` inside the call's ``parameters=[...]``."""
-    for kw in call.keywords:
-        if kw.arg != "parameters":
-            continue
-        for element in ast.walk(kw.value):
-            if not isinstance(element, ast.Dict):
-                continue
-            for dict_key, dict_value in zip(element.keys, element.values, strict=True):
-                if isinstance(dict_key, ast.Constant) and dict_key.value == key:
-                    return dict_value
+    for element in _parameter_dicts(call):
+        for dict_key, dict_value in zip(element.keys, element.values, strict=True):
+            if isinstance(dict_key, ast.Constant) and dict_key.value == key:
+                return dict_value
     return None
 
 
 @pytest.mark.parametrize("filename", HAND_LAUNCH_FILES)
 def test_use_cpu_affinity_is_forwarded_as_a_bool(filename: str) -> None:
-    """``value_type=bool`` is load-bearing, not decoration.
-
-    The launch argument is the string "true"/"false"; an unqualified
-    LaunchConfiguration reaches the node as a *string*, which clashes with the
-    node's bool declaration and fails the transition. The failure mode is
-    lopsided too: the default "true" path is exercised constantly, so a missing
-    conversion would only surface the first time someone sets it false.
-
-    Asserted on the AST rather than the source text: the first version of this
-    test searched ``ast.get_source_segment`` output, which includes comments, and
-    the explanatory comment beside the forward happens to contain the literal
-    ``value_type=bool`` — so it passed with the conversion deleted.
+    """An unqualified LaunchConfiguration reaches the node as a *string*, which clashes
+    with its bool declaration and fails the transition. Asserted on the AST: a source-text
+    search matched the ``value_type=bool`` in a comment and passed without the conversion.
     """
     call = _hand_node_call(_source(filename))
     assert call is not None
@@ -171,17 +145,9 @@ def test_use_cpu_affinity_is_forwarded_as_a_bool(filename: str) -> None:
     )
 
 
-# ── The hand/aux slots come from the tier table, not the hand YAML ───────────
-#
-# udp_hand_node's `hand_cpu_slot` defaults to the tier slot, but a YAML value
-# overrides a default. That is the standalone launch's feature and the robot
-# launch's hazard: an `hand_cpu_slot: 2` left in a robot hand yaml would move
-# hand_comm (SCHED_FIFO) onto whatever slot 2 is on that tier, with the DDS
-# co-pin still aimed at the tier slot. The robot launches therefore pass both
-# slots explicitly, *after* the YAML file, from the same Python mirror the DDS
-# co-pin reads. Both halves are asserted: the value expression (a call to the
-# getter, not a literal that could drift from the table) and the order (a dict
-# before the YAML file would be overridden by it).
+# A robot hand yaml's `hand_cpu_slot` would override the node's tier default and move
+# hand_comm (SCHED_FIFO) off the slot the DDS co-pin aims at. So the launches pass both
+# slots from the Python tier mirror, *after* the YAML file: value and order are asserted.
 
 _SLOT_GETTERS = {"hand_cpu_slot": "get_hand_driver_core", "aux_cpu_slot": "get_os_slot"}
 
@@ -264,11 +230,8 @@ def test_sim_launches_have_no_hand_driver_process(filename: str) -> None:
     assert _hand_node_call(_source(filename)) is None
 
 
-# ── The hand pin is a DDS co-pin, not an all-thread sweep (issue #345) ───────
-
-
 def _hand_pin_call(source: str) -> ast.Call | None:
-    """The pinning call whose first argument labels the hand node."""
+    """The pinning call labelled with the hand node (a DDS co-pin, #345)."""
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
             continue
@@ -285,12 +248,8 @@ def _hand_pin_call(source: str) -> ast.Call | None:
 
 @pytest.mark.parametrize("filename", HAND_LAUNCH_FILES)
 def test_hand_pin_uses_the_dds_helper(filename: str) -> None:
-    """``pin_process_to_slot`` pinned every TID onto the hand_driver core.
-
-    That is now wrong: the aux lane belongs on a different core, and the process
-    pins its own threads. The remaining job is the DDS threads rclcpp::init()
-    creates before the node exists.
-    """
+    """An all-thread pin would put the aux lane on the hand_driver core; the launch
+    only has to place the DDS threads rclcpp::init() creates before the node exists."""
     call = _hand_pin_call(_source(filename))
     assert call is not None, f"{filename} no longer pins udp_hand_node at all"
     assert isinstance(call.func, ast.Name)
@@ -302,17 +261,9 @@ def test_hand_pin_uses_the_dds_helper(filename: str) -> None:
 
 @pytest.mark.parametrize("filename", HAND_LAUNCH_FILES)
 def test_hand_pin_protects_the_aux_thread(filename: str) -> None:
-    """The aux lane must be named explicitly, using the name C++ actually sets.
-
-    It is SCHED_OTHER and absent from thread_config.hpp, so the helper's two
-    default filters — the RTC-owned name mirror and the FIFO guard — both miss
-    it. Without this argument the sweep silently re-collapses the lane split.
-
-    Read from kHandAuxIoConfig rather than spelled as a literal here: that makes
-    this the cross-language drift lock (#353). A literal would keep passing
-    after the C++ side is renamed, which is precisely the state that breaks the
-    pin.
-    """
+    """The aux lane (SCHED_OTHER, not in thread_config.hpp) passes both default filters
+    of the helper, so it must be named. Read from C++, not spelled here: the
+    cross-language drift lock (#353)."""
     call = _hand_pin_call(_source(filename))
     assert call is not None
     protected: set[str] = set()

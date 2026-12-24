@@ -1,8 +1,5 @@
-"""tools/standing_eval/gain_step.py (not installed — read from the source tree).
-
-How a gain list in a device group's roster order reaches the scene's actuators
-by joint name. The hanging step itself needs mujoco and a scene and is not run
-here.
+"""tools/standing_eval/gain_step.py (source tree): roster-ordered gains reach the scene's
+actuators by joint name. The hanging step needs mujoco and is not run here.
 """
 
 from __future__ import annotations

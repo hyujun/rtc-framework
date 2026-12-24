@@ -1,17 +1,11 @@
-// ── rtc_tsid and rtc_mpc read the same free-flyer the same way ──────────────
-//
-// The WBC stack hands rtc_mpc's floating state ([p, q_xyzw, q_j] and a LOCAL
-// base twist, WbLayout) to rtc_tsid's PinocchioCache, and both packages decide
-// "floating" through rtc_urdf_bridge::IsFreeFlyerRoot (#1016). This package is
-// the first that sees both, so the agreement is still held here, against the
-// day one of them stops calling it:
-//
-//   * rtc::mpc::IsFloatingBaseModel == RobotModelInfo::Build().floating_base
-//     on the public G1 with a free-flyer root (true), with no root joint
-//     (false), and with a translation + spherical composite root — nq 7 / nv 6
-//     like a free-flyer, which the old dimension rule took for one;
-//   * a state composed by WbLayout and given to PinocchioCache::Update puts the
-//     base where the pose says and moves it with the twist it was given.
+// rtc_tsid and rtc_mpc read the same free-flyer the same way. Both decide
+// "floating" through rtc_urdf_bridge::IsFreeFlyerRoot (#1016); this package sees
+// both, so the agreement is held here:
+//   * IsFloatingBaseModel == RobotModelInfo::Build().floating_base on G1 with a
+//     free-flyer root, no root joint, and a translation + spherical composite
+//     root (nq 7 / nv 6, which a dimension rule takes for a free-flyer);
+//   * a WbLayout state given to PinocchioCache::Update places and moves the base
+//     as the pose and LOCAL twist say.
 #include "rtc_mpc/model/wb_layout.hpp"
 #include "rtc_tsid/types/wbc_types.hpp"
 

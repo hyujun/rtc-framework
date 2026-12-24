@@ -1,14 +1,9 @@
-// Unit tests for the fingertip force delta-spike guard (FingertipForceGuard).
+// Fingertip force delta-spike guard (FingertipForceGuard), which decides what the
+// contact_stop force LPF is fed (the raw force is never touched). Controller tests pin the
+// wiring; these pin the laws.
 //
-// The guard decides what the contact_stop force LPF is fed; it never touches
-// the raw force. Each law below is stated once here against the type itself —
-// the controller tests pin the WIRING (that the LPF really is fed this output
-// and that the CSV carries it), not the arithmetic.
-//
-// The allocation counter is TU-global on purpose: the guard is header-only, so
-// it is instantiated in this translation unit and its every heap touch is
-// visible here (the rtc_base ScopedNoMalloc gate observes Eigen only, and this
-// type uses no Eigen).
+// The allocation counter is TU-global: the guard is header-only, so every heap touch is
+// visible here (rtc_base ScopedNoMalloc sees Eigen only).
 
 #include "integrated_bringup/controllers/fingertip_force_guard.hpp"
 
@@ -23,7 +18,6 @@
 
 namespace {
 
-// ── TU-global allocation counter ────────────────────────────────────────────
 std::atomic<std::size_t> g_alloc_count{0};
 
 }  // namespace
@@ -70,9 +64,8 @@ std::array<double, 3> Fz(double fz) {
   return {0.0, 0.0, fz};
 }
 
-// Law 1: the first finite triplet is accepted as-is — there is nothing to
-// compare it against, and rejecting it would leave the filter seeded from the
-// safe zero for as long as the sensor keeps reporting a nonzero load.
+// Law 1: the first finite triplet is accepted as-is; rejecting it would leave
+// the filter on the safe zero while the sensor reports a load.
 TEST(FingertipForceGuard, FirstFiniteTripletIsAccepted) {
   FingertipForceGuard guard;
   EXPECT_FALSE(guard.primed());
@@ -80,13 +73,13 @@ TEST(FingertipForceGuard, FirstFiniteTripletIsAccepted) {
   EXPECT_FALSE(r.rejected);
   EXPECT_DOUBLE_EQ(r.value[0], 1.0);
   EXPECT_DOUBLE_EQ(r.value[1], -2.0);
-  // 50 N on the first sample is accepted: with no base, "large" is meaningless.
+  // With no base, "large" is meaningless.
   EXPECT_DOUBLE_EQ(r.value[2], 50.0);
   EXPECT_TRUE(guard.primed());
 }
 
-// Law 2: in-band motion passes through untouched and re-bases the guard, so a
-// slow ramp of any total size is never rejected.
+// Law 2: in-band motion passes through and re-bases, so a slow ramp of any size
+// is never rejected.
 TEST(FingertipForceGuard, InBandChangeIsAcceptedAndRebasesTheGuard) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(0.0), kCfg);
@@ -101,8 +94,7 @@ TEST(FingertipForceGuard, InBandChangeIsAcceptedAndRebasesTheGuard) {
   EXPECT_DOUBLE_EQ(guard.last_accepted()[2], 39.0);
 }
 
-// Law 3: one out-of-band axis holds the WHOLE triplet. The filter must never be
-// fed a mix of two epochs (the accepted fx/fy of this tick with the held fz).
+// Law 3: one out-of-band axis holds the whole triplet (never a mix of epochs).
 TEST(FingertipForceGuard, OneAxisOverThresholdHoldsAllThreeAxes) {
   FingertipForceGuard guard;
   (void)guard.Apply({0.5, -0.5, 0.02}, kCfg);
@@ -115,10 +107,9 @@ TEST(FingertipForceGuard, OneAxisOverThresholdHoldsAllThreeAxes) {
   EXPECT_DOUBLE_EQ(guard.last_accepted()[2], 0.02);
 }
 
-// Law 4 + 6: the second spike tick is compared against the SAME base, not
-// against the previous raw sample — otherwise a 2-tick spike would have its
-// second tick accepted (|6.06 - 6.41| < 4) and the tail would reach the filter
-// anyway. This is the exact shape of the 260730_1017 index/ring fz spikes.
+// Law 4 + 6: a second spike tick is compared against the same base, not the
+// previous raw sample (|6.06 - 6.41| < 4 would accept the tail). The shape of
+// the 260730_1017 index/ring fz spikes.
 TEST(FingertipForceGuard, SecondSpikeTickIsComparedAgainstLastAcceptedNotPreviousRaw) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(0.02), kCfg);
@@ -130,19 +121,16 @@ TEST(FingertipForceGuard, SecondSpikeTickIsComparedAgainstLastAcceptedNotPreviou
   EXPECT_DOUBLE_EQ(t2.value[2], 0.02);
   EXPECT_EQ(guard.consecutive_rejections(), 2);
 
-  // Law 5: raw returns to the true value and is accepted immediately — the
-  // guard has not drifted toward the spike.
+  // Law 5: the true value is accepted immediately; no drift toward the spike.
   const auto t3 = guard.Apply(Fz(0.04), kCfg);
   EXPECT_FALSE(t3.rejected);
   EXPECT_DOUBLE_EQ(t3.value[2], 0.04);
   EXPECT_EQ(guard.consecutive_rejections(), 0);
 }
 
-// The escape hatch. Holding forever whenever |Δ| stays over the threshold makes
-// a genuine fast contact step unobservable — raw 6 N sustained is out of band on
-// EVERY tick, so the filter would stay pinned at the pre-contact value and
-// contact_stop could never fire. After max_hold_ticks the sensor's persistent
-// opinion wins.
+// Escape hatch: a sustained genuine contact step is out of band every tick, and
+// holding forever would keep contact_stop from firing. After max_hold_ticks the
+// sensor wins.
 TEST(FingertipForceGuard, SustainedStepEscapesAfterHoldCap) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(0.0), kCfg);
@@ -156,9 +144,8 @@ TEST(FingertipForceGuard, SustainedStepEscapesAfterHoldCap) {
   EXPECT_FALSE(guard.Apply(Fz(6.1), kCfg).rejected);
 }
 
-// max_hold_ticks = 0 disables the delta hold outright (the escape fires on the
-// first out-of-band tick), which is the documented way to run a session with the
-// guard's delta arm off. Non-finite rejection survives it — see below.
+// max_hold_ticks = 0 disables the delta hold (the documented way to turn the
+// delta arm off). Non-finite rejection survives it.
 TEST(FingertipForceGuard, ZeroHoldCapDisablesDeltaHold) {
   const FingertipForceGuardConfig cfg{4.0, 0};
   FingertipForceGuard guard;
@@ -168,10 +155,8 @@ TEST(FingertipForceGuard, ZeroHoldCapDisablesDeltaHold) {
   EXPECT_DOUBLE_EQ(r.value[2], 6.4);
 }
 
-// Law 6/7 (NaN): a non-finite sample admitted into an IIR poisons the delay line
-// permanently, and downstream max/clamp arithmetic then launders the NaN into a
-// plausible number. It is rejected on every tick with NO escape — unlike the
-// delta arm, persistence is not evidence here.
+// Law 6/7: a non-finite sample would poison an IIR delay line permanently, so it
+// is rejected every tick with no escape.
 TEST(FingertipForceGuard, NanIsRejectedAndNeverEscapesTheHoldCap) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(1.0), kCfg);
@@ -182,7 +167,6 @@ TEST(FingertipForceGuard, NanIsRejectedAndNeverEscapesTheHoldCap) {
     EXPECT_DOUBLE_EQ(r.value[2], 1.0) << "tick " << i;
   }
   EXPECT_DOUBLE_EQ(guard.last_accepted()[2], 1.0);
-  // Recovery is immediate once the sensor reports finite values again.
   EXPECT_FALSE(guard.Apply(Fz(1.5), kCfg).rejected);
 }
 
@@ -200,8 +184,7 @@ TEST(FingertipForceGuard, InfIsRejectedAndNeverEscapesTheHoldCap) {
   EXPECT_DOUBLE_EQ(guard.last_accepted()[2], 1.0);
 }
 
-// Law 9: before the first finite sample there is no value to hold, so the guard
-// reports the documented safe zero rather than whatever bits arrived.
+// Law 9: before the first finite sample the guard reports the safe zero.
 TEST(FingertipForceGuard, NonFiniteBeforeFirstAcceptGivesSafeZero) {
   FingertipForceGuard guard;
   const auto r = guard.Apply(
@@ -213,16 +196,14 @@ TEST(FingertipForceGuard, NonFiniteBeforeFirstAcceptGivesSafeZero) {
   EXPECT_DOUBLE_EQ(r.value[1], 0.0);
   EXPECT_DOUBLE_EQ(r.value[2], 0.0);
 
-  // Still unprimed, so the first finite triplet is a first sample: accepted
-  // whole, no matter how far it is from the safe zero.
+  // Still unprimed: the first finite triplet is accepted whole.
   const auto first = guard.Apply(Fz(9.0), kCfg);
   EXPECT_FALSE(first.rejected);
   EXPECT_DOUBLE_EQ(first.value[2], 9.0);
 }
 
-// A dropout must drop the base with it. Comparing the re-entry force against a
-// base the world has left behind (5 N lane returning at 0.2 N = a 4.8 N step)
-// would hold the stale value indefinitely — and the LPF would then seed from it.
+// A dropout drops the base with it: a 5 N base against a 0.2 N return would hold
+// the stale value indefinitely and seed the LPF from it.
 TEST(FingertipForceGuard, InvalidateMakesTheNextSampleAFirstSample) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(5.0), kCfg);
@@ -235,8 +216,7 @@ TEST(FingertipForceGuard, InvalidateMakesTheNextSampleAFirstSample) {
   EXPECT_DOUBLE_EQ(r.value[2], 0.2);
 }
 
-// Threshold is exclusive: exactly 4.0 N of change is accepted, 4.0 + eps is not.
-// Pins which side of the boundary the YAML value means.
+// Exclusive threshold: exactly 4.0 N is accepted, 4.0 + eps is not.
 TEST(FingertipForceGuard, ThresholdIsExclusive) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(0.0), kCfg);
@@ -247,8 +227,7 @@ TEST(FingertipForceGuard, ThresholdIsExclusive) {
   EXPECT_TRUE(other.Apply(Fz(4.0 + 1e-9), kCfg).rejected);
 }
 
-// RT-1: the guard runs inside the RT tick, so no path through Apply() may touch
-// the heap. Covers accept, delta-reject, escape and non-finite reject.
+// RT-1: runs inside the RT tick. Covers accept, reject, escape and non-finite.
 TEST(FingertipForceGuard, ApplyDoesNotAllocate) {
   FingertipForceGuard guard;
   (void)guard.Apply(Fz(0.0), kCfg);  // warm up any lazy state before counting

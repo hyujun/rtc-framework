@@ -1,6 +1,5 @@
 """Headless tests for demo_controller_gui preset-hotkey state and settings."""
 
-import inspect
 import json
 import os
 import stat
@@ -95,23 +94,16 @@ def test_settings_round_trip_and_malformed_fallback(tmp_path):
     }
 
     path.write_text("{broken", encoding="utf-8")
-    assert load_toggle_settings(str(path))["preset_toggle"]["keysym"] == "space"
+    assert load_toggle_settings(str(path)) == normalize_toggle_settings(None)
 
 
 def test_invalid_settings_keep_safe_defaults():
-    assert normalize_toggle_settings(None)["preset_toggle"]["keysym"] == "space"
-    assert (
-        normalize_toggle_settings({"preset_toggle": {"keysym": "Control_L"}})["preset_toggle"][
-            "keysym"
-        ]
-        == "space"
-    )
-    assert (
-        normalize_toggle_settings({"preset_toggle": {"close_preset": 3}})["preset_toggle"][
-            "close_preset"
-        ]
-        == ""
-    )
+    default = normalize_toggle_settings(None)["preset_toggle"]
+    # The default is a bindable key and names no preset.
+    assert normalize_keysym(default["keysym"]) == default["keysym"]
+    assert default["close_preset"] == default["open_preset"] == ""
+    for bad in ({"keysym": "Control_L"}, {"close_preset": 3}):
+        assert normalize_toggle_settings({"preset_toggle": bad})["preset_toggle"] == default
 
 
 def test_atomic_save_leaves_valid_json(tmp_path):
@@ -123,9 +115,8 @@ def test_atomic_save_leaves_valid_json(tmp_path):
 
 
 def test_atomic_save_writes_the_mode_a_plain_open_would(tmp_path):
-    # mkstemp creates 0600: without the chmod every save of a file other
-    # tools read (a promoted, committed copy) would turn it private.
-    # 027, not the common 022: a mode from a hard-coded fallback would differ.
+    # mkstemp creates 0600: without the chmod a saved (promoted, committed) file turns private.
+    # umask 027, not the common 022, so a hard-coded fallback mode would differ.
     umask = os.umask(0o027)
     try:
         path = tmp_path / "new.json"
@@ -266,9 +257,8 @@ def _status_state(active, *, offline=False, pending=""):
 
 
 def test_active_status_names_the_active_controller_not_the_selection():
-    """#852: the line used to be painted from the radio selection, so picking the
-    joint controller while the task controller ran said the joint one was active.
-    The state carries no selection at all — the method must not need one."""
+    """#852: the line was painted from the radio selection, naming the wrong controller.
+    The state carries no selection — the method must not need one."""
     gui, statuses = _status_state("demo_task_controller")
     DemoControllerGUI._paint_active_status(gui)
     assert statuses == ["Active: demo_task_controller"]
@@ -291,17 +281,14 @@ WBC = "demo_wbc_controller"
 
 
 def test_a_pending_switch_survives_a_poll_repaint():
-    """The click says "switching", not "Active:" — the name on the topic is what
-    makes a switch real. The 5 s catalog poll repaints the line; it must not put
-    the old controller back as active while the switch is still in flight."""
+    """The 5 s catalog poll must not put the old controller back as active mid-switch."""
     gui, statuses = _status_state(WBC, pending=TASK)
     gui._paint_active_status()  # the poll
     assert statuses == [f"switching → {TASK} …"]
 
 
 def test_an_accepted_switch_waits_for_the_topic():
-    """The answer can land before the topic does; painting then would name the
-    controller that was just deactivated."""
+    """The answer can precede the topic; painting then would name the deactivated one."""
     gui, statuses = _status_state(WBC, pending=TASK)
     DemoControllerGUI._on_switch_settled(gui, TASK, True)
     assert statuses[-1] == f"switching → {TASK} …"
@@ -313,8 +300,7 @@ def test_an_accepted_switch_waits_for_the_topic():
 
 
 def test_a_switch_to_the_active_controller_settles_on_the_answer():
-    """No new name arrives on the topic for this one, so the answer alone has to
-    take "switching" down."""
+    """No new name arrives on the topic, so the answer alone must clear "switching"."""
     gui, statuses = _status_state(TASK, pending=TASK)
     DemoControllerGUI._on_switch_settled(gui, TASK, True)
     assert statuses[-1] == f"Active: {TASK}"
@@ -336,12 +322,52 @@ def test_an_older_switch_answer_leaves_a_newer_click_alone():
     assert gui._switch_pending == TASK
 
 
-def test_the_switch_click_and_every_answer_go_through_the_pending_line():
-    source = inspect.getsource(DemoControllerGUI._on_switch_controller)
-    assert 'set(f"Active: ' not in source
-    assert "self._switch_pending = idx" in source
-    done = source.split("def _on_switch_done")[1].split("future.add_done_callback")[0]
-    assert done.count("self._on_switch_settled") == 2, "a response path skips settling"
+@pytest.mark.parametrize(
+    ("answer", "settled"),
+    [
+        # Accepted, but the topic has not named it yet: still switching.
+        (SimpleNamespace(ok=True, message=""), f"switching → {TASK} …"),
+        (SimpleNamespace(ok=False, message="no"), f"(switch rejected) Active: {WBC}"),
+        (RuntimeError("cm died"), f"(switch failed) Active: {WBC}"),
+    ],
+    ids=["accepted", "rejected", "failed"],
+)
+def test_the_switch_click_and_every_answer_go_through_the_pending_line(answer, settled):
+    """A click that paints "Active:" itself, or an answer path that does not settle,
+    leaves the line naming a controller that is not running."""
+    gui, statuses = _status_state(WBC)
+    callbacks = []
+
+    def _result():
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    future = SimpleNamespace(result=_result, add_done_callback=callbacks.append)
+    gui.selected_ctrl = SimpleNamespace(get=lambda: TASK)
+    gui.switch_controller_client = SimpleNamespace(
+        service_is_ready=lambda: True, call_async=lambda _req: future
+    )
+    gui.root = SimpleNamespace(after=lambda _ms, fn, *args: fn(*args))
+    gui.get_logger = lambda: SimpleNamespace(
+        info=lambda _m: None, warn=lambda _m: None, error=lambda _m: None
+    )
+    gui._show_gains_panel = lambda _ctrl: None
+    gui._update_target_inputs_state = lambda _ctrl: None
+    gui._status_labels_names = []
+    gui._status_joint_label_texts = []
+    gui.current_positions = []
+    gui.current_hand_positions = []
+    gui._set_joint_target_entries = lambda _values: None
+    gui._set_hand_target_entries = lambda _values: None
+    gui._on_switch_settled = MethodType(DemoControllerGUI._on_switch_settled, gui)
+
+    DemoControllerGUI._on_switch_controller(gui)
+    assert statuses == [f"switching → {TASK} …"]
+
+    for done in callbacks:
+        done(future)
+    assert statuses[-1] == settled
 
 
 def test_same_preset_for_both_roles_is_flagged():
@@ -415,9 +441,8 @@ def test_toggle_releases_hotkey_when_deferred_stage_raises():
 
 
 def test_hotkey_owns_space_on_focused_buttons():
-    # ttk buttons take focus on click (ttk::clickToFocus), so handing Space to
-    # the focused widget would re-press whatever was clicked last — E-STOP or
-    # Switch included — and silently disable the hotkey after any click.
+    # ttk buttons take focus on click, so handing Space to the focused widget would re-press
+    # E-STOP or Switch and silently disable the hotkey.
     for widget_class in ("TButton", "TCheckbutton", "TRadiobutton", "Treeview"):
         gui = _HotkeyHarness()
         event = SimpleNamespace(keysym="space", widget=_Widget(widget_class))
@@ -460,8 +485,7 @@ def _run_scheduled(scheduled):
 
 
 def test_toggle_waits_until_publishers_are_rebound_to_the_controller():
-    # _active_ctrl already names the new controller but the executor has not
-    # recreated the publishers yet: sending now would hit the old namespace.
+    # _active_ctrl names the new controller but publishers are not recreated yet.
     gui, sent, scheduled = _sending_toggle_gui("demo_joint_controller", {"type": "close"})
     gui._owned_topics_ns = "/demo_task_controller"
 

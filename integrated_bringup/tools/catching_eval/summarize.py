@@ -1,21 +1,5 @@
 #!/usr/bin/env python3
-"""One robot's verdict (#632) from its judged units.
-
-    summarize.py --cfg <robot config dir> --overlay-cf <yaml> --overlay-mpc <yaml> \
-        --cf <unit>... --mpc <unit>... [--regression pass|fail|unknown] [--json out.json]
-
-The rules are the ones fixed on #632 before the first throw; this script
-applies them mechanically.
-``--cf`` / ``--mpc`` are the JUDGED units (one per seed × arm, status DONE);
-retries are read off ``<unit>.fail<N>`` beside each. Needs ``<unit>/ct``
-(``analyse_unit.sh`` — catching_trials with ``t_end`` · ``hold_verdict`` ·
-``abort_in_window``, and tc_vector's
-``vec.csv``). Never while a unit is being collected.
-
-Statistics come from the repo (``rtc_tools.analysis.catching_decel``): the
-Tango test, its score interval, the Wald interval and the exact power.
-
-A RECORD of N arms (#746) — what each arm did on the same throws, nothing judged:
+"""A RECORD of N arms (#746) — what each arm did on the same throws, nothing judged:
 
     summarize.py --cfg <robot config dir> --unit <unit>... [--all-pairs] [--json out.json]
 
@@ -82,8 +66,6 @@ from rtc_tools.utils.catching_keys import (
 
 MARGIN = 0.10
 ALPHA = 0.025
-DESIGN_PSI = 0.43
-POWER_DIFFS = (0.0, -0.05)
 CTRL = "demo_catching_controller"
 POST_SOLVE = {
     "solve_failed",
@@ -513,7 +495,7 @@ def unit_t_c(units):
     return out
 
 
-# ── pairing, test, verdict ───────────────────────────────────────────────────
+# ── pairing, tables ───────────────────────────────────────────────────
 def pair_rows(a_rows, b_rows, names=("a", "b")):
     """Two arms' trials joined by throw (``throw_key``: a list's sha256 and
     throw_id, or kind · seed · sample_idx). A trial without a key (#798: a
@@ -566,11 +548,6 @@ def pair_rows(a_rows, b_rows, names=("a", "b")):
     }
 
 
-def pair(cf_rows, mpc_rows):
-    """:func:`pair_rows` of the G-1 verdict's two arms."""
-    return pair_rows(cf_rows, mpc_rows, ("cf", "mpc"))
-
-
 def table(valid, field):
     both = only_a = only_b = neither = 0
     for _, ra, rb in valid:
@@ -586,115 +563,6 @@ def table(valid, field):
         "cf_only": only_a,
         "neither": neither,
     }
-
-
-def test_block(tab):
-    n, xa, xb = tab["n"], tab["cf_only"], tab["mpc_only"]
-    pairs = {"n_pairs": n, "only_a": xa, "only_b": xb}
-    t = cd.tango_noninferiority(xa, xb, n, MARGIN, alpha=ALPHA)
-    psi, d = (xa + xb) / n, (xb - xa) / n
-
-    def power(at_psi, diff):
-        return (
-            None
-            if abs(diff) > at_psi
-            else cd.paired_noninferiority_power(n, at_psi, diff, MARGIN, alpha=ALPHA)
-        )
-
-    score = cd.tango_score_ci(xa, xb, n)
-    return {
-        **tab,
-        "p_cf": (tab["both"] + xa) / n,
-        "p_mpc": (tab["both"] + xb) / n,
-        "diff": d,
-        "psi": psi,
-        "z": t["z"],
-        "p": t["p"],
-        "noninferior": t["reject"],
-        "score_ci95": score,
-        "wald_ci95": cd.paired_difference(pairs)["ci95"],
-        "ci_excludes_0_below": score[1] < 0.0,
-        "mcnemar_exact_p": ct.mcnemar_exact(xa, xb),
-        "power_design": {f"{x:+.2f}": power(DESIGN_PSI, x) for x in POWER_DIFFS},
-        "power_observed": {f"{x:+.3f}": power(psi, x) for x in (*POWER_DIFFS, d)},
-        "size_at_psi_hat": power(psi, -MARGIN),
-    }
-
-
-def seed_block(valid):
-    by = collections.defaultdict(list)
-    for k, ra, rb in valid:
-        by[throw_group(k)].append((ra["d4"], rb["d4"]))
-    out, terms = {}, []
-    for s, prs in sorted(by.items(), key=lambda kv: str(kv[0])):
-        n = len(prs)
-        xa = sum(a and not b for a, b in prs)
-        xb = sum(b and not a for a, b in prs)
-        d, psi = (xb - xa) / n, (xa + xb) / n
-        var = (psi - d * d) / n
-        out[s] = {"n": n, "d": d, "psi": psi}
-        if var > 0:
-            terms.append((d, var))
-    if len(terms) >= 2:
-        w = [1 / v for _, v in terms]
-        dbar = sum(wi * d for wi, (d, _) in zip(w, terms, strict=False)) / sum(w)
-        chi2 = sum(wi * (d - dbar) ** 2 for wi, (d, _) in zip(w, terms, strict=False))
-        from scipy.stats import chi2 as chi2_dist
-
-        het = {
-            "chi2": chi2,
-            "df": len(terms) - 1,
-            "p": float(chi2_dist.sf(chi2, len(terms) - 1)),
-            "d_weighted": dbar,
-        }
-    else:
-        het = None
-    return {"per_seed": out, "heterogeneity": het}
-
-
-def worst_case(test_tab, dropped_n):
-    n = test_tab["n"] + dropped_n
-    xa = test_tab["cf_only"] + dropped_n
-    t = cd.tango_noninferiority(xa, test_tab["mpc_only"], n, MARGIN, alpha=ALPHA)
-    return {"n": n, "cf_only": xa, "z": t["z"], "p": t["p"]}
-
-
-def verdict(test, limits, solves_cf, solves_mpc, regression):
-    items = {}
-    items["1_noninferiority"] = "PASS" if test["noninferior"] else "FAIL"
-    if limits["trials_with_window"] == 0:
-        items["2_limits"] = "NOT_EVALUABLE"
-    else:
-        items["2_limits"] = "PASS" if limits["violating_trials"] == 0 else "FAIL"
-    parts = [
-        ("search_cf", solves_cf["search"]),
-        ("search_mpc", solves_mpc["search"]),
-        ("first", solves_mpc.get("first", {})),
-        ("replan", solves_mpc.get("replan", {})),
-    ]
-    sub = {}
-    for name, blk in parts:
-        p = blk.get("pass")
-        sub[name] = "NOT_EVALUABLE" if p is None else ("PASS" if p else "FAIL")
-    items["3_solve_p99"] = (
-        "FAIL"
-        if "FAIL" in sub.values()
-        else "NOT_EVALUABLE"
-        if "NOT_EVALUABLE" in sub.values()
-        else "PASS"
-    )
-    items["3_detail"] = sub
-    items["4_regression"] = {"pass": "PASS", "fail": "FAIL"}.get(regression, "NOT_EVALUABLE")
-    top = [v for k, v in items.items() if k[0].isdigit() and not k.endswith("detail")]
-    if "FAIL" in top:
-        label = "FAIL"
-    elif "NOT_EVALUABLE" in top or "NOT_EVALUABLE" in sub.values():
-        missing = [k for k, v in items.items() if v == "NOT_EVALUABLE"]
-        missing += [f"3.{k}" for k, v in sub.items() if v == "NOT_EVALUABLE"]
-        label = f"PASS 아님 (평가 불가: {', '.join(missing)})"
-    else:
-        label = "PASS"
-    return items, label
 
 
 def limits_block(rows):
@@ -935,7 +803,7 @@ def ab_table(valid, field):
 def describe(tab):
     """A 2x2 table of paired throws as descriptive statistics: each arm's rate with its
     Wilson interval, the paired difference b − a with its score interval, McNemar's exact
-    p, and the Tango row — a reference, at the margin the G-1 verdict used. An empty
+    p, and the Tango row — a reference, at the margin the G-1 verdict (#632) used. An empty
     table is returned as it is."""
     n, xa, xb = tab["n"], tab["a_only"], tab["b_only"]
     out = dict(tab)
@@ -1453,13 +1321,10 @@ def format_record(res):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cfg", type=Path, required=True)
-    ap.add_argument("--overlay-cf", type=Path)
-    ap.add_argument("--overlay-mpc", type=Path)
-    ap.add_argument("--cf", nargs="+")
-    ap.add_argument("--mpc", nargs="+")
     ap.add_argument(
         "--unit",
         nargs="+",
+        required=True,
         help="a record of N arms (#746): the units of every arm; each unit says its own arm",
     )
     ap.add_argument(
@@ -1482,137 +1347,17 @@ def main():
     ap.add_argument("--regression", choices=("pass", "fail", "unknown"), default="unknown")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
-    verdict_flags = {
-        "--overlay-cf": a.overlay_cf,
-        "--overlay-mpc": a.overlay_mpc,
-        "--cf": a.cf,
-        "--mpc": a.mpc,
-    }
-    if a.unit:
-        given = [k for k, v in verdict_flags.items() if v]
-        if given:
-            ap.error(f"--unit is the record of N arms: it takes no {' / '.join(given)}")
-        res = record(
-            a.cfg,
-            a.unit,
-            a.all_pairs,
-            a.regression,
-            vary=tuple(a.vary),
-            allow_mixed_build=a.allow_mixed_build,
-        )
-        if a.json:
-            a.json.write_text(json.dumps(res, indent=1, default=_json))
-        print("\n".join(format_record(res)))
-        return
-    missing = [k for k, v in verdict_flags.items() if not v]
-    if missing or a.all_pairs or a.vary or a.allow_mixed_build:
-        ap.error(
-            f"the G-1 verdict needs {' '.join(verdict_flags)} (missing: {' '.join(missing) or '-'}) "
-            "and no --all-pairs / --vary / --allow-mixed-build; a record of N arms is --unit"
-        )
-    from rtc_tools.analysis.derive_accel_limits import resolve_urdf_text
-
-    refuse_shared_names(a.cf + a.mpc)
-    CF = [load_unit(u, a.cfg, a.overlay_cf) for u in a.cf]
-    MP = [load_unit(u, a.cfg, a.overlay_mpc) for u in a.mpc]
-    profile = ct.load_profile(a.cfg, None, CF[0]["unit"] / "session")
-    urdf_text, _ = resolve_urdf_text(profile.robot_params, None)
-    fk = ct.CatchFrameFk(urdf_text, CF[0]["joints"], profile)
-    rows = {u["name"]: trial_rows(u, a.cfg, fk) for u in CF + MP}
-    cf_rows = [r for u in CF for r in rows[u["name"]]]
-    mp_rows = [r for u in MP for r in rows[u["name"]]]
-
-    # The mode-path cross-check: diag window vs the runner's mode_log.
-    mismatch = [
-        (r["unit"], r["idx"], r["hold_no_abort"], r["mode_log_ok"])
-        for r in cf_rows + mp_rows
-        if not r["invalid_reason"]
-        and r["hold_no_abort"] is not None
-        and r["hold_no_abort"] != r["mode_log_ok"]
-    ]
-
-    pr = pair(cf_rows, mp_rows)
-    d4 = test_block(table(pr["valid"], "d4"))
-    truth = test_block(table(pr["valid"], "truth"))
-    sol_cf, sol_mpc = solve_block(CF, False), solve_block(MP, True)
-    lim = limits_block(mp_rows)
-    items, label = verdict(d4, lim, sol_cf, sol_mpc, a.regression)
-    res = {
-        "units": {"cf": [u["name"] for u in CF], "mpc": [u["name"] for u in MP]},
-        "verdict": label,
-        "items": items,
-        "mode_log_mismatch": mismatch,
-        "pairs": {k: v for k, v in pr.items() if k != "valid"},
-        "test_d4": d4,
-        "sensitivity_truth_only": truth,
-        "sensitivity_worst_case": worst_case(table(pr["valid"], "d4"), pr["dropped_n"]),
-        "seed": seed_block(pr["valid"]),
-        "limits_mpc": lim,
-        "limits_cf_report": limits_block(cf_rows),
-        "hold_limits_report": {"cf": hold_limits(cf_rows), "mpc": hold_limits(mp_rows)},
-        "solves": {"cf": sol_cf, "mpc": sol_mpc},
-        "failure_modes": {"cf": failure_modes(cf_rows), "mpc": failure_modes(mp_rows)},
-        "peaks_approach_to_decel_end": {"cf": peaks(cf_rows), "mpc": peaks(mp_rows)},
-        "decel_stop": {
-            "cf": cd.pool([u["dec"] for u in CF])["decel"],
-            "mpc": cd.pool([u["dec"] for u in MP])["decel"],
-        },
-        "t_c": {"cf": unit_t_c(CF), "mpc": unit_t_c(MP)},
-        "replan": replan_block(MP),
-        "rt_tick": {"cf": rt_tick_block(CF, rows), "mpc": rt_tick_block(MP, rows)},
-        "conditions": {
-            arm: {
-                "retries": {u["name"]: u["retries"] for u in U},
-                "rtf_trial_min": min(
-                    float(pd.to_numeric(u["ct"]["rtf_trial_min"], errors="coerce").min())
-                    for u in U
-                ),
-                "loadavg_start": {u["name"]: u["cond"].get("loadavg_start") for u in U},
-                "rev": sorted({u["cond"].get("rtc_framework_rev") for u in U}),
-                "dirty": sorted({u["cond"].get("rtc_framework_dirty") for u in U}),
-                "planner_budget_s": sorted({u["cond"].get("planner_budget_s") for u in U}),
-            }
-            for arm, U in (("cf", CF), ("mpc", MP))
-        },
-    }
+    res = record(
+        a.cfg,
+        a.unit,
+        a.all_pairs,
+        a.regression,
+        vary=tuple(a.vary),
+        allow_mixed_build=a.allow_mixed_build,
+    )
     if a.json:
         a.json.write_text(json.dumps(res, indent=1, default=_json))
-    t = d4
-    print(f"verdict: {label}")
-    print(f"items: {json.dumps(items, default=_json)}")
-    print(
-        f"pairs: thrown keys {pr['keys']} · valid {t['n']} · dropped {pr['dropped_n']} {pr['dropped']}"
-        f" · unkeyed {pr['unkeyed']} · seeds (lists) to rerun {pr['seeds_to_rerun']}"
-    )
-    print(
-        f"D4 table (both / mpc only / cf only / neither): {t['both']} / {t['mpc_only']} / "
-        f"{t['cf_only']} / {t['neither']} · p_mpc {t['p_mpc']:.3f} p_cf {t['p_cf']:.3f}"
-    )
-    print(
-        f"  d̂ {t['diff']:+.4f} · Tango Z {t['z']:.4f} p {t['p']:.4g} → "
-        f"{'non-inferior' if t['noninferior'] else 'non-inferiority not shown'} · score "
-        f"[{t['score_ci95'][0]:+.4f}, {t['score_ci95'][1]:+.4f}] · Wald "
-        f"[{t['wald_ci95'][0]:+.4f}, {t['wald_ci95'][1]:+.4f}] · McNemar p {t['mcnemar_exact_p']:.3g}"
-    )
-    print(
-        f"  power design {t['power_design']} · observed {t['power_observed']} · size {t['size_at_psi_hat']}"
-    )
-    print(
-        f"truth-only: {truth['both']}/{truth['mpc_only']}/{truth['cf_only']}/{truth['neither']} "
-        f"Z {truth['z']:.4f} p {truth['p']:.4g}"
-    )
-    print(f"mode_log mismatches: {len(mismatch)} {mismatch[:5]}")
-    print(
-        f"limits (mpc, criterion 2): {json.dumps({k: v for k, v in lim.items() if k != 'violating'}, default=_json)}"
-    )
-    for arm in ("cf", "mpc"):
-        s = res["solves"][arm]
-        print(f"solves {arm}: search {json.dumps(s['search'], default=_json)}")
-        for k in ("first", "replan"):
-            if k in s:
-                print(f"    {k} {json.dumps(s[k], default=_json)}")
-    print(f"failure modes: {json.dumps(res['failure_modes'], default=_json)}")
-    print(f"seed: {json.dumps(res['seed'], default=_json)}")
+    print("\n".join(format_record(res)))
 
 
 def _json(o):

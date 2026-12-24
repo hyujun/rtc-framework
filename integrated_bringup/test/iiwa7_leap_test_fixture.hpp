@@ -4,8 +4,7 @@
 // demo controllers gate their model-dependent paths (combined-model cache,
 // hand fingertip FK, virtual TCP, E-STOP FK) behind a real Pinocchio model, so
 // these tests replay the CM bring-up sequence by hand on the iiwa7_leap serial
-// profile (same topology as config/iiwa7_leap sim.yaml and
-// test_task_arm_cache_equivalence):
+// profile (same topology as config/iiwa7_leap sim.yaml):
 //
 //   SetSystemModelConfig → SetSharedModelBuilder → SetControlRate →
 //   LoadConfig(yaml) → SetDeviceNameConfigs (triggers OnDeviceConfigsSet)

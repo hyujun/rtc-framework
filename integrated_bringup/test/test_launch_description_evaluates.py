@@ -1,37 +1,17 @@
 """Every bringup launch description actually builds, arguments and all (#397).
 
-The gap this closes
--------------------
-``rtc_tools/test/test_launch_imports.py`` *imports* the launch modules, and the
-three wiring tests next to this one read their **AST**. Neither runs a line of
-``launch_setup``: everything a bringup launch actually computes lives inside an
-``OpaqueFunction`` body, which only executes when a launch description is
-evaluated. So when ``layout_profile`` ended up used fifteen lines above its
-assignment, all three sim launches died at ``ros2 launch`` — *"cannot access
-local variable 'layout_profile' where it is not associated with a value"* — with
-the whole suite green. The repo had no sensor that asked "does this launch even
-start?" (#397, regression from #350).
+A bringup launch computes everything inside an ``OpaqueFunction``, which only
+runs when the description is evaluated; import and AST checks never run it. A
+use-before-assignment there once killed all three sim launches with the suite
+green (#397, regression from #350).
 
-Why this can be a plain unit test
----------------------------------
-``test_launch_shield_wiring`` and ``test_launch_hand_affinity_wiring`` both used
-to say a behavioural check "would need a running ROS graph". That is not true: a
-bare ``LaunchContext`` seeded with the declared defaults evaluates every
-``OpaqueFunction`` in all five launches with no ROS graph, no daemon, and no
-node — because the actions are *built*, never executed. Roughly 1 s for the
-whole matrix.
+A bare ``LaunchContext`` seeded with the declared defaults evaluates every
+``OpaqueFunction`` with no ROS graph or node (actions are built, never
+executed). Evaluating still touches the session tree: ``_isolated_logging_root``.
 
-Evaluating is not free, though — see ``_isolated_logging_root``.
-
-What is asserted, and what deliberately is not
-----------------------------------------------
-Asserted: the description builds, every ``OpaqueFunction`` runs without raising,
-and the result is not vacuous (an ``OpaqueFunction`` exists and actions come
-back). Not asserted: how *many* actions, or which. Both vary legitimately with
-the host (``get_sim_core()`` returns -1 on small tiers, dropping a
-``TimerAction``) and with the arguments (``use_cpu_affinity:=false`` drops two),
-and "which helper is called" is what the AST tests already own. Pinning counts
-here would buy nothing and break on every honest change.
+Asserted: the description builds, no ``OpaqueFunction`` raises, the result is not
+vacuous. Not asserted: how many or which actions — both vary with host and
+arguments, and helper calls belong to the AST tests.
 """
 
 from __future__ import annotations
@@ -47,6 +27,7 @@ from launch import LaunchContext, LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    IncludeLaunchDescription,
     OpaqueFunction,
     RegisterEventHandler,
 )
@@ -54,7 +35,9 @@ from launch.event_handlers import OnProcessExit
 from launch.utilities import perform_substitutions
 from launch_ros.parameter_descriptions import ParameterValue
 
+from integrated_bringup.mpc_sync import LOCKSTEP_ARMED_MS, mpc_wait_timeout_s
 from rtc_tools.launch.session import SESSION_DIR_CONFIG
+from rtc_tools.launch.thread_layout import get_mpc_worker_slots, get_physical_cpu_count
 from rtc_tools.utils.session_dir import is_session_dir_name, resolve_logging_root
 
 SIM_LAUNCH_FILES = [
@@ -70,8 +53,8 @@ SIM_LAUNCH_FILES = [
 ROBOT_LAUNCH_FILES = [
     "robot_ur5e_p1a.launch.py",
     "robot_ur5e_p1b.launch.py",
-    # The hand-only robot: no UR driver, so no CM RT parameter file — it is
-    # deliberately NOT in test_launch_session_wiring's robot list.
+    # Hand-only: no UR driver, no CM RT parameter file, so deliberately NOT in
+    # test_launch_session_wiring's robot list.
     "robot_p2.launch.py",
 ]
 
@@ -83,22 +66,17 @@ G1_SIM = "sim_g1_p1b.launch.py"
 G1_LOCO_SIM = "sim_g1_loco.launch.py"
 B7_LOCO_SIM = "sim_b7_loco.launch.py"
 P2_SIM = "sim_p2.launch.py"
-# The two G1 sims, the b7 sim and the hand-only p2 sim ship no
-# demo_wbc_controller config: `enable_mpc` is their CPU layout (and, on the
-# two locomotion sims, locomotion_controller.mpc.enabled — tested below).
+# These ship no demo_wbc_controller config: `enable_mpc` is their CPU layout (and,
+# on the locomotion sims, locomotion_controller.mpc.enabled).
 LAYOUT_ONLY_SIMS = (G1_SIM, G1_LOCO_SIM, B7_LOCO_SIM, P2_SIM)
 
-# Argument combinations, not just defaults. Every override argument declares an
-# empty default and is applied only when non-empty, so a defaults-only run never
-# enters those branches: measured with coverage.py, defaults alone reach 88% of
-# the five files' statements and this matrix reaches 96%. The remainder is
-# exception handlers and the ``mpc_engine`` reject below.
+# Argument combinations, not just defaults: override arguments default to empty
+# and are applied only when non-empty, so defaults alone never enter those branches.
 SIM_COMBOS: list[tuple[str, dict[str, str]]] = [
     ("defaults", {}),
     # The CI / no-sudo path: drops the cset shield and the pinning timers.
     ("no_affinity", {"use_cpu_affinity": "false"}),
-    # The axis #350 added and #397 broke — MPC_OFF is the only value that is not
-    # the fallback, so it is the one a mapping bug hides behind.
+    # The axis #397 broke: MPC_OFF is the only value that is not the fallback.
     ("mpc_off", {"enable_mpc": "false"}),
     # A profile by name rather than through enable_mpc: the worker profile.
     ("worker_profile", {"enable_mpc": "true", "layout_profile": "mpc_par_sim"}),
@@ -128,17 +106,13 @@ ROBOT_COMBOS: list[tuple[str, dict[str, str]]] = [
 ]
 
 
-# Arguments not every launch can be driven with. `sim_overlay` and `sim_lanes`
-# are declared by the p1b, iiwa7_leap, both G1 and the b7 sims (not p1a);
-# `sim_overlay` drives an overlay that profile ships (iiwa7_leap ships none
-# since #821, so only its lanes and catching arguments are driven; the two
-# locomotion sims' overlays are driven by their own tests below). The two
-# catching planner arguments (#821) are declared by the two sims that run the
-# throw population: p1b and iiwa7_leap.
+# Arguments not every launch can be driven with. `sim_overlay` drives an overlay
+# the profile ships (iiwa7_leap ships none, #821; the locomotion sims' overlays are
+# driven by their own tests); the catching planner arguments (#821) are the two
+# throw-population sims'.
 CATCH_MODES = {"catch_search_mode": "nlp", "catch_segment_mode": "mpc_docking"}
-# The locomotion sims. The MPC lock-step (the default): the controller's sync
-# mode and the simulator's armed command wait from one argument; free_run is
-# the robot's clocking, and the empty value falls back to the YAML's.
+# Lock-step (default) arms the sim's command wait; free_run is the robot's
+# clocking; the empty value falls back to the YAML's.
 LOCO_SIM_COMBOS: list[tuple[str, dict[str, str]]] = [
     ("sim_lanes", {"sim_lanes": "true"}),
     ("mpc_lockstep", {"enable_mpc": "true", "mpc_sync": "lockstep"}),
@@ -158,8 +132,7 @@ EXTRA_COMBOS: dict[str, list[tuple[str, dict[str, str]]]] = {
         ("catch_modes", CATCH_MODES),
         ("catch_segment_mode", {"catch_segment_mode": "mpc"}),
     ],
-    # The G1 sim declares both arguments but ships no overlay to name, so only
-    # the lanes are driven here.
+    # Declares both arguments but ships no overlay: only the lanes.
     "sim_g1_p1b.launch.py": [
         ("sim_lanes", {"sim_lanes": "true"}),
     ],
@@ -177,9 +150,8 @@ EXTRA_COMBOS: dict[str, list[tuple[str, dict[str, str]]]] = {
 }
 
 
-# Arguments a launch does not take, although its siblings do. `mpc_engine`
-# selects the MPC engine of demo_wbc_controller, and the G1 and b7 sims ship no
-# config for that controller — the argument has nothing to reach there.
+# Arguments a launch does not take although its siblings do: `mpc_engine` is
+# demo_wbc_controller's, which these sims ship no config for.
 ARGUMENTS_NOT_TAKEN: dict[str, set[str]] = {
     "sim_g1_p1b.launch.py": {"mpc_engine"},
     "sim_g1_loco.launch.py": {"mpc_engine"},
@@ -219,26 +191,10 @@ CASE_IDS = [f"{filename}-{combo_id}" for filename, combo_id, _ in CASES]
 def _isolated_logging_root(monkeypatch, tmp_path):
     """Point the session tree at ``tmp_path`` — and prove the redirect took.
 
-    Still load-bearing after #402, for a narrower reason than before. Building
-    a description is now side-effect free in all five launches: the robot ones
-    no longer call ``create_session_dir()`` / ``cleanup_old_sessions()`` from
-    ``generate_launch_description()`` itself. But every launch still opens its
-    session from inside an ``OpaqueFunction``, and *executing those* is exactly
-    what this file does — so an unisolated run would still create a session
-    directory and delete every session past the configured count. What changed
-    is that the exposure now needs `_evaluate`; the sibling
-    ``test_combo_keys_are_declared_arguments``, which only builds descriptions,
-    no longer has it.
-
-    ``test_launch_session_wiring.py`` owns the assertion that building stays
-    clean; this fixture only keeps the evaluation from reaching real data.
-
-    ``resolve_logging_root`` prefers ``$COLCON_PREFIX_PATH``'s first entry, but
-    it falls back to walking the cwd for an ``install/`` + ``src/`` pair — which
-    under ``colcon test`` finds the real workspace. Setting the variable to a
-    writable tmp directory beats both, and the assertion below is what makes
-    that a fact rather than an intention: a redirect that silently stopped
-    working would otherwise show up as missing user data, never as a red test.
+    Evaluating a launch opens a session inside an ``OpaqueFunction`` and prunes
+    past the configured count (#402). ``resolve_logging_root`` prefers
+    ``$COLCON_PREFIX_PATH``, else walks the cwd and finds the real workspace; the
+    assert makes a redirect that stopped working red instead of lost user data.
     """
     prefix = tmp_path / "install"
     prefix.mkdir()
@@ -256,11 +212,9 @@ _MODULE_CACHE: dict[str, Any] = {}
 
 
 def _load_launch_module(filename: str):
-    """Load a launch file from the *installed* share, as ``ros2 launch`` does.
+    """Load a launch file from the installed share, as ``ros2 launch`` does.
 
-    Importing is side-effect free — every filesystem touch happens in
-    ``generate_launch_description()`` — so the module is cached across cases
-    while each case still resolves the logging root afresh.
+    Cached: import is side-effect free, and each case resolves the logging root afresh.
     """
     if filename not in _MODULE_CACHE:
         path = os.path.join(get_package_share_directory("integrated_bringup"), "launch", filename)
@@ -280,13 +234,8 @@ def _declared_arguments(description: LaunchDescription) -> dict[str, DeclareLaun
 
 
 def _seeded_context(description: LaunchDescription, overrides: dict[str, str]) -> LaunchContext:
-    """A context carrying every declared default, then the case's overrides.
-
-    This is what ``ros2 launch`` does before it visits the entities; without it
-    the first ``LaunchConfiguration(...).perform(context)`` raises on a lookup
-    miss and every case would fail for a reason that has nothing to do with the
-    launch file.
-    """
+    """A context carrying every declared default, then the case's overrides
+    (without the defaults every ``perform`` raises on a lookup miss)."""
     context = LaunchContext()
     for name, argument in _declared_arguments(description).items():
         context.launch_configurations[name] = perform_substitutions(
@@ -304,12 +253,8 @@ def _on_exit_entities(handler: OnProcessExit) -> list:
 def _on_exit_target(handler: OnProcessExit):
     """The action this handler waits for.
 
-    ``launch`` keeps it in a name-mangled slot and exposes no accessor. Reading
-    it is a deliberate coupling to launch's internals: the alternative is
-    fabricating a ``ProcessExited`` event just to ask "does this match?", which
-    couples harder. If a launch upgrade renames the slot this raises instead of
-    silently reporting "nothing waits for the shield" — a false green here is
-    exactly the #405 regression this file is meant to catch.
+    launch exposes no accessor, so this reads a name-mangled slot and raises if it
+    moves: silently finding "no waiter" would be a false green on #405.
     """
     try:
         return handler._OnActionEventBase__action_matcher
@@ -322,25 +267,16 @@ def _on_exit_target(handler: OnProcessExit):
 
 
 def _text(token) -> str:
-    """A command token's literal text.
-
-    ExecuteProcess normalises cmd into List[List[Substitution]], so a plain str
-    never survives to here — the literal lives in a TextSubstitution's .text.
-    str() on the list yields repr addresses and would silently match nothing,
-    which is how the shield matcher below first shipped.
-    """
+    """A command token's literal text (``cmd`` is List[List[Substitution]]; str()
+    on the list yields repr addresses and would match nothing)."""
     if isinstance(token, (list, tuple)):
         return "".join(_text(part) for part in token)
     return str(getattr(token, "text", token))
 
 
 def _shield_actions(entities) -> list:
-    """The cset-shield ``ExecuteProcess`` among ``entities``.
-
-    Matched on the ``$0`` the helper passes its inline script
-    (``rtc_cpu_shield``), which is the one token in that command line that
-    exists to name it.
-    """
+    """The cset-shield ``ExecuteProcess``es, matched on the ``$0`` (``rtc_cpu_shield``)
+    the helper passes its inline script."""
     found = []
     for entity in entities:
         if not isinstance(entity, ExecuteProcess):
@@ -353,11 +289,8 @@ def _shield_actions(entities) -> list:
 def _walk(entities, context) -> list:
     """Flatten ``entities``, running OpaqueFunctions and descending into handlers.
 
-    Descending is load-bearing, not tidiness. #405 moved the robot launches'
-    ``_launch_setup`` OpaqueFunction inside an ``OnProcessExit``; a scan that
-    only looks at ``description.entities`` would stop evaluating it and this
-    file would keep passing while covering strictly less than #397 built it to
-    cover. The sensor follows the actions wherever they are declared.
+    Descending matters: #405 moved the robot launches' ``_launch_setup`` inside
+    an ``OnProcessExit``, where a scan of ``description.entities`` would miss it.
     """
     out: list = []
     for entity in entities:
@@ -372,11 +305,7 @@ def _walk(entities, context) -> list:
 
 
 def _evaluate(filename: str, overrides: dict[str, str]) -> list:
-    """Build the description and run its OpaqueFunctions; return their actions.
-
-    The returned actions are *not* executed — that is where processes would be
-    spawned. Everything #397 belongs to happens before that line.
-    """
+    """Build the description, run its OpaqueFunctions, return their (unexecuted) actions."""
     description = _load_launch_module(filename).generate_launch_description()
     assert isinstance(description, LaunchDescription)
     context = _seeded_context(description, overrides)
@@ -396,13 +325,8 @@ def _evaluate(filename: str, overrides: dict[str, str]) -> list:
 
 @pytest.mark.parametrize(("filename", "combo_id", "overrides"), CASES, ids=CASE_IDS)
 def test_launch_description_evaluates(filename, combo_id, overrides):
-    """The whole point: evaluating must not raise.
-
-    #397 was ``UnboundLocalError`` on an unconditional line, so it fails every
-    combination. A conditional one — a bad float conversion behind
-    ``max_rtf:=``, an override branch that references a name the default path
-    never builds — only fails its own, which is why the matrix exists.
-    """
+    """Evaluating must not raise. #397 was unconditional; a conditional failure
+    (an override branch naming something unbound) only fails its own combo."""
     actions = _evaluate(filename, overrides)
     assert actions, (
         f"{filename} [{combo_id}] evaluated to no actions at all; the sensor "
@@ -412,14 +336,8 @@ def test_launch_description_evaluates(filename, combo_id, overrides):
 
 @pytest.mark.parametrize(("filename", "combo_id", "overrides"), CASES, ids=CASE_IDS)
 def test_combo_keys_are_declared_arguments(filename, combo_id, overrides):
-    """Each override must name an argument the launch actually declares.
-
-    Without this, renaming an argument turns its combo into a no-op: the key
-    lands in ``launch_configurations`` where nothing reads it, the evaluation
-    still passes, and the branch the combo existed to cover stops being covered
-    — silently, and precisely when a rename makes that branch most worth
-    checking.
-    """
+    """Each override must name a declared argument: after a rename its combo would
+    be a silent no-op and the branch would stop being covered."""
     declared = _declared_arguments(_load_launch_module(filename).generate_launch_description())
     unknown = sorted(set(overrides) - set(declared))
     assert not unknown, (
@@ -430,27 +348,15 @@ def test_combo_keys_are_declared_arguments(filename, combo_id, overrides):
 
 @pytest.mark.parametrize("filename", MPC_ENGINE_SIMS)
 def test_invalid_mpc_engine_is_rejected(filename):
-    """Positive control: prove the OpaqueFunction body really runs.
-
-    Every other assertion here is "nothing raised", which a sensor that quietly
-    stopped evaluating would also satisfy. This one demands a *specific*
-    exception from a line deep inside ``launch_setup``, so a sensor that has
-    gone inert fails here instead of passing everywhere.
-
-    It cannot mask a #397-shaped regression either: the ``layout_profile`` use
-    sits *above* this validation, so an unbound name raises ``UnboundLocalError``
-    first and this test goes red rather than swallowing it as the expected
-    ``RuntimeError``.
-    """
+    """Positive control: the OpaqueFunction body really runs — "nothing raised"
+    alone would also pass on an inert sensor. A #397-shaped unbound name sits
+    above this validation, so it raises first rather than being swallowed."""
     with pytest.raises(RuntimeError, match="Invalid mpc_engine"):
         _evaluate(filename, {"mpc_engine": "definitely-not-an-engine"})
 
 
-# ── Arguments that were removed stay removed (#689) ─────────────────────────
-#
-# `ros2 launch` accepts an argument the file does not declare and ignores it,
-# so nothing at run time says an argument is back or gone. These read the
-# declaration list and the RT node's override dict instead.
+# Arguments removed in #689 stay removed: `ros2 launch` silently ignores an
+# undeclared argument, so only the declaration list can say.
 @pytest.mark.parametrize("filename", SIM_LAUNCH_FILES)
 def test_sim_launches_do_not_declare_pd_gain_arguments(filename):
     """`kp` / `kd` overrode an RT node parameter that nothing reads."""
@@ -473,17 +379,12 @@ def test_arguments_a_launch_does_not_take_are_not_declared(filename):
 @pytest.mark.parametrize("filename", LAYOUT_ONLY_SIMS)
 @pytest.mark.parametrize("enable_mpc", ["", "true", "false"])
 def test_layout_only_sim_sends_the_wbc_controller_nothing(filename, enable_mpc):
-    """Neither G1 profile nor the b7 profile ships a demo_wbc_controller
-    config, so nothing addresses it.
-
-    `enable_mpc` must reach `rt_layout_profile` and no demo_wbc_controller
-    parameter.
-    """
+    """These profiles ship no demo_wbc_controller config: `enable_mpc` must reach
+    `rt_layout_profile` and no demo_wbc_controller parameter."""
     overrides = {"use_cpu_affinity": "false"}
     if enable_mpc:
         overrides["enable_mpc"] = enable_mpc
-    nodes, context = _nodes_by_name(overrides, filename)
-    values = _override_values(nodes["integrated_rt_controller"], context)
+    values = _controller_values(overrides, filename)
     assert not [k for k in values if k.startswith("demo_wbc_controller")], sorted(values)
     # The default is "false" on this launch: no MPC cores shielded.
     expected = "mpc_on" if enable_mpc == "true" else "mpc_off"
@@ -496,14 +397,11 @@ LOCO_SIMS = (G1_LOCO_SIM, B7_LOCO_SIM)
 @pytest.mark.parametrize("filename", LOCO_SIMS)
 @pytest.mark.parametrize("enable_mpc, expected", [(None, False), ("true", True), ("false", False)])
 def test_a_loco_sim_enable_mpc_sets_the_locomotion_mpc(filename, enable_mpc, expected):
-    """A locomotion sim maps `enable_mpc` (default false) onto
-    locomotion_controller.mpc.enabled, so the default launch keeps the latched
-    pose under the MPC-off layout and only enable_mpc:=true runs the MPC."""
+    """`enable_mpc` (default false) maps onto locomotion_controller.mpc.enabled."""
     overrides = {"use_cpu_affinity": "false"}
     if enable_mpc is not None:
         overrides["enable_mpc"] = enable_mpc
-    nodes, context = _nodes_by_name(overrides, filename)
-    values = _override_values(nodes["integrated_rt_controller"], context)
+    values = _controller_values(overrides, filename)
     assert values.get("locomotion_controller.mpc.enabled") is expected, sorted(values)
 
 
@@ -512,14 +410,12 @@ def test_a_loco_sim_enable_mpc_sets_the_locomotion_mpc(filename, enable_mpc, exp
     "enable_mpc, expected", [(None, "none"), ("true", None), ("false", "none")]
 )
 def test_a_loco_sim_without_the_mpc_turns_the_observed_contact_off(filename, enable_mpc, expected):
-    """The observed contact works on the plan's schedule (configure refuses it
-    without the MPC), so the MPC-off launch sets contact_observation.source to
-    none and the MPC launch leaves the shipped value."""
+    """The observed contact needs the plan's schedule (configure refuses it without
+    the MPC): MPC-off sets the source to none, MPC-on keeps the shipped value."""
     overrides = {"use_cpu_affinity": "false"}
     if enable_mpc is not None:
         overrides["enable_mpc"] = enable_mpc
-    nodes, context = _nodes_by_name(overrides, filename)
-    values = _override_values(nodes["integrated_rt_controller"], context)
+    values = _controller_values(overrides, filename)
     assert values.get("locomotion_controller.contact_observation.source") == expected, sorted(
         values
     )
@@ -529,18 +425,15 @@ def test_a_loco_sim_without_the_mpc_turns_the_observed_contact_off(filename, ena
 @pytest.mark.parametrize(
     ("overrides", "mode", "armed"),
     [
-        # the default launch: lock-step is named, but with the MPC off nothing
-        # waits for a solve, so the simulator keeps its own wait
+        # default: lock-step is named, but with the MPC off nothing waits for a solve
         ({}, "lockstep", False),
         ({"enable_mpc": "true"}, "lockstep", True),
         ({"enable_mpc": "true", "mpc_sync": "free_run"}, "free_run", False),
     ],
 )
 def test_a_loco_sim_mpc_sync_wires_both_nodes(filename, overrides, mode, armed):
-    """`mpc_sync` reaches the controller's sync mode, and under lock-step with
-    the MPC on the simulator's armed command wait — above the controller's own
-    solve wait, which the launch reads from the profile's shipped mpc.yaml."""
-    from integrated_bringup.mpc_sync import LOCKSTEP_ARMED_MS, mpc_wait_timeout_s
+    """`mpc_sync` reaches the controller's sync mode; under lock-step with the MPC
+    on, the sim's armed wait is set and exceeds the profile's solve wait."""
 
     profile = {G1_LOCO_SIM: "g1_loco", B7_LOCO_SIM: "b7_loco"}[filename]
     nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **overrides}, filename)
@@ -561,35 +454,30 @@ def test_a_loco_sim_refuses_an_unknown_mpc_sync(filename):
 
 
 def test_the_wbc_sims_still_send_the_mpc_overrides():
-    """Positive control for the test above: where the controller exists, the
-    same override dict does carry its keys — the reader can see them."""
-    nodes, context = _nodes_by_name(
+    """Positive control for the test above: where the controller exists, the same
+    override dict does carry its keys."""
+    values = _controller_values(
         {"use_cpu_affinity": "false", "enable_mpc": "true", "mpc_engine": "handler"}, P1B_SIM
     )
-    values = _override_values(nodes["integrated_rt_controller"], context)
     assert values.get("demo_wbc_controller.mpc.enabled") is True, sorted(values)
     assert values.get("demo_wbc_controller.mpc.engine") == "handler", sorted(values)
 
 
 def _shield_command_text(shield) -> str:
-    """The shield action's command line as one string (its tokens' literals)."""
+    """The shield action's command line as one string."""
     return " ".join(_text(token) for token in shield.cmd or [])
 
 
 @pytest.mark.parametrize("filename", SIM_LAUNCH_FILES)
 @pytest.mark.parametrize("enable_mpc", ["true", "false"])
 def test_a_named_layout_profile_reaches_the_shield_and_the_controller(filename, enable_mpc):
-    """`layout_profile:=` names the profile; both consumers get that name.
-
-    Without the argument both still get the `enable_mpc` mapping — the launch
-    line as it was before the argument existed.
-    """
+    """`layout_profile:=` reaches both consumers; without it both get the
+    `enable_mpc` mapping."""
     for overrides, expected in (
         ({"enable_mpc": enable_mpc}, "mpc_on" if enable_mpc == "true" else "mpc_off"),
         ({"enable_mpc": enable_mpc, "layout_profile": "mpc_par_sim"}, "mpc_par_sim"),
     ):
-        nodes, context = _nodes_by_name(overrides, filename)
-        values = _override_values(nodes["integrated_rt_controller"], context)
+        values = _controller_values(overrides, filename)
         assert values.get("rt_layout_profile") == expected, (filename, overrides)
         shields = _shield_actions(_evaluate(filename, overrides))
         assert len(shields) == 1, (filename, overrides)
@@ -607,20 +495,15 @@ def test_an_undeclared_layout_profile_refuses_the_launch(filename):
 
 @pytest.mark.parametrize("sim", LOCO_SIMS)
 def test_a_loco_sim_mpc_threads_sets_the_solver_thread_count(sim):
-    """`mpc_threads:=N` reaches locomotion_controller's solver when the profile
-    seats N - 1 workers on this host, and refuses the launch when it does not;
-    unset, the controller gets no thread count and keeps the YAML's."""
-    from rtc_tools.launch.thread_layout import get_mpc_worker_slots, get_physical_cpu_count
-
+    """`mpc_threads:=N` reaches the solver when the profile seats N - 1 workers on
+    this host and refuses the launch otherwise; unset, the YAML's count stays."""
     key = "locomotion_controller.mpc.solver.num_threads"
     base = {"use_cpu_affinity": "false", "enable_mpc": "true"}
-    nodes, context = _nodes_by_name(base, sim)
-    assert key not in _override_values(nodes["integrated_rt_controller"], context)
+    assert key not in _controller_values(base, sim)
 
     seats = len(get_mpc_worker_slots("mpc_par_sim", get_physical_cpu_count()))
     pooled = {**base, "layout_profile": "mpc_par_sim", "mpc_threads": str(seats + 1)}
-    nodes, context = _nodes_by_name(pooled, sim)
-    values = _override_values(nodes["integrated_rt_controller"], context)
+    values = _controller_values(pooled, sim)
     assert values.get(key) == seats + 1, sorted(values)
     assert values.get("rt_layout_profile") == "mpc_par_sim"
 
@@ -631,20 +514,17 @@ def test_a_loco_sim_mpc_threads_sets_the_solver_thread_count(sim):
         _evaluate(sim, {**base, "mpc_threads": "2"})
 
 
-# ── sim_overlay (ur5e_p1b sim) ───────────────────────────────────────────────
-# "Evaluates without raising" says nothing about the one property an overlay
-# has: WHERE it lands in each node's parameter list. ROS 2 applies parameter
-# sources in order, so an overlay placed after the CLI dict would silently beat
-# `model_path:=`, and one placed before mujoco_simulator.yaml would silently lose
-# to it — both launch fine and run the wrong scene.
+# ── sim_overlay ──
+# ROS 2 applies parameter sources in order, so WHERE the overlay lands matters:
+# after the CLI dict it beats `model_path:=`, before mujoco_simulator.yaml it
+# loses to it — both launch fine and run the wrong scene.
 
 
 def _node_parameter_sources(node, context) -> list:
-    """The node's parameter list, each entry as a resolved path or a dict's key set.
+    """The node's parameter list: a resolved path, or a dict's key set, per entry.
 
-    Reads launch_ros' name-mangled slot — the same deliberate coupling as
-    `_on_exit_target`, and for the same reason: the alternative is executing
-    the node. Raises instead of passing if a launch_ros upgrade moves it.
+    Reads launch_ros' name-mangled slot (as `_on_exit_target` does) and raises if
+    an upgrade moves it.
     """
     try:
         entries = node._Node__parameters
@@ -661,20 +541,9 @@ def _node_parameter_sources(node, context) -> list:
             try:
                 out.append(perform_substitutions(context, entry.param_file))
             except PackageNotFoundError as exc:
-                # A `FindPackageShare` for a package this workspace does not
-                # have — e.g. a workspace built without `rtc_mujoco_sim`
-                # (MuJoCo not installed), where resolving its `solver_param.yaml` raises
-                # while every path this file asserts on — all of them
-                # integrated_bringup's — resolves fine.
-                #
-                # The entry keeps its SLOT, which is the only thing these cases
-                # read: they compare the index of the overlay against the index
-                # of the profile yaml and of the CLI dict. Dropping it would
-                # shift every later index; skipping the whole case would make
-                # the sensor vacuous on the one machine that gates the merge.
-                # Only this one exception type is absorbed, and the placeholder
-                # names the package so a reader is never left guessing which
-                # slot went unresolved.
+                # `FindPackageShare` for a package this workspace lacks (e.g.
+                # rtc_mujoco_sim without MuJoCo). The placeholder keeps the
+                # entry's SLOT, which these cases compare by index.
                 out.append(f"<unresolved package: {exc}>")
     return out
 
@@ -688,6 +557,16 @@ def _nodes_by_name(overrides: dict[str, str], filename: str = P1B_SIM):
         if hasattr(entity, "_Node__node_name")
     }
     return nodes, context
+
+
+def _controller_values(overrides: dict[str, str], filename: str) -> dict:
+    nodes, context = _nodes_by_name(overrides, filename)
+    return _override_values(nodes["integrated_rt_controller"], context)
+
+
+def _sim_values(overrides: dict[str, str], filename: str) -> dict:
+    nodes, context = _nodes_by_name(overrides, filename)
+    return _override_values(nodes["mujoco_simulator"], context)
 
 
 def _index_of_file(sources: list, suffix: str) -> int:
@@ -729,15 +608,14 @@ def test_no_sim_overlay_adds_no_parameter_file():
         assert not stray, f"{name}: an overlay was applied without sim_overlay:= — {stray}"
 
 
-# ── p2: side:= picks the hand's profile directory ────────────────────────────
+# ── p2: side:= picks the hand's profile directory ──
 
 
 @pytest.mark.parametrize("filename", [P2_SIM, "robot_p2.launch.py"])
 @pytest.mark.parametrize(("side", "profile"), [("right", "p2"), ("left", "p2_left")])
 def test_p2_side_selects_every_profile_file(filename, side, profile):
-    """Every integrated_bringup parameter file each node gets comes from the
-    side's profile directory — one stray right-hand file under side:=left would
-    configure the left hand with the right hand's roster or topics."""
+    """Every integrated_bringup parameter file comes from the side's profile: one
+    right-hand file under side:=left gives the left hand the wrong roster/topics."""
     overrides = {"use_cpu_affinity": "false"}
     if side != "right":
         overrides["side"] = side
@@ -756,12 +634,8 @@ def test_p2_side_selects_every_profile_file(filename, side, profile):
 
 @pytest.mark.parametrize("filename", SIM_LAUNCH_FILES)
 def test_sim_controller_gets_no_hand_driver_parameter_file(filename):
-    """The sims run no ``udp_hand_node``, so its YAML has no reader there.
-
-    Appended to the CM's parameters it only adds ~50 undeclared driver keys to
-    the controller node (``automatically_declare_parameters_from_overrides``)
-    that nothing reads — noise that looks like configuration.
-    """
+    """The sims run no ``udp_hand_node``; its YAML would only declare ~50 unread
+    driver keys on the CM node."""
     nodes, context = _nodes_by_name({"use_cpu_affinity": "false"}, filename)
     assert "integrated_rt_controller" in nodes, f"{filename}: no CM node: {sorted(nodes)}"
     sources = _node_parameter_sources(nodes["integrated_rt_controller"], context)
@@ -779,21 +653,15 @@ def test_unknown_sim_overlay_is_rejected():
         _evaluate(P1B_SIM, {"sim_overlay": "no_such_overlay"})
 
 
-# ── sim_lanes ────────────────────────────────────────────────────────────────
-# The lanes are the measurement substrate of every sim trial run: the clock lane
-# is the covariate and the contact lane the impulse. What matters is
-# that `sim_lanes:=true` turns BOTH on and points them INTO this run's session
-# tree (so a run's lanes sit next to the controller CSVs they are joined with),
-# and that the default leaves the sim exactly as it was. Both sims that run
-# catching trials share integrated_bringup.sim_lanes, and both are driven here —
-# as are the two G1 sims and the b7 sim, which declare the argument ahead of
-# any consumer.
+# ── sim_lanes ──
+# `sim_lanes:=true` turns BOTH lanes on and points them into this run's session
+# tree (next to the controller CSVs they are joined with); the default is unchanged.
 LANED_SIMS = (P1B_SIM, LEAP_SIM, G1_SIM, G1_LOCO_SIM, B7_LOCO_SIM, P2_SIM)
 LANES = ("clock_lane", "ball_contact_lane")
 
 
 def _override_values(node, context) -> dict:
-    """Every dict entry of the node's parameter list, merged, keys and values resolved."""
+    """All dict entries of the node's parameters, merged, keys and values resolved."""
     merged: dict = {}
     for entry in node._Node__parameters:
         if not isinstance(entry, dict):
@@ -809,8 +677,7 @@ def _override_values(node, context) -> dict:
             ):
                 value = perform_substitutions(context, list(value))
             if isinstance(value, str):
-                # launch_ros keeps a substituted value as the YAML text it will
-                # hand the node ("<path>\n...\n"); read it the way the node does.
+                # launch_ros keeps a substituted value as YAML text; read it as the node does.
                 value = yaml.safe_load(value)
             merged[name] = value
     return merged
@@ -837,8 +704,7 @@ def test_sim_lanes_writes_both_lanes_into_the_session_sim_directory(filename):
 
 @pytest.mark.parametrize("filename", LANED_SIMS)
 def test_no_sim_lanes_leaves_the_lanes_to_the_yaml(filename):
-    nodes, context = _nodes_by_name({"use_cpu_affinity": "false"}, filename)
-    values = _override_values(nodes["mujoco_simulator"], context)
+    values = _sim_values({"use_cpu_affinity": "false"}, filename)
     assert not any(k.startswith(LANES) for k in values), sorted(values)
 
 
@@ -848,37 +714,25 @@ def test_a_misspelled_sim_lanes_value_is_rejected(filename):
         _evaluate(filename, {"sim_lanes": "ture"})
 
 
-# ── viewer_input_enabled (#822) ──────────────────────────────────────────────
-# An evaluation sim may run with the viewer open; `viewer_input_enabled:=false`
-# makes that viewer ignore every world-changing key. Pinned here: the argument
-# reaches the sim node as a bool (not the launch string), and without it the
-# sim node is handed no such key, so the YAML / node default (true) stands.
+# ── viewer_input_enabled (#822) ──
+# It must reach the sim node as a bool; without it the YAML / node default stands.
 @pytest.mark.parametrize("filename", SIM_LAUNCH_FILES)
 @pytest.mark.parametrize(("value", "expected"), [("false", False), ("true", True)])
 def test_viewer_input_enabled_reaches_the_sim_node_as_a_bool(filename, value, expected):
-    nodes, context = _nodes_by_name(
-        {"viewer_input_enabled": value, "use_cpu_affinity": "false"}, filename
-    )
-    values = _override_values(nodes["mujoco_simulator"], context)
+    values = _sim_values({"viewer_input_enabled": value, "use_cpu_affinity": "false"}, filename)
     assert values.get("viewer_input_enabled") is expected, sorted(values)
 
 
 @pytest.mark.parametrize("filename", SIM_LAUNCH_FILES)
 def test_no_viewer_input_enabled_leaves_it_to_the_yaml(filename):
-    nodes, context = _nodes_by_name({"use_cpu_affinity": "false"}, filename)
-    values = _override_values(nodes["mujoco_simulator"], context)
+    values = _sim_values({"use_cpu_affinity": "false"}, filename)
     assert "viewer_input_enabled" not in values, sorted(values)
 
 
-# ── catch_search_mode / catch_segment_mode (#821) ────────────────────────────
-# An arm of the throw population is the shipped controller with two keys changed,
-# given as launch arguments instead of an overlay file. The path they take —
-# a `demo_catching_controller.*` parameter poked into the controller's YAML —
-# CREATES whatever key it is given (test_catch_lead_overlays.py's docstring has
-# the measured case), so what is pinned here is what would otherwise surface
-# only as a configure-time warning once the sim is up: the two keys the launch
-# writes are keys the shipped controller YAML has, with its type; nothing is
-# written without the arguments; and a value that is not a mode stops the launch.
+# ── catch_search_mode / catch_segment_mode (#821) ──
+# The `demo_catching_controller.*` override path CREATES whatever key it is given
+# (see test_catch_lead_overlays.py), so a wrong key only shows as a configure
+# warning once the sim is up: pin that the written keys are shipped keys.
 CATCH_SIMS = (P1B_SIM, LEAP_SIM)
 CATCH_KEYS = {
     "demo_catching_controller.catching.planner.search.mode": "nlp",
@@ -892,8 +746,7 @@ SHIPPED_CONTROLLER = {
 
 def _controller_overrides(filename: str, overrides: dict[str, str]) -> dict:
     """What the launch hands the RT node for `demo_catching_controller`, as leaves."""
-    nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **overrides}, filename)
-    values = _override_values(nodes["integrated_rt_controller"], context)
+    values = _controller_values({"use_cpu_affinity": "false", **overrides}, filename)
     return {k: v for k, v in values.items() if k.startswith("demo_catching_controller.")}
 
 
@@ -917,8 +770,7 @@ def test_the_catch_mode_arguments_write_the_two_mode_keys_and_no_other(filename)
         "demo_catching_controller.catching.planner.search.mode": "grid"
     }
     # They are the controller's, not the simulator's.
-    nodes, context = _nodes_by_name({"use_cpu_affinity": "false", **CATCH_MODES}, filename)
-    sim = _override_values(nodes["mujoco_simulator"], context)
+    sim = _sim_values({"use_cpu_affinity": "false", **CATCH_MODES}, filename)
     assert not [k for k in sim if "catching" in k or "catch_" in k], sorted(sim)
 
 
@@ -929,9 +781,8 @@ def test_no_catch_mode_argument_leaves_the_controller_to_its_yaml(filename):
 
 @pytest.mark.parametrize("filename", CATCH_SIMS)
 def test_the_keys_the_catch_mode_arguments_write_are_shipped_controller_keys(filename):
-    """The read-back a throw driver does (the controller's mirror) is the runtime half;
-    this is the half that needs no sim: a key one level off would be created, never
-    read, and the unit would be the shipped pair with only a configure warning to say so."""
+    """The offline half of the throw driver's mirror read-back: a key one level off
+    would be created, never read, and the unit would run the shipped pair."""
     from test_catch_lead_overlays import CONTROLLER, _shipped_tree, _unread_leaves
 
     robot, name = SHIPPED_CONTROLLER[filename]
@@ -967,31 +818,23 @@ def test_a_catch_mode_that_is_not_a_mode_is_rejected(filename, argument, value):
 
 @pytest.mark.parametrize("filename", [f for f in SIM_LAUNCH_FILES if f not in CATCH_SIMS])
 def test_the_other_sims_do_not_declare_the_catch_mode_arguments(filename):
-    """`ros2 launch` ignores an argument a file does not declare: a throw driver
-    pointed at one of these would run the shipped pair and say nothing."""
+    """`ros2 launch` ignores an undeclared argument: a throw driver pointed at one
+    of these would run the shipped pair and say nothing."""
     declared = _declared_arguments(_load_launch_module(filename).generate_launch_description())
     assert not {"catch_search_mode", "catch_segment_mode"} & set(declared), sorted(declared)
 
 
-# ── Shield-first ordering (issue #405) ───────────────────────────────────────
-# The launches already listed `enable_cpu_shield` above the drivers, and that
-# bought nothing: it is an ExecuteProcess, so declaration order is not
-# completion order. `cset` spent seconds moving hundreds of tasks while
-# ros2_control_node was already up, and attaching that task to the "system"
-# cpuset overwrote the cpu_affinity its 500 Hz loop had applied — measured on
-# NUC13 tier 12 as `0-1,8-15` where the layout says `8`.
-#
-# No value-axis test can see this. The slot tables were right, the resolved
-# logical cpu was right (`ros2 param get /controller_manager cpu_affinity` → 8),
-# the launch logged the right number. Only the *shape* of the description is
-# wrong, so the shape is what this asserts.
+# ── Shield-first ordering (#405) ──
+# `enable_cpu_shield` is an ExecuteProcess, so declaration order is not completion
+# order: `cset` was still moving tasks while ros2_control_node started and
+# overwrote its cpu_affinity (NUC13 tier 12: `0-1,8-15` instead of `8`). No
+# value-axis check sees it — only the description's shape, asserted here.
 @pytest.mark.parametrize(("filename", "combo_id", "overrides"), CASES, ids=CASE_IDS)
 def test_pinning_starts_only_after_the_cpu_shield(filename, combo_id, overrides):
     description = _load_launch_module(filename).generate_launch_description()
     context = _seeded_context(description, overrides)
 
-    # Top level only — deliberately NOT _walk: the question is what sits beside
-    # the shield, and descending would hide exactly that.
+    # Top level only, NOT _walk: the question is what sits beside the shield.
     top: list = []
     for entity in description.entities:
         top.append(entity)
@@ -1001,10 +844,8 @@ def test_pinning_starts_only_after_the_cpu_shield(filename, combo_id, overrides)
     shields = _shield_actions(top)
 
     if not shields:
-        # sim + use_cpu_affinity:=false: the action is never built, so there is
-        # no exit event to wait for and the nodes are top-level by design. The
-        # robot launches must NOT reach here — they pass gated=False precisely
-        # so the chain's target always exists (#405).
+        # sim + use_cpu_affinity:=false never builds the action. Robot launches
+        # pass gated=False so the chain's target always exists (#405).
         assert filename in SIM_LAUNCH_FILES and overrides.get("use_cpu_affinity") == "false", (
             f"{filename} [{combo_id}] builds no cpu-shield action. A robot launch "
             "that skips it has re-gated the action with IfCondition, which "
@@ -1030,11 +871,8 @@ def test_pinning_starts_only_after_the_cpu_shield(filename, combo_id, overrides)
     waited = [e for handler in waiters for e in _on_exit_entities(handler.event_handler)]
     assert waited, f"{filename} [{combo_id}] waits for the shield but runs nothing afterwards"
 
-    # The chain's target may not carry an IfCondition. A false condition does not
-    # make the action a no-op — it makes it never start, so ProcessExited never
-    # fires and every entity in on_exit is dropped. The launch would come up
-    # empty on `use_cpu_affinity:=false`, which is why the robot launches pass
-    # gated=False and hand the flag to the script as argv instead (#405).
+    # No IfCondition on the chain's target: a false one means it never starts, so
+    # ProcessExited never fires and everything in on_exit is dropped (#405).
     assert shield.condition is None, (
         f"{filename} [{combo_id}] gates the cpu-shield action with a condition "
         "while other actions wait for its exit — when that condition is false "
@@ -1042,16 +880,10 @@ def test_pinning_starts_only_after_the_cpu_shield(filename, combo_id, overrides)
         "Use gated=False + pin_enabled=... so the script no-ops with exit 0."
     )
 
-    # Nothing that spawns or pins may sit beside the shield. OpaqueFunctions are
-    # named because two of them legitimately stay top-level: the session dir has
-    # to exist before anything reads it (#402), and tracing is opt-in and
-    # unpinned.
-    # ``launch_setup`` is the sim launches' single top-level OpaqueFunction —
-    # the container whose *output* the scan above already expanded, not an
-    # action that starts anything. The robot launches' UR-driver body is
-    # ``_launch_setup`` (leading underscore, a different function) and is NOT
-    # exempt: it is exactly what has to move behind the shield. If either is
-    # ever renamed this list stops matching and the test fails loudly.
+    # Nothing that spawns or pins may sit beside the shield. Exempt by name: the
+    # session dir opens first (#402), tracing is opt-in and unpinned, and the
+    # sims' ``launch_setup`` output was expanded above. The robot launches'
+    # ``_launch_setup`` (UR driver) is deliberately NOT exempt.
     top_level_ok = {"launch_setup", "_open_session", "_build_trace_action"}
     beside = []
     for entity in top:
@@ -1087,10 +919,8 @@ def _shipped_switch(profile: str, filename: str, key: str) -> bool:
 @pytest.mark.parametrize(("side", "profile"), [("right", "p2"), ("left", "p2_left")])
 @pytest.mark.parametrize("enable_logging", ["", "true", "false"])
 def test_robot_p2_enable_logging_reaches_both_processes(side, profile, enable_logging):
-    """`enable_logging:=false` is the field switch for the high-rate CSVs: it must
-    reach the controller's `enable_logging` and the hand driver's
-    `enable_timing_log`, or a PC that relies on it fills its disk. Empty must be
-    the side's own YAML value, so a hand-edited file still holds."""
+    """`enable_logging:=false` (field switch for the high-rate CSVs) must reach the
+    controller and the hand driver, else the disk fills; empty keeps the side's YAML."""
     overrides = {"use_cpu_affinity": "false", "side": side}
     if enable_logging:
         overrides["enable_logging"] = enable_logging
@@ -1107,8 +937,8 @@ def test_robot_p2_enable_logging_reaches_both_processes(side, profile, enable_lo
 
 
 def test_robot_p2_empty_enable_logging_keeps_a_yaml_that_turned_it_off(monkeypatch):
-    """The case the shipped files cannot show (both ship true): a YAML set to
-    false stays false under the default empty argument."""
+    """Not visible from the shipped files (both true): a YAML set to false stays
+    false under the default empty argument."""
     module = _load_launch_module("robot_p2.launch.py")
     real = module._load_hand_params
 
@@ -1118,13 +948,7 @@ def test_robot_p2_empty_enable_logging_keeps_a_yaml_that_turned_it_off(monkeypat
         return params
 
     monkeypatch.setattr(module, "_load_hand_params", logging_off)
-    description = module.generate_launch_description()
-    context = _seeded_context(description, {"use_cpu_affinity": "false"})
-    nodes = {
-        entity._Node__node_name: entity
-        for entity in _walk(description.entities, context)
-        if hasattr(entity, "_Node__node_name")
-    }
+    nodes, context = _nodes_by_name({"use_cpu_affinity": "false"}, "robot_p2.launch.py")
     controller = _override_values(nodes["integrated_rt_controller"], context)
     driver = _override_values(nodes["udp_hand_node"], context)
     assert controller.get("enable_logging") is False, controller
@@ -1132,8 +956,6 @@ def test_robot_p2_empty_enable_logging_keeps_a_yaml_that_turned_it_off(monkeypat
 
 
 def _teleop_include(filename: str, overrides: dict[str, str]):
-    from launch.actions import IncludeLaunchDescription
-
     description = _load_launch_module(filename).generate_launch_description()
     context = _seeded_context(description, overrides)
     includes = [

@@ -1,18 +1,17 @@
-"""Unit tests for demo_controller_gui hand-preset length validation.
+"""demo GUI hand presets (pure Python, no Tk).
 
-Pure-Python (no Tk): exercises ``config.preset_hand_targets`` (the publish
-guard) and ``config.default_presets_for`` (robot-appropriate defaults). The
-regression guard for issue #137 finding 3: a preset's positions_deg length
-must equal the active hand DoF, or the hand target is rejected rather than
-publishing a RobotTarget with mismatched joint_names / joint_target lengths.
+#137 finding 3: a preset whose positions_deg length differs from the hand DoF is refused,
+not published as a RobotTarget with mismatched joint_names / joint_target.
 """
 
 import json
 import math
+import types
 from pathlib import Path
 
 import pytest
 import yaml
+from gui_fakes import FakeVar, bind as _bind, demo_gui as _gui
 
 from integrated_bringup.demo_gui import config
 from integrated_bringup.demo_gui.config import (
@@ -25,31 +24,24 @@ from integrated_bringup.demo_gui.discovery import (
     P2_MIRROR_SIGNS,
     ROBOT_PROFILES,
     RobotProfile,
-    RobotShape,
 )
 
 _CONFIG = Path(__file__).resolve().parents[1] / "config"
 
 
-def test_default_presets_10dof_lengths():
-    presets = default_presets_for(10)
+@pytest.mark.parametrize("dof", [10, 16], ids=["10dof", "16dof"])
+def test_default_presets_lengths(dof):
+    presets = default_presets_for(dof)
     assert presets  # non-empty
     for name, data in presets.items():
-        assert len(data["positions_deg"]) == 10, name
-
-
-def test_default_presets_16dof_lengths():
-    presets = default_presets_for(16)
-    assert presets
-    for name, data in presets.items():
-        assert len(data["positions_deg"]) == 16, name
+        assert len(data["positions_deg"]) == dof, name
 
 
 def test_default_presets_returns_deep_copy():
     a = default_presets_for(10)
     a["open_flat"]["positions_deg"][0] = 99.0
     b = default_presets_for(10)
-    # mutating one result must not leak into the module constant / next call
+    # must not leak into the module constant
     assert b["open_flat"]["positions_deg"][0] == 0.0
 
 
@@ -76,17 +68,7 @@ def test_default_presets_pass_their_own_guard():
             assert preset_hand_targets(data, hand_dof) is not None, name
 
 
-def test_leap_defaults_match_profile_hand_dof():
-    # end-to-end: the 16-DoF defaults line up with the iiwa7_leap profile shape
-    shape = RobotShape.default_iiwa7_leap()
-    for name, data in default_presets_for(shape.hand_dof).items():
-        assert preset_hand_targets(data, shape.hand_dof) is not None, name
-
-
-# ── p2: a 10-joint hand that is not the 10-DoF roster's hand ─────────────────
-
-
-# Both hands of the pair, one profile each (p2 = the right hand).
+# p2: a 10-joint hand that is not the 10-DoF roster's hand. p2 = the right hand.
 @pytest.fixture(params=["p2", "p2_left"])
 def p2_robot(request) -> str:
     return request.param
@@ -107,8 +89,7 @@ def test_p2_has_its_own_roster_of_the_right_length(p2_robot):
 
 
 def test_p2_mid_pose_is_the_simulators_initial_qpos(p2_robot):
-    """The roster's flexed pose is a pose the hand is known to reach, not
-    numbers written for another hand."""
+    """The flexed pose is one this hand is known to reach, not another hand's numbers."""
     scope, hand_dof = _p2(p2_robot)
     sim = yaml.safe_load((_CONFIG / p2_robot / "mujoco_simulator.yaml").read_text())
     found = []
@@ -130,9 +111,8 @@ def test_p2_mid_pose_is_the_simulators_initial_qpos(p2_robot):
 
 
 def test_p2_roster_never_asks_a_joint_past_the_side_it_flexes_toward(p2_robot):
-    """Sign per joint = the sign of the simulator's mid pose (0 = either). The
-    10-DoF roster fails this on the joints that flex negative, which is why p2
-    may not inherit it once its limits stop being one-sided."""
+    """Per joint, the sign of the sim's mid pose (0 = either). The 10-DoF roster fails
+    this on negative-flexing joints, so p2 may not inherit it."""
     scope, hand_dof = _p2(p2_robot)
     presets = default_presets_for(hand_dof, scope)
     mid = presets["mid_pose"]["positions_deg"]
@@ -171,9 +151,6 @@ def test_only_an_untouched_generic_file_is_replaced(p2_robot):
     assert superseded_default_presets(generic, hand_dof, "ur5e_p1b") is None
 
 
-# ── The two hands of the pair: side tag and mirror import ────────────────────
-
-
 def test_each_p2_side_mirrors_from_the_other():
     right, left = RobotProfile.for_robot("p2"), RobotProfile.for_robot("p2_left")
     assert (right.side, left.side) == ("right", "left")
@@ -195,11 +172,8 @@ def _shipped_presets(robot):
 
 
 def test_the_mirror_follows_the_hardware_postures():
-    """The sign vector against the rig's postures as they are shipped now
-    (whatever they hold): a pair recorded as each other's mirror — the same
-    magnitude on every joint — is reproduced exactly, and on every other
-    same-named pair each joint clear of zero points the way the mirror says.
-    A joint near zero cannot tell the sign apart."""
+    """The sign vector against the shipped postures: an exact-magnitude pair is reproduced,
+    otherwise each joint clear of zero (near zero cannot tell) agrees in sign."""
     right, left = _shipped_presets("p2"), _shipped_presets("p2_left")
     if right is None or left is None:
         pytest.skip("a p2 hand ships no postures")
@@ -287,22 +261,101 @@ def test_a_second_refusal_does_not_overwrite_the_first_set_aside_file(tmp_path):
     assert config.refused_preset_path(path) == path + ".refused.2"
 
 
-def test_the_gui_tags_what_it_saves_and_imports_without_publishing():
-    import inspect
-
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    for handler in ("_save_current_as_preset", "_save_target_as_preset"):
-        assert "PRESET_SIDE_KEY" in inspect.getsource(getattr(DemoControllerGUI, handler))
-    imported = inspect.getsource(DemoControllerGUI._import_mirrored_presets)
-    assert "mirror_presets(" in imported
-    assert "publish(" not in imported
-    loader = inspect.getsource(DemoControllerGUI._load_presets)
-    assert "presets_refused_for_side(" in loader
-    assert "refused_preset_path(" in loader
+# Gains panel: read-only rows. app imports Tk, so it is imported inside the tests.
 
 
-# ── Gains panel: read-only rows ──────────────────────────────────────────────
+class _Entry(FakeVar):
+    """The Entry / Label surface the preset and gain paths use."""
+
+    def __init__(self, value=""):
+        super().__init__(value)
+        self.options = {"state": "normal", "text": value}
+
+    def cget(self, key):
+        return self.options[key]
+
+    def config(self, **kwargs):
+        self.options.update(kwargs)
+
+    def delete(self, *_args):
+        self.value = ""
+
+    def insert(self, _index, text):
+        self.value += text
+
+
+def _logger(lines=None):
+    record = (lambda _m: None) if lines is None else lines.append
+    return lambda: types.SimpleNamespace(info=record, warn=record, error=record)
+
+
+def _preset_gui(tmp_path, robot="p2_left"):
+    """The preset store of one p2 hand, saving for real into ``tmp_path``."""
+    profile = RobotProfile.for_robot(robot)
+    sent = []
+    publisher = types.SimpleNamespace(publish=sent.append)
+    gui = types.SimpleNamespace(
+        _profile=profile,
+        _shape=profile.shape,
+        _presets={},
+        _preset_path=str(tmp_path / "hand_presets.json"),
+        _shipped_presets=None,
+        _refresh_preset_tree=lambda: None,
+        get_logger=_logger(),
+        hand_cmd_pub=publisher,
+        robot_cmd_pub=publisher,
+        sent=sent,
+    )
+    _bind(gui, "_save_presets_to_file", "_confirm_preset_overwrite", "_mirror_profile")
+    return gui
+
+
+@pytest.mark.parametrize("handler", ["_save_current_as_preset", "_save_target_as_preset"])
+def test_a_saved_preset_is_tagged_with_this_hand(tmp_path, handler):
+    """Untagged, the other hand's GUI would accept and play it unmirrored."""
+    gui = _preset_gui(tmp_path)
+    dof = gui._shape.hand_dof
+    gui._preset_name_entry = FakeVar("mine")
+    gui._preset_time_entry = FakeVar("1.0")
+    gui._preset_type_var = FakeVar("close")
+    gui._preset_include_robot_var = FakeVar(False)
+    gui._hand_target_entries = [FakeVar("1.0")] * dof
+    gui.current_hand_positions = [0.0] * dof
+
+    getattr(_gui(), handler)(gui)
+
+    saved = json.loads(Path(gui._preset_path).read_text())
+    assert saved["mine"][config.PRESET_SIDE_KEY] == "left"
+
+
+def test_import_mirrors_into_this_hand_and_publishes_nothing(tmp_path, monkeypatch):
+    """Import edits the store only: a mirrored posture moves the hand when sent, not before."""
+    from integrated_bringup.demo_gui import app
+
+    source = {"pose": {"positions_deg": [10.0] * 10, "grasp_time": 1.0, "side": "right"}}
+    source_path = tmp_path / "other_hand.json"
+    source_path.write_text(json.dumps(source))
+    monkeypatch.setattr(app, "_resolve_preset_path", lambda _token: str(source_path))
+    gui = _preset_gui(tmp_path)
+
+    _gui()._import_mirrored_presets(gui)
+
+    pose = json.loads(Path(gui._preset_path).read_text())["pose"]
+    assert pose["positions_deg"] == [10.0 * s for s in P2_MIRROR_SIGNS]
+    assert pose[config.PRESET_SIDE_KEY] == "left"
+    assert gui.sent == []
+
+
+def test_loading_the_other_hands_file_refuses_it_and_sets_it_aside(tmp_path):
+    gui = _preset_gui(tmp_path)
+    theirs = json.dumps({"theirs": {"positions_deg": [0.0] * 10, "side": "right"}})
+    Path(gui._preset_path).write_text(theirs)
+
+    loaded = _gui()._load_presets(gui)
+
+    assert "theirs" not in loaded
+    assert Path(gui._preset_path + ".refused").read_text() == theirs
+    assert json.loads(Path(gui._preset_path).read_text()) == loaded
 
 
 def test_read_only_rows_follow_the_dispatch_row_by_row():
@@ -326,29 +379,111 @@ def test_read_only_rows_follow_the_dispatch_row_by_row():
     assert read_only_gain_rows("no_such_controller") == []
 
 
-def test_apply_does_not_mirror_a_row_it_did_not_send():
-    """A read-only cap is skipped on Apply; the mirror must skip it too, or
-    "Currently Applied" shows whatever sat in that entry."""
-    import inspect
+_CTRL = "demo_joint_controller"  # has read-only cap rows between writable ones
 
-    from integrated_bringup.demo_gui.app import DemoControllerGUI as gui
 
-    apply = inspect.getsource(gui._publish_gains)
-    assert "None if row_read_only else" in apply and "read_only_gain_rows(ctrl)" in apply
-    mirror = inspect.getsource(gui._show_applied_gains)
-    assert "if values is None:" in mirror
-    # A refusal reaches the panel, not only the log.
-    assert apply.count("self._set_gains_result") >= 4
-    assert "refused, nothing applied" in apply
+def _gains_gui(client):
+    defs = config.GAIN_DEFS[_CTRL]
+    panel = {
+        "entries": [[_Entry("1") for _ in range(size)] for _l, size, *_ in defs],
+        "applied_labels": [[_Entry("old") for _ in range(size)] for _l, size, *_ in defs],
+        "is_bool": [is_bool for _l, _s, _d, is_bool, _g in defs],
+    }
+    gui = types.SimpleNamespace(
+        selected_ctrl=FakeVar(_CTRL),
+        _gain_entries=panel["entries"],
+        _gain_is_bool=panel["is_bool"],
+        _gains_panels={_CTRL: panel},
+        _tauff_source_combos={},
+        _gains_result_var=FakeVar(),
+        _gains_result_label=_Entry(),
+        _catalog=types.SimpleNamespace(display_label=lambda _k: "Joint"),
+        _get_param_client=lambda _c: client,
+        root=types.SimpleNamespace(after=lambda _ms, fn, *args: fn(*args)),
+        get_logger=_logger(),
+    )
+    _bind(gui, "_show_applied_gains", "_set_gains_result", "_fill_gains_from_data")
+    return gui
+
+
+def _answered(response):
+    """A future that is already done; ``response`` may be the exception it raises."""
+
+    def _result():
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    future = types.SimpleNamespace(result=_result)
+    future.add_done_callback = lambda cb: cb(future)
+    return future
+
+
+def _applied_texts(gui):
+    return [
+        [label.cget("text") for label in row] for row in gui._gains_panels[_CTRL]["applied_labels"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        (types.SimpleNamespace(successful=True, reason=""), "applied "),
+        (types.SimpleNamespace(successful=False, reason="too big"), "nothing applied: too big"),
+        (RuntimeError("cm died"), "apply failed: cm died"),
+        (None, "unavailable"),  # parameter services not up
+    ],
+    ids=["accepted", "refused", "failed", "unavailable"],
+)
+def test_apply_reports_on_the_panel_and_mirrors_only_what_was_accepted(answer, shown):
+    """The mirror must not show a refused value, nor a read-only cap that was not sent."""
+    response = answer if isinstance(answer, Exception) else types.SimpleNamespace(result=answer)
+    client = types.SimpleNamespace(
+        services_are_ready=lambda: answer is not None,
+        set_parameters_atomically=lambda _params: _answered(response),
+    )
+    gui = _gains_gui(client)
+
+    _gui()._publish_gains(gui)
+
+    assert shown in gui._gains_result_var.get()
+    accepted = getattr(answer, "successful", False)
+    for texts, read_only in zip(_applied_texts(gui), read_only_gain_rows(_CTRL), strict=True):
+        assert all((t == "old") is (read_only or not accepted) for t in texts), texts
 
 
 def test_load_gain_fills_the_panel_it_asked_for_and_its_mirror():
-    import inspect
+    """The answer is late: it must land in the asked controller's panel even after the
+    selection moved on, read-only caps included."""
+    dispatch = config.GAIN_PARAM_DISPATCH[_CTRL]
+    sizes = [size for _l, size, *_ in config.GAIN_DEFS[_CTRL]]
+    values = [
+        types.SimpleNamespace(
+            double_value=2.0,
+            double_array_value=[2.0] * size,
+            integer_value=2,
+            bool_value=True,
+            string_value="",
+        )
+        for size in sizes
+    ]
+    assert len(values) == len(dispatch)
+    replies = []
+    future = types.SimpleNamespace(
+        result=lambda: types.SimpleNamespace(values=values), add_done_callback=replies.append
+    )
+    client = types.SimpleNamespace(
+        services_are_ready=lambda: True, get_parameters=lambda _names: future
+    )
+    gui = _gains_gui(client)
 
-    from integrated_bringup.demo_gui.app import DemoControllerGUI as gui
+    _gui()._request_load_gains(gui)
+    gui.selected_ctrl.set("demo_task_controller")
+    replies[0](future)
 
-    load = inspect.getsource(gui._request_load_gains)
-    assert "self._fill_gains_from_data, ctrl, flat" in load
-    fill = inspect.getsource(gui._fill_gains_from_data)
-    assert "self._gains_panels.get(ctrl)" in fill
-    assert "_set_entry_text(" in fill and "self._show_applied_gains(ctrl, rows)" in fill
+    panel = gui._gains_panels[_CTRL]
+    for row, texts, is_bool in zip(
+        panel["entries"], _applied_texts(gui), panel["is_bool"], strict=True
+    ):
+        assert [e.get() for e in row] == ([1] if is_bool else ["2.0000"] * len(row))
+        assert texts == (["ON"] if is_bool else ["2.0000"] * len(row))

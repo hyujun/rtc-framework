@@ -1,48 +1,26 @@
 // ── What the QP CLIK does across the ball envelope ──────────────────────────
+// The tracking suite asks whether the law converges on ONE catch; this one how
+// its task-space POSITION and AXIS performance move as the ball changes.
 //
-// The tracking suite answers "does the law converge on ONE catch". This one asks
-// how its task-space POSITION and AXIS performance move as the ball changes,
-// which is the question the catchability maps leave open: they say
-// which catch poses are reachable, not how well the law reaches them when the
-// ball gives it less time and a different approach direction.
+// The ball enters the law in two places only: t_c (the γ ramp spans
+// [plan, t_c], and t_c = L/v here) and, with γ_f > 0, the SAMPLE the reference
+// blends toward. γ_f = 0 would measure the same step response 36 times.
+// The approach axis a_d leans toward −v̂ by a BOUNDED angle (kMaxTiltDeg): the
+// full −v̂ demands a reorientation that is a reachability question (the
+// planner's), and the error then FALLS as the ball gets faster.
 //
-// WHERE THE BALL ENTERS THE LAW. Two places, and only two:
-//   * `t_c` — the γ ramp spans [plan, t_c], so a faster ball is a
-//     shorter ramp. Here t_c = L/v with L the detection-to-catch distance, so
-//     speed sets the time budget directly.
-//   * the SAMPLE — with γ_f > 0 the reference blends toward the ball's own
-//     position and velocity at the lead instant, so the trajectory's direction
-//     and speed enter the target, not just the endpoint.
-// The approach axis `a_d` leans the palm TOWARD −v̂ — opposing the incoming
-// ball — but by a BOUNDED angle (`kMaxTiltDeg`). Taking −v̂ outright is what a
-// first version of this sweep did, and it measured the wrong thing: it demands
-// a 42–87° reorientation from the arm's start pose, which is a REACHABILITY
-// question (the catchability map and the planner answer it) and not a
-// question about how well the QP tracks. The symptom was unmistakable — the
-// end-to-end error FELL as the ball got faster (280 mm at 2 m/s, 114 mm at
-// 4.85 m/s), because a faster ball simply gave the diverging axis task less
-// time to drag the hand away. A planner picks a pose it can hold; this sweep
-// gives the law the same courtesy and then asks how well it gets there.
+// THE PROFILE IS THE SHIPPED ONE (ur5e_p1b reference gains, ω = 10, ~0.4 s
+// settling). The fast end gives it less than that, which is a result, not a
+// failure: assertions are about SOLVER HEALTH (convergence, boxes, budget), the
+// errors go to a CSV.
 //
-// γ_f = 0 would drop the ball out of the dynamics entirely and the
-// sweep would measure the same step response 36 times.
-//
-// THE PROFILE IS THE SHIPPED ONE. `ur5e_p1b`'s reference gains (ω = 10, v_max
-// 3.5, a_max 30) rather than the tracking suite's faster ω = 20 — the question is
-// about the law that is deployed. ω = 10 is a ~0.4 s settling time, and the
-// fast end of this sweep gives it less than that, which is a result and not a
-// test failure. The assertions below are therefore about SOLVER HEALTH
-// (convergence, boxes, budget), which must hold at every speed, and the errors
-// are written to a CSV for the analysis to read.
-//
-// TWO ERRORS, KEPT APART. `clik_err` is ‖catch frame − the reference the
-// solver was handed this tick‖ — the QP's OWN tracking. `catch_err` is
-// ‖catch frame − p_c‖ at the catch instant — the whole chain. Reporting only
-// the second would blame the solver for a reference that was never going to
-// arrive in time, which is precisely the confusion this file exists to
-// prevent.
+// TWO ERRORS, KEPT APART: `clik_err` = ‖catch frame − reference handed to the
+// solver‖ (the QP's own tracking); `catch_err` = ‖catch frame − p_c‖ at the
+// catch instant (the whole chain). The second alone would blame the solver for a
+// reference that could never arrive in time.
 
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 #include "ur5e_p1b_test_fixture.hpp"
@@ -85,20 +63,15 @@ using namespace std::chrono_literals;
 constexpr ReferenceGains kShipped{/*omega=*/10.0, /*v_max=*/3.5, /*a_max=*/30.0,
                                   /*track_err_abort=*/0.3};
 
-/// How far from the catch point the lane is assumed to pick the ball up. The
-/// time budget is L/v, so this constant is what turns "speed" into "seconds".
-/// 1.2 m is the shipped sim's own order of magnitude (spawn 0.49 m behind the
-/// base, catch 0.57 m in front of it).
+/// Assumed detection-to-catch distance L: turns "speed" into "seconds" (L/v).
+/// The shipped sim's order of magnitude.
 constexpr double kDetectRangeM = 1.2;
 
-/// How far the palm is allowed to lean toward the incoming ball. A catch pose
-/// is chosen by the planner from the reachable set, so the axis task here is
-/// ball-derived in DIRECTION and bounded in magnitude — see the header note.
+/// How far the palm may lean toward the incoming ball — see the header note.
 constexpr double kMaxTiltDeg = 25.0;
 
-/// γ_f. 0.25 is large enough that the
-/// ball's velocity is visible in the reference without making the terminal
-/// relative speed unphysical for a 57 g ball.
+/// γ_f: large enough to show the ball's velocity in the reference without an
+/// unphysical terminal relative speed for a 57 g ball.
 constexpr double kGammaF = 0.25;
 
 /// The sweep axes. Speeds span the shipped sim's projectile (2.0 m/s) to the
@@ -129,10 +102,8 @@ struct CaseResult {
 class ClikSweepTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // The controller's clock and this file's stamps: stepped one control
-    // period per tick, not slept through. The sweep measures the law on the
-    // tick grid; the solve-time budget it asserts is the solver's own
-    // measurement, not this clock.
+    // Controller clock stepped one period per tick, not slept through; the
+    // asserted solve budget is the solver's own measurement.
     FakeSteadyClock::Restart();
     node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_clik_sweep");
     builder_ = SharedCatchFrameBuilder();
@@ -179,23 +150,15 @@ class ClikSweepTest : public ::testing::Test {
         axis.norm() < 1e-9 ? z0 : (Eigen::AngleAxisd(tilt, axis.normalized()) * z0).normalized();
     const double t_c = kDetectRangeM / speed;
 
-    ctrl_ = std::make_unique<DemoCatchingController>("");
-    ctrl_->SetClockForTesting(&FakeSteadyClock::Now);
-    ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
-    ctrl_->SetSharedModelBuilder(builder_);
-    ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+    CreateController();
     const rclcpp_lifecycle::State prev;
     YAML::Node yaml = YAML::Load(TrackingYaml(topic_, p_c, a_d, kGammaF, t_c, kShipped));
-    // This sweep measures the SOLVER across the ball envelope, up to the catch
-    // instant; the supervisor's own gates are not what it is about, and
-    // two of them would end cases before they measured anything:
-    //  - admission (g) refuses a plan whose t_c is inside T_freeze, and the
-    //    fast balls here are caught 0.25 s after detection — inside the
-    //    fixture's 0.36 s. The hand's closure time is what sets that window
-    //    (T_freeze >= T_close_e2e + T_arm + h), and the hand plays no part in
-    //    a CLIK sweep, so both are shortened to fit the fastest ball;
-    //  - REF_SATURATED would abort the approaches whose saturation this sweep
-    //    RECORDS (r.ref_saturated) rather than obeys.
+    // This measures the SOLVER up to the catch instant, so two supervisor gates
+    // that would end cases early are relaxed:
+    //  - admission (g) refuses t_c inside T_freeze (fast balls are caught 0.25 s
+    //    after detection, fixture 0.36 s); the hand's closure time sets that
+    //    window and plays no part here, so both are shortened;
+    //  - REF_SATURATED would abort approaches whose saturation is RECORDED.
     yaml["catching"]["robot"]["hand"]["T_close_e2e"] = 0.1;
     yaml["catching"]["planner"]["freeze"]["T_freeze"] = 0.2;
     yaml["catching"]["supervisor"]["sat_ticks"] = 1000000;
@@ -206,23 +169,8 @@ class ClikSweepTest : public ::testing::Test {
         << "precondition: the planner wakes on the real clock (SetClockForTesting)";
     node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
 
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
-
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    state.devices[0].num_channels = kUr5eArmDof;
-    state.devices[0].valid = true;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      state.devices[0].positions[static_cast<std::size_t>(i)] =
-          kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    state.devices[1].num_channels = integrated_bringup::testfx::kP1bHandDof;
-    state.devices[1].valid = true;
+    StartPublisher();
+    ControllerState state = HomeState();
 
     CaseResult r{};
     r.speed = speed;
@@ -231,10 +179,8 @@ class ClikSweepTest : public ::testing::Test {
     r.t_c_s = t_c;
     r.axis_demand_deg = tilt * 180.0 / M_PI;
 
-    // The catch INSTANT in this test's own clock. The plan is built on the
-    // tick the supervisor first has a usable prediction, so the absolute t_c
-    // is pinned there rather than at SetUp: pinning it earlier would measure
-    // the bring-up ticks as if the ball had been flying through them.
+    // The catch instant on this test's clock, pinned on the tick the supervisor
+    // first has a plan (pinning at SetUp would count bring-up as ball flight).
     std::int64_t t_c_abs = 0;
     std::array<double, 64> commanded{};
     double solve_us_sum = 0.0;
@@ -243,11 +189,8 @@ class ClikSweepTest : public ::testing::Test {
 
     for (int tick = 0; tick < max_ticks; ++tick) {
       if (tick % 10 == 0) {
-        // The ball is a LINE THROUGH p_c AT t_c. Its origin is recomputed on
-        // every publish from the current clock, because the cloud's samples
-        // start at the message stamp — republishing a fixed origin would make
-        // the ball jump backwards every 10 ticks and the measured error would
-        // be an artefact of the fixture.
+        // A LINE THROUGH p_c AT t_c, origin recomputed per publish: samples
+        // start at the message stamp, so a fixed origin would jump the ball back.
         const std::int64_t now = FakeSteadyClock::Now();
         const double to_catch = t_c_abs == 0 ? t_c : static_cast<double>(t_c_abs - now) * 1e-9;
         const Eigen::Vector3d p0 = p_c - v_ball * to_catch;
@@ -256,29 +199,13 @@ class ClikSweepTest : public ::testing::Test {
         spec.sequence = static_cast<std::uint64_t>(tick / 10) + 1;
         spec.p0 = {p0.x(), p0.y(), p0.z()};
         spec.vel = {v_ball.x(), v_ball.y(), v_ball.z()};
-        auto msg = integrated_bringup::testing::MakeCloud(spec);
-        const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                      std::chrono::system_clock::now().time_since_epoch())
-                                      .count() -
-                                  5'000'000;
-        msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-        msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-        pub_->publish(msg);
-        for (int i = 0; i < 8; ++i) {
-          executor_->spin_some(2ms);
-        }
+        PublishCloud(spec);
       }
 
       state.iteration += 1;
       state.t_relative_s = static_cast<double>(state.iteration) * kDt;
       const ControllerOutput out = ctrl_->Compute(state);
-      if (out.devices[0].num_channels >= kUr5eArmDof) {
-        for (int i = 0; i < kUr5eArmDof; ++i) {
-          const auto ui = static_cast<std::size_t>(i);
-          commanded[ui] = out.devices[0].commands[ui];
-          state.devices[0].positions[ui] = out.devices[0].commands[ui];  // perfect servo
-        }
-      }
+      ApplyCommands(out, commanded, state);
 
       const auto rec = ctrl_->GetLastTickRecord();
       if (t_c_abs == 0 && rec.plan_valid) {
@@ -332,6 +259,47 @@ class ClikSweepTest : public ::testing::Test {
     executor_.reset();
     ctrl_.reset();
     return r;
+  }
+
+  // Controller on the fake clock with the catch-frame model and device configs.
+  void CreateController() {
+    ctrl_ = std::make_unique<DemoCatchingController>("");
+    ctrl_->SetClockForTesting(&FakeSteadyClock::Now);
+    ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
+    ctrl_->SetSharedModelBuilder(builder_);
+    ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+  }
+
+  void StartPublisher() {
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
+  }
+
+  // Arm at home, both devices valid.
+  static ControllerState HomeState() {
+    return integrated_bringup::testfx::MakeArmHandState(
+        kUr5eHome, integrated_bringup::testfx::kP1bHandDof, kDt);
+  }
+
+  // Publishes `spec` stamped 5 ms in the past and lets the subscription drain.
+  void PublishCloud(const integrated_bringup::testing::CloudSpec& spec) {
+    auto msg = integrated_bringup::testing::MakeCloud(spec);
+    integrated_bringup::testing::StampFromWallClock(msg, 5'000'000);
+    pub_->publish(msg);
+    for (int i = 0; i < 8; ++i) {
+      executor_->spin_some(2ms);
+    }
+  }
+
+  // Perfect servo: the arm is where it was commanded on the next tick.
+  static void ApplyCommands(const ControllerOutput& out, std::array<double, 64>& commanded,
+                            ControllerState& state) {
+    if (out.devices[0].num_channels >= kUr5eArmDof) {
+      for (int i = 0; i < kUr5eArmDof; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        commanded[ui] = out.devices[0].commands[ui];
+        state.devices[0].positions[ui] = out.devices[0].commands[ui];
+      }
+    }
   }
 
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
@@ -390,11 +358,8 @@ TEST_F(ClikSweepTest, TheSolverStaysHealthyAcrossTheBallEnvelope) {
   csv.close();
   std::cout << "clik sweep written to " << path << "\n";
 
-  // SOLVER HEALTH holds at every point of the envelope. These are the claims
-  // that must not depend on the ball: a QP that stops converging, or that
-  // leaves its budget, is broken whatever the trajectory was. The ERRORS are
-  // not asserted here — they are the measurement, and pinning them would turn
-  // a characterisation into a tautology.
+  // SOLVER HEALTH holds at every point whatever the trajectory was. The errors
+  // are the measurement; asserting them would be a tautology.
   for (const CaseResult& r : results) {
     SCOPED_TRACE("v=" + std::to_string(r.speed) + " el=" + std::to_string(r.elevation_deg) +
                  " az=" + std::to_string(r.azimuth_deg));
@@ -407,19 +372,12 @@ TEST_F(ClikSweepTest, TheSolverStaysHealthyAcrossTheBallEnvelope) {
 }
 
 TEST_F(ClikSweepTest, HowLongTheShippedLawNeedsForOneCatchPose) {
-  // The sweep above reports 10-14 cm at the catch instant and the trace says
-  // why: the arm moves about as far as the reference does, but not in the same
-  // DIRECTION, because the approach-axis row is pulling it. The catch frame
-  // sits 0.145 m from the palm, so a 25 deg reorientation sweeps it ~6 cm all
-  // by itself — the two task rows are geometrically coupled and the QP is
-  // compromising between them, exactly as its weights ask it to.
-  //
-  // That leaves one number the sweep cannot give, because every case there
-  // stops at t_c: how long the shipped law needs to finish. Without it the
-  // sweep's errors read as "the law is bad" instead of "the ball is not giving
-  // it enough time", and those call for opposite work — retuning versus
-  // planning the catch earlier. So this case runs ONE representative pose to
-  // convergence and reports the settling time.
+  // The sweep reads 10-14 cm at the catch instant: the approach-axis row pulls
+  // the arm off the reference's direction (the catch frame is 0.145 m from the
+  // palm, so 25 deg alone sweeps ~6 cm; the two task rows are coupled). Every
+  // sweep case stops at t_c, so this one runs a representative pose to
+  // convergence: without the settling time "the law is bad" cannot be told from
+  // "the ball gives it too little time" (retune vs plan the catch earlier).
   const double el = 35.0 * M_PI / 180.0;
   const Eigen::Vector3d dir{std::cos(el), 0.0, -std::sin(el)};
   const Eigen::Vector3d p_c = start_pose_.translation() + Eigen::Vector3d(0.06, 0.05, 0.03);
@@ -429,17 +387,10 @@ TEST_F(ClikSweepTest, HowLongTheShippedLawNeedsForOneCatchPose) {
   const Eigen::Vector3d a_d =
       (Eigen::AngleAxisd(kMaxTiltDeg * M_PI / 180.0, axis) * z0).normalized();
 
-  ctrl_ = std::make_unique<DemoCatchingController>("");
-  ctrl_->SetClockForTesting(&FakeSteadyClock::Now);
-  ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
-  ctrl_->SetSharedModelBuilder(builder_);
-  ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+  CreateController();
   const rclcpp_lifecycle::State prev;
-  // gamma_f = 0 here: this case is about the LAW's settling time, so the ball
-  // is taken out of the dynamics and the catch point is a
-  // static attractor. Leaving it in would measure the chase as well.
-  // t_c beyond the 3 s run: the catch instant ends the approach
-  // (DECEL at t_c), and this case measures how long the law needs to arrive.
+  // γ_f = 0 makes the catch point a static attractor (the LAW's settling time,
+  // not the chase), and t_c is beyond the 3 s run: DECEL at t_c ends the approach.
   YAML::Node yaml = YAML::Load(TrackingYaml(topic_, p_c, a_d, /*gamma_f=*/0.0,
                                             /*t_c_offset_s=*/5.0, kShipped));
   ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
@@ -448,23 +399,8 @@ TEST_F(ClikSweepTest, HowLongTheShippedLawNeedsForOneCatchPose) {
   ASSERT_EQ(ctrl_->GetPlannerThread(), nullptr)
       << "precondition: the planner wakes on the real clock (SetClockForTesting)";
   node_->set_parameter(rclcpp::Parameter(integrated_bringup::kCatchingEnableParam, true));
-  executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-  executor_->add_node(node_->get_node_base_interface());
-  rclcpp::QoS qos{rclcpp::KeepLast(1)};
-  qos.best_effort();
-  pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
-
-  ControllerState state{};
-  state.num_devices = 2;
-  state.dt = kDt;
-  state.devices[0].num_channels = kUr5eArmDof;
-  state.devices[0].valid = true;
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    state.devices[0].positions[static_cast<std::size_t>(i)] =
-        kUr5eHome[static_cast<std::size_t>(i)];
-  }
-  state.devices[1].num_channels = integrated_bringup::testfx::kP1bHandDof;
-  state.devices[1].valid = true;
+  StartPublisher();
+  ControllerState state = HomeState();
 
   std::array<double, 64> commanded{};
   double t_pos_1mm = -1.0;
@@ -477,28 +413,12 @@ TEST_F(ClikSweepTest, HowLongTheShippedLawNeedsForOneCatchPose) {
       spec.sequence = static_cast<std::uint64_t>(tick / 10) + 1;
       spec.p0 = {p_c.x(), p_c.y(), p_c.z()};
       spec.vel = {0.0, 0.0, 0.0};
-      auto msg = integrated_bringup::testing::MakeCloud(spec);
-      const std::int64_t wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                    std::chrono::system_clock::now().time_since_epoch())
-                                    .count() -
-                                5'000'000;
-      msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-      msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
-      pub_->publish(msg);
-      for (int i = 0; i < 8; ++i) {
-        executor_->spin_some(2ms);
-      }
+      PublishCloud(spec);
     }
     state.iteration += 1;
     state.t_relative_s = static_cast<double>(state.iteration) * kDt;
     const ControllerOutput out = ctrl_->Compute(state);
-    if (out.devices[0].num_channels >= kUr5eArmDof) {
-      for (int i = 0; i < kUr5eArmDof; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        commanded[ui] = out.devices[0].commands[ui];
-        state.devices[0].positions[ui] = out.devices[0].commands[ui];
-      }
-    }
+    ApplyCommands(out, commanded, state);
     const pinocchio::SE3 pose = oracle_->PoseAt(arm_names_, commanded, kUr5eArmDof);
     const double pos_err = (pose.translation() - p_c).norm();
     const double ax_err =
@@ -522,10 +442,8 @@ TEST_F(ClikSweepTest, HowLongTheShippedLawNeedsForOneCatchPose) {
             << "  final position error : " << pos_err * 1000.0 << " mm\n"
             << "  final axis error     : " << ax_err << " deg\n";
 
-  // It CONVERGES — that is the claim the sweep's errors have to be read
-  // against. The thresholds are loose on purpose: this case exists to say
-  // "given enough time the law arrives", not to pin a settling time that a
-  // gain change would have to chase.
+  // Loose on purpose: "given enough time the law arrives", not a settling-time
+  // pin that a gain change would have to chase.
   EXPECT_LT(pos_err, 2e-3) << "the law did not converge in 3 s";
   EXPECT_LT(ax_err, 1.0) << "the axis did not converge in 3 s";
   EXPECT_GT(t_pos_1mm, 0.0) << "position never reached 1 mm";

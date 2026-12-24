@@ -1,12 +1,9 @@
-// The shipped g1_p1b capsule spec (config/g1_p1b/collision_capsules.yaml) on
-// the profile's segment model (`g1`, 17 joints, the catch frame on the right
-// hand): it binds (every link a BODY frame of the tree model, every pair
-// across two joints, the ball capsules off the catching arm), the real
-// model's ∇_q d passes the central-difference gate in the separated and the
-// penetrating range (radii doubled for the latter), and the per-joint lever
-// bound holds. The model is the profile's TEST model (robot_descriptions' G1
-// body with the synthetic p1b_surrogate hand, g1_p1b_test_fixture.hpp): the
-// body links are the real ones, the right-hand capsule is the surrogate's.
+// The shipped g1_p1b capsule spec (config/g1_p1b/collision_capsules.yaml) on the profile's
+// segment model (`g1`, 17 joints, catch frame on the right hand): it binds (every link a
+// BODY frame, every pair across two joints, ball capsules off the catching arm), ∇_q d
+// passes the central-difference gate separated and penetrating (radii doubled), and the
+// per-joint lever bound holds. The model is the profile's TEST model
+// (g1_p1b_test_fixture.hpp): real G1 body links, synthetic p1b_surrogate right hand.
 #include "capsule_fd_gate.hpp"
 #include "g1_p1b_test_fixture.hpp"
 #include "rtc_urdf_bridge/collision/capsule_workspace.hpp"

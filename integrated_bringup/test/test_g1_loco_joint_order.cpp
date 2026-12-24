@@ -1,21 +1,20 @@
-// g1_loco: the body's joint order is one order in all three places that state it
-// (W1-F03 WG-1). The controller indexes the body by position, so a swap anywhere is a
-// mirrored or crossed command, not an error:
+// g1_loco: the body's joint order is one order everywhere it is stated (W1-F03 WG-1). The
+// controller indexes the body by position, so a swap is a mirrored or crossed command, not
+// an error:
 //   (a) the CM model — tree model `g1` of the shipped urdf: block, configuration order
-//   (b) the device rosters — _base.yaml devices.g1.joint_state_names and the simulator's
-//       robot_response.g1.command_joint_names (mujoco_simulator.yaml)
-//   (c) the public test plant (robot_descriptions' hand-less G1 MJCF) — its <actuator>
-//       children in document order (MuJoCo numbers actuators by appearance;
-//       test_g1_floating_stance pins actuator name == joint name), and its `stand`
-//       keyframe's ctrl / qpos lengths. The shipped plant is hand_description's, which a
-//       test here never opens (#952): its actuator order and its keyframe against the
-//       simulator YAML are checked by that package's own check tool (#1244).
-// The comparison is CompareJointOrder, the same one ValidateDevices refuses a roster
-// with at configure (humanoid_model_config.hpp).
+//   (b) the device rosters — _base.yaml devices.g1.joint_state_names and
+//       mujoco_simulator.yaml robot_response.g1.command_joint_names
+//   (c) the public test plant (robot_descriptions' hand-less G1 MJCF) — <actuator> children
+//       in document order (MuJoCo numbers by appearance; test_g1_floating_stance pins
+//       actuator name == joint name) and the `stand` keyframe's ctrl / qpos lengths. The
+//       shipped plant is hand_description's, never opened by a test here (#952): that
+//       package's own check tool covers it (#1244).
+// CompareJointOrder is what ValidateDevices refuses a roster with at configure
+// (humanoid_model_config.hpp).
 //
-// b7_loco is NOT covered: its model is a private asset, and its MJCF interleaves the
-// hands between the arms (the simulator matches by name), so the same test would be
-// red by construction. Its order is checked by hand at bring-up.
+// b7_loco is NOT covered: its model is a private asset whose MJCF interleaves the hands
+// between the arms (matched by name), so this test would be red by construction. Its order
+// is checked by hand at bring-up.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "shipped_catching_bringup_fixture.hpp"
 

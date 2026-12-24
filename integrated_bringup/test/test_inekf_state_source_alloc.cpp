@@ -1,9 +1,6 @@
-// The inekf state source's Update() allocates nothing — neither through
-// `operator new` nor through a C malloc inside pinocchio, Eigen or another
-// library — on every path: before the start, the start, a nominal step, a held
-// sample, the stale hold, a gap and its reset, skew, a refused step, a missing
-// IMU. Own binary: both gates replace process-wide entry points (alloc_gate.hpp,
-// malloc_gate.hpp contract item 1).
+// The inekf state source's Update() allocates nothing (`operator new` and C
+// malloc, libraries included) on any path. Own binary: both gates replace
+// process-wide entry points (alloc_gate.hpp, malloc_gate.hpp contract item 1).
 #include "integrated_bringup/controllers/locomotion/inekf_state_source.hpp"
 #include "locomotion_controller_rig.hpp"
 #include "locomotion_mpc_stub.hpp"

@@ -1,4 +1,4 @@
-// ── The target-frame contract on the controllers that hold it (#779) ─────────
+// The target-frame contract on the controllers that hold it (#779).
 //
 // WBC, Task and Compliance take a task goal for the arm only in the arm's
 // root_link or in scene_world, and refuse — counted, through the base's
@@ -114,6 +114,15 @@ rtc_msgs::msg::RobotTarget TaskGoal(const std::string& frame, const std::array<d
 
 const std::array<double, 6> kPose{0.5, 0.1, 0.6, 3.0, 0.2, -0.4};
 
+/// Delivers `msg` to `group` and returns how many rejects it added.
+template <class Ctrl>
+std::uint64_t RejectsOn(Ctrl& ctrl, const std::string& group, int idx,
+                        const rtc_msgs::msg::RobotTarget& msg) {
+  const auto before = ctrl.GetTargetRejectCount();
+  ctrl.DeliverTargetMessage(group, idx, msg);
+  return ctrl.GetTargetRejectCount() - before;
+}
+
 class TaskGoalFrames : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
@@ -128,12 +137,10 @@ class TaskGoalFrames : public ::testing::Test {
     }
   }
 
-  /// Delivers `msg` and returns how many rejects it added.
+  /// RejectsOn the arm.
   template <class Ctrl>
   static std::uint64_t Rejects(Ctrl& ctrl, const rtc_msgs::msg::RobotTarget& msg) {
-    const auto before = ctrl.GetTargetRejectCount();
-    ctrl.DeliverTargetMessage(kArmGroup, 0, msg);
-    return ctrl.GetTargetRejectCount() - before;
+    return RejectsOn(ctrl, kArmGroup, 0, msg);
   }
 
   template <class Ctrl>
@@ -213,9 +220,7 @@ void ExpectAProvisionalWorldUnused() {
   ASSERT_EQ(up.rc, Ctrl::CallbackReturn::SUCCESS) << who;
   EXPECT_FALSE(up.ctrl->TaskTargetFramesForTesting().WorldDefined()) << who;
   EXPECT_TRUE(up.ctrl->TaskTargetFramesForTesting().WorldProvisional()) << who;
-  const auto before = up.ctrl->GetTargetRejectCount();
-  up.ctrl->DeliverTargetMessage(kArmGroup, 0, TaskGoal(kWorld, kPose));
-  EXPECT_EQ(up.ctrl->GetTargetRejectCount() - before, 1U) << who;
+  EXPECT_EQ(RejectsOn(*up.ctrl, kArmGroup, 0, TaskGoal(kWorld, kPose)), 1U) << who;
 }
 
 TEST_F(TaskGoalFrames, AProvisionalWorldIsNotUsed) {
@@ -224,7 +229,7 @@ TEST_F(TaskGoalFrames, AProvisionalWorldIsNotUsed) {
   ExpectAProvisionalWorldUnused<DemoComplianceController>();
 }
 
-// ── Goal kinds (V5) ─────────────────────────────────────────────────────────
+// Goal kinds (V5).
 //
 // A joint-space controller would command a task goal's x, y, z, r, p, y as
 // joint radians; a task-space one would read a joint goal's radians as a pose.
@@ -236,14 +241,6 @@ rtc_msgs::msg::RobotTarget JointGoal(const rtc::DeviceNameConfig& device) {
   msg.joint_names = device.joint_state_names;
   msg.joint_target.assign(device.joint_state_names.size(), 0.1);
   return msg;
-}
-
-template <class Ctrl>
-std::uint64_t RejectsOn(Ctrl& ctrl, const std::string& group, int idx,
-                        const rtc_msgs::msg::RobotTarget& msg) {
-  const auto before = ctrl.GetTargetRejectCount();
-  ctrl.DeliverTargetMessage(group, idx, msg);
-  return ctrl.GetTargetRejectCount() - before;
 }
 
 template <class Ctrl>

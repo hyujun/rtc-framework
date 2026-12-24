@@ -1,38 +1,26 @@
-// ── The supervisor, scenario by scenario, closed loop ───────────────────────
+// The catching supervisor, scenario by scenario, closed loop: the trial cycle of
+// DemoCatchingController driven through the real Compute() on the shipped
+// ur5e_p1b model, with the oracle plan (`diagnostic.oracle_plan`) or a
+// hand-stored plan box as the planner. Each case asserts the MODE SEQUENCE
+// walked (consecutive duplicates collapsed) plus the reason / outcome.
 //
-// WHAT IS UNDER TEST. The whole trial cycle of DemoCatchingController — IDLE
-// homing, ARMED, TRACKING, APPROACH, the freeze (COMMITTED), the hand close
-// (CLOSING), DECEL at t_c, HOLD, RETREAT and the re-arm — driven through the
-// real Compute() on the shipped ur5e_p1b model, with the oracle plan
-// (`diagnostic.oracle_plan`) or a hand-stored plan box as the planner. Each
-// case asserts the MODE SEQUENCE the controller walked (consecutive duplicates
-// collapsed) against the scenario table below, plus the reason / outcome that names the
-// scenario.
+// The plant is a perfect arm servo (measured q of tick n+1 = command of tick n;
+// arm_lag_fixture's delay for T_arm != 0), a perfect HAND servo unless a case
+// freezes the hand, and injected fingertip samples (7-value stride, force in
+// slots 1..3).
 //
-// THE PLANT. A perfect arm servo (measured q of tick n+1 = command of tick n),
-// or arm_lag_fixture's pure delay for the T_arm ≠ 0 case; a perfect HAND servo
-// (the hand's measured q is its last command, velocity 0) unless a case
-// freezes the hand on purpose; and injected fingertip samples (one new sample
-// per tick, 7-value stride, force in slots 1..3) for the contact lane.
-//
-// TIME IS STEPPED, NOT SLEPT. The controller reads its clock through
-// SetClockForTesting, and this file hands it a fake one that advances one
-// control period per tick; every stamp the file takes (fingertip receipt,
-// plan publish, the before/after pair around Compute()) reads the same clock.
-// Timing assertions are written against the before/after pair, so they bound
-// the controller's own clock read rather than assuming a tick grid — on the
-// fake clock the pair collapses onto that read, which makes them exact.
-// The *RealClock fixtures run representative cases on the real steady clock,
-// sleeping one period per tick, so the production clock path stays covered.
-//
-// The one production seam is the clock; every observation is an existing
-// getter.
+// Time is stepped: SetClockForTesting (the one production seam) hands the
+// controller a fake clock advanced one period per tick. Timing assertions use
+// the before/after stamps around Compute(), which makes them exact on the fake
+// clock. The *RealClock fixtures keep the production clock path covered.
 
 #include "arm_lag_fixture.hpp"
 #include "catching_cloud_fixture.hpp"
+#include "catching_rig_fixture.hpp"
 #include "catching_segment_fixture.hpp"
 #include "catching_tracking_fixture.hpp"
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
+#include "log_capture_fixture.hpp"
 #include "rtc_controllers/catching/hand_sequencer.hpp"
 #include "rtc_controllers/catching/joint_stop.hpp"
 #include "rtc_controllers/catching/node_follower.hpp"
@@ -56,12 +44,10 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <cstdarg>
-#include <cstdio>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -72,6 +58,9 @@
 namespace {
 
 using integrated_bringup::DemoCatchingController;
+using CallbackReturn = DemoCatchingController::CallbackReturn;
+using integrated_bringup::CatchingDiagLogPod;
+using integrated_bringup::CatchingParkReason;
 using integrated_bringup::testfx::AccelBoxFlag;
 using integrated_bringup::testfx::CatchFrameOracle;
 using integrated_bringup::testfx::FakeSteadyClock;
@@ -79,14 +68,19 @@ using integrated_bringup::testfx::kDt;
 using integrated_bringup::testfx::kP1bHandDof;
 using integrated_bringup::testfx::kUr5eArmDof;
 using integrated_bringup::testfx::kUr5eHome;
+using integrated_bringup::testfx::MakeApproachSegment;
 using integrated_bringup::testfx::MakeConfigWithCatchFrame;
+using integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs;
 using integrated_bringup::testfx::SharedCatchFrameBuilder;
+using integrated_bringup::testfx::ShiftSegment;
 using integrated_bringup::testfx::TrackingYaml;
 using rtc::ControllerOutput;
 using rtc::ControllerState;
 using rtc::catching::HandPhase;
+using rtc::catching::kMaxSegmentNv;
 using rtc::catching::Mode;
 using rtc::catching::Outcome;
+using rtc::catching::PlannerRtState;
 using rtc::catching::PlanRefusal;
 using rtc::catching::PlanSnapshot;
 using rtc::catching::Reason;
@@ -190,9 +184,8 @@ std::string PascalCase(std::string_view snake) {
   return out;
 }
 
-// The log names a reason by its NUMBER (a switch over literals), apart from
-// the enum: every reason has to have its own name there, and the number no
-// reason has (11, #755) has none.
+// The log names a reason by its NUMBER, apart from the enum: every reason has
+// its own name there, and the number no reason has (11, #755) has none.
 TEST(CatchingReasonNames, TheLogNamesEveryReasonByItsNumber) {
   for (const Reason reason : rtc::catching::kAllReasons) {
     const auto number = static_cast<std::uint8_t>(reason);
@@ -249,6 +242,25 @@ std::vector<double> DerivedQddMax() {
   return integrated_bringup::testfx::ShippedQddMax();
 }
 
+/// The full trial up to RETREAT, then `then`.
+std::vector<Mode> ThroughRetreat(std::initializer_list<Mode> then = {}) {
+  std::vector<Mode> seq{Mode::kIdle,     Mode::kArmed,     Mode::kTracking,
+                        Mode::kApproach, Mode::kCommitted, Mode::kClosing,
+                        Mode::kDecel,    Mode::kHold,      Mode::kRetreat};
+  seq.insert(seq.end(), then);
+  return seq;
+}
+
+/// The infinity norm of a velocity command.
+template <class V>
+double MaxAbs(const V& v) {
+  double m = 0.0;
+  for (const double x : v) {
+    m = std::max(m, std::abs(x));
+  }
+  return m;
+}
+
 /// What one tick left behind.
 struct TickRec {
   Mode mode{Mode::kIdle};
@@ -278,11 +290,11 @@ struct TickRec {
   std::array<double, 3> ref_ed{};
   std::array<bool, kTips> tip_contact{};
   std::array<bool, kTips> tip_fresh{};
-  bool hand_blocked{false};                       // the stall has run unbroken
-  std::uint8_t outcome_source{0};                 // 0 none, 1 fingertips, 2 hand, 3 both
-  std::uint64_t iteration{0};                     // the state.iteration this tick was given
-  double t_relative_s{0.0};                       // … and its t_relative_s
-  integrated_bringup::CatchingDiagLogPod body{};  // the row this tick published
+  bool hand_blocked{false};        // the stall has run unbroken
+  std::uint8_t outcome_source{0};  // 0 none, 1 fingertips, 2 hand, 3 both
+  std::uint64_t iteration{0};      // the state.iteration this tick was given
+  double t_relative_s{0.0};        // … and its t_relative_s
+  CatchingDiagLogPod body{};       // the row this tick published
   // What the tick told the planner about the segments it holds (PlannerRtState).
   bool rt_segment_active{false};
   std::uint32_t rt_segment_seq{0};
@@ -293,20 +305,14 @@ struct TickRec {
 class SupervisorScenarioTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // A real instant, so stamps look like the ones the controller sees in the
-    // field; from here on only Tick() moves it.
+    // A real-looking instant; from here on only Tick() moves it.
     FakeSteadyClock::Restart();
     node_ = std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_supervisor_scenarios");
     builder_ = SharedCatchFrameBuilder();
     oracle_ = std::make_unique<CatchFrameOracle>(*builder_);
-    arm_names_ =
-        integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names;
+    arm_names_ = MakeUr5eP1bDeviceConfigs().at("ur5e").joint_state_names;
     topic_ = "/test_catching_supervisor_scenarios/prediction";
-    std::array<double, 64> home{};
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      home[static_cast<std::size_t>(i)] = kUr5eHome[static_cast<std::size_t>(i)];
-    }
-    start_pose_ = oracle_->PoseAt(arm_names_, home, kUr5eArmDof);
+    start_pose_ = oracle_->PoseAt(arm_names_, Wide(kUr5eHome), kUr5eArmDof);
     log_.reserve(8000);
   }
 
@@ -344,7 +350,7 @@ class SupervisorScenarioTest : public ::testing::Test {
     }
     ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
     ctrl_->SetSharedModelBuilder(builder_);
-    auto configs = integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs();
+    auto configs = MakeUr5eP1bDeviceConfigs();
     if (hand_max_torque_) {
       // Only the torque scale: the empty position/velocity lists keep their
       // fallbacks, so nothing else about the hand changes.
@@ -359,25 +365,72 @@ class SupervisorScenarioTest : public ::testing::Test {
       tweak(yaml);
     }
     const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), CallbackReturn::SUCCESS);
     ASSERT_FALSE(ctrl_->IsSimOnlyDisabled()) << "precondition: the profile parked (reason "
                                              << static_cast<int>(ctrl_->GetParkReason()) << ")";
-    ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_activate(prev), CallbackReturn::SUCCESS);
     ASSERT_TRUE(ctrl_->AreTrialsEnabled()) << "precondition: the supervisor is not wired";
     ASSERT_EQ(ctrl_->GetPlannerThread(), nullptr)
         << "precondition: the planner wakes on the real clock (SetClockForTesting)";
     if (arm) {
       SetArmed(true);
     }
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
-    executor_->add_node(node_->get_node_base_interface());
-    rclcpp::QoS qos{rclcpp::KeepLast(1)};
-    qos.best_effort();
-    pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>(topic_, qos);
+    integrated_bringup::testfx::StartCloudPublisher(node_, topic_, executor_, pub_);
 
     state_ = MakeState(start_arm);
     initial_mode_ = ctrl_->GetMode();
+  }
+
+  /// The first N slots of a wider joint vector.
+  template <std::size_t N = kUr5eArmDof, class V>
+  static std::array<double, N> Head(const V& v) {
+    std::array<double, N> head{};
+    for (std::size_t i = 0; i < N; ++i) {
+      head[i] = v[i];
+    }
+    return head;
+  }
+
+  /// An arm vector in the 64-wide form the oracle takes.
+  static std::array<double, 64> Wide(const std::array<double, kUr5eArmDof>& a) {
+    std::array<double, 64> w{};
+    std::copy(a.begin(), a.end(), w.begin());
+    return w;
+  }
+
+  /// BringUp on the near catch point, along the starting axis, gamma_f = 0.
+  void BringUpNear(double t_c_offset_s, const std::function<void(YAML::Node&)>& tweak = nullptr,
+                   const std::array<double, kUr5eArmDof>& start_arm = kUr5eHome, bool arm = true) {
+    BringUp(NearPc(), StartAxis(), 0.0, t_c_offset_s, tweak, start_arm, arm);
+  }
+
+  /// A target far enough that the reference saturates from its first step and
+  /// the arm is still moving whenever a case stops it.
+  Eigen::Vector3d FarPc() const {
+    return start_pose_.translation() + Eigen::Vector3d(0.45, -0.35, 0.30);
+  }
+
+  /// A pose off kUr5eHome on three joints, by different amounts.
+  static std::array<double, kUr5eArmDof> OffHome() {
+    std::array<double, kUr5eArmDof> off = kUr5eHome;
+    off[0] += 0.06;  // ≈ 3.4°
+    off[2] -= 0.05;
+    off[4] += 0.04;
+    return off;
+  }
+
+  static void AdoptCurrentPose(YAML::Node& y) {
+    y["catching"]["planner"]["wait_pose_source"] = "current";
+  }
+
+  /// TRACKING with no plan to leave it (no planner either: the box stays empty).
+  static void OracleOff(YAML::Node& y) { y["diagnostic"]["oracle_plan"]["enabled"] = false; }
+
+  /// Deactivate, then activate again.
+  void Reactivate() {
+    const rclcpp_lifecycle::State prev;
+    ASSERT_EQ(ctrl_->on_deactivate(prev), CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_activate(prev), CallbackReturn::SUCCESS);
   }
 
   void SetArmed(bool on) {
@@ -385,19 +438,7 @@ class SupervisorScenarioTest : public ::testing::Test {
   }
 
   static ControllerState MakeState(const std::array<double, kUr5eArmDof>& arm) {
-    ControllerState state{};
-    state.num_devices = 2;
-    state.dt = kDt;
-    auto& a = state.devices[0];
-    a.num_channels = kUr5eArmDof;
-    a.valid = true;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      a.positions[static_cast<std::size_t>(i)] = arm[static_cast<std::size_t>(i)];
-    }
-    auto& h = state.devices[1];
-    h.num_channels = kP1bHandDof;
-    h.valid = true;  // at q_pre (zeros), at rest
-    return state;
+    return integrated_bringup::testfx::MakeArmHandState(arm, kP1bHandDof, kDt);  // hand: q_pre
   }
 
   void PublishNow() {
@@ -416,19 +457,14 @@ class SupervisorScenarioTest : public ::testing::Test {
       }
     }
     auto msg = integrated_bringup::testing::MakeCloud(spec);
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const std::int64_t wall =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() - stamp_age_ns_;
-    msg.header.stamp.sec = static_cast<std::int32_t>(wall / 1'000'000'000LL);
-    msg.header.stamp.nanosec = static_cast<std::uint32_t>(wall % 1'000'000'000LL);
+    integrated_bringup::testing::StampFromWallClock(msg, stamp_age_ns_);
     pub_->publish(msg);
     for (int i = 0; i < 8; ++i) {
       executor_->spin_some(2ms);
     }
     last_pub_ns_ = Now();
-    // What the controller took from it: the snapshot's origin on the steady
-    // axis is the receive instant less the origin delay it measured, so
-    // a test can rebuild the very trajectory the RT samples.
+    // The origin as the controller measured it, so a test can rebuild the
+    // trajectory the RT samples.
     const auto ingress = ctrl_->GetIngressSnapshot();
     if (ball_line_ && ingress.accept_count > accepted_clouds_) {
       clouds_.push_back(CloudRec{spec.p0, spec.vel, Now() - ingress.diag.origin_delay_ns,
@@ -437,12 +473,8 @@ class SupervisorScenarioTest : public ::testing::Test {
     accepted_clouds_ = ingress.accept_count;
   }
 
-  // ── Fingertips ────────────────────────────────────────────────────────────
-
-  /// This tick's force per fingertip: the bias everywhere, plus a contact
-  /// force on `contact_tips_` while the ball is (physically) in the hand —
-  /// from DECEL (t_c) through HOLD, and through a RETREAT / ABORT_SAFE that
-  /// still has the hand closed. Decided from the mode the LAST tick left.
+  /// The bias everywhere, plus a contact force on `contact_tips_` while the
+  /// ball is in the hand (DECEL..HOLD, and a closed RETREAT / ABORT_SAFE).
   void UpdateTipForces() {
     const Mode m = ctrl_->GetMode();
     const auto& h = ctrl_->GetHandOutputForTesting();
@@ -459,9 +491,8 @@ class SupervisorScenarioTest : public ::testing::Test {
     }
   }
 
-  /// One NEW sample per fingertip per tick. A tip whose stamp is frozen keeps
-  /// its old receive instant while its value (and sequence) still change: the
-  /// fresh-looking OLD sample the stale-fingertip negative control needs.
+  /// One NEW sample per tip per tick. A frozen stamp keeps its receive instant
+  /// while value and sequence change (the stale-fingertip negative control).
   void InjectTips() {
     auto& h = state_.devices[1];
     h.num_inference_groups = kTips;
@@ -483,8 +514,6 @@ class SupervisorScenarioTest : public ::testing::Test {
     }
   }
 
-  // ── The loop ──────────────────────────────────────────────────────────────
-
   void Tick() {
     if (pre_tick_) {
       pre_tick_();
@@ -500,10 +529,7 @@ class SupervisorScenarioTest : public ::testing::Test {
     state_.t_relative_s = static_cast<double>(state_.iteration) * kDt;
 
     TickRec rec;
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      rec.q_meas[static_cast<std::size_t>(i)] =
-          state_.devices[0].positions[static_cast<std::size_t>(i)];
-    }
+    rec.q_meas = Head(state_.devices[0].positions);
     rec.before_ns = Now();
     const ControllerOutput out = ctrl_->Compute(state_);
     rec.after_ns = Now();
@@ -522,13 +548,8 @@ class SupervisorScenarioTest : public ::testing::Test {
     rec.admitted = ctrl_->GetPlanAdmittedCount();
     rec.plan_id = ctrl_->GetFollowedPlanForTesting().plan_id;
     rec.plan_t_c_ns = ctrl_->GetFollowedPlanForTesting().t_c_ns;
-    const auto& qc = ctrl_->GetArmCommandForTesting();
-    const auto& qdc = ctrl_->GetArmVelocityCommandForTesting();
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      const auto u = static_cast<std::size_t>(i);
-      rec.q_cmd[u] = qc[u];
-      rec.qd_cmd[u] = qdc[u];
-    }
+    rec.q_cmd = Head(ctrl_->GetArmCommandForTesting());
+    rec.qd_cmd = Head(ctrl_->GetArmVelocityCommandForTesting());
     const auto record = ctrl_->GetLastTickRecord();
     rec.ref_valid = record.ref_valid;
     rec.ref_e = record.ref_e;
@@ -543,25 +564,18 @@ class SupervisorScenarioTest : public ::testing::Test {
     rec.iteration = state_.iteration;
     rec.t_relative_s = state_.t_relative_s;
     rec.body = record;
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
     rec.rt_segment_active = rt.segment_active;
     rec.rt_segment_seq = rt.segment_seq;
     rec.rt_segment_pending = rt.segment_pending;
     rec.rt_segment_pending_seq = rt.segment_pending_seq;
 
-    // ── The plant ───────────────────────────────────────────────────────────
-    std::array<double, kUr5eArmDof> cmd{};
+    // The plant.
+    std::array<double, kUr5eArmDof> cmd = Head(state_.devices[0].positions);
     if (out.devices[0].num_channels >= kUr5eArmDof) {
       rec.q_out_valid = true;
-      for (int i = 0; i < kUr5eArmDof; ++i) {
-        const auto u = static_cast<std::size_t>(i);
-        cmd[u] = out.devices[0].commands[u];
-        rec.q_out[u] = cmd[u];
-      }
-    } else {
-      for (int i = 0; i < kUr5eArmDof; ++i) {
-        cmd[static_cast<std::size_t>(i)] = state_.devices[0].positions[static_cast<std::size_t>(i)];
-      }
+      cmd = Head(out.devices[0].commands);
+      rec.q_out = cmd;
     }
     if (out.devices[1].num_channels >= kP1bHandDof) {
       rec.hand_out_valid = true;
@@ -574,10 +588,7 @@ class SupervisorScenarioTest : public ::testing::Test {
     if (lag_) {
       measured = lag_->Step(cmd);
     }
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      const auto u = static_cast<std::size_t>(i);
-      state_.devices[0].positions[u] = measured[u];
-    }
+    std::copy(measured.begin(), measured.end(), state_.devices[0].positions.begin());
     if (servo_hand_ && out.devices[1].num_channels >= kP1bHandDof) {
       for (int i = 0; i < kP1bHandDof; ++i) {
         const auto u = static_cast<std::size_t>(i);
@@ -585,9 +596,8 @@ class SupervisorScenarioTest : public ::testing::Test {
       }
     }
     if (hand_stall_) {
-      // One finger stopped on the ball while the sequencer holds q_close: it
-      // stays short of its command and pushes. Outside Hold it
-      // follows the servo and carries no load.
+      // One finger stopped on the ball: under Hold it stays short of its
+      // command and pushes; outside it follows the servo, unloaded.
       auto& d = state_.devices[1];
       const auto j = static_cast<std::size_t>(hand_stall_->joint);
       const bool holding = hand.active && hand.phase == HandPhase::kHold;
@@ -626,6 +636,47 @@ class SupervisorScenarioTest : public ::testing::Test {
     return TickUntil([this, m] { return ctrl_->GetMode() == m; }, max_ticks);
   }
 
+  /// One tick; its index in the log.
+  std::size_t TickOnce() {
+    const std::size_t at = log_.size();
+    Tick();
+    return at;
+  }
+
+  bool TickUntilModeLeaves(Mode m, int max_ticks) {
+    return TickUntil([this, m] { return ctrl_->GetMode() != m; }, max_ticks);
+  }
+
+  bool TickUntilPastTheClose(int max_ticks) {
+    return TickUntil(
+        [this] {
+          const Mode m = ctrl_->GetMode();
+          return m != Mode::kCommitted && m != Mode::kClosing;
+        },
+        max_ticks);
+  }
+
+  /// The RETURN, not the stop: RETREAT with the carried speed rising past 0.05.
+  bool TickUntilTheReturnIsFast(double prev_speed) {
+    return TickUntil(
+        [this, &prev_speed] {
+          const double s = MaxAbs(ctrl_->GetArmVelocityCommandForTesting());
+          const bool rising = s > prev_speed;
+          prev_speed = s;
+          return ctrl_->GetMode() == Mode::kRetreat && rising && s > 0.05;
+        },
+        800);
+  }
+
+  /// From RETREAT entry the hand is no longer servoed.
+  void FreezeTheHandOnRetreat() {
+    pre_tick_ = [this] {
+      if (ctrl_->GetMode() == Mode::kRetreat) {
+        servo_hand_ = false;
+      }
+    };
+  }
+
   /// ARMED without a ball for `ticks` ticks: the contact baseline is learned
   /// here (hand at q_pre, at rest) — n_baseline_min is 20 samples.
   void LearnBaselineInArmed(int ticks = 30) {
@@ -636,7 +687,25 @@ class SupervisorScenarioTest : public ::testing::Test {
     publishing_ = was;
   }
 
-  // ── Reading the log ──────────────────────────────────────────────────────
+  /// Fingertips on, the ball in the hand or not, and the baseline learned.
+  void LearnWithTips(bool ball_in_hand = true) {
+    tips_enabled_ = true;
+    ball_in_hand_ = ball_in_hand;
+    LearnBaselineInArmed();
+  }
+
+  const TickRec& At(int i) const { return log_[static_cast<std::size_t>(i)]; }
+
+  /// The first log index in [from, to) whose tick satisfies `pred`, or -1.
+  int First(const std::function<bool(const TickRec&)>& pred, std::size_t from = 0,
+            std::size_t to = static_cast<std::size_t>(-1)) const {
+    for (std::size_t i = from; i < log_.size() && i < to; ++i) {
+      if (pred(log_[i])) {
+        return static_cast<int>(i);
+      }
+    }
+    return -1;
+  }
 
   std::vector<Mode> ModeSeq(std::size_t from = 0) const {
     std::vector<Mode> seq;
@@ -686,11 +755,7 @@ class SupervisorScenarioTest : public ::testing::Test {
        << ReasonName(r.reason) << ") hand=" << (r.hand_active ? PhaseName(r.phase) : "latch")
        << (r.hand_timeout ? "[timeout]" : "") << " outcome=" << OutcomeName(r.outcome)
        << " refusal=" << static_cast<int>(r.refusal) << " track_err=" << r.track_err << " |qd|inf=";
-    double qd = 0.0;
-    for (double v : r.qd_cmd) {
-      qd = std::max(qd, std::abs(v));
-    }
-    os << qd << " tips(c/f)=";
+    os << MaxAbs(r.qd_cmd) << " tips(c/f)=";
     for (int g = 0; g < kTips; ++g) {
       os << r.tip_contact[static_cast<std::size_t>(g)] << r.tip_fresh[static_cast<std::size_t>(g)]
          << ' ';
@@ -726,6 +791,27 @@ class SupervisorScenarioTest : public ::testing::Test {
     return s;
   }
 
+  std::string Window(std::size_t center, int radius) const {
+    return Window(static_cast<int>(center), radius);
+  }
+
+  /// Every arm joint of `actual` on `expected`; `what` ends the failure message.
+  template <class A, class E>
+  static void ExpectArmNear(const A& actual, const E& expected, const char* what = "") {
+    for (int i = 0; i < kUr5eArmDof; ++i) {
+      const auto u = static_cast<std::size_t>(i);
+      EXPECT_NEAR(actual[u], expected[u], 1e-12) << "joint " << i << what;
+    }
+  }
+
+  /// The hand back at q_pre (zeros).
+  void ExpectHandAtPre() const {
+    for (int i = 0; i < kP1bHandDof; ++i) {
+      EXPECT_NEAR(state_.devices[1].positions[static_cast<std::size_t>(i)], 0.0, 1e-9)
+          << "hand joint " << i;
+    }
+  }
+
   void ExpectSeq(const std::vector<Mode>& expected, std::size_t from = 0) const {
     EXPECT_EQ(SeqString(ModeSeq(from)), SeqString(expected)) << Transitions();
   }
@@ -740,22 +826,15 @@ class SupervisorScenarioTest : public ::testing::Test {
     return true;
   }
 
-  /// The RETREAT release rule (2026-09-24, replacing the
-  /// outcome split): a hand that closed stays closed through the whole return
-  /// and lets go only once the arm is back at the wait pose — WHATEVER the
-  /// verdict. `r` is the RETREAT entry; the log must already run to the re-arm.
+  /// RETREAT release rule: a closed hand stays closed until the arm is back at
+  /// the wait pose, WHATEVER the verdict. `r` is the RETREAT entry.
   void ExpectHeldUntilTheWaitPose(int r) const {
     ASSERT_GT(r, 0);
-    int release = -1;
-    for (std::size_t i = static_cast<std::size_t>(r); i < log_.size(); ++i) {
-      if (log_[i].phase != HandPhase::kHold) {
-        release = static_cast<int>(i);
-        break;
-      }
-    }
+    const int release = First([](const TickRec& t) { return t.phase != HandPhase::kHold; },
+                              static_cast<std::size_t>(r));
     ASSERT_GT(release, r) << "the hand let go on RETREAT entry\n" << Window(r, 3);
-    EXPECT_EQ(log_[static_cast<std::size_t>(release)].phase, HandPhase::kRelease);
-    EXPECT_TRUE(ArmMeasuredAtWait(log_[static_cast<std::size_t>(release)]))
+    EXPECT_EQ(At(release).phase, HandPhase::kRelease);
+    EXPECT_TRUE(ArmMeasuredAtWait(At(release)))
         << "the hand released before the arm was back at the wait pose\n"
         << Window(release, 2);
   }
@@ -763,27 +842,22 @@ class SupervisorScenarioTest : public ::testing::Test {
   /// NormalTrialIsCapturedAndReArms, shared by both clocks. `tweak` is the
   /// profile change a case runs the same trial under (none by default).
   void NormalTrialCase(const std::function<void(YAML::Node&)>& tweak = nullptr) {
-    ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, tweak));
-    tips_enabled_ = true;
-    ball_in_hand_ = true;
-    ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+    ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, tweak));
+    ASSERT_NO_FATAL_FAILURE(LearnWithTips());
     ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
     ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
 
-    ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-               Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+    ExpectSeq(ThroughRetreat({Mode::kArmed}));
     EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
     ExpectDecelAtTc();
 
-    // The DECEL entry step is τ = 0 from the reference's own state, so the
-    // reference error it records is zero.
+    // The DECEL entry step is τ = 0 from the reference's own state.
     const int d = Entry(Mode::kDecel);
     ASSERT_GT(d, 0);
-    const auto& entry = log_[static_cast<std::size_t>(d)];
+    const auto& entry = At(d);
     ASSERT_TRUE(entry.ref_valid) << "the DECEL entry tick did not step the reference";
     const double e = Eigen::Vector3d(entry.ref_e[0], entry.ref_e[1], entry.ref_e[2]).norm();
     const double ed = Eigen::Vector3d(entry.ref_ed[0], entry.ref_ed[1], entry.ref_ed[2]).norm();
-    RecordProperty("decel_entry_ref_e_nm", static_cast<int>(e * 1e9));
     EXPECT_LT(e, 1e-9) << "|e| at DECEL entry " << e;
     EXPECT_LT(ed, 1e-9) << "|ė| at DECEL entry " << ed;
 
@@ -794,26 +868,19 @@ class SupervisorScenarioTest : public ::testing::Test {
     ASSERT_GT(armed, r);
     ASSERT_NO_FATAL_FAILURE(ExpectHeldUntilTheWaitPose(r));
     // Re-armed at the wait pose, hand at q_pre.
-    const auto& back = log_[static_cast<std::size_t>(armed)];
+    const auto& back = At(armed);
     EXPECT_TRUE(ArmMeasuredAtWait(back));
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      EXPECT_NEAR(back.q_cmd[static_cast<std::size_t>(i)], kUr5eHome[static_cast<std::size_t>(i)],
-                  1e-12)
-          << "joint " << i;
-    }
-    for (int i = 0; i < kP1bHandDof; ++i) {
-      EXPECT_NEAR(state_.devices[1].positions[static_cast<std::size_t>(i)], 0.0, 1e-9);
-    }
+    ExpectArmNear(back.q_cmd, kUr5eHome);
+    ExpectHandAtPre();
   }
 
-  /// DECEL at t_c on the LEAD axis (R-DECEL-ENTRY): the tick before did not
-  /// see now_lead ≥ t_c and the entry tick did. Bounded by the stamps around
-  /// the controller's own clock read, so it is exact rather than grid-based.
+  /// DECEL at t_c on the LEAD axis (R-DECEL-ENTRY), bounded by the stamps
+  /// around the controller's clock read.
   void ExpectDecelAtTc(std::int64_t t_arm_ns = 0) const {
     const int d = Entry(Mode::kDecel);
     ASSERT_GT(d, 0) << Transitions();
-    const auto& prev = log_[static_cast<std::size_t>(d - 1)];
-    const auto& entry = log_[static_cast<std::size_t>(d)];
+    const auto& prev = At(d - 1);
+    const auto& entry = At(d);
     const std::int64_t t_c = prev.plan_t_c_ns;
     ASSERT_GT(t_c, 0);
     EXPECT_LT(prev.before_ns + t_arm_ns, t_c)
@@ -823,32 +890,22 @@ class SupervisorScenarioTest : public ::testing::Test {
     EXPECT_GE(entry.after_ns + t_arm_ns, t_c) << "DECEL entered before t_c\n" << Window(d, 3);
   }
 
-  /// #749: `t` is a tick that ended in a stop (ABORT_SAFE, or RETREAT's stop
-  /// stage) after its law had already stepped the command. The command that
-  /// left it must be ONE step of the joint-space ramp from the command the
-  /// tick started with — not the ramp's step on top of the law's.
-  ///
-  /// Two assertions, because they fail differently. The bound is the contract:
-  /// no joint moves further than it did the tick before plus what q̈max allows
-  /// in one tick. The equality names the mechanism: the ramp
-  /// (JointSpaceStopStep, the function the stop itself runs) applied to the
-  /// carried command of tick t − 1 reproduces what went out. Both are trivially
-  /// true for an arm at rest, hence the precondition.
+  /// #749: on tick `t` the law stepped the command and then a stop took over;
+  /// what left must be ONE joint-space ramp step from the command the tick began
+  /// with, not two. The bound is the contract (no further than the tick before
+  /// plus q̈max), the equality names the mechanism (JointSpaceStopStep applied
+  /// to tick t − 1). Both are vacuous at rest, hence the precondition.
   void ExpectTheStopTakesOverInOneStep(std::size_t t, const char* row) {
     ASSERT_GE(t, 2U);
-    if (log_.size() == t + 1) {
-      Ticks(1);  // the tick after, for the record only
-    }
     const TickRec& entry = log_[t];
     const TickRec& before = log_[t - 1];
     const TickRec& before2 = log_[t - 2];
-    ASSERT_TRUE(entry.q_out_valid && before.q_out_valid && before2.q_out_valid)
-        << Window(static_cast<int>(t), 3);
+    ASSERT_TRUE(entry.q_out_valid && before.q_out_valid && before2.q_out_valid) << Window(t, 3);
     ASSERT_TRUE(before.body.clik_ran) << "precondition: the law was not running before the stop\n"
-                                      << Window(static_cast<int>(t), 3);
+                                      << Window(t, 3);
     ASSERT_TRUE(entry.body.clik_ran)
         << "precondition: the law did not step the command on the tick the stop took over\n"
-        << Window(static_cast<int>(t), 3);
+        << Window(t, 3);
     const std::vector<double> qdd = DerivedQddMax();
     ASSERT_GE(qdd.size(), static_cast<std::size_t>(kUr5eArmDof));
 
@@ -864,32 +921,20 @@ class SupervisorScenarioTest : public ::testing::Test {
     ASSERT_TRUE(ramp.valid);
 
     double moved = 0.0;
-    double step_entry = 0.0;
-    double step_after = 0.0;
-    double worst = 0.0;
     for (int j = 0; j < kUr5eArmDof; ++j) {
       const auto u = static_cast<std::size_t>(j);
       const double last = std::abs(before.q_out[u] - before2.q_out[u]);
       const double step = std::abs(entry.q_out[u] - before.q_out[u]);
       const double allowed = last + qdd[u] * kDt * kDt;
       moved = std::max(moved, last);
-      step_entry = std::max(step_entry, step);
-      worst = std::max(worst, step / allowed);
-      if (log_[t + 1].q_out_valid) {
-        step_after = std::max(step_after, std::abs(log_[t + 1].q_out[u] - entry.q_out[u]));
-      }
       EXPECT_LE(step, allowed + 1e-12)
           << row << ": joint " << j << " moved " << step << " rad on the tick the stop took over, "
           << last << " rad the tick before\n"
-          << Window(static_cast<int>(t), 2);
+          << Window(t, 2);
       EXPECT_DOUBLE_EQ(entry.q_out[u], q[u])
           << row << ": joint " << j << " is not one ramp step from the command the tick began with";
       EXPECT_DOUBLE_EQ(entry.qd_cmd[u], qd[u]) << row << ": joint " << j << " (velocity)";
     }
-    std::printf(
-        "[ MEASURED ] #749 %s: max |dq| [rad] before %.3e, on the stop's first tick %.3e, "
-        "after %.3e; step / (before + qdd*h^2) = %.3f\n",
-        row, moved, step_entry, step_after, worst);
     ASSERT_GT(moved, kMovingStep) << row
                                   << ": the command was (nearly) at rest — the tick would "
                                      "pass whatever it did. The scenario must stop a "
@@ -899,8 +944,7 @@ class SupervisorScenarioTest : public ::testing::Test {
   /// One tick of TRACK_ERR (see ATrackErrAbortReturnsAndReArms); the tick.
   std::size_t KickTrackErr() {
     state_.devices[0].positions[1] += kTrackErrKick;
-    const std::size_t kick = log_.size();
-    Ticks(1);
+    const std::size_t kick = TickOnce();
     return kick;
   }
 
@@ -908,17 +952,16 @@ class SupervisorScenarioTest : public ::testing::Test {
   void ExpectEdgeAt(std::size_t t, Mode from, Reason reason, Mode to = Mode::kAbortSafe) const {
     ASSERT_GT(t, 0U);
     ASSERT_LT(t, log_.size());
-    ASSERT_EQ(log_[t - 1].mode, from) << Window(static_cast<int>(t), 3);
-    ASSERT_EQ(log_[t].mode, to) << Window(static_cast<int>(t), 3);
-    ASSERT_EQ(log_[t].reason, reason) << Window(static_cast<int>(t), 3);
+    ASSERT_EQ(log_[t - 1].mode, from) << Window(t, 3);
+    ASSERT_EQ(log_[t].mode, to) << Window(t, 3);
+    ASSERT_EQ(log_[t].reason, reason) << Window(t, 3);
   }
 
   /// A measured-position offset well past `track_err_abort`.
   static constexpr double kTrackErrKick = 0.6;
 
-  /// A per-tick step above which a doubled step breaks the bound above:
-  /// 2·Δ − q̈max·h² > Δ + q̈max·h² needs Δ > 2·q̈max·h² = 1.6e-5 rad on the
-  /// shipped box. 0.02 rad/s.
+  /// A step above which a doubled step breaks the bound above:
+  /// Δ > 2·q̈max·h² = 1.6e-5 rad on the shipped box. 0.02 rad/s.
   static constexpr double kMovingStep = 4e-5;
 
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
@@ -997,10 +1040,6 @@ class SupervisorScenarioTest : public ::testing::Test {
   std::array<Eigen::Vector3d, kTips> tip_force_{};
 };
 
-// ════════════════════════════════════════════════════════════════════════════
-// The scenario table
-// ════════════════════════════════════════════════════════════════════════════
-
 TEST_F(SupervisorScenarioTest, NormalTrialIsCapturedAndReArms) {
   NormalTrialCase();
 }
@@ -1014,8 +1053,6 @@ class SupervisorScenarioRealClockTest : public SupervisorScenarioTest {
 TEST_F(SupervisorScenarioRealClockTest, NormalTrialIsCapturedAndReArms) {
   NormalTrialCase();
 }
-
-// ── Which reference instant the v1 command carries ──────────────────────────
 
 /// FNV-1a over every tick's mode and the arm / hand commands it wrote — the
 /// digest a behaviour-preserving refactor must leave unchanged.
@@ -1042,11 +1079,8 @@ std::uint64_t CommandTraceDigest(const std::vector<TickRec>& log) {
   return h;
 }
 
-// No host-recorded digest of the NormalTrial command trace: a hash of one
-// build's bytes says nothing about whether the commands are right. What a run
-// needs of them is checked instead — finite throughout, and the arm is
-// actually commanded. The in-run comparison (CommandTraceDigest of two runs of
-// the same case, e.g. closed_form written out vs absent) stays below.
+// No host-recorded digest of the command trace (a hash of one build's bytes says
+// nothing about correctness): finite throughout, and the arm is commanded.
 TEST_F(SupervisorScenarioTest, TheNormalTrialCommandsAreFiniteAndTheArmIsCommanded) {
   // The trace is deterministic on the fake clock — γ = 0 keeps the ball's wall
   // stamps out of the reference.
@@ -1073,85 +1107,13 @@ TEST_F(SupervisorScenarioTest, TheNormalTrialCommandsAreFiniteAndTheArmIsCommand
   EXPECT_GT(commanded, 0) << "the trial never commanded the arm";
 }
 
-TEST_F(SupervisorScenarioTest, TheV1CommandsTimeOffsetFromItsReferenceIsMeasured) {
-  // Recorded rather than judged. The reference's output on tick n is
-  // the reference for t_n + h; this measures which instant of it the command
-  // leaving tick n sits at, along the reference velocity:
-  //   label_n = h + (FK(q_n) − x(t_n + h))·ẋ / |ẋ|².
-  // A first-order model of the CLIK (fixed point 2h) does not describe it:
-  // the error starts at 0 when the reference is seeded at the arm, needs
-  // 1/(hK_p) = 25 ticks to settle, and the posture row (w_arm · K_a) pulls the
-  // task back by more than hẋ on this approach. The segment convention does not
-  // rest on this number — while the RT follows a segment every target comes
-  // from q_ref(s), so the command is q_ref(s + h) by construction, and that is
-  // what the MPC follow scenarios assert. Under the shipped torque rows: the
-  // fixture's derived box (2.03 rad/s²) binds on this approach and the arm
-  // then lags by ẋ/K_p, which would measure the box.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["catching"]["joint_cmd"]["accel_constraint"] = "dynamic";
-  }));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
-  ASSERT_TRUE(TickUntilMode(Mode::kHold, 1500)) << Transitions();
+// The arm follows the planner's segments from APPROACH to the end of the stop
+// (mode mpc). Oracle profile, no planner thread: these cases are the segment
+// box's one writer. In TRACKING they write the plan's first segment on the tick
+// the oracle stores the plan (the PAIR a planner publishes), built at rest from
+// the arm state the RT last reported.
 
-  constexpr double h = kDt;
-  const int a = Entry(Mode::kApproach);
-  const int d = Entry(Mode::kDecel);
-  ASSERT_GT(a, 0);
-  ASSERT_GT(d, a);
-  std::array<double, 64> q{};
-  std::vector<double> labels;
-  double peak_speed = 0.0;
-  double peak_label = 0.0;
-  for (int n = a; n < d; ++n) {
-    const auto& r = log_[static_cast<std::size_t>(n)];
-    if (!(r.q_out_valid && r.body.ref_valid)) {
-      continue;
-    }
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      q[static_cast<std::size_t>(i)] = r.q_out[static_cast<std::size_t>(i)];
-    }
-    const Eigen::Vector3d fk = oracle_->PoseAt(arm_names_, q, kUr5eArmDof).translation();
-    const Eigen::Vector3d x(r.body.ref_x[0], r.body.ref_x[1], r.body.ref_x[2]);  // x(t_n + h)
-    const Eigen::Vector3d v(r.body.ref_xd[0], r.body.ref_xd[1], r.body.ref_xd[2]);
-    const double speed = v.norm();
-    if (speed < 0.02) {
-      continue;
-    }
-    const double label = h + (fk - x).dot(v) / (speed * speed);
-    labels.push_back(label);
-    if (speed > peak_speed) {
-      peak_speed = speed;
-      peak_label = label;
-    }
-  }
-  ASSERT_GT(labels.size(), 20U) << "too few moving ticks to measure on";
-  std::sort(labels.begin(), labels.end());
-  std::ostringstream os;
-  os.precision(3);
-  os << "at peak speed " << peak_label / h << " h (|x_dot| " << peak_speed << " m/s), range ["
-     << labels.front() / h << ", " << labels.back() / h << "] h, median "
-     << labels[labels.size() / 2] / h << " h over " << labels.size() << " ticks";
-  RecordProperty("v1_command_time_label", os.str());
-  std::printf("[ MEASURED ] v1 command time label: %s\n", os.str().c_str());
-  EXPECT_TRUE(std::isfinite(peak_label)) << os.str();
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// The arm follows the planner's segments from APPROACH to the end
-// of the stop (mode mpc)
-// ════════════════════════════════════════════════════════════════════════════
-//
-// The oracle profile: no planner thread, so these cases are the segment box's
-// one writer. In TRACKING they write the first segment of the plan the oracle
-// stores on the same tick — the PAIR a planner publishes — built from
-// the arm state the RT last reported, at rest (catching_segment_
-// fixture.hpp). Replans are the same trajectory from a later node, or one
-// built from the command of the tick that takes it, which is what a planner
-// with a perfect initial-state prediction would have published.
-
-using SegmentEvent = integrated_bringup::CatchingDiagLogPod::SegmentEvent;
+using SegmentEvent = CatchingDiagLogPod::SegmentEvent;
 using integrated_bringup::testfx::kApproachDtNs;
 using integrated_bringup::testfx::kApproachDtPreNs;
 using integrated_bringup::testfx::kApproachNPre;
@@ -1165,14 +1127,10 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
   static constexpr double kBump = 0.3;       // rad/s — the approach's velocity step
   static constexpr double kTcOffsetS = 0.6;  // the oracle's t_c − now
 
-  /// A segment mode on the scenario profile: the catch sub-model the sampler
-  /// binds to, a wide catch box (the search's key — the RT does not read it),
-  /// and the shipped torque rows (the fixture's derived box, 2.03
-  /// rad/s², would cap the follow's step). `mpc_docking` also reads the
-  /// planner's fragment and the hand's capture set (the shipped ur5e_p1b
-  /// ones, ApplyShippedDocking): the close lead it runs, the switch margin and
-  /// η_v come from there. The RT reads nothing else of either planner — the
-  /// lane, the payload and the gate are the same code under both.
+  /// A segment mode on the scenario profile: the catch sub-model, a wide catch
+  /// box, and the shipped torque rows (the derived box would cap the follow's
+  /// step). `mpc_docking` also reads the shipped planner fragment and capture
+  /// set; the RT lane, payload and gate are the same code under both.
   static void SegmentProfile(YAML::Node& y, const std::string& mode) {
     if (mode == "mpc_docking") {
       integrated_bringup::testfx::ApplyShippedDocking(y);
@@ -1184,30 +1142,18 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
 
   void BringUpSegmentMode(const std::string& mode,
                           const std::function<void(YAML::Node&)>& extra = nullptr) {
-    ASSERT_NO_FATAL_FAILURE(
-        BringUp(NearPc(), StartAxis(), 0.0, kTcOffsetS, [mode, extra](YAML::Node& y) {
-          SegmentProfile(y, mode);
-          if (extra) {
-            extra(y);
-          }
-        }));
+    ASSERT_NO_FATAL_FAILURE(BringUpNear(kTcOffsetS, [mode, extra](YAML::Node& y) {
+      SegmentProfile(y, mode);
+      if (extra) {
+        extra(y);
+      }
+    }));
     ASSERT_EQ(ctrl_->GetSegmentMode(),
               mode == "mpc_docking" ? CatchingSegmentMode::kMpcDocking : CatchingSegmentMode::kMpc);
-    tips_enabled_ = true;
-    ball_in_hand_ = true;
-    ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+    ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   }
 
-  /// The carried command, device order, in the 64-wide form the oracle takes.
-  std::array<double, 64> Wide(const std::array<double, kUr5eArmDof>& a) const {
-    std::array<double, 64> w{};
-    std::copy(a.begin(), a.end(), w.begin());
-    return w;
-  }
-
-  /// The planner's stamps on a segment written now: this activation, the
-  /// plan's track, published this instant from the RT state of the tick
-  /// before.
+  /// The planner's stamps on a segment written now, from the tick before.
   void Stamp(SegmentSnapshot& seg, std::uint32_t seq) const {
     seg.token.activation_generation = ctrl_->GetPlannerRtState().activation_generation;
     seg.token.generation = generation_;
@@ -1216,25 +1162,38 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
     seg.segment_seq = seq;
   }
 
-  /// The first segment of plan (`plan_id`, `t_c`): from the arm the RT last
-  /// reported — the measured pose before a command exists, the carried one
-  /// after (PlannerRtState::q_cmd) — at rest.
-  SegmentSnapshot FirstSegment(std::uint32_t plan_id, std::int64_t t_c_ns) const {
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
-    std::array<double, kUr5eArmDof> q{};
-    const std::array<double, kUr5eArmDof> rest{};
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      q[static_cast<std::size_t>(i)] = rt.q_cmd[static_cast<std::size_t>(i)];
-    }
-    return integrated_bringup::testfx::MakeApproachSegment(
-        q, rest, kUr5eArmDof, plan_id, t_c_ns, kApproachNPre,
-        t_c_ns - kApproachNPre * kApproachDtPreNs, kBump);
+  void StampAndStore(SegmentSnapshot& seg, std::uint32_t seq) {
+    Stamp(seg, seq);
+    ctrl_->SegmentBoxForTesting().Store(seg);
   }
 
-  /// Play the planner's pair: on every TRACKING tick, before it runs, store
-  /// the first segment of the plan the oracle is about to store on that tick
-  /// (its next id, t_c one offset from the tick's clock read). `mutate` spoils
-  /// it; `write` false leaves the box alone (a plan without its segment).
+  /// 0.05 rad on joint 0 of every node: past the switch gate.
+  static void OffsetJointZero(SegmentSnapshot& seg) {
+    for (int k = 0; k <= seg.n_nodes; ++k) {
+      seg.q[static_cast<std::size_t>(k * kMaxSegmentNv)] += 0.05;
+    }
+  }
+
+  /// Tick `sw` is the first whose sample instant reached `t0_ns`.
+  void ExpectFirstDueTick(int sw, std::int64_t t0_ns) const {
+    EXPECT_GE(At(sw).before_ns + kHNs, t0_ns) << "switched before node 0, tick " << sw;
+    EXPECT_LT(At(sw - 1).before_ns + kHNs, t0_ns)
+        << "switched later than the first due tick, tick " << sw;
+  }
+
+  /// The first segment of plan (`plan_id`, `t_c`): at rest, from the arm the RT
+  /// last reported (PlannerRtState::q_cmd).
+  SegmentSnapshot FirstSegment(std::uint32_t plan_id, std::int64_t t_c_ns) const {
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const std::array<double, kUr5eArmDof> q = Head(rt.q_cmd);
+    const std::array<double, kUr5eArmDof> rest{};
+    return MakeApproachSegment(q, rest, kUr5eArmDof, plan_id, t_c_ns, kApproachNPre,
+                               t_c_ns - kApproachNPre * kApproachDtPreNs, kBump);
+  }
+
+  /// Play the planner's pair: before every TRACKING tick, store the first
+  /// segment of the plan the oracle stores on that tick. `mutate` spoils it;
+  /// `write` false leaves the box alone.
   void WritePair(const std::function<void(SegmentSnapshot&)>& mutate = nullptr, bool write = true) {
     pre_tick_ = [this, mutate, write] {
       if (ctrl_->GetMode() != Mode::kTracking) {
@@ -1285,21 +1244,15 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
 
   /// The tick whose record carries `event`, from `from` on; -1 when none.
   int EventTick(SegmentEvent event, std::size_t from = 0) const {
-    for (std::size_t i = from; i < log_.size(); ++i) {
-      if (log_[i].body.segment_event == event) {
-        return static_cast<int>(i);
-      }
-    }
-    return -1;
+    return First([event](const TickRec& t) { return t.body.segment_event == event; }, from);
   }
 
   int CountEvent(SegmentEvent event, std::size_t from = 0) const {
     return CountTicks([event](const TickRec& t) { return t.body.segment_event == event; }, from);
   }
 
-  /// A pair the RT does not take: it stays in TRACKING with "no plan", the
-  /// plan itself admissible, and the lane's record says why the segment was
-  /// not.
+  /// A pair the RT does not take: TRACKING with "no plan", the plan itself
+  /// admissible, and the lane's record saying why the segment was not.
   void ExpectThePairRefused(SegmentRefusal refusal, SegmentEvent event = SegmentEvent::kNone) {
     ASSERT_TRUE(TickUntilMode(Mode::kTracking, 1500)) << Transitions();
     Ticks(60);
@@ -1318,13 +1271,9 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
     EXPECT_FALSE(r.body.ref_valid) << "the soft-catch reference ran under mpc";
   }
 
-  /// A replacement of the followed plan and its first segment: the
-  /// next plan id, the catch instant moved by `shift_ns`, and a segment with
-  /// kApproachNPre pre-catch intervals whose node 0 is the command the RT holds
-  /// now, at rest. That is the arm's state until the first segment's first
-  /// interval ends (it is at rest there), so a node 0 inside that interval —
-  /// or before the first segment starts — is continuous with what the arm
-  /// does.
+  /// A replacement of the followed plan: next plan id, t_c moved by `shift_ns`,
+  /// and a segment whose node 0 is the command held now, at rest — continuous
+  /// with the arm while node 0 falls inside the first segment's first interval.
   struct Replacement {
     PlanSnapshot plan{};
     SegmentSnapshot seg{};
@@ -1338,15 +1287,10 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
     r.plan.t_cmd_ns = r.plan.t_c_ns;
     r.plan.gamma_t1_ns = r.plan.t_c_ns;
     r.plan.publish_ns = Now();
-    std::array<double, kUr5eArmDof> q{};
+    const std::array<double, kUr5eArmDof> q = Head(ctrl_->GetArmCommandForTesting());
     const std::array<double, kUr5eArmDof> rest{};
-    const auto& qc = ctrl_->GetArmCommandForTesting();
-    for (int i = 0; i < kUr5eArmDof; ++i) {
-      q[static_cast<std::size_t>(i)] = qc[static_cast<std::size_t>(i)];
-    }
-    r.seg = integrated_bringup::testfx::MakeApproachSegment(
-        q, rest, kUr5eArmDof, r.plan.plan_id, r.plan.t_c_ns, kApproachNPre,
-        r.plan.t_c_ns - kApproachNPre * kApproachDtPreNs, kBump);
+    r.seg = MakeApproachSegment(q, rest, kUr5eArmDof, r.plan.plan_id, r.plan.t_c_ns, kApproachNPre,
+                                r.plan.t_c_ns - kApproachNPre * kApproachDtPreNs, kBump);
     Stamp(r.seg, seq);
     return r;
   }
@@ -1368,44 +1312,36 @@ class SegmentScenarioBase : public SupervisorScenarioTest {
     return -1;
   }
 
-  /// The trial ends as a normal one on the plan with catch instant `t_c_ns`:
-  /// COMMITTED on the first tick inside that plan's freeze window, DECEL at
-  /// its t_c, HOLD, the return and the re-arm. `freeze_ns` is the profile's
-  /// T_freeze.
+  /// A normal end on the plan with catch instant `t_c_ns`: COMMITTED on the
+  /// first tick inside its freeze window, DECEL at its t_c, return and re-arm.
   void ExpectTheTrialEndsOn(std::int64_t t_c_ns, std::int64_t freeze_ns = kFreezeNs) {
     ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
     ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-    ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-               Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
-    EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured)
-        << Transitions();
+    ExpectSeq(ThroughRetreat({Mode::kArmed}));
+    EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured) << Transitions();
     const int c = Entry(Mode::kCommitted);
     ASSERT_GT(c, 0);
-    EXPECT_EQ(log_[static_cast<std::size_t>(c)].plan_t_c_ns, t_c_ns);
-    EXPECT_LE(t_c_ns - log_[static_cast<std::size_t>(c)].before_ns, freeze_ns)
-        << "COMMITTED before the plan's freeze window";
-    EXPECT_GT(t_c_ns - log_[static_cast<std::size_t>(c) - 1].before_ns, freeze_ns)
+    EXPECT_EQ(At(c).plan_t_c_ns, t_c_ns);
+    EXPECT_LE(t_c_ns - At(c).before_ns, freeze_ns) << "COMMITTED before the plan's freeze window";
+    EXPECT_GT(t_c_ns - At(c - 1).before_ns, freeze_ns)
         << "COMMITTED later than the first tick inside it";
     const int d = Entry(Mode::kDecel);
     ASSERT_GT(d, 0);
-    EXPECT_EQ(log_[static_cast<std::size_t>(d) - 1].plan_t_c_ns, t_c_ns);
+    EXPECT_EQ(At(d - 1).plan_t_c_ns, t_c_ns);
     ExpectDecelAtTc();
   }
 
   static constexpr std::int64_t kFreezeNs = 360 * kMsNs;  // the fixture's T_freeze
 
-  // ── The ball and the hand, independently of the controller ────────────────
-  // What the close is timed to is the instant the ball crosses a
-  // plane of the catch frame. These evaluate that from the hand-built segment
-  // (the sampler's joints and the fixture's own FK) and the cloud the
-  // controller accepted — never from the controller's solve.
+  // The ball and the hand, independently of the controller: from the hand-built
+  // segment (the fixture's own FK) and the accepted cloud, never its solve.
 
   /// The catch frame's pose on the hand-built segment at `t_ns`.
   bool HandAt(const SegmentSnapshot& seg, std::int64_t t_ns, Eigen::Matrix3d& R,
               Eigen::Vector3d& p) const {
-    std::array<double, rtc::catching::kMaxSegmentNv> q{};
-    std::array<double, rtc::catching::kMaxSegmentNv> qd{};
-    std::array<double, rtc::catching::kMaxSegmentNv> qdd{};
+    std::array<double, kMaxSegmentNv> q{};
+    std::array<double, kMaxSegmentNv> qd{};
+    std::array<double, kMaxSegmentNv> qdd{};
     if (!rtc::catching::NodeTrajectoryFollower::SampleJoints(seg, t_ns, q, qd, qdd)) {
       return false;
     }
@@ -1534,12 +1470,10 @@ class MpcScenarioTest : public SegmentScenarioBase,
     BringUpSegmentMode(GetParam(), extra);
   }
 
-  // ── M2: the close follows the prediction until it is commanded ────────────
+  // M2: the close follows the prediction until it is commanded.
 
-  /// What a trial of RunCloseTrial asks: the ball's crossing of the close
-  /// plane (relative to the committed t_c) up to a switch, the crossing after
-  /// it and when (relative to t_c) the new prediction arrives, and the
-  /// crossing of one more switch made after the close has gone out.
+  /// The ball's crossing of the close plane (relative to the committed t_c),
+  /// an optional switch of it at `switch_at_ns`, and one more after the close.
   struct CloseTrialSpec {
     std::int64_t cross_ns{0};
     std::optional<std::int64_t> switch_cross_ns;
@@ -1573,10 +1507,8 @@ class MpcScenarioTest : public SegmentScenarioBase,
             .as<double>();
   }
 
-  /// A fresh controller on the profile, its pair taken, then `spec`'s balls
-  /// published by hand (the 30 ms cadence of the fixture, the new prediction
-  /// at its instant) through to RETREAT. The previous trial's state is
-  /// dropped first, as ClosedFormIsTheDefault does.
+  /// A fresh controller, its pair taken, then `spec`'s balls published by hand
+  /// (30 ms cadence) through to RETREAT.
   void RunCloseTrial(const CloseTrialSpec& spec, CloseTrial& out) {
     if (!log_.empty()) {
       TearDown();
@@ -1646,7 +1578,7 @@ class MpcScenarioTest : public SegmentScenarioBase,
     ASSERT_EQ(ctrl_->GetMode(), Mode::kRetreat) << Transitions();
     ASSERT_GE(out.close_tick, 0) << Transitions();
     ASSERT_NO_FATAL_FAILURE(ExpectDecelAtTc());
-    out.decel_before_ns = log_[static_cast<std::size_t>(Entry(Mode::kDecel))].before_ns - t_c;
+    out.decel_before_ns = At(Entry(Mode::kDecel)).before_ns - t_c;
     // The independent crossing, on the newest message the close tick had.
     const int cloud = cloud_at_tick_[static_cast<std::size_t>(out.close_tick)];
     ASSERT_GE(cloud, 0) << "the controller accepted no ball line";
@@ -1667,36 +1599,30 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
   const SegmentSnapshot seg = first_seg_;
   // HOLD takes no new segment: one written on its entry is not followed.
   ASSERT_TRUE(TickUntilMode(Mode::kHold, 1500)) << Transitions();
-  SegmentSnapshot late = integrated_bringup::testfx::ShiftSegment(seg, kApproachNPre + 2);
-  Stamp(late, 2);
-  ctrl_->SegmentBoxForTesting().Store(late);
+  SegmentSnapshot late = ShiftSegment(seg, kApproachNPre + 2);
+  StampAndStore(late, 2);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 400)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
 
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured)
-      << Transitions();
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured) << Transitions();
   ExpectDecelAtTc();
 
-  // ── The adoption tick took the plan and its segment together ──
+  // The adoption tick took the plan and its segment together.
   const int a = Entry(Mode::kApproach);
-  const auto& adopt = log_[static_cast<std::size_t>(a)];
+  const auto& adopt = At(a);
   EXPECT_EQ(adopt.body.segment_event, SegmentEvent::kAdmitted);
   EXPECT_EQ(static_cast<SegmentRefusal>(adopt.body.segment_refusal), SegmentRefusal::kNone);
   EXPECT_EQ(adopt.plan_id, seg.plan_id);
   EXPECT_EQ(adopt.plan_t_c_ns, seg.t_c_ns) << "the fixture mis-predicted the oracle's t_c";
 
-  // ── Until node 0 the command is held and the segment is reported pending ──
+  // Until node 0 the command is held and the segment is reported pending.
   const int sw = EventTick(SegmentEvent::kSwitched);
   ASSERT_GT(sw, a) << Transitions();
   ASSERT_GT(sw - a, 50) << "node 0 came too soon to see the wait";
-  EXPECT_GE(log_[static_cast<std::size_t>(sw)].before_ns + kHNs, seg.t0_ns)
-      << "switched before node 0";
-  EXPECT_LT(log_[static_cast<std::size_t>(sw) - 1].before_ns + kHNs, seg.t0_ns)
-      << "switched later than the first due tick";
+  ExpectFirstDueTick(sw, seg.t0_ns);
   for (int i = a; i < sw; ++i) {
-    const auto& r = log_[static_cast<std::size_t>(i)];
+    const auto& r = At(i);
     ASSERT_EQ(r.mode, Mode::kApproach) << Window(i, 2);
     ASSERT_FALSE(r.body.segment_following) << Window(i, 2);
     ASSERT_TRUE(r.rt_segment_pending) << "the waiting segment is not reported\n" << Window(i, 2);
@@ -1709,10 +1635,9 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
     }
   }
 
-  // ── Node 0 is the command the arm holds, so the switch is
-  // continuous to rounding ──
-  const auto& entry = log_[static_cast<std::size_t>(sw)];
-  const auto& before = log_[static_cast<std::size_t>(sw - 1)];
+  // Node 0 is the command the arm holds: the switch is continuous.
+  const auto& entry = At(sw);
+  const auto& before = At(sw - 1);
   EXPECT_TRUE(entry.body.segment_following);
   EXPECT_EQ(entry.body.segment_seq, 1U);
   EXPECT_LT(entry.body.segment_dq_max, 1e-9);
@@ -1726,18 +1651,18 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
     EXPECT_LT((p_d - p_c).norm(), 1e-9) << "‖p_d − FK(q_c)‖";
   }
 
-  // ── From the switch to the re-arm: one segment, reported as followed in
-  // every mode that follows it; the soft-catch reference never runs ──
+  // From the switch to the re-arm: one segment, reported as followed in every
+  // mode; the soft-catch reference never runs.
   const int d = Entry(Mode::kDecel);
   const int h = Entry(Mode::kHold);
   const int ret = Entry(Mode::kRetreat);
   ASSERT_GT(d, sw);
   ASSERT_GT(h, d);
   ASSERT_GT(ret, h);
-  EXPECT_NE(log_[static_cast<std::size_t>(d)].body.segment_event, SegmentEvent::kSwitched)
+  EXPECT_NE(At(d).body.segment_event, SegmentEvent::kSwitched)
       << "the DECEL entry is the same segment going on, not a switch";
   for (int i = sw; i < ret; ++i) {
-    const auto& r = log_[static_cast<std::size_t>(i)];
+    const auto& r = At(i);
     ASSERT_TRUE(r.body.segment_following) << Window(i, 2);
     ASSERT_EQ(r.body.segment_seq, 1U) << "another segment was followed\n" << Window(i, 2);
     ASSERT_TRUE(r.rt_segment_active)
@@ -1747,9 +1672,8 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
     ASSERT_FALSE(r.rt_segment_pending) << Window(i, 2);
   }
   for (int i = static_cast<int>(Entry(Mode::kTracking)); i < ret; ++i) {
-    ASSERT_FALSE(log_[static_cast<std::size_t>(i)].body.ref_valid)
-        << "an mpc tick stepped the soft-catch reference\n"
-        << Window(i, 2);
+    ASSERT_FALSE(At(i).body.ref_valid) << "an mpc tick stepped the soft-catch reference\n"
+                                       << Window(i, 2);
   }
   // The modes it was followed in.
   for (const Mode m :
@@ -1759,8 +1683,8 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
   }
   // The DECEL entry carries the reference on: one tick of travel, no step.
   {
-    const auto& e = log_[static_cast<std::size_t>(d)];
-    const auto& p = log_[static_cast<std::size_t>(d - 1)];
+    const auto& e = At(d);
+    const auto& p = At(d - 1);
     const Eigen::Vector3d step(e.body.segment_p_d[0] - p.body.segment_p_d[0],
                                e.body.segment_p_d[1] - p.body.segment_p_d[1],
                                e.body.segment_p_d[2] - p.body.segment_p_d[2]);
@@ -1774,11 +1698,11 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
     const Mode start = log_[i - 1].mode;  // the mode the tick STARTED in
     if (start == Mode::kHold || start == Mode::kRetreat) {
       ASSERT_FALSE(log_[i].body.segment_judged) << "the lane ran in " << ModeName(start) << '\n'
-                                                << Window(static_cast<int>(i), 2);
+                                                << Window(i, 2);
     }
     if (log_[i].mode == Mode::kRetreat || log_[i].mode == Mode::kArmed) {
-      ASSERT_FALSE(log_[i].rt_segment_active) << Window(static_cast<int>(i), 2);
-      ASSERT_FALSE(log_[i].rt_segment_pending) << Window(static_cast<int>(i), 2);
+      ASSERT_FALSE(log_[i].rt_segment_active) << Window(i, 2);
+      ASSERT_FALSE(log_[i].rt_segment_pending) << Window(i, 2);
     }
   }
 
@@ -1827,18 +1751,14 @@ TEST_P(MpcScenarioTest, TheRtTakesThePairAndFollowsItFromApproachToTheRearm) {
   os << "over " << n_follow << " ticks, max |FK(q_out) - FK(q_ref(t))| [m]: t = now+h " << err_p[0]
      << ", now+2h " << err_p[1] << ", now+3h " << err_p[2] << " (h*|p_dot|max " << kDt * speed_peak
      << "); joint max [rad]: " << err_q[0] << " / " << err_q[1] << " / " << err_q[2];
-  RecordProperty("segment_follow_time_label", os.str());
-  std::printf("[ MEASURED ] %s\n", os.str().c_str());
   ASSERT_GT(n_follow, 100);
-  // 2h is the label: at least twice as close as either neighbour. What is left
-  // is the feedback loop's lag through the step's acceleration phases, not a
-  // time offset — it is the same on both sides of 2h, which an offset would
-  // not be.
+  // 2h is the label: at least twice as close as either neighbour. The rest is
+  // the loop's lag, the same on both sides of 2h, so not a time offset.
   EXPECT_LT(err_p[1], 0.5 * std::min(err_p[0], err_p[2])) << os.str();
   EXPECT_LT(err_p[1], 0.4 * kDt * speed_peak) << os.str();
 }
 
-// ── The pair: a plan is taken with its first segment, or not at all ─────────
+// The pair: a plan is taken with its first segment, or not at all.
 
 TEST_P(MpcScenarioTest, APlanWithoutItsSegmentIsNotTaken) {
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
@@ -1869,17 +1789,14 @@ TEST_P(MpcScenarioTest, APlanWithASegmentForAnotherTrackIsNotTaken) {
 TEST_P(MpcScenarioTest, APlanWithAMalformedSegmentIsNotTaken) {
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   WritePair([](SegmentSnapshot& s) {
-    s.q[static_cast<std::size_t>(3 * rtc::catching::kMaxSegmentNv + 2)] =
-        std::numeric_limits<double>::quiet_NaN();
+    s.q[static_cast<std::size_t>(3 * kMaxSegmentNv + 2)] = std::numeric_limits<double>::quiet_NaN();
   });
   ASSERT_NO_FATAL_FAILURE(ExpectThePairRefused(SegmentRefusal::kMalformed));
 }
 
 TEST_P(MpcScenarioTest, APlanWithASegmentOfAnotherJointCountIsNotTaken) {
-  // Well-formed in itself — every used node entry finite, the last at rest —
-  // and not this arm's: the sampler is bound to the arm's joints and could
-  // never evaluate it. Taken with its plan, the trial would enter APPROACH
-  // and abort at node 0; refused here, the pair is simply not there.
+  // Well-formed but not this arm's: the sampler could never evaluate it, so
+  // taken with its plan the trial would abort at node 0.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   WritePair([](SegmentSnapshot& s) { s.nv -= 1; });
   ASSERT_NO_FATAL_FAILURE(ExpectThePairRefused(SegmentRefusal::kMalformed));
@@ -1892,25 +1809,19 @@ TEST_P(MpcScenarioTest, APlanWithASegmentPredictedBeforeTheResetIsNotTaken) {
   ASSERT_NO_FATAL_FAILURE(ExpectThePairRefused(SegmentRefusal::kBeforeReset));
 }
 
-// ── Nothing to follow is ABORT_SAFE, from APPROACH on ───────────────────────
+// Nothing to follow is ABORT_SAFE, from APPROACH on.
 
 TEST_P(MpcScenarioTest, AFirstSegmentPastTheSwitchGateAbortsInApproach) {
-  // 0.05 rad off on one joint — K_p·Δq = 1 rad/s against a
-  // headroom of (1 − 0.9)·2 = 0.2 rad/s. The pair is admissible (admission
-  // does not compare node 0 with the command); the gate at node 0 refuses it,
-  // and with no segment behind it the trial aborts where it stands.
+  // 0.05 rad off on one joint: the pair is admissible (admission does not
+  // compare node 0 with the command); the gate at node 0 refuses it.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
-  ASSERT_NO_FATAL_FAILURE(TakeThePair([](SegmentSnapshot& s) {
-    for (int k = 0; k <= s.n_nodes; ++k) {
-      s.q[static_cast<std::size_t>(k * rtc::catching::kMaxSegmentNv)] += 0.05;
-    }
-  }));
+  ASSERT_NO_FATAL_FAILURE(TakeThePair([](SegmentSnapshot& s) { OffsetJointZero(s); }));
   ASSERT_TRUE(TickUntilMode(Mode::kAbortSafe, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 2500)) << Transitions();
   ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kAbortSafe,
              Mode::kRetreat, Mode::kArmed});
   const int ab = Entry(Mode::kAbortSafe);
-  const auto& r = log_[static_cast<std::size_t>(ab)];
+  const auto& r = At(ab);
   EXPECT_EQ(r.reason, Reason::kParamsTbd) << Window(ab, 2);
   EXPECT_EQ(r.body.segment_event, SegmentEvent::kGateRefused);
   EXPECT_EQ(r.body.segment_gate_joint, 0);
@@ -1921,9 +1832,9 @@ TEST_P(MpcScenarioTest, AFirstSegmentPastTheSwitchGateAbortsInApproach) {
   EXPECT_FALSE(r.rt_segment_active);
   // The abort is the tick node 0 came due, not a later one.
   EXPECT_GE(r.before_ns + kHNs, first_seg_.t0_ns);
-  EXPECT_LT(log_[static_cast<std::size_t>(ab) - 1].before_ns + kHNs, first_seg_.t0_ns);
+  EXPECT_LT(At(ab - 1).before_ns + kHNs, first_seg_.t0_ns);
   EXPECT_EQ(CountTicks([](const TickRec& t) { return t.body.segment_following; }), 0);
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kAborted);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kAborted);
 }
 
 TEST_P(MpcScenarioTest, AClikFailureWhileFollowingIsAnAbort) {
@@ -1938,33 +1849,30 @@ TEST_P(MpcScenarioTest, AClikFailureWhileFollowingIsAnAbort) {
   state_.devices[1].positions[0] = std::numeric_limits<double>::quiet_NaN();
   ASSERT_TRUE(TickUntilMode(Mode::kAbortSafe, 20)) << Transitions();
   const int a = Entry(Mode::kAbortSafe);
-  EXPECT_EQ(log_[static_cast<std::size_t>(a)].reason, Reason::kQpFailed) << Window(a, 2);
+  EXPECT_EQ(At(a).reason, Reason::kQpFailed) << Window(a, 2);
   EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting()) << "ABORT_SAFE entry drops the segment";
-  EXPECT_FALSE(log_[static_cast<std::size_t>(a)].rt_segment_active);
+  EXPECT_FALSE(At(a).rt_segment_active);
 }
 
 TEST_P(MpcScenarioTest, ABallThatGoesStaleEndsTheApproachAsBefore) {
-  // The ball lane's reasons are the supervisor's whichever law runs: a
-  // prediction that stops arriving ends the approach by BALL_STALE → RETREAT,
-  // and the segments go with the plan.
+  // The ball lane's reasons are the supervisor's whichever law runs:
+  // BALL_STALE → RETREAT, and the segments go with the plan.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   publishing_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 400)) << Transitions();
   const int r = Entry(Mode::kRetreat);
-  EXPECT_EQ(log_[static_cast<std::size_t>(r)].reason, Reason::kBallStale) << Window(r, 2);
-  EXPECT_EQ(log_[static_cast<std::size_t>(r) - 1].mode, Mode::kApproach) << Window(r, 2);
+  EXPECT_EQ(At(r).reason, Reason::kBallStale) << Window(r, 2);
+  EXPECT_EQ(At(r - 1).mode, Mode::kApproach) << Window(r, 2);
   EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting());
   EXPECT_FALSE(ctrl_->HasPendingSegmentForTesting());
-  EXPECT_FALSE(log_[static_cast<std::size_t>(r)].rt_segment_active);
-  EXPECT_FALSE(log_[static_cast<std::size_t>(r)].rt_segment_pending);
+  EXPECT_FALSE(At(r).rt_segment_active);
+  EXPECT_FALSE(At(r).rt_segment_pending);
 }
 
 TEST_P(MpcScenarioTest, AnotherPlanInApproachIsNotTaken) {
-  // Under a segment planner the followed plan is replaced only by a PAIR — the
-  // segments the arm follows belong to their plan. A plan that reaches the box
-  // without a segment of its own (admissible, outside the freeze window) is
-  // left there and the trial runs on the one it took.
+  // Under a segment planner only a PAIR replaces the followed plan: a plan
+  // without a segment of its own is left in the box.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   const PlanSnapshot followed = ctrl_->GetFollowedPlanForTesting();
@@ -1979,35 +1887,27 @@ TEST_P(MpcScenarioTest, AnotherPlanInApproachIsNotTaken) {
   EXPECT_EQ(ctrl_->GetFollowedPlanForTesting().plan_id, followed.plan_id);
   EXPECT_EQ(ctrl_->GetPlanReplacedCount(), 0U);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat});
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  ExpectSeq(ThroughRetreat());
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
-// ── The pending slot ────────────────────────────────────────────────────────
+// The pending slot.
 
 TEST_P(MpcScenarioTest, ANewerSegmentForTheSameNodeZeroReplacesTheWaitingOne) {
-  // The same grid point solved again on a newer prediction: here, the same
-  // start with a smaller velocity step.
+  // The same start solved again with a smaller velocity step.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   Ticks(10);
   ASSERT_FALSE(ctrl_->IsFollowingSegmentForTesting()) << "node 0 came before the replacement";
-  std::array<double, kUr5eArmDof> q0{};
+  const std::array<double, kUr5eArmDof> q0 = Head(first_seg_.q);
   const std::array<double, kUr5eArmDof> rest{};
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    q0[static_cast<std::size_t>(i)] = first_seg_.q[static_cast<std::size_t>(i)];
-  }
-  SegmentSnapshot again = integrated_bringup::testfx::MakeApproachSegment(
-      q0, rest, kUr5eArmDof, first_seg_.plan_id, first_seg_.t_c_ns, kApproachNPre, first_seg_.t0_ns,
-      0.5 * kBump);
+  SegmentSnapshot again =
+      MakeApproachSegment(q0, rest, kUr5eArmDof, first_seg_.plan_id, first_seg_.t_c_ns,
+                          kApproachNPre, first_seg_.t0_ns, 0.5 * kBump);
   ASSERT_EQ(again.t0_ns, first_seg_.t0_ns);
-  Stamp(again, 2);
-  ctrl_->SegmentBoxForTesting().Store(again);
-  const std::size_t at = log_.size();
-  Tick();
-  EXPECT_EQ(log_[at].body.segment_event, SegmentEvent::kReplaced)
-      << Window(static_cast<int>(at), 2);
+  StampAndStore(again, 2);
+  const std::size_t at = TickOnce();
+  EXPECT_EQ(log_[at].body.segment_event, SegmentEvent::kReplaced) << Window(at, 2);
   EXPECT_TRUE(log_[at].rt_segment_pending);
   EXPECT_EQ(log_[at].rt_segment_pending_seq, 2U);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
@@ -2017,19 +1917,17 @@ TEST_P(MpcScenarioTest, ANewerSegmentForTheSameNodeZeroReplacesTheWaitingOne) {
             0)
       << "the replaced segment was followed";
   EXPECT_GT(CountTicks([](const TickRec& t) { return t.body.segment_following; }), 100);
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
 TEST_P(MpcScenarioTest, ASegmentForALaterNodeZeroWaitsInTheBoxUntilTheSlotIsFree) {
-  // The next grid point's segment arrives while the slot still holds
-  // the one before it. It is left in the box — taking it would leave the
-  // instant in between nothing to follow — and admitted once the slot clears.
+  // The next grid point's segment stays in the box while the slot holds the one
+  // before (taking it would leave nothing to follow in between).
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   ASSERT_TRUE(TickToJustBefore(first_seg_.t0_ns - 20 * kMsNs)) << Transitions();
-  SegmentSnapshot next = integrated_bringup::testfx::ShiftSegment(first_seg_, 1);
-  Stamp(next, 2);
-  ctrl_->SegmentBoxForTesting().Store(next);
+  SegmentSnapshot next = ShiftSegment(first_seg_, 1);
+  StampAndStore(next, 2);
   const std::size_t from = log_.size();
   ASSERT_TRUE(TickUntil(
       [this] {
@@ -2043,27 +1941,25 @@ TEST_P(MpcScenarioTest, ASegmentForALaterNodeZeroWaitsInTheBoxUntilTheSlotIsFree
   ASSERT_GT(sw1, static_cast<int>(from)) << Transitions();
   EXPECT_EQ(adm, sw1 + 1) << "admitted on the first tick the slot was free";
   for (int i = static_cast<int>(from); i < sw1; ++i) {
-    const auto& r = log_[static_cast<std::size_t>(i)];
+    const auto& r = At(i);
     ASSERT_EQ(r.body.segment_event, SegmentEvent::kDeferred) << Window(i, 2);
     ASSERT_EQ(r.rt_segment_pending_seq, 1U) << "the waiting segment was overwritten";
   }
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw1)].body.segment_seq, 1U);
-  EXPECT_EQ(log_[static_cast<std::size_t>(adm)].rt_segment_pending_seq, 2U);
-  EXPECT_EQ(log_[static_cast<std::size_t>(adm)].rt_segment_seq, 1U);
+  EXPECT_EQ(At(sw1).body.segment_seq, 1U);
+  EXPECT_EQ(At(adm).rt_segment_pending_seq, 2U);
+  EXPECT_EQ(At(adm).rt_segment_seq, 1U);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
 TEST_P(MpcScenarioTest, ASegmentThatWaitsPastTheAgeBoundIsNeverTaken) {
-  // The age bound is read when the segment is admitted, and a deferred one is
-  // judged again every tick: left waiting for longer than the bound, it is
+  // A deferred segment is judged again every tick: past the age bound it is
   // refused as aged and the followed segment goes on.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   ASSERT_TRUE(TickToJustBefore(first_seg_.t0_ns - 80 * kMsNs)) << Transitions();
-  SegmentSnapshot next = integrated_bringup::testfx::ShiftSegment(first_seg_, 1);
-  Stamp(next, 2);
-  ctrl_->SegmentBoxForTesting().Store(next);
+  SegmentSnapshot next = ShiftSegment(first_seg_, 1);
+  StampAndStore(next, 2);
   const std::size_t from = log_.size();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   EXPECT_GT(CountEvent(SegmentEvent::kDeferred, from), 10);
@@ -2080,43 +1976,31 @@ TEST_P(MpcScenarioTest, ASegmentThatWaitsPastTheAgeBoundIsNeverTaken) {
             }),
             0)
       << "the aged segment was followed";
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
-// ── Replans ─────────────────────────────────────────────────────────────────
+// Replans.
 
 TEST_P(MpcScenarioTest, AReplanBuiltFromTheMovingCommandSwitchesWithoutAStep) {
-  // On a moving arm: one pre-catch interval before t_c the
-  // arm is cruising on the first segment. A replan whose node 0 is made from
-  // the command the switch tick starts from is continuous to rounding — in
-  // the joints and in the hand's pose and twist.
+  // A replan whose node 0 is made from the moving command the switch tick starts
+  // from is continuous in the joints and in the hand's pose and twist.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const std::int64_t t0 = first_seg_.t_c_ns - kApproachDtPreNs;
   ASSERT_TRUE(TickToJustBefore(t0)) << Transitions();
   ASSERT_TRUE(ctrl_->IsFollowingSegmentForTesting());
-  std::array<double, kUr5eArmDof> q{};
-  std::array<double, kUr5eArmDof> qd{};
-  const auto& qc = ctrl_->GetArmCommandForTesting();
-  const auto& qdc = ctrl_->GetArmVelocityCommandForTesting();
-  double speed = 0.0;
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    const auto u = static_cast<std::size_t>(i);
-    q[u] = qc[u];
-    qd[u] = qdc[u];
-    speed = std::max(speed, std::abs(qd[u]));
-  }
-  ASSERT_GT(speed, 0.5 * kBump) << "the arm is not moving: the switch would be continuous anyway";
-  SegmentSnapshot replan = integrated_bringup::testfx::MakeApproachSegment(
-      q, qd, kUr5eArmDof, first_seg_.plan_id, first_seg_.t_c_ns, 1, Now() + kHNs, kBump);
+  const std::array<double, kUr5eArmDof> q = Head(ctrl_->GetArmCommandForTesting());
+  const std::array<double, kUr5eArmDof> qd = Head(ctrl_->GetArmVelocityCommandForTesting());
+  ASSERT_GT(MaxAbs(qd), 0.5 * kBump)
+      << "the arm is not moving: the switch would be continuous anyway";
+  SegmentSnapshot replan = MakeApproachSegment(q, qd, kUr5eArmDof, first_seg_.plan_id,
+                                               first_seg_.t_c_ns, 1, Now() + kHNs, kBump);
   ASSERT_EQ(replan.t0_ns, t0);
-  Stamp(replan, 2);
-  ctrl_->SegmentBoxForTesting().Store(replan);
-  const std::size_t at = log_.size();
-  Tick();
+  StampAndStore(replan, 2);
+  const std::size_t at = TickOnce();
   const auto& sw = log_[at];
   const auto& before = log_[at - 1];
-  ASSERT_EQ(sw.body.segment_event, SegmentEvent::kSwitched) << Window(static_cast<int>(at), 2);
+  ASSERT_EQ(sw.body.segment_event, SegmentEvent::kSwitched) << Window(at, 2);
   EXPECT_EQ(sw.body.segment_seq, 2U);
   EXPECT_EQ(sw.mode, Mode::kClosing) << "the switch was meant to fall before t_c";
   const Eigen::Vector3d p_c =
@@ -2132,100 +2016,82 @@ TEST_P(MpcScenarioTest, AReplanBuiltFromTheMovingCommandSwitchesWithoutAStep) {
   EXPECT_LT(sw.body.segment_dqd_max, 1e-9);
   EXPECT_LT(sw.body.segment_rho, 1e-6);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
 TEST_P(MpcScenarioTest, AReplanOnTheSameTrajectoryIsTakenAtItsNodeZero) {
-  // Before the catch (an APPROACH–stop segment from a later node) and after it
-  // (a stop-only segment at grid point 1): each waits for its node 0 and is
-  // taken on the first tick that is due, the gate barely used.
+  // Before the catch and after it (stop-only, grid point 1): each is taken on
+  // the first tick that is due, the gate barely used.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
-  SegmentSnapshot pre = integrated_bringup::testfx::ShiftSegment(first_seg_, kApproachNPre - 1);
+  SegmentSnapshot pre = ShiftSegment(first_seg_, kApproachNPre - 1);
   ASSERT_EQ(pre.n_pre, 1);
-  Stamp(pre, 2);
-  ctrl_->SegmentBoxForTesting().Store(pre);
+  StampAndStore(pre, 2);
   ASSERT_TRUE(TickUntilMode(Mode::kDecel, 1500)) << Transitions();
-  SegmentSnapshot post = integrated_bringup::testfx::ShiftSegment(first_seg_, kApproachNPre + 1);
+  SegmentSnapshot post = ShiftSegment(first_seg_, kApproachNPre + 1);
   ASSERT_EQ(post.n_pre, 0);
   ASSERT_EQ(post.k0, 1);
-  Stamp(post, 3);
-  ctrl_->SegmentBoxForTesting().Store(post);
+  StampAndStore(post, 3);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 600)) << Transitions();
   for (const SegmentSnapshot* s : {&pre, &post}) {
-    int sw = -1;
-    for (std::size_t i = 0; i < log_.size(); ++i) {
-      if (log_[i].body.segment_event == SegmentEvent::kSwitched &&
-          log_[i].body.segment_seq == s->segment_seq) {
-        sw = static_cast<int>(i);
-        break;
-      }
-    }
+    const int sw = First([s](const TickRec& t) {
+      return t.body.segment_event == SegmentEvent::kSwitched &&
+             t.body.segment_seq == s->segment_seq;
+    });
     ASSERT_GT(sw, 0) << "segment " << s->segment_seq << " was not taken\n" << Transitions();
-    const auto& r = log_[static_cast<std::size_t>(sw)];
+    const auto& r = At(sw);
     EXPECT_EQ(r.body.segment_k0, s->k0);
-    EXPECT_GE(r.before_ns + kHNs, s->t0_ns) << "switched before its node 0";
-    EXPECT_LT(log_[static_cast<std::size_t>(sw) - 1].before_ns + kHNs, s->t0_ns)
-        << "switched later than the first due tick";
+    ExpectFirstDueTick(sw, s->t0_ns);
     EXPECT_LT(r.body.segment_rho, 0.2) << "the same trajectory, followed: the gate is barely used";
     ASSERT_GT(r.body.segment_dqd_max + r.body.segment_dq_max, 0.0);
   }
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
 TEST_P(MpcScenarioTest, AReplanPastTheGateIsDroppedAndTheFollowedSegmentGoesOn) {
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
-  SegmentSnapshot replan = integrated_bringup::testfx::ShiftSegment(first_seg_, kApproachNPre - 1);
-  for (int k = 0; k <= replan.n_nodes; ++k) {
-    replan.q[static_cast<std::size_t>(k * rtc::catching::kMaxSegmentNv)] += 0.05;
-  }
-  Stamp(replan, 2);
-  ctrl_->SegmentBoxForTesting().Store(replan);
+  SegmentSnapshot replan = ShiftSegment(first_seg_, kApproachNPre - 1);
+  OffsetJointZero(replan);
+  StampAndStore(replan, 2);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
   EXPECT_EQ(CountEvent(SegmentEvent::kGateRefused), 1) << Transitions();
   const int g = EventTick(SegmentEvent::kGateRefused);
   ASSERT_GT(g, 0);
-  EXPECT_FALSE(log_[static_cast<std::size_t>(g)].rt_segment_pending)
-      << "the refused replan is still reported";
-  EXPECT_TRUE(log_[static_cast<std::size_t>(g)].rt_segment_active);
+  EXPECT_FALSE(At(g).rt_segment_pending) << "the refused replan is still reported";
+  EXPECT_TRUE(At(g).rt_segment_active);
   EXPECT_EQ(CountTicks([](const TickRec& t) {
               return t.body.segment_following && t.body.segment_seq != 1U;
             }),
             0)
       << "the refused replan was followed";
-  EXPECT_EQ(log_[static_cast<std::size_t>(Entry(Mode::kRetreat))].outcome, Outcome::kCaptured);
+  EXPECT_EQ(At(Entry(Mode::kRetreat)).outcome, Outcome::kCaptured);
 }
 
-// ── A replacement plan with its first segment (#743) ────────────────────────
-//
-// The oracle writes no plan once one is followed, so these cases are the plan
-// box's writer too. The first segment's node 0 is t_c − 0.4 s and the freeze
-// t_c − 0.36 s: a replacement that is to be taken has its node 0 before that.
+// A replacement plan with its first segment (#743). These cases write the plan
+// box too. Node 0 of the first segment is t_c − 0.4 s and the freeze
+// t_c − 0.36 s: a replacement to be taken has its node 0 before that.
 
 TEST_P(MpcScenarioTest, AReplacementPairWaitsInTheSlotAndTakesItsPlanAtNodeZero) {
-  // The slot is empty: the arm follows the first segment. The pair waits for
-  // its node 0, 20 ms after the first segment's, and until then everything —
-  // the followed plan, the followed segment, the report — is the old plan's.
+  // The pair's node 0 is 20 ms after the first segment's; until then plan,
+  // segment and report are the old plan's.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
   const Replacement r = MakeReplacement(20 * kMsNs, 2);
   ASSERT_GT(r.seg.t0_ns, Now() + 4 * kHNs) << "node 0 is too close to see the wait";
   StoreReplacement(r);
-  const std::size_t at = log_.size();
-  Tick();
+  const std::size_t at = TickOnce();
   ASSERT_EQ(log_[at].body.segment_event, SegmentEvent::kPairAdmitted)
       << "refusal " << static_cast<int>(log_[at].body.segment_refusal) << '\n'
-      << Window(static_cast<int>(at), 2);
+      << Window(at, 2);
   EXPECT_EQ(static_cast<SegmentRefusal>(log_[at].body.segment_refusal), SegmentRefusal::kNone);
   ASSERT_TRUE(ctrl_->HasPendingPlanForTesting());
   EXPECT_EQ(ctrl_->GetPendingPlanForTesting().plan_id, r.plan.plan_id);
   {
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
     EXPECT_TRUE(rt.plan_pending);
     EXPECT_EQ(rt.plan_pending_id, r.plan.plan_id);
     EXPECT_EQ(rt.plan_pending_t_c_ns, r.plan.t_c_ns);
@@ -2239,7 +2105,7 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsInTheSlotAndTakesItsPlanAtNodeZero)
   const int sw = TickUntilEvent(SegmentEvent::kPlanSwitched, 100);
   ASSERT_GT(sw, static_cast<int>(at)) << Transitions();
   for (int i = static_cast<int>(at); i < sw; ++i) {
-    const auto& t = log_[static_cast<std::size_t>(i)];
+    const auto& t = At(i);
     ASSERT_EQ(t.mode, Mode::kApproach) << Window(i, 2);
     ASSERT_EQ(t.plan_id, old_plan.plan_id) << "the plan changed before its segment\n"
                                            << Window(i, 2);
@@ -2247,10 +2113,8 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsInTheSlotAndTakesItsPlanAtNodeZero)
     ASSERT_EQ(t.body.segment_seq, 1U) << Window(i, 2);
   }
   // The switch tick: plan id, catch instant and followed segment together.
-  const auto& s = log_[static_cast<std::size_t>(sw)];
-  EXPECT_GE(s.before_ns + kHNs, r.seg.t0_ns) << "switched before node 0";
-  EXPECT_LT(log_[static_cast<std::size_t>(sw) - 1].before_ns + kHNs, r.seg.t0_ns)
-      << "switched later than the first due tick";
+  const auto& s = At(sw);
+  ExpectFirstDueTick(sw, r.seg.t0_ns);
   EXPECT_EQ(s.mode, Mode::kApproach);
   EXPECT_EQ(s.plan_id, r.plan.plan_id);
   EXPECT_EQ(s.plan_t_c_ns, r.plan.t_c_ns);
@@ -2262,7 +2126,7 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsInTheSlotAndTakesItsPlanAtNodeZero)
   EXPECT_EQ(ctrl_->GetPlanReplacedCount(), 1U);
   EXPECT_EQ(ctrl_->GetPlanAdmittedCount(), 1U) << "a replacement is the same attempt";
   {
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
     EXPECT_FALSE(rt.plan_pending);
     EXPECT_EQ(rt.plan_pending_id, 0U);
     EXPECT_EQ(rt.plan_id, r.plan.plan_id);
@@ -2284,19 +2148,16 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsInTheSlotAndTakesItsPlanAtNodeZero)
 }
 
 TEST_P(MpcScenarioTest, AReplacementPairWaitsBehindAnEarlierSegmentOfTheFollowedPlan) {
-  // The arm follows the first segment and a replan of the followed plan waits
-  // for the next grid point (t_c − 0.3 s). The pair's node 0 is 5 ms LATER:
-  // the planner took the pair's start on that replan, so the replan goes
-  // first and the pair stays in the box until the slot is free. (A shorter
-  // freeze window than the fixture's, so that both node 0s fall before it.)
+  // A replan of the followed plan waits for t_c − 0.3 s and the pair's node 0
+  // is 5 ms LATER (its start was taken on that replan): the replan goes first and
+  // the pair stays in the box. The freeze is shortened so both node 0s precede it.
   constexpr std::int64_t kShortFreezeNs = 290 * kMsNs;
   ASSERT_NO_FATAL_FAILURE(
       BringUpMpc([](YAML::Node& y) { y["catching"]["planner"]["freeze"]["T_freeze"] = 0.29; }));
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
-  SegmentSnapshot replan = integrated_bringup::testfx::ShiftSegment(first_seg_, 1);
-  Stamp(replan, 2);
-  ctrl_->SegmentBoxForTesting().Store(replan);
+  SegmentSnapshot replan = ShiftSegment(first_seg_, 1);
+  StampAndStore(replan, 2);
   Tick();
   ASSERT_EQ(log_.back().body.segment_event, SegmentEvent::kAdmitted) << Transitions();
   ASSERT_TRUE(TickToJustBefore(replan.t0_ns - 10 * kMsNs)) << Transitions();
@@ -2304,21 +2165,18 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsBehindAnEarlierSegmentOfTheFollowed
   ASSERT_GT(r.seg.t0_ns, replan.t0_ns);
   ASSERT_LT(r.seg.t0_ns, old_plan.t_c_ns - kShortFreezeNs);
   StoreReplacement(r);
-  const std::size_t at = log_.size();
-  Tick();
-  EXPECT_EQ(log_[at].body.segment_event, SegmentEvent::kDeferred)
-      << Window(static_cast<int>(at), 2);
+  const std::size_t at = TickOnce();
+  EXPECT_EQ(log_[at].body.segment_event, SegmentEvent::kDeferred) << Window(at, 2);
   EXPECT_EQ(static_cast<SegmentRefusal>(log_[at].body.segment_refusal), SegmentRefusal::kNone)
       << "the pair itself is admissible: only the slot is taken";
   EXPECT_FALSE(ctrl_->HasPendingPlanForTesting()) << "the pair took the slot of an earlier segment";
   EXPECT_EQ(ctrl_->GetPendingSegmentForTesting().segment_seq, 2U);
   const int second = TickUntilEvent(SegmentEvent::kSwitched, 100);
   ASSERT_GT(second, static_cast<int>(at)) << Transitions();
-  EXPECT_EQ(log_[static_cast<std::size_t>(second)].body.segment_seq, 2U);
-  EXPECT_EQ(log_[static_cast<std::size_t>(second)].plan_id, old_plan.plan_id);
+  EXPECT_EQ(At(second).body.segment_seq, 2U);
+  EXPECT_EQ(At(second).plan_id, old_plan.plan_id);
   for (int i = static_cast<int>(at); i < second; ++i) {
-    ASSERT_EQ(log_[static_cast<std::size_t>(i)].body.segment_event, SegmentEvent::kDeferred)
-        << Window(i, 2);
+    ASSERT_EQ(At(i).body.segment_event, SegmentEvent::kDeferred) << Window(i, 2);
   }
   // The slot is free on the next tick: the pair is taken there.
   Tick();
@@ -2327,24 +2185,20 @@ TEST_P(MpcScenarioTest, AReplacementPairWaitsBehindAnEarlierSegmentOfTheFollowed
   ASSERT_TRUE(ctrl_->HasPendingPlanForTesting());
   const int sw = TickUntilEvent(SegmentEvent::kPlanSwitched, 100);
   ASSERT_GT(sw, second) << Transitions();
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw)].mode, Mode::kApproach);
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw)].plan_id, r.plan.plan_id);
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw)].body.segment_seq, 3U);
+  EXPECT_EQ(At(sw).mode, Mode::kApproach);
+  EXPECT_EQ(At(sw).plan_id, r.plan.plan_id);
+  EXPECT_EQ(At(sw).body.segment_seq, 3U);
   ASSERT_NO_FATAL_FAILURE(ExpectTheTrialEndsOn(r.plan.t_c_ns, kShortFreezeNs));
 }
 
 TEST_P(MpcScenarioTest, AReplacementPairPutsOutALaterSegmentOfTheFollowedPlan) {
-  // The arm follows the first segment and a replan of the followed plan waits
-  // for the next grid point (t_c − 0.3 s). The pair's node 0 is EARLIER (t_c −
-  // 0.38 s): it starts on the followed segment, and the plan the waiting
-  // replan belongs to is replaced before that replan starts — the pair takes
-  // the slot and the replan is never followed.
+  // The pair's node 0 (t_c − 0.38 s) is EARLIER than the waiting replan's
+  // (t_c − 0.3 s): the pair takes the slot and the replan is never followed.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
-  SegmentSnapshot replan = integrated_bringup::testfx::ShiftSegment(first_seg_, 1);
-  Stamp(replan, 2);
-  ctrl_->SegmentBoxForTesting().Store(replan);
+  SegmentSnapshot replan = ShiftSegment(first_seg_, 1);
+  StampAndStore(replan, 2);
   Tick();
   ASSERT_EQ(log_.back().body.segment_event, SegmentEvent::kAdmitted) << Transitions();
   ASSERT_EQ(ctrl_->GetPendingSegmentForTesting().segment_seq, 2U);
@@ -2352,20 +2206,17 @@ TEST_P(MpcScenarioTest, AReplacementPairPutsOutALaterSegmentOfTheFollowedPlan) {
   ASSERT_LT(r.seg.t0_ns, replan.t0_ns);
   ASSERT_GT(r.seg.t0_ns, Now() + 4 * kHNs) << "node 0 is too close to see the wait";
   StoreReplacement(r);
-  const std::size_t at = log_.size();
-  Tick();
-  ASSERT_EQ(log_[at].body.segment_event, SegmentEvent::kPairAdmitted)
-      << Window(static_cast<int>(at), 2);
+  const std::size_t at = TickOnce();
+  ASSERT_EQ(log_[at].body.segment_event, SegmentEvent::kPairAdmitted) << Window(at, 2);
   ASSERT_TRUE(ctrl_->HasPendingPlanForTesting());
   EXPECT_EQ(ctrl_->GetPendingSegmentForTesting().segment_seq, 3U);
   EXPECT_EQ(log_[at].plan_id, old_plan.plan_id);
   EXPECT_EQ(log_[at].body.segment_seq, 1U) << "the followed segment changed with the slot";
   const int sw = TickUntilEvent(SegmentEvent::kPlanSwitched, 100);
   ASSERT_GT(sw, static_cast<int>(at)) << Transitions();
-  EXPECT_GE(log_[static_cast<std::size_t>(sw)].before_ns + kHNs, r.seg.t0_ns);
-  EXPECT_LT(log_[static_cast<std::size_t>(sw) - 1].before_ns + kHNs, r.seg.t0_ns);
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw)].plan_id, r.plan.plan_id);
-  EXPECT_EQ(log_[static_cast<std::size_t>(sw)].body.segment_seq, 3U);
+  ExpectFirstDueTick(sw, r.seg.t0_ns);
+  EXPECT_EQ(At(sw).plan_id, r.plan.plan_id);
+  EXPECT_EQ(At(sw).body.segment_seq, 3U);
   ASSERT_NO_FATAL_FAILURE(ExpectTheTrialEndsOn(r.plan.t_c_ns));
   EXPECT_EQ(CountTicks([](const TickRec& t) {
               return t.body.segment_following && t.body.segment_seq == 2U;
@@ -2375,12 +2226,9 @@ TEST_P(MpcScenarioTest, AReplacementPairPutsOutALaterSegmentOfTheFollowedPlan) {
 }
 
 TEST_P(MpcScenarioTest, AReplacementIsNotTakenBeforeASegmentIsFollowed) {
-  // The first segment still waits for its node 0: there is no segment a
-  // replacement could start on, and none to stay on if its switch were
-  // refused. The pair is left in the box — whatever its node 0 — and judged
-  // again once the arm follows the first segment. Here its node 0 has passed
-  // by then: it is admitted and switched to on one tick, and that tick's one
-  // event is the switch.
+  // While the first segment still waits there is nothing to start on or stay on:
+  // the pair is left in the box and judged again once the arm follows. Its node 0
+  // has passed by then, so it is admitted and switched on one tick (one event).
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(TakeThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
@@ -2391,9 +2239,9 @@ TEST_P(MpcScenarioTest, AReplacementIsNotTakenBeforeASegmentIsFollowed) {
   const std::size_t at = log_.size();
   const int first = TickUntilEvent(SegmentEvent::kSwitched, 100);
   ASSERT_GT(first, static_cast<int>(at)) << Transitions();
-  EXPECT_EQ(log_[static_cast<std::size_t>(first)].body.segment_seq, 1U);
+  EXPECT_EQ(At(first).body.segment_seq, 1U);
   for (int i = static_cast<int>(at); i <= first; ++i) {
-    const auto& t = log_[static_cast<std::size_t>(i)];
+    const auto& t = At(i);
     ASSERT_EQ(t.mode, Mode::kApproach) << Window(i, 2);
     ASSERT_EQ(t.plan_id, old_plan.plan_id) << Window(i, 2);
     ASSERT_NE(t.body.segment_event, SegmentEvent::kPairAdmitted) << Window(i, 2);
@@ -2423,20 +2271,18 @@ TEST_P(MpcScenarioTest, AReplacementPastTheSwitchGateIsDroppedAndTheFollowedPlan
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
   Replacement r = MakeReplacement(20 * kMsNs, 2);
-  for (int k = 0; k <= r.seg.n_nodes; ++k) {
-    r.seg.q[static_cast<std::size_t>(k * rtc::catching::kMaxSegmentNv)] += 0.05;
-  }
+  OffsetJointZero(r.seg);
   StoreReplacement(r);
   const int g = TickUntilEvent(SegmentEvent::kGateRefused, 100);
   ASSERT_GT(g, 0) << Transitions();
   EXPECT_EQ(CountEvent(SegmentEvent::kPairAdmitted), 1);
   EXPECT_FALSE(ctrl_->HasPendingPlanForTesting()) << "the refused pair's plan still waits";
   EXPECT_FALSE(ctrl_->HasPendingSegmentForTesting());
-  EXPECT_EQ(log_[static_cast<std::size_t>(g)].plan_id, old_plan.plan_id);
-  EXPECT_TRUE(log_[static_cast<std::size_t>(g)].body.segment_following);
-  EXPECT_EQ(log_[static_cast<std::size_t>(g)].body.segment_seq, 1U);
+  EXPECT_EQ(At(g).plan_id, old_plan.plan_id);
+  EXPECT_TRUE(At(g).body.segment_following);
+  EXPECT_EQ(At(g).body.segment_seq, 1U);
   {
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
     EXPECT_FALSE(rt.plan_pending) << "the dropped pair is still reported";
     EXPECT_FALSE(rt.segment_pending);
     EXPECT_EQ(rt.plan_id, old_plan.plan_id);
@@ -2463,8 +2309,7 @@ TEST_P(MpcScenarioTest, AReplacementWhoseCatchInstantIsInsideTheFreezeIsNotTaken
   const Replacement r = MakeReplacement(-50 * kMsNs, 2);
   ASSERT_LE(r.plan.t_c_ns - Now(), kFreezeNs);
   StoreReplacement(r);
-  const std::size_t at = log_.size();
-  Tick();
+  const std::size_t at = TickOnce();
   EXPECT_EQ(log_[at].refusal, PlanRefusal::kTooLate);
   EXPECT_TRUE(log_[at].body.segment_judged);
   EXPECT_EQ(static_cast<SegmentRefusal>(log_[at].body.segment_refusal), SegmentRefusal::kPlan);
@@ -2475,19 +2320,16 @@ TEST_P(MpcScenarioTest, AReplacementWhoseCatchInstantIsInsideTheFreezeIsNotTaken
 }
 
 TEST_P(MpcScenarioTest, AReplacementStillWaitingAtTheFreezeIsDroppedAndNoneIsTakenAfterIt) {
-  // The pair's node 0 (t_c − 0.3 s) is later than the followed plan's freeze
-  // (t_c − 0.36 s). COMMITTED freezes the followed plan: the waiting pair
-  // goes, and a pair that arrives after it is not looked at.
+  // The pair's node 0 (t_c − 0.3 s) is after the freeze (t_c − 0.36 s):
+  // COMMITTED drops the waiting pair and looks at none that arrives later.
   ASSERT_NO_FATAL_FAILURE(BringUpMpc());
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   const PlanSnapshot old_plan = ctrl_->GetFollowedPlanForTesting();
   const Replacement r = MakeReplacement(100 * kMsNs, 2);
   ASSERT_GT(r.seg.t0_ns, old_plan.t_c_ns - kFreezeNs);
   StoreReplacement(r);
-  const std::size_t at = log_.size();
-  Tick();
-  ASSERT_EQ(log_[at].body.segment_event, SegmentEvent::kPairAdmitted)
-      << Window(static_cast<int>(at), 2);
+  const std::size_t at = TickOnce();
+  ASSERT_EQ(log_[at].body.segment_event, SegmentEvent::kPairAdmitted) << Window(at, 2);
   ASSERT_TRUE(ctrl_->HasPendingPlanForTesting());
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 100)) << Transitions();
   EXPECT_FALSE(ctrl_->HasPendingPlanForTesting()) << "COMMITTED kept the waiting replacement";
@@ -2495,7 +2337,7 @@ TEST_P(MpcScenarioTest, AReplacementStillWaitingAtTheFreezeIsDroppedAndNoneIsTak
   EXPECT_TRUE(ctrl_->IsFollowingSegmentForTesting());
   EXPECT_EQ(ctrl_->GetFollowedPlanForTesting().plan_id, old_plan.plan_id);
   {
-    const rtc::catching::PlannerRtState rt = ctrl_->GetPlannerRtState();
+    const PlannerRtState rt = ctrl_->GetPlannerRtState();
     EXPECT_FALSE(rt.plan_pending);
     EXPECT_FALSE(rt.segment_pending);
     EXPECT_EQ(rt.plan_id, old_plan.plan_id);
@@ -2526,22 +2368,19 @@ TEST_P(MpcScenarioTest, AWaitingReplacementGoesWithThePlanWhenTheTrackChanges) {
   PublishNow();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 15)) << Transitions();
   const int ret = Entry(Mode::kRetreat);
-  EXPECT_EQ(log_[static_cast<std::size_t>(ret) - 1].mode, Mode::kApproach) << Window(ret, 2);
-  EXPECT_EQ(log_[static_cast<std::size_t>(ret)].reason, Reason::kTrackChanged) << Window(ret, 2);
+  EXPECT_EQ(At(ret - 1).mode, Mode::kApproach) << Window(ret, 2);
+  EXPECT_EQ(At(ret).reason, Reason::kTrackChanged) << Window(ret, 2);
   EXPECT_FALSE(ctrl_->HasPendingPlanForTesting()) << Window(ret, 2);
   EXPECT_FALSE(ctrl_->HasPendingSegmentForTesting());
   EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting());
   EXPECT_FALSE(ctrl_->GetPlannerRtState().plan_pending);
 }
 
-// ── The close is re-timed to the ball's crossing of the close ───────────────
-// plane until it is commanded. The ball is a straight line down the catch
-// frame's z axis at 1 m/s that crosses the plane s = 0 of the hand (as the
-// hand-built segment moves it) at a chosen instant; the expected crossing is
-// found here by a scan and a bisection on the sampler's joints, the
-// fixture's FK and the message the controller accepted — never by the
-// controller's solve. Under mpc_docking the plane is the entrance plane
-// (robot.hand.docking.s_ent), and the lead is the one the controller runs.
+// The close is re-timed to the ball's crossing of the close plane (s = 0;
+// mpc_docking: the entrance plane, robot.hand.docking.s_ent) until commanded.
+// The ball is a 1 m/s line down the catch frame's z; the expected crossing is
+// found by scan and bisection on the sampler's joints, the fixture's FK and the
+// accepted message — never the controller's solve.
 
 namespace m2 {
 constexpr std::int64_t kTolNs = kHNs / 4 + 1000;  // the solver's tolerance + the scan's 1 us
@@ -2571,9 +2410,8 @@ TEST_P(MpcScenarioTest, TheCloseFollowsALaterPrediction) {
           << "close tick " << (r->close_before_ns - r->t_c) / 1000 << " us, instant "
           << (r->instant_at_close - r->t_c) / 1000 << " us (from t_c)";
     }
-    // It moved by what the prediction moved (the received messages' own
-    // crossings, not the asked instants — the receive latency is part of the
-    // origin the controller measures).
+    // It moved by what the received messages' crossings moved (the receive
+    // latency is part of the measured origin, so not the asked instants).
     const std::int64_t moved_root = (*run.root_ns - run.t_c) - (*ctrl_run.root_ns - ctrl_run.t_c);
     const std::int64_t moved_instant =
         (run.instant_at_close - run.t_c) - (ctrl_run.instant_at_close - ctrl_run.t_c);
@@ -2582,13 +2420,6 @@ TEST_P(MpcScenarioTest, TheCloseFollowsALaterPrediction) {
     EXPECT_LE(std::abs(moved_instant - moved_root), kHNs / 2);
     EXPECT_LE(std::abs(moved_tick - moved_root), kHNs) << "two ticks' rounding";
     EXPECT_LE(std::abs(moved_root - delta), 3 * kMsNs) << "the prediction moved by what was asked";
-    std::printf(
-        "[ MEASURED ] %s delta %lld us asked, crossing moved %lld us, instant moved %lld us, "
-        "close tick moved %lld us; crossing %lld us after t_c, lead %lld us, plane %.4f m\n",
-        GetParam(), static_cast<long long>(delta / 1000), static_cast<long long>(moved_root / 1000),
-        static_cast<long long>(moved_instant / 1000), static_cast<long long>(moved_tick / 1000),
-        static_cast<long long>((*run.root_ns - run.t_c) / 1000),
-        static_cast<long long>(run.lead_ns / 1000), run.s_plane);
     // The sequence of the hand and the DECEL tick do not move.
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
@@ -2619,10 +2450,6 @@ TEST_P(MpcScenarioTest, TheCloseFollowsAnEarlierPrediction) {
     EXPECT_LT(run.instant_at_close, run.t_c + ctrl_run.instant_at_close - ctrl_run.t_c);
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
-    std::printf("[ MEASURED ] %s earlier: asked -10000 us, instant moved %lld us\n", GetParam(),
-                static_cast<long long>(((run.instant_at_close - run.t_c) -
-                                        (ctrl_run.instant_at_close - ctrl_run.t_c)) /
-                                       1000));
   }
   // Earlier than the tick it is learned on: the instant is already past (the
   // old one is still ahead), so the close goes out on that tick or the next.
@@ -2638,19 +2465,13 @@ TEST_P(MpcScenarioTest, TheCloseFollowsAnEarlierPrediction) {
     ASSERT_GE(run.switch_tick, 0);
     EXPECT_NEAR(static_cast<double>(run.instant_at_close),
                 static_cast<double>(*run.root_ns - run.lead_ns), static_cast<double>(m2::kTolNs));
-    const std::int64_t learned = log_[static_cast<std::size_t>(run.switch_tick)].before_ns;
+    const std::int64_t learned = At(run.switch_tick).before_ns;
     EXPECT_LT(run.instant_at_close, learned) << "the new instant was not already past";
     EXPECT_GE(run.close_tick, run.switch_tick);
     EXPECT_LE(run.close_tick, run.switch_tick + 1)
         << "the close did not go out on the tick the prediction came or the next";
     EXPECT_EQ(run.phases, ctrl_run.phases);
     EXPECT_EQ(run.decel_before_ns, ctrl_run.decel_before_ns);
-    std::printf(
-        "[ MEASURED ] %s past instant: learned at %lld us from t_c, instant %lld us, close "
-        "tick %d (learned on %d)\n",
-        GetParam(), static_cast<long long>((learned - run.t_c) / 1000),
-        static_cast<long long>((run.instant_at_close - run.t_c) / 1000), run.close_tick,
-        run.switch_tick);
   }
 }
 
@@ -2726,18 +2547,17 @@ TEST_P(MpcScenarioTest, ACrossingOutsideTheWindowOrThePredictionLeavesTheInstant
   }
 }
 
-// ── E-STOP and reset (E-8) ──────────────────────────────────────────────────
+// E-STOP and reset (E-8).
 
 class MpcEstopTest : public MpcScenarioTest {
  protected:
-  /// The E-STOP on the next tick, with whatever the RT holds: everything it
-  /// holds is gone, the report with it; then, re-armed on a new ball with the
-  /// stopped trial's segment still in the box, no trial takes it.
+  /// E-STOP on the next tick: everything the RT holds is gone; re-armed on a new
+  /// ball with the stopped trial's segment still boxed, no trial takes it.
   void StopAndExpectNothingCarriesOver() {
     const std::size_t trig = log_.size();
     ctrl_->TriggerEstop();
     Tick();
-    EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(static_cast<int>(trig), 2);
+    EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(trig, 2);
     EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting())
         << "E-8: the stop kept the followed segment";
     EXPECT_FALSE(ctrl_->HasPendingSegmentForTesting()) << "E-8: the stop kept the waiting segment";
@@ -2795,9 +2615,8 @@ TEST_P(MpcEstopTest, AnEstopInDecelDropsTheFollowedAndTheWaitingSegment) {
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   ASSERT_TRUE(TickUntilMode(Mode::kDecel, 1500)) << Transitions();
   // A replan for a later grid point is waiting when the stop lands.
-  SegmentSnapshot post = integrated_bringup::testfx::ShiftSegment(first_seg_, kApproachNPre + 2);
-  Stamp(post, 2);
-  ctrl_->SegmentBoxForTesting().Store(post);
+  SegmentSnapshot post = ShiftSegment(first_seg_, kApproachNPre + 2);
+  StampAndStore(post, 2);
   Ticks(3);
   ASSERT_EQ(ctrl_->GetMode(), Mode::kDecel);
   ASSERT_TRUE(ctrl_->IsFollowingSegmentForTesting());
@@ -2830,9 +2649,8 @@ TEST_P(MpcEstopTest, AnEstopPairBetweenTwoTicksDropsTheSegment) {
   ASSERT_TRUE(ctrl_->IsFollowingSegmentForTesting());
   ctrl_->TriggerEstop();
   ctrl_->ClearEstop();
-  const std::size_t pair = log_.size();
-  Tick();
-  EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting()) << Window(static_cast<int>(pair), 2);
+  const std::size_t pair = TickOnce();
+  EXPECT_FALSE(ctrl_->IsFollowingSegmentForTesting()) << Window(pair, 2);
   EXPECT_FALSE(log_[pair].body.segment_following);
   EXPECT_FALSE(log_[pair].rt_segment_active);
   ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() == Mode::kIdle; }, 1500)) << Transitions();
@@ -2840,9 +2658,8 @@ TEST_P(MpcEstopTest, AnEstopPairBetweenTwoTicksDropsTheSegment) {
 }
 
 TEST_F(SegmentScenarioBase, ClosedFormIsTheDefaultAndNeverReadsTheBox) {
-  // "기본값 동등" (a): the key absent and closed_form written out drive the
-  // NormalTrial to the same command digest, with an admissible pair in the box
-  // on the tick the plan is taken — which closed_form never loads.
+  // The key absent and closed_form written out give the same command digest,
+  // with an admissible pair in the box that closed_form never loads.
   ASSERT_NO_FATAL_FAILURE(NormalTrialCase());
   const std::uint64_t absent = CommandTraceDigest(log_);
   EXPECT_EQ(ctrl_->GetSegmentMode(), CatchingSegmentMode::kClosedForm);
@@ -2868,37 +2685,25 @@ TEST_F(SegmentScenarioBase, ClosedFormIsTheDefaultAndNeverReadsTheBox) {
 }
 
 TEST_F(SupervisorScenarioTest, ActivatedOutsideTheWaitPoseHomesThenArms) {
-  std::array<double, kUr5eArmDof> off = kUr5eHome;
-  off[0] += 0.06;  // ≈ 3.4°
-  off[2] -= 0.05;
-  off[4] += 0.04;
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, nullptr, off));
+  const std::array<double, kUr5eArmDof> off = OffHome();
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, nullptr, off));
   publishing_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 800)) << "deadlock: never left IDLE\n" << Transitions();
   ExpectSeq({Mode::kIdle, Mode::kArmed});
   EXPECT_GT(CountTicks([](const TickRec& t) { return t.homing; }), 10)
       << "IDLE never homed (a homing skip from outside the pose would be wrong)";
   const auto& qc = ctrl_->GetArmCommandForTesting();
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(qc[static_cast<std::size_t>(i)], kUr5eHome[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i << ": the carried command did not end on the wait pose";
-  }
+  ExpectArmNear(qc, kUr5eHome, ": the carried command did not end on the wait pose");
   EXPECT_FALSE(ctrl_->IsHomingForTesting());
   // The hand opens to q_open while homing and waits at q_pre after.
   EXPECT_EQ(ctrl_->GetHandOutputForTesting().phase, HandPhase::kPreshape);
 }
 
 TEST_F(SupervisorScenarioTest, ASwitchedInPoseIsTheWaitPoseAndNeedsNoHoming) {
-  // `planner.wait_pose_source: current`: activated OFF the YAML pose,
-  // the arm's own pose is the wait pose — IDLE → ARMED without one homing tick,
-  // the carried command stays where the arm was, and the diag says adopted.
-  std::array<double, kUr5eArmDof> off = kUr5eHome;
-  off[0] += 0.06;
-  off[2] -= 0.05;
-  off[4] += 0.04;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off));
+  // `planner.wait_pose_source: current`, activated off the YAML pose: ARMED
+  // without a homing tick, and the diag says adopted.
+  const std::array<double, kUr5eArmDof> off = OffHome();
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off));
   publishing_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 800)) << Transitions();
   ExpectSeq({Mode::kIdle, Mode::kArmed});
@@ -2906,9 +2711,8 @@ TEST_F(SupervisorScenarioTest, ASwitchedInPoseIsTheWaitPoseAndNeedsNoHoming) {
       << "homing to the pose the arm is already at";
   EXPECT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_TRUE(ctrl_->GetLastTickRecord().wait_pose_adopted);
-  // The homing skip holds the arm where it is (the hold latch, not the homing
-  // law — the carried command is seeded later, by the first plan), so the
-  // OUTPUT never leaves the switched-in pose.
+  // The homing skip holds by the hold latch (the command is seeded later, by the
+  // first plan), so the OUTPUT never leaves the switched-in pose.
   const ControllerOutput held = ctrl_->Compute(state_);
   ASSERT_EQ(held.devices[0].num_channels, kUr5eArmDof);
   const auto wp = ctrl_->GetWaitPoseForTesting();
@@ -2922,16 +2726,12 @@ TEST_F(SupervisorScenarioTest, ASwitchedInPoseIsTheWaitPoseAndNeedsNoHoming) {
 }
 
 TEST_F(SupervisorScenarioTest, TheAdoptedWaitPoseSurvivesAnEstopAndIsRetakenOnActivation) {
-  // The three edges of "once per activation": an E-STOP keeps the
-  // adopted pose (where the arm stopped is not a wait pose), a new activation
-  // adopts wherever the arm is then, and a pose outside the margined joint box
-  // is refused in favour of the YAML pose.
+  // "Once per activation": an E-STOP keeps the adopted pose, a new activation
+  // adopts anew, and a pose outside the margined joint box is refused.
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[0] += 0.06;
   off[2] -= 0.05;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off));
   publishing_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 800)) << Transitions();
   ASSERT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
@@ -2946,83 +2746,53 @@ TEST_F(SupervisorScenarioTest, TheAdoptedWaitPoseSurvivesAnEstopAndIsRetakenOnAc
   Ticks(3);
   EXPECT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_adopt_seq, seq1);
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                off[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i << ": an E-STOP re-adopted";
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), off, ": an E-STOP re-adopted");
 
   // A new activation adopts where the arm is now.
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(Reactivate());
   Ticks(2);
   ASSERT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_adopt_seq, seq1 + 1);
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                moved[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i << ": re-activation kept the old pose";
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), moved, ": re-activation kept the old pose");
 
   // Outside the margined joint box: refused, the YAML pose stands.
   std::array<double, kUr5eArmDof> outside = off;
   outside[2] = 100.0;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(Reactivate());
   state_ = MakeState(outside);
   Ticks(2);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_reason,
-            integrated_bringup::CatchingDiagLogPod::WaitPoseRefusal::kOutsideBox);
+            CatchingDiagLogPod::WaitPoseRefusal::kOutsideBox);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_joint, 2);
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                kUr5eHome[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i << ": a refused pose must leave the YAML pose in force";
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), kUr5eHome,
+                ": a refused pose must leave the YAML pose in force");
 }
 
 TEST_F(SupervisorScenarioTest, ATrialFromASwitchedInPoseReturnsToIt) {
   // RETREAT homes to the ADOPTED pose, not the YAML's — a full cycle from
   // an off-YAML switch-in re-arms where it started.
-  std::array<double, kUr5eArmDof> off = kUr5eHome;
-  off[0] += 0.06;
-  off[2] -= 0.05;
-  off[4] += 0.04;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  const std::array<double, kUr5eArmDof> off = OffHome();
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
   const int armed = Entry(Mode::kArmed, 1);
   ASSERT_GT(armed, 0);
-  const auto& back = log_[static_cast<std::size_t>(armed)];
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    const auto u = static_cast<std::size_t>(i);
-    EXPECT_NEAR(back.q_cmd[u], off[u], 1e-12) << "joint " << i
-                                              << ": RETREAT did not return to "
-                                                 "the adopted wait pose";
-  }
+  const auto& back = At(armed);
+  ExpectArmNear(back.q_cmd, off, ": RETREAT did not return to the adopted wait pose");
   EXPECT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting()) << "a re-arm is not a new activation";
 }
 
 TEST_F(SupervisorScenarioTest, AMovingArmDefersTheAdoptionUntilItRests) {
-  // A switch made while the previous
-  // controller's motion is still running must not adopt a pose in passing.
-  // Unarmed, the decision waits for rest and takes the pose the arm rests at.
+  // A switch during the previous controller's motion must not adopt a pose in
+  // passing: unarmed, the decision waits for rest.
   std::array<double, kUr5eArmDof> passing = kUr5eHome;
   passing[1] += 0.05;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, passing,
-      /*arm=*/false));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, passing,
+                                  /*arm=*/false));
   publishing_ = false;
   state_.devices[0].velocities[1] = 0.5;  // far above the homing arrival tolerance
   Ticks(5);
@@ -3034,11 +2804,7 @@ TEST_F(SupervisorScenarioTest, AMovingArmDefersTheAdoptionUntilItRests) {
   state_ = MakeState(rest);
   Ticks(1);
   ASSERT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                rest[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i;
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), rest);
 }
 
 TEST_F(SupervisorScenarioTest, ArmingWhileTheArmMovesRefusesTheSwitchedInPose) {
@@ -3046,45 +2812,36 @@ TEST_F(SupervisorScenarioTest, ArmingWhileTheArmMovesRefusesTheSwitchedInPose) {
   // then gets the YAML pose, once, and a later rest does not re-decide.
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[0] += 0.06;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off));
   publishing_ = false;
   state_.devices[0].velocities[0] = 0.5;
   Ticks(2);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_reason,
-            integrated_bringup::CatchingDiagLogPod::WaitPoseRefusal::kMoving);
+            CatchingDiagLogPod::WaitPoseRefusal::kMoving);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_joint, 0);
   state_ = MakeState(off);
   Ticks(3);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting()) << "one decision per activation";
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                kUr5eHome[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i;
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), kUr5eHome);
 }
 
 TEST_F(SupervisorScenarioTest, ASwitchInUnderAnEstopIsNotAdopted) {
-  // Where the arm was STOPPED is not where the operator put it: an activation
-  // whose deciding tick is under an E-STOP keeps the YAML pose, also after the
-  // stop clears.
+  // An activation whose deciding tick is under an E-STOP keeps the YAML pose,
+  // also after the stop clears.
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[2] -= 0.05;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off,
-      /*arm=*/false));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off,
+                                  /*arm=*/false));
   publishing_ = false;
   ctrl_->TriggerEstop();
   Ticks(2);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_reason,
-            integrated_bringup::CatchingDiagLogPod::WaitPoseRefusal::kEstop);
+            CatchingDiagLogPod::WaitPoseRefusal::kEstop);
   ctrl_->ClearEstop();
   Ticks(3);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting());
@@ -3092,30 +2849,25 @@ TEST_F(SupervisorScenarioTest, ASwitchInUnderAnEstopIsNotAdopted) {
 }
 
 TEST_F(SupervisorScenarioTest, AMissedBallIsJudgedMissedAndTheHandStillWaitsForTheWaitPose) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
-  tips_enabled_ = true;
-  ball_in_hand_ = false;  // the fingertips see only their bias
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips(false));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   const int r = static_cast<int>(log_.size()) - 1;
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kMissed) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
-  // A Missed verdict is only what the fingertips saw: a ball lying on the
-  // links or the palm reads Missed too (sim 260923_2336, 1 of 25). So Missed
-  // does not open the hand either — it opens at the wait pose.
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
+  // Missed is only what the fingertips saw (a ball on the palm reads Missed), so
+  // it does not open the hand before the wait pose either.
   ASSERT_NO_FATAL_FAILURE(ExpectHeldUntilTheWaitPose(r));
 }
 
 TEST_F(SupervisorScenarioTest, StaleBeforeTheFreezeRetreatsOnBallStale) {
   // t_c 1 s out: the approach lasts 0.64 s, far longer than t_stale = 0.2 s.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   PublishNow();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kApproach; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kApproach, 400)) << Transitions();
   EXPECT_EQ(ctrl_->GetMode(), Mode::kRetreat) << Transitions();
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kBallStale) << Transitions();
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kAborted);
@@ -3125,7 +2877,7 @@ TEST_F(SupervisorScenarioTest, StaleBeforeTheFreezeRetreatsOnBallStale) {
 }
 
 TEST_F(SupervisorScenarioTest, AShortStaleAfterTheFreezeIsOnlyRecorded) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 400)) << Transitions();
   // A 0.24 s gap: past t_stale (0.2) and short of t_stale + stale_committed_max
   // (0.3), so the lane is stale for ~40 ms and never long-stale.
@@ -3139,8 +2891,7 @@ TEST_F(SupervisorScenarioTest, AShortStaleAfterTheFreezeIsOnlyRecorded) {
   };
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1000)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
   EXPECT_GT(CountTicks([](const TickRec& t) {
               return (t.mode == Mode::kCommitted || t.mode == Mode::kClosing) &&
                      t.reason == Reason::kBallStaleCommitted;
@@ -3152,19 +2903,14 @@ TEST_F(SupervisorScenarioTest, AShortStaleAfterTheFreezeIsOnlyRecorded) {
 }
 
 TEST_F(SupervisorScenarioTest, ALongStaleAfterTheFreezeAbortsOnBallStaleLong) {
-  // With this fixture's T_freeze (0.36 — what p1b shipped with T_arm 0, until
-  // #821) COMMITTED lasts only T_freeze − T_close_e2e
-  // = 80 ms, shorter than the 0.1 s the long-stale bound adds on top of
-  // t_stale, so a lane that goes quiet in COMMITTED is long-stale only in
-  // CLOSING. The freeze is widened (0.8 s, window 0.52 s) so the abort the
-  // table names — COMMITTED → ABORT_SAFE — is reachable.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.1, [](YAML::Node& y) {
-    y["catching"]["planner"]["freeze"]["T_freeze"] = 0.8;
-  }));
+  // With T_freeze 0.36, COMMITTED (80 ms) is shorter than the long-stale bound
+  // adds on top of t_stale; the freeze is widened so COMMITTED → ABORT_SAFE is
+  // reachable.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(
+      1.1, [](YAML::Node& y) { y["catching"]["planner"]["freeze"]["T_freeze"] = 0.8; }));
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 400)) << Transitions();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kCommitted; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kCommitted, 400)) << Transitions();
   EXPECT_EQ(ctrl_->GetMode(), Mode::kAbortSafe) << Transitions();
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kBallStaleLong) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 800)) << Transitions();
@@ -3174,9 +2920,7 @@ TEST_F(SupervisorScenarioTest, ALongStaleAfterTheFreezeAbortsOnBallStaleLong) {
 }
 
 TEST_F(SupervisorScenarioTest, WithNoCatchablePlanTrackingStaysAndRecordsIt) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["enabled"] = false;  // no planner either: the box stays empty
-  }));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   Ticks(80);
   ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking});
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kNoCatchablePlan);
@@ -3187,8 +2931,7 @@ TEST_F(SupervisorScenarioTest, WithNoCatchablePlanTrackingStaysAndRecordsIt) {
 TEST_F(SupervisorScenarioTest, SaturationBeforeTheFreezeRetreatsOnRefSaturated) {
   // A far target saturates the reference from its first step; five saturated
   // ticks in a row give it up while the approach still has ~0.6 s to run.
-  const Eigen::Vector3d far = start_pose_.translation() + Eigen::Vector3d(0.45, -0.35, 0.30);
-  ASSERT_NO_FATAL_FAILURE(BringUp(far, StartAxis(), 0.0, 1.0, [](YAML::Node& y) {
+  ASSERT_NO_FATAL_FAILURE(BringUp(FarPc(), StartAxis(), 0.0, 1.0, [](YAML::Node& y) {
     y["catching"]["supervisor"]["sat_ticks"] = 5;
   }));
   ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() == Mode::kRetreat; }, 400))
@@ -3198,11 +2941,9 @@ TEST_F(SupervisorScenarioTest, SaturationBeforeTheFreezeRetreatsOnRefSaturated) 
 }
 
 TEST_F(SupervisorScenarioTest, SaturationAfterTheFreezeAbortsOnRefSaturated) {
-  // The streak straddles the freeze: t_c is 0.4 s out when the plan is taken,
-  // so APPROACH lasts ~40 ms (< 40 ticks), and the 40-tick streak a far target
-  // builds from its first step completes inside COMMITTED (80 ms long).
-  const Eigen::Vector3d far = start_pose_.translation() + Eigen::Vector3d(0.45, -0.35, 0.30);
-  ASSERT_NO_FATAL_FAILURE(BringUp(far, StartAxis(), 0.0, 0.4, [](YAML::Node& y) {
+  // APPROACH lasts ~40 ms (< 40 ticks), so the 40-tick streak a far target
+  // builds completes inside COMMITTED (80 ms).
+  ASSERT_NO_FATAL_FAILURE(BringUp(FarPc(), StartAxis(), 0.0, 0.4, [](YAML::Node& y) {
     y["catching"]["supervisor"]["sat_ticks"] = 40;
   }));
   ASSERT_TRUE(TickUntil(
@@ -3218,40 +2959,26 @@ TEST_F(SupervisorScenarioTest, SaturationAfterTheFreezeAbortsOnRefSaturated) {
              Mode::kAbortSafe});
 }
 
-// ── A reference step the generator refuses while stopping (#718) ────────────
-//
-// DECEL and HOLD do not count saturation: a saturated reference while stopping
-// is the stop taking longer. A step the generator REFUSES is not that — there
-// is no reference that tick and the arm command is not written. The supervisor
-// used to pass over both alike, so the trial went on to HOLD and to a verdict
-// with the arm command left where the refusal began.
-//
-// The refusal is injected through the tick's own `dt`: the generator rejects a
-// step that is not positive. The shipped RT loop cannot produce one (its dt is
-// 1 / control_rate), which is why this is a line of defence rather than a
-// failure seen in a trial. The other way to a refusal — a generator whose own
-// state went non-finite — cannot be reached from outside the controller.
+// A reference step the generator REFUSES while stopping (#718). DECEL and HOLD
+// do not count saturation (the stop just takes longer), but a refused step leaves
+// no reference and no arm command, so it must abort. Injected through dt = 0 (a
+// line of defence: the shipped loop cannot produce it).
 class RefusedStopReferenceTest : public SupervisorScenarioTest {
  protected:
   void RefuseOneStepIn(Mode stage) {
-    ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
-    tips_enabled_ = true;
-    ball_in_hand_ = true;
-    ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+    ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
+    ASSERT_NO_FATAL_FAILURE(LearnWithTips());
     ASSERT_TRUE(TickUntilMode(stage, 1500)) << Transitions();
     ASSERT_TRUE(log_.back().ref_valid) << "precondition: the law was stepping the reference";
 
-    // The tick that ENTERED the stage was evaluated by the stage before it, so
-    // the very next one is the stage's own evaluation. It has to be that one
-    // for DECEL: on this profile the virtual target stops at once and DECEL
-    // lasts a single tick.
+    // The very next tick is the stage's own evaluation — it has to be that one:
+    // DECEL lasts a single tick on this profile.
     state_.dt = 0.0;
-    const std::size_t refused = log_.size();
-    Ticks(1);
+    const std::size_t refused = TickOnce();
     state_.dt = kDt;
 
     EXPECT_FALSE(log_[refused].ref_valid) << "the injected step was not refused";
-    EXPECT_EQ(log_[refused].mode, Mode::kAbortSafe) << Window(static_cast<int>(refused), 3);
+    EXPECT_EQ(log_[refused].mode, Mode::kAbortSafe) << Window(refused, 3);
     EXPECT_EQ(log_[refused].reason, Reason::kParamsTbd);
     // The stop is the joint-space ramp, which needs neither the reference nor
     // CLIK, and the attempt ends without a verdict of its own.
@@ -3277,7 +3004,7 @@ TEST_F(RefusedStopReferenceTest, InHoldItAbortsOnParamsTbd) {
 TEST_F(SupervisorScenarioTest, QpFailuresAbortAndTheThirdLatchesAFaultThatResetClears) {
   // A plan with a degenerate approach axis fails CLIK on its first law tick.
   // Each retry needs a NEW ball, and n_qp = 3 in a row latches the fault.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, [](YAML::Node& y) {
     y["diagnostic"]["oracle_plan"]["a_d"] = YAML::Load("[0.0, 0.0, 0.0]");
   }));
   Mode last = ctrl_->GetMode();
@@ -3299,7 +3026,7 @@ TEST_F(SupervisorScenarioTest, QpFailuresAbortAndTheThirdLatchesAFaultThatResetC
   for (int k = 0; k < 3; ++k) {
     const int a = Entry(Mode::kAbortSafe, k);
     ASSERT_GE(a, 0);
-    EXPECT_EQ(log_[static_cast<std::size_t>(a)].reason, Reason::kQpFailed) << Window(a, 2);
+    EXPECT_EQ(At(a).reason, Reason::kQpFailed) << Window(a, 2);
   }
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kAbortEscalated);
   EXPECT_TRUE(ctrl_->HasLatchedFault());
@@ -3337,7 +3064,7 @@ TEST_F(SupervisorScenarioTest, EstopGoesToIdleAndTheClearDoesNotResume) {
   const std::size_t trig = log_.size();
   ctrl_->TriggerEstop();
   Ticks(20);
-  EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(static_cast<int>(trig), 2);
+  EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(trig, 2);
   EXPECT_EQ(log_[trig].reason, Reason::kEstop);
   EXPECT_FALSE(ctrl_->IsArmRequested());
 
@@ -3363,22 +3090,13 @@ TEST_F(SupervisorScenarioTest, EstopGoesToIdleAndTheClearDoesNotResume) {
   EXPECT_GT(CountTicks([](const TickRec& t) { return t.homing; }, rearm), 0);
 }
 
-// ── E-STOP in every stage of an attempt ─────────────────────────────────────
+// E-STOP in every stage of an attempt: IDLE on the stop tick, disarmed, no
+// resume on the clear, and the hand held where it was measured (in HOLD and
+// RETREAT the closed pose: the documented cost under the CM's hold).
 //
-// The case above stops an APPROACH. These stop the stages after it, where the
-// hand is doing something: the reaction is the SAME in all of them —
-// IDLE on the stop tick, disarmed, no resume on the clear — and the hand is not
-// opened and not squeezed but held where it was measured. In HOLD and
-// RETREAT that pose is the closed one, which is the documented cost: under the
-// CM's hold the position servo has no gap left to push with, so the ball goes.
-//
-// WHAT THIS DOES NOT SEE. These are the CONTROLLER's outputs. Under a real
-// E-STOP the CM discards them and writes each device's measured position
-// itself (rt_controller_node_rt_loop.cpp, BuildHoldOutput); that substitution
-// has its own tests in rtc_controller_manager, and a sim run is what
-// sees both together. What the controller's side has to guarantee is that the
-// value it would fall back to is the same pose, so a CM that stopped
-// substituting would not turn the stop into a motion.
+// These are the CONTROLLER's outputs. The CM's substitution of measured
+// positions (BuildHoldOutput) is tested in rtc_controller_manager; here the
+// value it would fall back to must be the same pose.
 //
 // THE MEASUREMENT IS MOVED OFF THE LAST COMMAND BEFORE THE STOP TICK. The
 // fixture's plant is a perfect servo — its next measurement is whatever it
@@ -3420,11 +3138,11 @@ class EstopInStageTest : public SupervisorScenarioTest {
     Ticks(100);  // the ball is still being published
 
     // One reaction, on the stop tick.
-    EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(static_cast<int>(trig), 2);
-    EXPECT_EQ(log_[trig].reason, Reason::kEstop) << Window(static_cast<int>(trig), 2);
+    EXPECT_EQ(log_[trig].mode, Mode::kIdle) << Window(trig, 2);
+    EXPECT_EQ(log_[trig].reason, Reason::kEstop) << Window(trig, 2);
     EXPECT_FALSE(log_[trig].armed_latch) << "the stop tick left the controller armed";
     for (std::size_t i = trig; i < clear; ++i) {
-      ASSERT_EQ(log_[i].reason, Reason::kEstop) << Window(static_cast<int>(i), 2);
+      ASSERT_EQ(log_[i].reason, Reason::kEstop) << Window(i, 2);
     }
     // The clear does not resume anything.
     ExpectSeq({stage, Mode::kIdle}, trig);
@@ -3437,10 +3155,10 @@ class EstopInStageTest : public SupervisorScenarioTest {
     // attempt starts with no verdict — so the stop window is where it is read.)
     for (std::size_t i = trig; i < clear; ++i) {
       if (before == Outcome::kNone) {
-        ASSERT_EQ(log_[i].outcome, Outcome::kAborted) << Window(static_cast<int>(i), 2);
+        ASSERT_EQ(log_[i].outcome, Outcome::kAborted) << Window(i, 2);
       } else {
         ASSERT_NE(log_[i].outcome, Outcome::kAborted) << "the stop rewrote a judged attempt\n"
-                                                      << Window(static_cast<int>(i), 2);
+                                                      << Window(i, 2);
       }
     }
 
@@ -3509,41 +3227,35 @@ TEST_F(EstopInStageTest, InRetreatTheClosedHandIsHeldAndTheVerdictIsKept) {
   ExpectHeldClosed();
   const int r = Entry(Mode::kRetreat);
   ASSERT_GT(r, 0);
-  EXPECT_EQ(log_[static_cast<std::size_t>(r)].outcome, Outcome::kCaptured)
+  EXPECT_EQ(At(r).outcome, Outcome::kCaptured)
       << "the verdict the runner reads is not on the RETREAT entry tick\n"
       << Window(r, 2);
 }
 
 TEST_F(SupervisorScenarioTest, AnUnarmableProfileParksAndAnUnarmedControllerStaysIdle) {
-  // (1) A consumed value still TBD: configure succeeds PARKED and activation is
-  // refused, so there is no active-but-unarmable controller to tick (armable_
-  // is false only when on_configure never ran — the unit suite's fixture).
+  // (1) A consumed value still TBD parks: activation is refused, so there is no
+  // active-but-unarmable controller to tick.
   {
     DemoCatchingController parked{""};
     parked.SetSystemModelConfig(MakeConfigWithCatchFrame());
     parked.SetSharedModelBuilder(builder_);
-    parked.SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+    parked.SetDeviceNameConfigs(MakeUr5eP1bDeviceConfigs());
     YAML::Node yaml = YAML::Load(TrackingYaml(topic_, NearPc(), StartAxis(), 0.0, 0.6));
     yaml["catching"]["robot"]["hand"]["T_close_e2e"] = "TBD";
     const rclcpp_lifecycle::State prev;
     auto park_node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("catching_supervisor_park");
-    ASSERT_EQ(parked.on_configure(prev, park_node, yaml),
-              DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(parked.on_configure(prev, park_node, yaml), CallbackReturn::SUCCESS);
     EXPECT_TRUE(parked.IsSimOnlyDisabled());
-    EXPECT_NE(parked.on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_NE(parked.on_activate(prev), CallbackReturn::SUCCESS);
   }
   // (2) Active and not armed: IDLE forever, on the documented kParamsTbd reuse.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, nullptr, kUr5eHome,
-                                  /*arm=*/false));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, nullptr, kUr5eHome,
+                                      /*arm=*/false));
   Ticks(60);
   ExpectSeq({Mode::kIdle});
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kParamsTbd);
   EXPECT_EQ(CountTicks([](const TickRec& t) { return t.reason != Reason::kParamsTbd; }), 0);
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-// Driver-rule additions
-// ════════════════════════════════════════════════════════════════════════════
 
 TEST_F(SupervisorScenarioTest, DisarmDuringTheReturnRampsTheArmDownInIdle) {
   const std::vector<double> qdd = DerivedQddMax();
@@ -3551,20 +3263,7 @@ TEST_F(SupervisorScenarioTest, DisarmDuringTheReturnRampsTheArmDownInIdle) {
   ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(2.0), StartAxis(), 0.0, 0.6));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   // Wait for the RETURN (not the stop): the carried speed rising past 0.05.
-  double prev_speed = 0.0;
-  ASSERT_TRUE(TickUntil(
-      [this, &prev_speed] {
-        double s = 0.0;
-        for (double v : ctrl_->GetArmVelocityCommandForTesting()) {
-          s = std::max(s, std::abs(v));
-        }
-        const bool rising = s > prev_speed;
-        prev_speed = s;
-        return ctrl_->GetMode() == Mode::kRetreat && rising && s > 0.05;
-      },
-      800))
-      << "the return never reached speed\n"
-      << Transitions();
+  ASSERT_TRUE(TickUntilTheReturnIsFast(0.0)) << "the return never reached speed\n" << Transitions();
   const std::size_t last_retreat = log_.size() - 1;
   SetArmed(false);
   ASSERT_TRUE(TickUntil(
@@ -3583,11 +3282,8 @@ TEST_F(SupervisorScenarioTest, DisarmDuringTheReturnRampsTheArmDownInIdle) {
   const std::size_t first_idle = last_retreat + 1;
   ASSERT_EQ(log_[first_idle].mode, Mode::kIdle) << Window(static_cast<int>(first_idle), 2);
   EXPECT_EQ(log_[first_idle].reason, Reason::kParamsTbd);
-  double speed0 = 0.0;
-  for (double v : log_[first_idle].qd_cmd) {
-    speed0 = std::max(speed0, std::abs(v));
-  }
-  EXPECT_GT(speed0, 0.0) << "the command stopped in one tick — a velocity step, not a ramp";
+  EXPECT_GT(MaxAbs(log_[first_idle].qd_cmd), 0.0)
+      << "the command stopped in one tick — a velocity step, not a ramp";
   int ramp_ticks = 0;
   for (std::size_t i = first_idle; i < log_.size(); ++i) {
     bool moving = false;
@@ -3603,12 +3299,11 @@ TEST_F(SupervisorScenarioTest, DisarmDuringTheReturnRampsTheArmDownInIdle) {
     ramp_ticks += moving ? 1 : 0;
   }
   EXPECT_GT(ramp_ticks, 1) << "the ramp took a single tick";
-  RecordProperty("disarm_ramp_ticks", ramp_ticks);
   EXPECT_EQ(ctrl_->GetMode(), Mode::kIdle);
 }
 
 TEST_F(SupervisorScenarioTest, AStaleSpanningTcmdToTcStillDeceleratesAtTc) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   ASSERT_TRUE(TickUntilMode(Mode::kClosing, 600)) << Transitions();
   Ticks(5);
   // The last prediction ~t_cmd + 10 ms: at t_c it is ~0.27 s old — stale
@@ -3622,8 +3317,7 @@ TEST_F(SupervisorScenarioTest, AStaleSpanningTcmdToTcStillDeceleratesAtTc) {
   };
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 800)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
   EXPECT_GT(CountTicks([](const TickRec& t) {
               return t.mode == Mode::kClosing && t.reason == Reason::kBallStaleCommitted;
             }),
@@ -3636,35 +3330,26 @@ TEST_F(SupervisorScenarioTest, AStaleSpanningTcmdToTcStillDeceleratesAtTc) {
 TEST_F(SupervisorScenarioTest, AHandTimeoutDuringHoldDoesNotDelayTheEndOfHold) {
   // The hand is not servoed: ρ stays 0, so Close ends on T_close_timeout
   // (2·T_close_e2e = 0.56 s after the close), which lands inside a 0.5 s HOLD.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["catching"]["robot"]["hand"]["T_hold"] = 0.5;
-  }));
+  ASSERT_NO_FATAL_FAILURE(
+      BringUpNear(0.6, [](YAML::Node& y) { y["catching"]["robot"]["hand"]["T_hold"] = 0.5; }));
   servo_hand_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat});
+  ExpectSeq(ThroughRetreat());
   const int h = Entry(Mode::kHold);
   const int r = Entry(Mode::kRetreat);
   ASSERT_GT(h, 0);
   ASSERT_GT(r, h);
   // The timeout happened INSIDE HOLD…
-  int timeout_in_hold = -1;
-  for (int i = h; i < r; ++i) {
-    if (log_[static_cast<std::size_t>(i)].hand_timeout) {
-      timeout_in_hold = i;
-      break;
-    }
-  }
+  const int timeout_in_hold = First([](const TickRec& t) { return t.hand_timeout; },
+                                    static_cast<std::size_t>(h), static_cast<std::size_t>(r));
   ASSERT_GT(timeout_in_hold, h) << "precondition: the hand timed out outside HOLD\n"
                                 << Transitions();
-  // …and HOLD still ended T_hold after it began. hold_entry lies in
-  // [before_h, after_h]; the tick before RETREAT saw now − hold_entry < T_hold
-  // and the RETREAT tick saw ≥ T_hold, which the stamps bound exactly. The
-  // upper bound on the end allows 10 ms of host scheduling.
+  // …and HOLD still ended T_hold after it began, bounded exactly by the stamps.
+  // The upper bound allows 10 ms of host scheduling.
   constexpr std::int64_t kTHoldNs = 500 * kMsNs;
-  const auto& hold = log_[static_cast<std::size_t>(h)];
-  const auto& last_hold = log_[static_cast<std::size_t>(r - 1)];
-  const auto& retreat = log_[static_cast<std::size_t>(r)];
+  const auto& hold = At(h);
+  const auto& last_hold = At(r - 1);
+  const auto& retreat = At(r);
   EXPECT_LT(last_hold.before_ns - hold.after_ns, kTHoldNs) << "HOLD ran past T_hold";
   EXPECT_GE(retreat.after_ns - hold.before_ns, kTHoldNs) << "HOLD ended before T_hold";
   EXPECT_LT(retreat.before_ns - hold.after_ns, kTHoldNs + 10 * kMsNs)
@@ -3673,17 +3358,13 @@ TEST_F(SupervisorScenarioTest, AHandTimeoutDuringHoldDoesNotDelayTheEndOfHold) {
 }
 
 TEST_F(SupervisorScenarioTest, ATrackErrAbortReturnsAndReArms) {
-  // The plain TRACK_ERR abort (no contact, before the freeze): APPROACH →
-  // ABORT_SAFE → RETREAT → ARMED. The measured arm is 0.6 rad off for ONE
-  // tick; from the next tick the servo is perfect again, so the return has no
-  // tracking error of its own.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0));
+  // TRACK_ERR with no contact, before the freeze, for ONE tick: the return has
+  // no tracking error of its own.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   Ticks(20);
-  state_.devices[0].positions[1] += 0.6;
-  const std::size_t kick = log_.size();
-  Ticks(1);
-  ASSERT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(static_cast<int>(kick), 3);
+  const std::size_t kick = KickTrackErr();
+  ASSERT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(kick, 3);
   EXPECT_EQ(log_[kick].reason, Reason::kTrackErr);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 400)) << Transitions();
   const bool rearmed = TickUntilMode(Mode::kArmed, 400);
@@ -3694,10 +3375,9 @@ TEST_F(SupervisorScenarioTest, ATrackErrAbortReturnsAndReArms) {
 }
 
 TEST_F(SupervisorScenarioTest, AServoStillLaggingAfterATrackErrAbortDoesNotCycleTheAbort) {
-  // The measured arm stays 0.6 rad off its command for 60 ticks, well past the
-  // stop. RETREAT waits in its stop for the servo instead of starting the
-  // return, tripping TRACK_ERR and going round ABORT_SAFE ↔ RETREAT.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0));
+  // The arm lags 60 ticks: RETREAT waits in its stop instead of returning and
+  // cycling ABORT_SAFE ↔ RETREAT.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   Ticks(20);
   int lagging = 60;
@@ -3720,33 +3400,18 @@ TEST_F(SupervisorScenarioTest, AnAbortDuringTheReturnKeepsTheJudgedVerdict) {
   // RETREAT → ABORT_SAFE → RETREAT. That second RETREAT entry must not
   // rewrite the verdict as Aborted: the attempt ended at HOLD.
   ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(2.0), StartAxis(), 0.0, 0.6));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
-  // The return, not the stop: the carried speed RISING past 0.05 (the stop
-  // only brings the HOLD's residual speed down, so the first tick seen here
-  // is never "rising").
-  double prev_speed = std::numeric_limits<double>::infinity();
-  ASSERT_TRUE(TickUntil(
-      [this, &prev_speed] {
-        double s = 0.0;
-        for (double v : ctrl_->GetArmVelocityCommandForTesting()) {
-          s = std::max(s, std::abs(v));
-        }
-        const bool rising = s > prev_speed;
-        prev_speed = s;
-        return ctrl_->GetMode() == Mode::kRetreat && rising && s > 0.05;
-      },
-      800))
+  // The return, not the stop: the carried speed RISING past 0.05.
+  ASSERT_TRUE(TickUntilTheReturnIsFast(std::numeric_limits<double>::infinity()))
       << "the return never reached speed\n"
       << Transitions();
   // RETREAT judges the error its motion stage measured on the tick before,
   // so the abort lands one tick after the kick.
   state_.devices[0].positions[1] += 0.6;
   const std::size_t kick = log_.size();
-  ASSERT_TRUE(TickUntilMode(Mode::kAbortSafe, 3)) << Window(static_cast<int>(kick), 3);
+  ASSERT_TRUE(TickUntilMode(Mode::kAbortSafe, 3)) << Window(kick, 3);
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kTrackErr);
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 600)) << Transitions();
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured)
@@ -3757,12 +3422,9 @@ TEST_F(SupervisorScenarioTest, AnAbortDuringTheReturnKeepsTheJudgedVerdict) {
 }
 
 TEST_F(SupervisorScenarioTest, ADisarmInTrackingWithAnAlignedArmLeavesAbortSafe) {
-  // The arm starts at the wait pose, so IDLE takes the homing skip and nothing
-  // seeds the arm command before APPROACH. A disarm in TRACKING goes to
-  // ABORT_SAFE with no command to ramp; its exit must still open.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["enabled"] = false;  // TRACKING, and no plan to leave it
-  }));
+  // The homing skip leaves no arm command before APPROACH: ABORT_SAFE has
+  // nothing to ramp and its exit must still open.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   ASSERT_TRUE(TickUntilMode(Mode::kTracking, 200)) << Transitions();
   EXPECT_EQ(CountTicks([](const TickRec& t) { return t.homing; }), 0)
       << "precondition: the homing skip, not a homing";
@@ -3774,13 +3436,12 @@ TEST_F(SupervisorScenarioTest, ADisarmInTrackingWithAnAlignedArmLeavesAbortSafe)
 }
 
 TEST_F(SupervisorScenarioTest, AnArmGateClosedMidHomingIsNotATrackingError) {
-  // Mid-homing the arm reads as unreadable for 10 ticks, its position slots
-  // zeroed. Those slots are not a measurement: the homing neither disarms on
-  // TRACK_ERR nor stops, and arms once the gate reopens.
+  // Zeroed slots of an unreadable arm are not a measurement: no TRACK_ERR, no
+  // stop, and it arms once the gate reopens.
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[0] += 0.06;
   off[2] -= 0.05;
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, nullptr, off));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, nullptr, off));
   publishing_ = false;
   ASSERT_TRUE(TickUntil([this] { return ctrl_->IsHomingForTesting(); }, 50)) << Transitions();
   Ticks(10);
@@ -3789,9 +3450,7 @@ TEST_F(SupervisorScenarioTest, AnArmGateClosedMidHomingIsNotATrackingError) {
   pre_tick_ = [this, &saved, &closed] {
     auto& a = state_.devices[0];
     if (closed == 10) {
-      for (int i = 0; i < kUr5eArmDof; ++i) {
-        saved[static_cast<std::size_t>(i)] = a.positions[static_cast<std::size_t>(i)];
-      }
+      saved = Head(a.positions);
     }
     if (closed > 0) {
       a.valid = false;
@@ -3799,9 +3458,7 @@ TEST_F(SupervisorScenarioTest, AnArmGateClosedMidHomingIsNotATrackingError) {
       --closed;
     } else if (closed == 0) {
       a.valid = true;
-      for (int i = 0; i < kUr5eArmDof; ++i) {
-        a.positions[static_cast<std::size_t>(i)] = saved[static_cast<std::size_t>(i)];
-      }
+      std::copy(saved.begin(), saved.end(), a.positions.begin());
       --closed;
     }
   };
@@ -3813,20 +3470,14 @@ TEST_F(SupervisorScenarioTest, AnArmGateClosedMidHomingIsNotATrackingError) {
   ExpectSeq({Mode::kIdle, Mode::kArmed});
 }
 
-// An abort in HOLD, after the close: the verdict is Aborted, and the hand
-// keeps what it closed on until the arm is back — with or without confirmed
-// contact. An earlier rule made the contact the condition; the 2026-09-24 rule does
-// not ask (the fingertips' "no contact" is not "no ball"), so both runs below
-// must hold to the wait pose.
+// An abort in HOLD: the verdict is Aborted and the hand stays closed until the
+// arm is back, with or without contact ("no contact" is not "no ball").
 class AbortInHoldTest : public SupervisorScenarioTest {
  protected:
   void AbortInHoldThenReturn(bool ball_in_hand) {
-    ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-      y["catching"]["robot"]["hand"]["T_hold"] = 0.3;
-    }));
-    tips_enabled_ = true;
-    ball_in_hand_ = ball_in_hand;
-    ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+    ASSERT_NO_FATAL_FAILURE(
+        BringUpNear(0.6, [](YAML::Node& y) { y["catching"]["robot"]["hand"]["T_hold"] = 0.3; }));
+    ASSERT_NO_FATAL_FAILURE(LearnWithTips(ball_in_hand));
     ASSERT_TRUE(TickUntilMode(Mode::kHold, 1000)) << Transitions();
     Ticks(3);
     ASSERT_EQ(ctrl_->GetMode(), Mode::kHold) << Transitions();
@@ -3839,12 +3490,9 @@ class AbortInHoldTest : public SupervisorScenarioTest {
       ASSERT_EQ(confirmed, 0) << "precondition: no fingertip is in contact\n"
                               << Window(static_cast<int>(log_.size()) - 1, 3);
     }
-    // TRACK_ERR: the measured arm the next tick sees is 0.6 rad off its
-    // command (> track_err_abort 0.5) — one tick only; the servo puts it back.
-    state_.devices[0].positions[1] += 0.6;
-    const std::size_t kick = log_.size();
-    Ticks(1);
-    EXPECT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(static_cast<int>(kick), 3);
+    // TRACK_ERR (0.6 rad > track_err_abort 0.5), one tick only.
+    const std::size_t kick = KickTrackErr();
+    EXPECT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(kick, 3);
     EXPECT_EQ(log_[kick].reason, Reason::kTrackErr);
     ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 600)) << Transitions();
     const int r = static_cast<int>(log_.size()) - 1;
@@ -3867,17 +3515,11 @@ TEST_F(AbortInHoldTest, AnAbortWithNoContactStillKeepsTheHandClosedUntilTheRetur
   AbortInHoldThenReturn(false);
 }
 
-// ── #749: the stop takes over in one step ───────────────────────────────────
-//
-// Three reasons are known only after the law has integrated the command:
-// TRACK_ERR (judged on the new command), REF_SATURATED (reported after the
-// solve) and BALL_STALE_LONG (judged after a healthy law tick). On that tick
-// the supervisor enters a mode whose motion is the joint-space ramp, and the
-// ramp used to step the command the law had just stepped — two steps in one
-// tick, about twice the previous step (1.9 – 2.4 times, measured on every row
-// below; #749). One case per row of the transition table that can be reached
-// that way, under each form of the CLIK's acceleration bound (kinematic,
-// dynamic).
+// #749: the stop takes over in one step. TRACK_ERR, REF_SATURATED and
+// BALL_STALE_LONG are known only after the law has integrated the command, and
+// the stop's joint-space ramp used to step it again — about twice the previous
+// step. One case per reachable transition-table row, under both forms of the
+// CLIK's acceleration bound.
 
 class StopEntryTest : public SupervisorScenarioTest,
                       public ::testing::WithParamInterface<const char*> {
@@ -3901,19 +3543,13 @@ class StopEntryTest : public SupervisorScenarioTest,
     };
   }
 
-  /// The far target: the reference saturates from its first step and the
-  /// arm is still moving at every instant these cases stop it.
-  Eigen::Vector3d FarPc() const {
-    return start_pose_.translation() + Eigen::Vector3d(0.45, -0.35, 0.30);
-  }
-
   static void NoSaturationAbort(YAML::Node& y) {
     y["catching"]["supervisor"]["sat_ticks"] = kNoSaturationAbort;
   }
 };
 
 TEST_P(StopEntryTest, ATrackErrInApproach) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0, Form()));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0, Form()));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   Ticks(20);
   const std::size_t kick = KickTrackErr();
@@ -3923,7 +3559,7 @@ TEST_P(StopEntryTest, ATrackErrInApproach) {
 
 TEST_P(StopEntryTest, ATrackErrInCommitted) {
   // t_c 0.45 s out: APPROACH lasts 90 ms and the freeze finds the arm moving.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.45, Form()));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.45, Form()));
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 400)) << Transitions();
   Ticks(2);
   const std::size_t kick = KickTrackErr();
@@ -3932,7 +3568,7 @@ TEST_P(StopEntryTest, ATrackErrInCommitted) {
 }
 
 TEST_P(StopEntryTest, ATrackErrInClosing) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.4, Form()));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.4, Form()));
   ASSERT_TRUE(TickUntilMode(Mode::kClosing, 400)) << Transitions();
   Ticks(2);
   const std::size_t kick = KickTrackErr();
@@ -3953,8 +3589,7 @@ TEST_P(StopEntryTest, ATrackErrOnTheDecelEntryTick) {
       kick = log_.size();
     }
   };
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kClosing; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kClosing, 400)) << Transitions();
   pre_tick_ = nullptr;
   ASSERT_GT(kick, 0U) << Transitions();
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(kick, Mode::kClosing, Reason::kTrackErr));
@@ -4031,8 +3666,7 @@ TEST_P(StopEntryTest, ALongStaleInCommitted) {
                                   })));
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 400)) << Transitions();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kCommitted; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kCommitted, 400)) << Transitions();
   const std::size_t entry = log_.size() - 1;
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(entry, Mode::kCommitted, Reason::kBallStaleLong));
   ExpectTheStopTakesOverInOneStep(entry, "COMMITTED BALL_STALE_LONG -> ABORT_SAFE");
@@ -4044,32 +3678,19 @@ TEST_P(StopEntryTest, ALongStaleInClosing) {
   ASSERT_NO_FATAL_FAILURE(BringUp(FarPc(), StartAxis(), 0.0, 0.4, Form(NoSaturationAbort)));
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 400)) << Transitions();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil(
-      [this] {
-        const Mode m = ctrl_->GetMode();
-        return m != Mode::kCommitted && m != Mode::kClosing;
-      },
-      400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilPastTheClose(400)) << Transitions();
   const std::size_t entry = log_.size() - 1;
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(entry, Mode::kClosing, Reason::kBallStaleLong));
   ExpectTheStopTakesOverInOneStep(entry, "CLOSING BALL_STALE_LONG -> ABORT_SAFE");
 }
 
-// The normal end of a trial (HOLD → RETREAT once T_hold is over) is not in the
-// table above: it is not an abort, the law's step stays, and the command is
-// left as the law makes it. What that leaves is
-// bounded here at the hold the parser defaults to and the shipped YAML does not
-// override: by then the command has settled, and the law's step plus the
-// ramp's is inside what one tick allows (measured 1.5e-7 rad the tick before
-// and on it, under both forms).
+// The normal end (HOLD → RETREAT) is not an abort and keeps the law's step: at
+// the parser's default hold the command has settled, and law step plus ramp step
+// stays inside one tick's bound.
 TEST_P(StopEntryTest, TheNormalEndOfHoldStaysInsideTheStepBoundAtTheShippedHold) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, Form([](YAML::Node& y) {
-                                    y["catching"]["robot"]["hand"]["T_hold"] = 0.5;
-                                  })));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(
+      0.6, Form([](YAML::Node& y) { y["catching"]["robot"]["hand"]["T_hold"] = 0.5; })));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   const std::size_t entry = log_.size() - 1;
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(entry, Mode::kHold, Reason::kNone, Mode::kRetreat));
@@ -4077,31 +3698,21 @@ TEST_P(StopEntryTest, TheNormalEndOfHoldStaysInsideTheStepBoundAtTheShippedHold)
   ASSERT_TRUE(log_[entry].body.clik_ran) << "precondition: HOLD's law did not run on its last tick";
   const std::vector<double> qdd = DerivedQddMax();
   ASSERT_GE(qdd.size(), static_cast<std::size_t>(kUr5eArmDof));
-  double step_before = 0.0;
-  double step_entry = 0.0;
   for (int j = 0; j < kUr5eArmDof; ++j) {
     const auto u = static_cast<std::size_t>(j);
     const double last = std::abs(log_[entry - 1].q_out[u] - log_[entry - 2].q_out[u]);
     const double step = std::abs(log_[entry].q_out[u] - log_[entry - 1].q_out[u]);
-    step_before = std::max(step_before, last);
-    step_entry = std::max(step_entry, step);
     EXPECT_LE(step, last + qdd[u] * kDt * kDt + 1e-12)
         << "joint " << j << " moved " << step << " rad on the tick HOLD ended, " << last
         << " rad the tick before\n"
         << Window(static_cast<int>(entry), 2);
   }
-  std::printf(
-      "[ MEASURED ] #749 HOLD (T_hold 0.5 s over) -> RETREAT, %s: max |dq| [rad] before %.3e, on "
-      "the tick HOLD ended %.3e\n",
-      GetParam(), step_before, step_entry);
 }
 
 INSTANTIATE_TEST_SUITE_P(Forms, StopEntryTest, ::testing::Values("kinematic", "dynamic"));
 
-/// The same rows under the mpc law (the segment follower), where TRACK_ERR and
-/// BALL_STALE_LONG are the two reasons that follow the command — it has no
-/// reference generator, so nothing saturates. The first segment is at rest
-/// until t_c − 0.3 s and moves from there to t_c + 0.1 s.
+/// The same rows under mpc: no reference generator, so nothing saturates. The
+/// first segment is at rest until t_c − 0.3 s and moves to t_c + 0.1 s.
 class StopEntryMpcTest : public MpcScenarioTest {
  protected:
   /// A freeze and a close short enough that APPROACH and COMMITTED still hold
@@ -4152,8 +3763,7 @@ TEST_P(StopEntryMpcTest, ATrackErrOnTheDecelEntryTick) {
       kick = log_.size();
     }
   };
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kClosing; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kClosing, 400)) << Transitions();
   pre_tick_ = nullptr;
   ASSERT_GT(kick, 0U) << Transitions();
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(kick, Mode::kClosing, Reason::kTrackErr));
@@ -4178,13 +3788,7 @@ TEST_P(StopEntryMpcTest, ALongStaleInClosing) {
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 1500)) << Transitions();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil(
-      [this] {
-        const Mode m = ctrl_->GetMode();
-        return m != Mode::kCommitted && m != Mode::kClosing;
-      },
-      400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilPastTheClose(400)) << Transitions();
   const std::size_t entry = log_.size() - 1;
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(entry, Mode::kClosing, Reason::kBallStaleLong));
   ExpectTheStopTakesOverInOneStep(entry, "mpc CLOSING BALL_STALE_LONG -> ABORT_SAFE");
@@ -4200,8 +3804,7 @@ TEST_P(StopEntryMpcTest, ALongStaleInCommitted) {
   ASSERT_NO_FATAL_FAILURE(FollowThePair());
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 1500)) << Transitions();
   publishing_ = false;
-  ASSERT_TRUE(TickUntil([this] { return ctrl_->GetMode() != Mode::kCommitted; }, 400))
-      << Transitions();
+  ASSERT_TRUE(TickUntilModeLeaves(Mode::kCommitted, 400)) << Transitions();
   const std::size_t entry = log_.size() - 1;
   ASSERT_NO_FATAL_FAILURE(ExpectEdgeAt(entry, Mode::kCommitted, Reason::kBallStaleLong));
   ExpectTheStopTakesOverInOneStep(entry, "mpc COMMITTED BALL_STALE_LONG -> ABORT_SAFE");
@@ -4217,33 +3820,25 @@ INSTANTIATE_TEST_SUITE_P(SegmentPlanners, StopEntryMpcTest, ::testing::Values("m
 TEST_F(SupervisorScenarioTest, TheHandClosesAtTcmdOnTheRealAxisUnderAnArmLag) {
   constexpr int kDelayTicks = 25;  // 50 ms
   constexpr std::int64_t kTArmNs = kDelayTicks * kHNs;
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, [](YAML::Node& y) {
     y["catching"]["joint_cmd"]["lag"]["T_arm"] = static_cast<double>(kTArmNs) * 1e-9;
     y["catching"]["joint_cmd"]["lag"]["lead_enable"] = true;  // else now_lead = now
   }));
   lag_.emplace(kDelayTicks, kUr5eHome);
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 2000)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(ThroughRetreat({Mode::kArmed}));
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
   ExpectDecelAtTc(kTArmNs);
 
   // The close: the first tick with now ≥ t_cmd − h/2 on the REAL axis. A
   // lead-axis close would be T_arm = 50 ms early and fail the first bound.
-  int c = -1;
-  for (std::size_t i = 0; i < log_.size(); ++i) {
-    if (log_[i].hand_active && log_[i].phase == HandPhase::kClose) {
-      c = static_cast<int>(i);
-      break;
-    }
-  }
+  const int c =
+      First([](const TickRec& t) { return t.hand_active && t.phase == HandPhase::kClose; });
   ASSERT_GT(c, 0) << Transitions();
-  const auto& at = log_[static_cast<std::size_t>(c)];
-  const auto& before = log_[static_cast<std::size_t>(c - 1)];
+  const auto& at = At(c);
+  const auto& before = At(c - 1);
   // R-CLOSE: COMMITTED → CLOSING on the close_issued cue. The sequencer runs
   // AFTER the decision in Compute(), so the cue is read one tick later: the
   // mode may lag the wire by one tick, never more.
@@ -4251,7 +3846,6 @@ TEST_F(SupervisorScenarioTest, TheHandClosesAtTcmdOnTheRealAxisUnderAnArmLag) {
   EXPECT_TRUE(closing == c || closing == c + 1)
       << "CLOSING entered at #" << closing << ", the close went out at #" << c << '\n'
       << Window(c, 3);
-  RecordProperty("closing_lag_ticks", closing - c);
   const std::int64_t t_cmd = at.plan_t_c_ns - kTCloseE2eNs;
   EXPECT_GE(at.after_ns, t_cmd - kHNs / 2) << "closed early (lead axis?)";
   EXPECT_LT(before.before_ns, t_cmd - kHNs / 2) << "closed late: an earlier tick was due";
@@ -4260,18 +3854,14 @@ TEST_F(SupervisorScenarioTest, TheHandClosesAtTcmdOnTheRealAxisUnderAnArmLag) {
   const std::int64_t interval = at.before_ns - before.before_ns;
   const std::int64_t slack = std::max<std::int64_t>(0, interval - kHNs);
   const std::int64_t err = at.before_ns - t_cmd;
-  RecordProperty("close_error_us", static_cast<int>(err / 1000));
-  RecordProperty("close_tick_interval_us", static_cast<int>(interval / 1000));
   EXPECT_LE(std::abs(err), kHNs / 2 + slack + 200'000)
       << "close error " << static_cast<double>(err) * 1e-6 << " ms, interval "
       << static_cast<double>(interval) * 1e-6 << " ms";
 }
 
 TEST_F(SupervisorScenarioTest, TwoConsecutiveTrialsShareNothingButThePose) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kCommitted, 600)) << Transitions();
   const std::uint32_t first_plan = ctrl_->GetFollowedPlanForTesting().plan_id;
   EXPECT_EQ(ctrl_->GetPlanAdmittedCount(), 1U);
@@ -4281,9 +3871,7 @@ TEST_F(SupervisorScenarioTest, TwoConsecutiveTrialsShareNothingButThePose) {
   // Back at the wait pose with the hand at q_pre BEFORE the second throw.
   const auto& rearm = log_.back();
   EXPECT_TRUE(ArmMeasuredAtWait(rearm));
-  for (int i = 0; i < kP1bHandDof; ++i) {
-    EXPECT_NEAR(state_.devices[1].positions[static_cast<std::size_t>(i)], 0.0, 1e-9);
-  }
+  ExpectHandAtPre();
   // The same ball keeps being published; ARMED does not start on it. The
   // baseline is re-learned meanwhile (ResetForRearm emptied it).
   const std::size_t mark = log_.size();
@@ -4296,19 +3884,16 @@ TEST_F(SupervisorScenarioTest, TwoConsecutiveTrialsShareNothingButThePose) {
   EXPECT_NE(second_plan, first_plan) << "the second trial followed the first trial's plan";
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1000)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed,
-             Mode::kTracking, Mode::kApproach, Mode::kCommitted, Mode::kClosing, Mode::kDecel,
-             Mode::kHold, Mode::kRetreat, Mode::kArmed});
+  ExpectSeq(
+      ThroughRetreat({Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
+                      Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kArmed}));
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
   EXPECT_EQ(ctrl_->GetPlanAdmittedCount(), 2U);
 }
 
 TEST_F(SupervisorScenarioTest, AnImmediateReThrowRefusesThePlansOfTheAbortedTrial) {
   // Oracle off: this test is the planner, writing the box itself.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["enabled"] = false;
-  }));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   const auto plan_for = [this](std::uint64_t generation, std::uint32_t id,
                                std::int64_t publish_ns) {
     PlanSnapshot p{};
@@ -4337,10 +3922,8 @@ TEST_F(SupervisorScenarioTest, AnImmediateReThrowRefusesThePlansOfTheAbortedTria
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 5)) << Transitions();
   EXPECT_EQ(ctrl_->GetLastReason(), Reason::kTrackChanged);
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 1500)) << Transitions();
-  // The re-arm tick takes the reset floor from its own clock read; on the
-  // stepped clock that read IS the tick's before stamp, so "before the re-arm"
-  // is one nanosecond earlier (on the real clock the gap was the stamp-to-read
-  // latency).
+  // On the stepped clock the re-arm's reset floor IS that tick's before stamp,
+  // so "before the re-arm" is one nanosecond earlier.
   const std::int64_t before_rearm = log_.back().before_ns - 1;
   ASSERT_TRUE(TickUntilMode(Mode::kTracking, 20)) << Transitions();
 
@@ -4366,10 +3949,7 @@ TEST_F(SupervisorScenarioTest, AnImmediateReThrowRefusesThePlansOfTheAbortedTria
              Mode::kArmed, Mode::kTracking, Mode::kApproach});
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// The hand-joint capture witness and RETREAT's
-// release timeout (#537)
-// ════════════════════════════════════════════════════════════════════════════
+// The hand-joint capture witness and RETREAT's release timeout (#537).
 
 constexpr double kHandTauMax = 3.0;
 
@@ -4394,10 +3974,8 @@ TEST_F(SupervisorScenarioTest, AStalledHandCapturesABallTheFingertipsMissed) {
   // ρ 0.6 pushing at 0.9·max_torque. The verdict is Captured — by the hand.
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
   hand_stall_ = HandStall{5, 0.6 * 0.5, 0.9 * kHandTauMax};
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, CaptureTweak));
-  tips_enabled_ = true;
-  ball_in_hand_ = false;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, CaptureTweak));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips(false));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
   EXPECT_EQ(log_.back().outcome_source, 2) << "the verdict must name the hand as its witness";
@@ -4411,10 +3989,8 @@ TEST_F(SupervisorScenarioTest, AFingerStoppedWithoutPushingIsNotACapture) {
   // Negative control of the case above: the same stall, no load on it.
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
   hand_stall_ = HandStall{5, 0.6 * 0.5, 0.0};
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, CaptureTweak));
-  tips_enabled_ = true;
-  ball_in_hand_ = false;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, CaptureTweak));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips(false));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kMissed) << Transitions();
   EXPECT_EQ(log_.back().outcome_source, 0);
@@ -4425,7 +4001,7 @@ TEST_F(SupervisorScenarioTest, AStallShorterThanTPersistIsNotACapture) {
   // The finger stops only in the last ~0.1 s of a 0.3 s HOLD, against a
   // t_persist of 0.25 s: blocked at the end, but not for long enough.
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, [](YAML::Node& y) {
     CaptureTweak(y);
     y["catching"]["robot"]["hand"]["capture"]["t_persist"] = 0.25;
   }));
@@ -4448,8 +4024,7 @@ TEST_F(SupervisorScenarioTest, AStallShorterThanTPersistIsNotACapture) {
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   const int r = Entry(Mode::kRetreat);
   ASSERT_GT(r, 0);
-  EXPECT_TRUE(log_[static_cast<std::size_t>(r - 1)].hand_blocked)
-      << "precondition: the hand was blocked when HOLD ended";
+  EXPECT_TRUE(At(r - 1).hand_blocked) << "precondition: the hand was blocked when HOLD ended";
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kMissed) << Transitions();
   EXPECT_EQ(log_.back().outcome_source, 0);
 }
@@ -4457,10 +4032,8 @@ TEST_F(SupervisorScenarioTest, AStallShorterThanTPersistIsNotACapture) {
 TEST_F(SupervisorScenarioTest, FingertipsAndAStalledHandAreRecordedAsBoth) {
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
   hand_stall_ = HandStall{5, 0.6 * 0.5, 0.9 * kHandTauMax};
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, CaptureTweak));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, CaptureTweak));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kCaptured) << Transitions();
   EXPECT_EQ(log_.back().outcome_source, 3);
@@ -4471,11 +4044,9 @@ TEST_F(SupervisorScenarioTest, TheHandWitnessDoesNotLiftAStaleFingertipLane) {
   // the hand adds evidence, it does not stand in for a stale fingertip.
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
   hand_stall_ = HandStall{5, 0.6 * 0.5, 0.9 * kHandTauMax};
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, CaptureTweak));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, CaptureTweak));
   contact_tips_ = {true, true, false, false};
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kClosing, 600)) << Transitions();
   tip_stamp_frozen_[0] = true;
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1000)) << Transitions();
@@ -4485,83 +4056,64 @@ TEST_F(SupervisorScenarioTest, TheHandWitnessDoesNotLiftAStaleFingertipLane) {
 }
 
 TEST_F(SupervisorScenarioTest, ACaptureBlockWithoutTheHandTorqueLimitsParksTheTrials) {
-  // Asked for, but unusable: the controller is PARKED (the robot
-  // comes up, this controller refuses to activate) rather than silently
-  // judging by the fingertips alone.
+  // Asked for but unusable: PARKED rather than silently judging by the
+  // fingertips alone.
   ctrl_ = std::make_unique<DemoCatchingController>("");
   ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
   ctrl_->SetSharedModelBuilder(builder_);
-  ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+  ctrl_->SetDeviceNameConfigs(MakeUr5eP1bDeviceConfigs());
   YAML::Node yaml = YAML::Load(TrackingYaml(topic_, NearPc(), StartAxis(), 0.0, 0.6));
   CaptureTweak(yaml);
   const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), CallbackReturn::SUCCESS);
   EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-  EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kSupervisorUnset);
+  EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kSupervisorUnset);
   EXPECT_FALSE(ctrl_->AreTrialsEnabled());
-  EXPECT_NE(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_NE(ctrl_->on_activate(prev), CallbackReturn::SUCCESS);
 }
 
 TEST_F(SupervisorScenarioTest, AReleaseTimeoutNotAboveTheCloseTimeParksTheTrials) {
-  // An explicit T_release_timeout at or below T_close_e2e (0.28 here) would
-  // time out every release and disarm after every catch. The validator's line
-  // for the key is only a warning at configure (it shares T_close_e2e's
-  // exemption from the consumed gate), so the supervisor refuses it itself.
+  // T_release_timeout <= T_close_e2e would time out every release. The validator
+  // only warns at configure, so the supervisor refuses it itself.
   for (const double t : {0.28, 0.1}) {
     ctrl_ = std::make_unique<DemoCatchingController>("");
     ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
     ctrl_->SetSharedModelBuilder(builder_);
-    ctrl_->SetDeviceNameConfigs(integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs());
+    ctrl_->SetDeviceNameConfigs(MakeUr5eP1bDeviceConfigs());
     YAML::Node yaml = YAML::Load(TrackingYaml(topic_, NearPc(), StartAxis(), 0.0, 0.6));
     yaml["catching"]["robot"]["hand"]["T_release_timeout"] = t;
     const rclcpp_lifecycle::State prev;
-    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml),
-              DemoCatchingController::CallbackReturn::SUCCESS)
-        << t;
+    ASSERT_EQ(ctrl_->on_configure(prev, node_, yaml), CallbackReturn::SUCCESS) << t;
     EXPECT_TRUE(ctrl_->IsSimOnlyDisabled()) << t;
-    EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kSupervisorUnset)
-        << t;
+    EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kSupervisorUnset) << t;
     EXPECT_FALSE(ctrl_->AreTrialsEnabled()) << t;
   }
 }
 
 TEST_F(SupervisorScenarioTest, AHandThatNeverReachesQPreEndsTheReturnInIdleDisarmed) {
-  // The hand freezes the moment it is released, so it never gets
-  // back to q_pre. RETREAT waits T_release_timeout, then ends in IDLE,
-  // disarmed on that same tick — and stays there until the operator re-arms.
-  // Just above the fixture's T_close_e2e (0.28), which the validator requires.
+  // The hand freezes on release: RETREAT waits T_release_timeout, then IDLE,
+  // disarmed on that tick. 0.35 is just above the fixture's T_close_e2e (0.28).
   constexpr std::int64_t kTimeoutNs = 350 * kMsNs;
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["catching"]["robot"]["hand"]["T_release_timeout"] = 0.35;
-  }));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(
+      0.6, [](YAML::Node& y) { y["catching"]["robot"]["hand"]["T_release_timeout"] = 0.35; }));
   // Frozen from RETREAT entry: RETREAT does not move the hand until the
   // release, and a servo still running on the release tick would put it at
   // q_pre before the controller ever waited.
-  pre_tick_ = [this] {
-    if (ctrl_->GetMode() == Mode::kRetreat) {
-      servo_hand_ = false;
-    }
-  };
+  FreezeTheHandOnRetreat();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kIdle, 1500)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kIdle});
+  ExpectSeq(ThroughRetreat({Mode::kIdle}));
   const int idle = Entry(Mode::kIdle);
   ASSERT_GT(idle, 0);
-  const auto& entry = log_[static_cast<std::size_t>(idle)];
+  const auto& entry = At(idle);
   EXPECT_EQ(entry.reason, Reason::kHandTimeout) << Window(idle, 2);
   EXPECT_FALSE(entry.armed_latch) << "the timeout must disarm on its own tick";
   // The clock started at the release: the first RETREAT tick in Release.
-  int release = -1;
-  for (int i = Entry(Mode::kRetreat); i < idle; ++i) {
-    if (log_[static_cast<std::size_t>(i)].phase == HandPhase::kRelease) {
-      release = i;
-      break;
-    }
-  }
+  const int release =
+      First([](const TickRec& t) { return t.phase == HandPhase::kRelease; },
+            static_cast<std::size_t>(Entry(Mode::kRetreat)), static_cast<std::size_t>(idle));
   ASSERT_GT(release, 0) << Transitions();
-  const auto& rel = log_[static_cast<std::size_t>(release)];
+  const auto& rel = At(release);
   EXPECT_GE(entry.after_ns - rel.before_ns, kTimeoutNs) << "RETREAT gave up early";
   EXPECT_LT(entry.before_ns - rel.after_ns, kTimeoutNs + 20 * kMsNs)
       << "RETREAT gave up " << static_cast<double>(entry.before_ns - rel.after_ns) * 1e-6
@@ -4585,17 +4137,14 @@ TEST_F(SupervisorScenarioTest, AStaleFingertipIsNeverContactAndMakesTheOutcomeUn
   // but its receive stamp stops moving at the close: an old sample dressed as
   // new. Fingertip 1 is a genuine contact. m_min = 2, so without the freshness
   // gate the two would make a Captured.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   contact_tips_ = {true, true, false, false};
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kClosing, 600)) << Transitions();
   tip_stamp_frozen_[0] = true;
   const std::size_t frozen = log_.size();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1000)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat});
+  ExpectSeq(ThroughRetreat());
   EXPECT_EQ(ctrl_->GetOutcomeForTesting(), Outcome::kUndetermined) << Transitions();
   EXPECT_EQ(CountTicks([](const TickRec& t) { return t.tip_contact[0]; }), 0)
       << "the stale fingertip was judged in contact";
@@ -4608,22 +4157,12 @@ TEST_F(SupervisorScenarioTest, AStaleFingertipIsNeverContactAndMakesTheOutcomeUn
   EXPECT_EQ(log_.back().phase, HandPhase::kHold);
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// Every branch that decides to do less publishes THIS tick's body
-// ════════════════════════════════════════════════════════════════════════════
-//
-// Compute() has one exit and default-constructs the
-// record at the top of every tick, so a branch cannot skip the publish — but
-// that is a property of today's layout, and only two of the nine
-// branches (E-STOP, stale input: test_demo_catching_controller.cpp's
-// `DemoCatchingRecord`) as pinned by a test. These are the other seven, each
-// driven through the real supervisor rather than asserted from the layout.
-//
-// Each case checks two things on the branch's tick: the IDENTITY fields say it
-// is this tick's row (a republished previous row and a skipped tick look the
-// same downstream otherwise), and the BLOCK the branch is about says what this
-// tick found — including, where the branch computes less, that the block is
-// empty rather than the previous tick's.
+// Every branch that decides to do less publishes THIS tick's body. E-STOP and
+// stale input are pinned in test_demo_catching_controller.cpp
+// (`DemoCatchingRecord`); these are the other seven. Each checks the IDENTITY
+// fields (a republished row and a skipped tick look the same downstream) and
+// that the branch's BLOCK says what this tick found, empty where it computes
+// less.
 
 class TickBodyTest : public SupervisorScenarioTest {
  protected:
@@ -4632,41 +4171,26 @@ class TickBodyTest : public SupervisorScenarioTest {
     ASSERT_LT(i, log_.size());
     const auto& r = log_[i];
     EXPECT_EQ(r.body.tick, r.iteration) << branch << ": the row is not from this tick\n"
-                                        << Window(static_cast<int>(i), 2);
+                                        << Window(i, 2);
     EXPECT_DOUBLE_EQ(r.body.t_relative_s, r.t_relative_s) << branch;
     EXPECT_EQ(r.body.mode, static_cast<std::uint8_t>(r.mode)) << branch;
     EXPECT_EQ(r.body.reason, static_cast<std::uint8_t>(r.reason)) << branch;
   }
-
-  /// The first log index at or after `from` whose tick satisfies `pred`.
-  int First(const std::function<bool(const TickRec&)>& pred, std::size_t from = 0) const {
-    for (std::size_t i = from; i < log_.size(); ++i) {
-      if (pred(log_[i])) {
-        return static_cast<int>(i);
-      }
-    }
-    return -1;
-  }
 };
 
 TEST_F(TickBodyTest, AGenerationMismatchTickCarriesTheSnapshotItRefused) {
-  // A snapshot received under the PREVIOUS activation is still in the box when
-  // the controller is re-activated (the subscription outlives the
-  // activation). The first tick after must judge it stale on the generation
-  // alone — it is younger than t_stale — and say so in its own row.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  // The previous activation's snapshot is still boxed and younger than t_stale:
+  // the generation alone must refuse it, and the row must say so.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   ASSERT_TRUE(TickUntilMode(Mode::kTracking, 200)) << Transitions();
   const std::uint32_t old_gen = ctrl_->ActivationGeneration();
   ASSERT_EQ(log_.back().body.input_activation_generation, old_gen) << "precondition";
   ASSERT_FALSE(log_.back().body.input_stale) << "precondition: the lane was fresh";
 
   publishing_ = false;
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(Reactivate());
   ASSERT_NE(ctrl_->ActivationGeneration(), old_gen) << "precondition: the generation moved";
-  const std::size_t t = log_.size();
-  Ticks(1);
+  const std::size_t t = TickOnce();
 
   ASSERT_NO_FATAL_FAILURE(ExpectThisTicksBody(t, "generation mismatch"));
   const auto& b = log_[t].body;
@@ -4681,10 +4205,9 @@ TEST_F(TickBodyTest, AGenerationMismatchTickCarriesTheSnapshotItRefused) {
 }
 
 TEST_F(TickBodyTest, AHorizonExtrapTickCarriesTheExhaustedWindow) {
-  // No other test reaches HORIZON_EXTRAP. Fresh messages (received now) whose
-  // every sample is already behind the tick: the window is exhausted while the
-  // lane is not stale, which is the one combination that names this reason.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  // Fresh messages whose every sample is behind the tick: window exhausted while
+  // the lane is not stale (the one combination that names HORIZON_EXTRAP).
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   stamp_age_ns_ = 400 * kMsNs;  // > the 0.35 s the fixture cloud spans
   last_pub_ns_ = 0;             // the next tick publishes one
@@ -4706,9 +4229,7 @@ TEST_F(TickBodyTest, AHorizonExtrapTickCarriesTheExhaustedWindow) {
 TEST_F(TickBodyTest, ANoPlanTickCarriesTheBallAndAnEmptyPlan) {
   // TRACKING with a fresh ball and no plan anywhere (no planner, no oracle):
   // the tick saw the ball, found nothing to follow, and its row says both.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["enabled"] = false;
-  }));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   Ticks(80);
   const auto t = static_cast<std::size_t>(log_.size() - 1);
   ASSERT_EQ(log_[t].mode, Mode::kTracking) << Transitions();
@@ -4727,17 +4248,16 @@ TEST_F(TickBodyTest, ANoPlanTickCarriesTheBallAndAnEmptyPlan) {
 }
 
 TEST_F(TickBodyTest, AnAbortSafeTickCarriesTheRampAndNoReference) {
-  // After the entry, ABORT_SAFE runs the joint-space ramp and nothing else: no
-  // reference, no CLIK. Its rows carry the ramp's command of THAT tick and an
-  // empty reference/CLIK block, not the last law tick's.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0));
+  // After the entry ABORT_SAFE runs only the ramp: its rows carry that tick's
+  // command and an empty reference/CLIK block.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   Ticks(20);
   ASSERT_TRUE(log_.back().body.ref_valid) << "precondition: the law was running";
   state_.devices[0].positions[1] += 0.6;  // one tick of TRACK_ERR (see ATrackErrAbort…)
   const std::size_t kick = log_.size();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 400)) << Transitions();
-  ASSERT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(static_cast<int>(kick), 3);
+  ASSERT_EQ(log_[kick].mode, Mode::kAbortSafe) << Window(kick, 3);
 
   int n = 0;
   for (std::size_t i = kick + 1; i < log_.size() && log_[i].mode == Mode::kAbortSafe; ++i) {
@@ -4756,7 +4276,7 @@ TEST_F(TickBodyTest, AnAbortSafeTickCarriesTheRampAndNoReference) {
   const int last = static_cast<int>(kick) + n;
   // The edge is taken at the NEXT tick's head (EvaluateReason reads
   // abort_stopped_), so the stop is recorded on the last ABORT_SAFE tick.
-  EXPECT_TRUE(log_[static_cast<std::size_t>(last)].body.abort_stopped)
+  EXPECT_TRUE(At(last).body.abort_stopped)
       << "the last ABORT_SAFE tick does not say the arm stopped\n"
       << Window(last, 2);
 }
@@ -4765,16 +4285,15 @@ TEST_F(TickBodyTest, AHandStageEarlyReturnEmptiesTheHandBlock) {
   // A disarm in ARMED: the hand stage returns early (disarmed IDLE — the latch
   // takes the hand), so the row that says IDLE must not still carry ARMED's
   // sequencer phase.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   ASSERT_TRUE(TickUntilMode(Mode::kArmed, 200)) << Transitions();
   Ticks(5);
   ASSERT_TRUE(log_.back().body.hand_phase_valid) << "precondition: the sequencer had the hand";
   SetArmed(false);
-  const std::size_t t = log_.size();
-  Ticks(1);
+  const std::size_t t = TickOnce();
 
-  ASSERT_EQ(log_[t].mode, Mode::kIdle) << Window(static_cast<int>(t), 2);
+  ASSERT_EQ(log_[t].mode, Mode::kIdle) << Window(t, 2);
   ASSERT_NO_FATAL_FAILURE(ExpectThisTicksBody(t, "hand stage early return"));
   const auto& b = log_[t].body;
   EXPECT_FALSE(b.hand_phase_valid) << "the row carries a sequencer phase the tick did not run";
@@ -4785,20 +4304,12 @@ TEST_F(TickBodyTest, AHandStageEarlyReturnEmptiesTheHandBlock) {
 }
 
 TEST_F(TickBodyTest, AHandTimeoutTickIsTheDisarmingTicksRow) {
-  // The HAND_TIMEOUT a test can reach is RETREAT's release timeout (
-  // the AHandThatNeverReachesQPre… setup): CLOSING/DECEL record the sequencer's
-  // close timeout only if it fires inside them, and it cannot — it is
-  // 2·T_close_e2e after the close, and CLOSING is T_close_e2e long. The edge
-  // disarms and ends in IDLE on one tick, so that tick's row must say IDLE,
-  // disarmed, and the latch holding the hand — not the Release it left.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["catching"]["robot"]["hand"]["T_release_timeout"] = 0.35;
-  }));
-  pre_tick_ = [this] {
-    if (ctrl_->GetMode() == Mode::kRetreat) {
-      servo_hand_ = false;
-    }
-  };
+  // The reachable HAND_TIMEOUT is RETREAT's release timeout (the close timeout,
+  // 2·T_close_e2e, outlasts CLOSING). The edge disarms into IDLE on one tick,
+  // so that row must say so, not carry the Release it left.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(
+      0.6, [](YAML::Node& y) { y["catching"]["robot"]["hand"]["T_release_timeout"] = 0.35; }));
+  FreezeTheHandOnRetreat();
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kIdle, 1500)) << Transitions();
   const int t = First([](const TickRec& r) { return r.reason == Reason::kHandTimeout; });
@@ -4816,13 +4327,11 @@ TEST_F(TickBodyTest, AHandTimeoutTickIsTheDisarmingTicksRow) {
 }
 
 TEST_F(TickBodyTest, TheHandWitnessIsThisTicksAndEmptyOnceTheHandLetsGo) {
-  // The hand-joint capture witness is computed only while the hand
-  // is in Hold. Its rows carry this tick's reading while it is; the first tick
-  // after the release carries NONE — NaN, not the last stall — because a
-  // witness the tick did not compute must not read as one it did.
+  // The capture witness is computed only in Hold: the first tick after the
+  // release carries NaN, not the last stall.
   hand_max_torque_ = std::vector<double>(kP1bHandDof, kHandTauMax);
   hand_stall_ = HandStall{5, 0.6 * 0.5, 0.9 * kHandTauMax};
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, CaptureTweak));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, CaptureTweak));
   tips_enabled_ = true;
   ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
@@ -4846,49 +4355,22 @@ TEST_F(TickBodyTest, TheHandWitnessIsThisTicksAndEmptyOnceTheHandLetsGo) {
   EXPECT_DOUBLE_EQ(log_[ru].body.hand_blocked_s, 0.0);
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// The FAULT extension (#537)
-// ════════════════════════════════════════════════════════════════════════════
-//
-// What each part adds, and the case that pins it:
-//   deadlines   a stop (ABORT_SAFE ramp, RETREAT stop) or a return that runs
-//       past its deadline latches a fault — ABORT_ESCALATED → FAULT — and FAULT
-//       brings the carried command to rest inside the acceleration box;
-//   unreadable arm   RETREAT does not move an arm it cannot read: the return is
-//       ramped to rest and held, its deadline keeps running, and a readable arm
-//       resumes;
-//   n_qp   counts TRIALS ended by a CLIK failure — a failure after good
-//       solves counts, a verdict at HOLD ends the run, nothing else does;
-//   fault reset   is refused until the arm is at rest (command AND
-//       measurement, velocity lane vouched for);
-//   reset under E-STOP   drops the latch at once and leaves FAULT on the clear.
-// The within-deadline counterparts of the deadlines are the existing cases that abort,
-// lag or return and re-arm: ATrackErrAbort…, AServoStillLagging… (the 60-tick
-// lag), and every trial that reaches ARMED again — all run with the default
-// deadlines, unchanged.
+// The FAULT extension (#537):
+//   deadlines   a stop or return past its deadline latches ABORT_ESCALATED →
+//       FAULT, which brings the command to rest inside the acceleration box;
+//   unreadable arm   RETREAT ramps the return to rest and holds; the deadline
+//       keeps running and a readable arm resumes;
+//   n_qp   counts TRIALS ended by a CLIK failure; a verdict at HOLD ends the run;
+//   fault reset   refused until the arm is at rest (command AND measurement,
+//       velocity lane vouched for);
+//   reset under E-STOP   drops the latch at once, leaves FAULT on the clear.
 
-using FaultCause = integrated_bringup::CatchingDiagLogPod::FaultCause;
-using FaultResetRefusal = integrated_bringup::CatchingDiagLogPod::FaultResetRefusal;
+using FaultCause = CatchingDiagLogPod::FaultCause;
+using FaultResetRefusal = CatchingDiagLogPod::FaultResetRefusal;
 
 class FaultExtensionTest : public SupervisorScenarioTest {
  protected:
-  static double Speed(const TickRec& r) {
-    double s = 0.0;
-    for (double v : r.qd_cmd) {
-      s = std::max(s, std::abs(v));
-    }
-    return s;
-  }
-
-  /// First tick at or after `from` satisfying `pred`, or -1.
-  int First(const std::function<bool(const TickRec&)>& pred, std::size_t from = 0) const {
-    for (std::size_t i = from; i < log_.size(); ++i) {
-      if (pred(log_[i])) {
-        return static_cast<int>(i);
-      }
-    }
-    return -1;
-  }
+  static double Speed(const TickRec& r) { return MaxAbs(r.qd_cmd); }
 
   static std::function<void(YAML::Node&)> Deadlines(double stop_s, double return_s) {
     return [stop_s, return_s](YAML::Node& y) {
@@ -4896,8 +4378,6 @@ class FaultExtensionTest : public SupervisorScenarioTest {
       y["catching"]["supervisor"]["deadline"]["return_s"] = return_s;
     };
   }
-
-  static void OracleOff(YAML::Node& y) { y["diagnostic"]["oracle_plan"]["enabled"] = false; }
 
   /// A plan for `generation`, published now, catching at NearPc() `t_c_s`
   /// from now. `degenerate_axis` zeroes the approach axis — the plan CLIK
@@ -4940,8 +4420,7 @@ class FaultExtensionTest : public SupervisorScenarioTest {
     ASSERT_EQ(ctrl_->GetLastReason(), Reason::kQpFailed) << Transitions();
   }
 
-  /// In RETREAT: tick until the RETURN moves — the carried speed RISING (the
-  /// stop only brings a residual speed down), as AnAbortDuringTheReturn… does.
+  /// In RETREAT: tick until the carried speed RISES (the return, not the stop).
   bool TickUntilTheReturnMoves(int max_ticks) {
     double prev = std::numeric_limits<double>::infinity();
     return TickUntil(
@@ -5013,10 +4492,10 @@ class FaultExtensionTest : public SupervisorScenarioTest {
         const double dv = log_[i].qd_cmd[u] - log_[i - 1].qd_cmd[u];
         ASSERT_LE(std::abs(dv), qdd[u] * kDt + 1e-9)
             << what << ": tick " << i << " joint " << j << " steps its velocity by " << dv << '\n'
-            << Window(static_cast<int>(i), 2);
+            << Window(i, 2);
         ASSERT_LE(std::abs(log_[i].qd_cmd[u]), std::abs(log_[i - 1].qd_cmd[u]) + 1e-12)
             << what << ": tick " << i << " joint " << j << " speeds up\n"
-            << Window(static_cast<int>(i), 2);
+            << Window(i, 2);
       }
     }
     const int rest = First([](const TickRec& r) { return Speed(r) == 0.0; }, from);
@@ -5024,16 +4503,22 @@ class FaultExtensionTest : public SupervisorScenarioTest {
     for (std::size_t i = static_cast<std::size_t>(rest); i < log_.size(); ++i) {
       for (int j = 0; j < kUr5eArmDof; ++j) {
         const auto u = static_cast<std::size_t>(j);
-        ASSERT_EQ(log_[i].q_cmd[u], log_[static_cast<std::size_t>(rest)].q_cmd[u])
+        ASSERT_EQ(log_[i].q_cmd[u], At(rest).q_cmd[u])
             << what << ": tick " << i << " joint " << j << " moves after the stop";
       }
     }
   }
 
+  /// A degenerate approach axis (CLIK fails) and a one-failure latch.
+  static void LatchOnTheFirstQpFailure(YAML::Node& y) {
+    y["diagnostic"]["oracle_plan"]["a_d"] = YAML::Load("[0.0, 0.0, 0.0]");
+    y["catching"]["supervisor"]["n_qp"] = 1;
+  }
+
   std::uint32_t next_plan_id_{1};
 };
 
-// ── The motion deadlines ────────────────────────────────────────────────────
+// The motion deadlines.
 
 TEST_F(FaultExtensionTest, AnAbortSafeRampPastTheStopDeadlineFaultsAndStillStops) {
   StopDeadlineCase();
@@ -5051,12 +4536,10 @@ TEST_F(FaultExtensionRealClockTest, AnAbortSafeRampPastTheStopDeadlineFaultsAndS
 }
 
 TEST_F(FaultExtensionTest, ARetreatStopWhoseServoNeverCatchesUpFaultsAtTheStopDeadline) {
-  // AServoStillLagging… recovers inside the default deadline. This servo never
-  // does: RETREAT waits in its stop for a catch-up that does not come, and the
-  // stop deadline ends the wait in FAULT — without starting the return, which
-  // would drive an arm that is not following.
+  // This servo never catches up: the stop deadline ends RETREAT's wait in FAULT
+  // without starting the return on an arm that is not following.
   constexpr double kStopS = 0.3;
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 1.0, Deadlines(kStopS, 5.0)));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(1.0, Deadlines(kStopS, 5.0)));
   ASSERT_TRUE(TickUntilMode(Mode::kApproach, 200)) << Transitions();
   Ticks(20);
   pre_tick_ = [this] { state_.devices[0].positions[1] += 0.6; };
@@ -5079,8 +4562,7 @@ TEST_F(FaultExtensionTest, ARetreatStopWhoseServoNeverCatchesUpFaultsAtTheStopDe
   EXPECT_LT(waited, kStopS + 0.1) << Window(f, 2);
   // No return was started: the command stood still through the whole RETREAT.
   for (std::size_t i = ru; i < fu; ++i) {
-    ASSERT_EQ(Speed(log_[i]), 0.0) << "RETREAT moved an arm that never caught up\n"
-                                   << Window(static_cast<int>(i), 2);
+    ASSERT_EQ(Speed(log_[i]), 0.0) << "RETREAT moved an arm that never caught up\n" << Window(i, 2);
   }
 }
 
@@ -5092,8 +4574,7 @@ TEST_F(FaultExtensionTest, AReturnPastItsDeadlineFaultsAndTheReturnStops) {
   ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(2.0), StartAxis(), 0.0, 0.6, Deadlines(2.0, kReturnS)));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilMode(Mode::kFault, 400)) << Transitions();
-  ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kCommitted,
-             Mode::kClosing, Mode::kDecel, Mode::kHold, Mode::kRetreat, Mode::kFault});
+  ExpectSeq(ThroughRetreat({Mode::kFault}));
   const int f = Entry(Mode::kFault);
   const auto fu = static_cast<std::size_t>(f);
   EXPECT_EQ(log_[fu].reason, Reason::kAbortEscalated);
@@ -5106,14 +4587,10 @@ TEST_F(FaultExtensionTest, AReturnPastItsDeadlineFaultsAndTheReturnStops) {
 }
 
 TEST_F(FaultExtensionTest, AnEstopPairBetweenTwoTicksDoesNotTimeTheStopOnTheReturnsClock) {
-  // A trigger→clear pair that lands between two ticks is seen as one epoch
-  // move: the reset puts RETREAT back to its stop stage while the mode stays
-  // RETREAT. That stop must be timed from the reset, not from when the return
-  // began — else a stop deadline shorter than the return so far reads it as
-  // overdue on its first tick (2026-09-27 /code-review).
-  // stop_s 0.15: above RETREAT's own stop here (the HOLD leaves ~0.1 rad/s on
-  // the command, ~0.05 s to ramp out at the fixture's 2.03 rad/s² box), below
-  // how far into the return the pair lands.
+  // A trigger→clear pair between two ticks resets RETREAT to its stop stage: the
+  // stop must be timed from the reset, not from when the return began.
+  // stop_s 0.15 is above RETREAT's own stop here (~0.05 s) and below how far
+  // into the return the pair lands.
   ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(2.0), StartAxis(), 0.0, 0.6, Deadlines(0.15, 5.0)));
   ASSERT_TRUE(TickUntilMode(Mode::kRetreat, 1500)) << Transitions();
   ASSERT_TRUE(TickUntilTheReturnMoves(300)) << Transitions();
@@ -5127,14 +4604,14 @@ TEST_F(FaultExtensionTest, AnEstopPairBetweenTwoTicksDoesNotTimeTheStopOnTheRetu
   Ticks(50);
   EXPECT_EQ(CountTicks([](const TickRec& r) { return r.mode == Mode::kFault; }, pair), 0)
       << "a false stop-deadline FAULT\n"
-      << Window(static_cast<int>(pair), 3);
+      << Window(pair, 3);
   EXPECT_FALSE(ctrl_->HasLatchedFault());
   EXPECT_EQ(ctrl_->GetMode(), Mode::kIdle) << "the pair disarms (no automatic resume)\n"
                                            << Transitions();
   EXPECT_FALSE(ctrl_->IsArmRequested());
 }
 
-// ── An arm the controller cannot read ───────────────────────────────────────
+// An arm the controller cannot read.
 
 TEST_F(FaultExtensionTest, AnArmUnreadableDuringTheReturnIsStoppedAndFaultsAtTheDeadline) {
   constexpr double kReturnS = 0.3;
@@ -5181,12 +4658,12 @@ TEST_F(FaultExtensionTest, AnArmReadableAgainInsideTheDeadlineResumesTheReturn) 
   EXPECT_FALSE(ctrl_->HasLatchedFault());
 }
 
-// ── n_qp counts trials ──────────────────────────────────────────────────────
+// n_qp counts trials.
 
 TEST_F(FaultExtensionTest, ThreeTrialsInARowThatTheSolverEndsMidTrialLatchAFault) {
   // Each trial solves for a while first. A per-SOLVE streak (the old count)
   // was reset by those good solves and never reached n_qp = 3 here.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, OracleOff));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   for (int k = 0; k < 3; ++k) {
     ASSERT_NO_FATAL_FAILURE(MidTrialClikFailure()) << "trial " << k;
     EXPECT_EQ(log_.back().body.qp_fail_streak, k + 1) << "trial " << k;
@@ -5206,7 +4683,7 @@ TEST_F(FaultExtensionTest, ThreeTrialsInARowThatTheSolverEndsMidTrialLatchAFault
 }
 
 TEST_F(FaultExtensionTest, OnlyAVerdictOrAFaultResetEndsTheRunOfSolverEndedTrials) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, OracleOff));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, OracleOff));
   const auto streak = [this] { return log_.back().body.qp_fail_streak; };
 
   // 1 — the solver ends it: 1.
@@ -5264,22 +4741,20 @@ TEST_F(FaultExtensionTest, OnlyAVerdictOrAFaultResetEndsTheRunOfSolverEndedTrial
   EXPECT_EQ(CountTicks([](const TickRec& r) { return r.mode == Mode::kFault; }), 0);
 }
 
-// ── No fault reset while the arm moves ──────────────────────────────────────
+// No fault reset while the arm moves.
 
 TEST_F(FaultExtensionTest, AFaultResetIsRefusedUntilTheArmIsAtRest) {
   ASSERT_NO_FATAL_FAILURE(FaultByTheStopDeadline());
   const auto reset_once = [this] {
     ctrl_->ResetFault();
-    const std::size_t t = log_.size();
-    Ticks(1);
+    const std::size_t t = TickOnce();
     return t;
   };
 
   // (1) The command is still ramping to rest.
   ASSERT_GT(Speed(log_.back()), 0.0) << "precondition: FAULT entered with the ramp unfinished";
   std::size_t t = reset_once();
-  EXPECT_EQ(log_[t].body.fault_reset_refused, FaultResetRefusal::kCommandMoving)
-      << Window(static_cast<int>(t), 1);
+  EXPECT_EQ(log_[t].body.fault_reset_refused, FaultResetRefusal::kCommandMoving) << Window(t, 1);
   EXPECT_EQ(log_[t].mode, Mode::kFault);
   EXPECT_NE(log_[t].reason, Reason::kFaultReset);
   EXPECT_TRUE(ctrl_->HasLatchedFault());
@@ -5309,7 +4784,7 @@ TEST_F(FaultExtensionTest, AFaultResetIsRefusedUntilTheArmIsAtRest) {
   t = reset_once();
   Ticks(2);
   EXPECT_EQ(log_[t].body.fault_reset_refused, FaultResetRefusal::kNone);
-  EXPECT_EQ(log_[t].mode, Mode::kIdle) << Window(static_cast<int>(t), 2);
+  EXPECT_EQ(log_[t].mode, Mode::kIdle) << Window(t, 2);
   EXPECT_EQ(log_[t].reason, Reason::kFaultReset);
   EXPECT_FALSE(ctrl_->HasLatchedFault());
   EXPECT_EQ(log_.back().body.fault_cause, FaultCause::kNone);
@@ -5317,7 +4792,7 @@ TEST_F(FaultExtensionTest, AFaultResetIsRefusedUntilTheArmIsAtRest) {
   EXPECT_EQ(ctrl_->GetFaultResetRefusedCount(), 3U);
 }
 
-// ── A latch that reached IDLE ───────────────────────────────────────────────
+// A latch that reached IDLE.
 
 TEST_F(FaultExtensionTest, AFaultResetUnderAnEstopShowsFaultUntilTheClearThenIdle) {
   ASSERT_NO_FATAL_FAILURE(FaultByTheStopDeadline());
@@ -5331,14 +4806,13 @@ TEST_F(FaultExtensionTest, AFaultResetUnderAnEstopShowsFaultUntilTheClearThenIdl
   EXPECT_FALSE(ctrl_->HasLatchedFault()) << "the latch goes down on the reset's own tick";
   EXPECT_FALSE(log_[reset].body.fault_latched);
   for (std::size_t i = reset; i < log_.size(); ++i) {
-    ASSERT_EQ(log_[i].mode, Mode::kFault) << "ESTOP outranks the reset\n"
-                                          << Window(static_cast<int>(i), 2);
+    ASSERT_EQ(log_[i].mode, Mode::kFault) << "ESTOP outranks the reset\n" << Window(i, 2);
     ASSERT_EQ(log_[i].reason, Reason::kEstop);
   }
   ctrl_->ClearEstop();
   const std::size_t clear = log_.size();
   Ticks(3);
-  EXPECT_EQ(log_[clear].mode, Mode::kIdle) << Window(static_cast<int>(clear), 2);
+  EXPECT_EQ(log_[clear].mode, Mode::kIdle) << Window(clear, 2);
   EXPECT_EQ(log_[clear].reason, Reason::kFaultReset);
   EXPECT_FALSE(ctrl_->IsArmRequested());
   ExpectSeq({Mode::kIdle, Mode::kArmed, Mode::kTracking, Mode::kApproach, Mode::kAbortSafe,
@@ -5346,22 +4820,16 @@ TEST_F(FaultExtensionTest, AFaultResetUnderAnEstopShowsFaultUntilTheClearThenIdl
 }
 
 TEST_F(FaultExtensionTest, AResetBetweenTheLatchAndItsEscalationDoesNotResumeTrials) {
-  // The n_qp latch rises inside the law tick, after that tick's reset service.
-  // A reset that lands before the next tick clears it while the mode is still
-  // ABORT_SAFE (no FAULT to leave). The controller must end disarmed, not
-  // carry the abort on through RETREAT into ARMED and a new trial.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["a_d"] = YAML::Load("[0.0, 0.0, 0.0]");
-    y["catching"]["supervisor"]["n_qp"] = 1;
-  }));
+  // A reset between the latch tick and the next clears it in ABORT_SAFE: the
+  // controller must still end disarmed, not resume into a new trial.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, LatchOnTheFirstQpFailure));
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }, 600)) << Transitions();
   ASSERT_EQ(ctrl_->GetMode(), Mode::kAbortSafe) << "precondition: the latch tick";
   EXPECT_FALSE(ctrl_->IsArmRequested()) << "the latch tick did not disarm";
   ctrl_->ResetFault();
-  const std::size_t reset = log_.size();
-  Ticks(1);
+  const std::size_t reset = TickOnce();
   ASSERT_FALSE(ctrl_->HasLatchedFault()) << "precondition: the reset was taken in ABORT_SAFE";
-  ASSERT_EQ(log_[reset].mode, Mode::kAbortSafe) << Window(static_cast<int>(reset), 2);
+  ASSERT_EQ(log_[reset].mode, Mode::kAbortSafe) << Window(reset, 2);
   ++generation_;  // a fresh ball is in view: nothing but the arm latch stops a new trial
   Ticks(400);
   EXPECT_EQ(ctrl_->GetMode(), Mode::kIdle) << Transitions();
@@ -5372,13 +4840,9 @@ TEST_F(FaultExtensionTest, AResetBetweenTheLatchAndItsEscalationDoesNotResumeTri
 }
 
 TEST_F(FaultExtensionTest, AFaultLatchedIntoIdleByAnEstopIsResetInIdleAndArmsAgain) {
-  // n_qp = 1: the first trial the solver ends latches the fault on the tick it
-  // enters ABORT_SAFE. An E-STOP that lands before the next tick sends
-  // ABORT_SAFE to IDLE with the latch still up — no FAULT mode to leave.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, [](YAML::Node& y) {
-    y["diagnostic"]["oracle_plan"]["a_d"] = YAML::Load("[0.0, 0.0, 0.0]");
-    y["catching"]["supervisor"]["n_qp"] = 1;
-  }));
+  // n_qp = 1 latches on ABORT_SAFE entry; an E-STOP before the next tick goes to
+  // IDLE with the latch up — no FAULT mode to leave.
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6, LatchOnTheFirstQpFailure));
   ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }, 600)) << Transitions();
   ASSERT_EQ(ctrl_->GetMode(), Mode::kAbortSafe) << "precondition: the latch tick";
   ctrl_->TriggerEstop();
@@ -5394,7 +4858,7 @@ TEST_F(FaultExtensionTest, AFaultLatchedIntoIdleByAnEstopIsResetInIdleAndArmsAga
   const std::size_t t = log_.size();
   Ticks(3);
   EXPECT_EQ(log_[t].mode, Mode::kIdle);
-  EXPECT_EQ(log_[t].reason, Reason::kFaultReset) << Window(static_cast<int>(t), 2);
+  EXPECT_EQ(log_[t].reason, Reason::kFaultReset) << Window(t, 2);
   EXPECT_FALSE(ctrl_->HasLatchedFault());
   EXPECT_FALSE(ctrl_->IsArmRequested());
   SetArmed(true);
@@ -5405,90 +4869,20 @@ TEST_F(FaultExtensionTest, AFaultLatchedIntoIdleByAnEstopIsResetInIdleAndArmsAga
              Mode::kIdle, Mode::kArmed});
 }
 
-// ── What parks a real-arm configuration ─────────────────────────────────────
-//
-// The park's observable beyond the verdict IS the configure log: the operator
-// learns WHICH value is not cleared from that line and nowhere else (the park
-// reason is one enum value for every consumed key). So the assertion goes to
-// the sink the line reaches — same shape as test_gate_closure_diagnostic.cpp;
-// the handler is process-global, which a single-TU binary can afford.
-class LogSink {
- public:
-  static void Install() {
-    Clear();
-    Previous() = rcutils_logging_get_output_handler();
-    rcutils_logging_set_output_handler(&LogSink::Handler);
-  }
-
-  static void Restore() {
-    if (Previous() != nullptr) {
-      rcutils_logging_set_output_handler(Previous());
-      Previous() = nullptr;
-    }
-  }
-
-  static void Clear() {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().clear();
-  }
-
-  /// Captured lines of `severity` containing every needle.
-  static std::vector<std::string> Matching(int severity, const std::vector<std::string>& needles) {
-    const std::lock_guard<std::mutex> lock(Mutex());
-    std::vector<std::string> hits;
-    for (const auto& [sev, text] : Lines()) {
-      if (sev != severity) {
-        continue;
-      }
-      const bool all = std::all_of(needles.begin(), needles.end(), [&text](const auto& needle) {
-        return text.find(needle) != std::string::npos;
-      });
-      if (all) {
-        hits.push_back(text);
-      }
-    }
-    return hits;
-  }
-
- private:
-  static void Handler(const rcutils_log_location_t* /*location*/, int severity,
-                      const char* /*name*/, rcutils_time_point_value_t /*timestamp*/,
-                      const char* format, va_list* args) {
-    // Value-initialised: on an encoding failure vsnprintf need not terminate.
-    char buffer[2048]{};
-    va_list copy;
-    va_copy(copy, *args);
-    std::vsnprintf(buffer, sizeof(buffer), format, copy);
-    va_end(copy);
-    const std::lock_guard<std::mutex> lock(Mutex());
-    Lines().emplace_back(severity, std::string(buffer));
-  }
-
-  static std::vector<std::pair<int, std::string>>& Lines() {
-    static std::vector<std::pair<int, std::string>> lines;
-    return lines;
-  }
-
-  static std::mutex& Mutex() {
-    static std::mutex m;
-    return m;
-  }
-
-  static rcutils_logging_output_handler_t& Previous() {
-    static rcutils_logging_output_handler_t previous = nullptr;
-    return previous;
-  }
-};
+// What parks a real-arm configuration. The park reason is one enum value for
+// every consumed key, so WHICH value is not cleared is asserted on the configure
+// log (the handler is process-global; a single-TU binary can afford it).
+using LogSink = integrated_bringup::testfx::LogCapture;
 
 class SafetyGateParkTest : public SupervisorScenarioTest {
  protected:
   void SetUp() override {
     SupervisorScenarioTest::SetUp();
-    LogSink::Install();
+    log_.emplace(RCUTILS_LOG_SEVERITY_UNSET);
   }
 
   void TearDown() override {
-    LogSink::Restore();
+    log_.reset();
     SupervisorScenarioTest::TearDown();
   }
 
@@ -5499,7 +4893,7 @@ class SafetyGateParkTest : public SupervisorScenarioTest {
     ctrl_->SetClockForTesting(&FakeSteadyClock::Now);
     ctrl_->SetSystemModelConfig(MakeConfigWithCatchFrame());
     ctrl_->SetSharedModelBuilder(builder_);
-    auto configs = integrated_bringup::testfx::MakeUr5eP1bDeviceConfigs();
+    auto configs = MakeUr5eP1bDeviceConfigs();
     if (sim) {
       rtc::DeviceBackendBinding backend;
       backend.type = integrated_bringup::kCatchingSimBackendType;
@@ -5513,26 +4907,25 @@ class SafetyGateParkTest : public SupervisorScenarioTest {
       tweak(yaml);
     }
     LogSink::Clear();
-    ASSERT_EQ(ctrl_->on_configure(prev_, node_, yaml),
-              DemoCatchingController::CallbackReturn::SUCCESS)
+    ASSERT_EQ(ctrl_->on_configure(prev_, node_, yaml), CallbackReturn::SUCCESS)
         << "a park is a SUCCESSFUL configure: the robot must still come up";
     ASSERT_EQ(ctrl_->IsRealArmConfig(), !sim) << "precondition: the axis this case is judged on";
   }
 
   void ExpectParked(const std::vector<std::string>& needles) {
     EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-    EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kConsumedValues);
+    EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kConsumedValues);
     EXPECT_FALSE(LogSink::Matching(RCUTILS_LOG_SEVERITY_ERROR, needles).empty())
         << "the configure log must name the value that parked it";
-    EXPECT_NE(ctrl_->on_activate(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_NE(ctrl_->on_activate(prev_), CallbackReturn::SUCCESS);
   }
 
   void ExpectActivates() {
     EXPECT_FALSE(ctrl_->IsSimOnlyDisabled())
         << "parked (reason " << static_cast<int>(ctrl_->GetParkReason()) << ")";
     EXPECT_TRUE(ctrl_->AreTrialsEnabled());
-    ASSERT_EQ(ctrl_->on_activate(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
-    EXPECT_EQ(ctrl_->on_deactivate(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_activate(prev_), CallbackReturn::SUCCESS);
+    EXPECT_EQ(ctrl_->on_deactivate(prev_), CallbackReturn::SUCCESS);
   }
 
   static std::function<void(YAML::Node&)> AccelBox(AccelBoxFlag flag) {
@@ -5557,6 +4950,7 @@ class SafetyGateParkTest : public SupervisorScenarioTest {
   }
 
   const rclcpp_lifecycle::State prev_;
+  std::optional<LogSink> log_;
 };
 
 TEST_F(SafetyGateParkTest, TheFixtureProfileWithEveryParkKeyClearedActivatesOnTheRealArm) {
@@ -5571,18 +4965,17 @@ TEST_F(SafetyGateParkTest, AReconfigureWithoutABoxDoesNotKeepTheLastOnes) {
   // named. No box is a supervisor park (nothing to ramp within).
   ASSERT_NO_FATAL_FAILURE(Configure(AccelBox(AccelBoxFlag::kCleared), /*sim=*/false));
   ASSERT_FALSE(ctrl_->IsSimOnlyDisabled()) << "precondition: the first profile activates";
-  ASSERT_EQ(ctrl_->on_cleanup(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_cleanup(prev_), CallbackReturn::SUCCESS);
 
   YAML::Node yaml = YAML::Load(TrackingYaml(topic_, NearPc(), StartAxis(), 0.0, 0.6));
   yaml["catching"]["robot"]["arm"].remove("qdd_max");
-  ASSERT_EQ(ctrl_->on_configure(prev_, node_, yaml),
-            DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_EQ(ctrl_->on_configure(prev_, node_, yaml), CallbackReturn::SUCCESS);
   EXPECT_TRUE(ctrl_->IsSimOnlyDisabled()) << "ran on the box of a profile it no longer has";
-  EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kSupervisorUnset);
-  EXPECT_NE(ctrl_->on_activate(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+  EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kSupervisorUnset);
+  EXPECT_NE(ctrl_->on_activate(prev_), CallbackReturn::SUCCESS);
 }
 
-// ── the acceleration box's keys: `robot.arm.qdd_max` · `qdd_provisional` ─────
+// The acceleration box's keys: `robot.arm.qdd_max` · `qdd_provisional`.
 
 TEST_F(SafetyGateParkTest, AProvisionalQddBoxParksTheRealArm) {
   // The box is reviewed but still provisional — the real arm's is not
@@ -5612,9 +5005,7 @@ TEST_F(SafetyGateParkTest, AProvisionalQddBoxOnlyWarnsInSim) {
 }
 
 TEST_F(SafetyGateParkTest, AClearedQddBoxIsTheValueTheProfileNames) {
-  // The positive control of the three below: the box that loads is the one the
-  // fixture wrote, so a parked case is parked by ITS defect and not by a box
-  // that never loaded.
+  // Positive control of the three below: the box that loads is the fixture's.
   ASSERT_NO_FATAL_FAILURE(Configure(AccelBox(AccelBoxFlag::kCleared), /*sim=*/false));
   ExpectActivates();
   EXPECT_FALSE(LogSink::Matching(RCUTILS_LOG_SEVERITY_INFO, {"acceleration box"}).empty());
@@ -5648,9 +5039,9 @@ TEST_F(SafetyGateParkTest, AMissingShortOrNonPositiveQddBoxParksAsNoBox) {
     SCOPED_TRACE(c.name);
     ASSERT_NO_FATAL_FAILURE(Configure(c.tweak, /*sim=*/false));
     EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-    EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kSupervisorUnset);
-    EXPECT_NE(ctrl_->on_activate(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
-    ASSERT_EQ(ctrl_->on_cleanup(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+    EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kSupervisorUnset);
+    EXPECT_NE(ctrl_->on_activate(prev_), CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_cleanup(prev_), CallbackReturn::SUCCESS);
   }
 }
 
@@ -5669,20 +5060,20 @@ TEST_F(SafetyGateParkTest, ARemovedAccelLimitsKeyParksNamingTheNewKeys) {
           },
           sim));
       EXPECT_TRUE(ctrl_->IsSimOnlyDisabled());
-      EXPECT_EQ(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kRemovedKey);
+      EXPECT_EQ(ctrl_->GetParkReason(), CatchingParkReason::kRemovedKey);
       EXPECT_FALSE(
           LogSink::Matching(RCUTILS_LOG_SEVERITY_ERROR,
                             {std::string("catching.robot.arm.") + key, "catching.robot.arm.qdd_max",
                              "catching.robot.arm.qdd_provisional"})
               .empty())
           << "the ERROR must name the removed key and both keys to use";
-      EXPECT_EQ(ctrl_->on_activate(prev_), DemoCatchingController::CallbackReturn::FAILURE);
-      ASSERT_EQ(ctrl_->on_cleanup(prev_), DemoCatchingController::CallbackReturn::SUCCESS);
+      EXPECT_EQ(ctrl_->on_activate(prev_), CallbackReturn::FAILURE);
+      ASSERT_EQ(ctrl_->on_cleanup(prev_), CallbackReturn::SUCCESS);
     }
     // Positive control: the same profile without the key is not parked for it.
     SCOPED_TRACE(sim ? "no key (sim)" : "no key (real arm)");
     ASSERT_NO_FATAL_FAILURE(Configure(AccelBox(AccelBoxFlag::kCleared), sim));
-    EXPECT_NE(ctrl_->GetParkReason(), integrated_bringup::CatchingParkReason::kRemovedKey);
+    EXPECT_NE(ctrl_->GetParkReason(), CatchingParkReason::kRemovedKey);
     ExpectActivates();
   }
 }
@@ -5908,14 +5299,11 @@ TEST_F(SafetyGateParkTest, AProvisionalArmLagOnlyWarnsInSim) {
   ExpectActivates();
 }
 
-// ── A velocity nobody vouches for ───────────────────────────────────────────
-//
-// The position lane stays readable in every case here: what is missing is the
-// velocity lane's word, and the slots then hold whatever was there (zeros in
-// this fixture — exactly the reading that would pass every "at rest" check).
+// A velocity nobody vouches for: positions stay readable, and the unvouched
+// slots read zeros — which would pass every "at rest" check.
 
 TEST_F(SupervisorScenarioTest, AnArmWhoseVelocityIsUnreadableIsNotAtTheWaitPose) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   state_.devices[0].velocity_hole_mask = 1;
   Ticks(20);
@@ -5934,7 +5322,7 @@ TEST_F(SupervisorScenarioTest, AnArmWhoseVelocityIsUnreadableIsNotAtTheWaitPose)
 }
 
 TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableIsNotSettled) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   state_.devices[1].velocity_hole_mask = 1ULL << 3;
   Ticks(20);
@@ -5945,15 +5333,11 @@ TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableIsNotSettled) {
   EXPECT_TRUE(TickUntilMode(Mode::kArmed, 20)) << Transitions();
 }
 
-// #606: the same question on the two paths that read the hand sequencer's
-// `at_target` instead of HandSettledAtPre — the re-arm out of RETREAT and the
-// contact baseline.
+// #606: the same on the two paths that read the sequencer's `at_target`.
 
 TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableDoesNotReArmAfterATrial) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
-  tips_enabled_ = true;
-  ball_in_hand_ = true;
-  ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
+  ASSERT_NO_FATAL_FAILURE(LearnWithTips());
   ASSERT_TRUE(TickUntilMode(Mode::kHold, 1500)) << Transitions();
   // The hole opens while the hand holds the ball. The close is over, so what
   // is left to judge with a velocity is the release.
@@ -5982,7 +5366,7 @@ TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableDoesNotReArmAfterAT
 }
 
 TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableLearnsNoContactBaseline) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   tips_enabled_ = true;
   ball_in_hand_ = true;
   publishing_ = false;
@@ -5992,9 +5376,8 @@ TEST_F(SupervisorScenarioTest, AHandWhoseVelocityIsUnreadableLearnsNoContactBase
   const int before = ctrl_->GetTipBaselineCountForTesting();
   state_.devices[1].velocity_hole_mask = 1ULL << 3;
   ASSERT_NO_FATAL_FAILURE(LearnBaselineInArmed());
-  // One sample at most: the contact lane runs before the hand stage and reads
-  // LAST tick's `at_target`, so the first tick of the hole is still judged on
-  // the tick before it — which was vouched for. 30 ticks would have learned 30.
+  // At most one: the contact lane reads LAST tick's `at_target`, so the hole's
+  // first tick is still judged on a vouched-for one.
   EXPECT_LE(ctrl_->GetTipBaselineCountForTesting(), before + 1)
       << "a baseline was learned from a hand whose rest nobody vouches for";
   // Positive control: the same wait, vouched for, learns it — counted from
@@ -6010,10 +5393,8 @@ TEST_F(SupervisorScenarioTest, AnUnreadableArmVelocityDefersTheAdoptionUntilItIs
   // decision an activation gets.
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[1] += 0.05;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off,
-      /*arm=*/false));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off,
+                                  /*arm=*/false));
   publishing_ = false;
   state_.devices[0].velocity_hole_mask = 1;
   Ticks(5);
@@ -6022,37 +5403,28 @@ TEST_F(SupervisorScenarioTest, AnUnreadableArmVelocityDefersTheAdoptionUntilItIs
   state_.devices[0].velocity_hole_mask = 0;
   Ticks(1);
   ASSERT_TRUE(ctrl_->IsWaitPoseAdoptedForTesting());
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                off[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i;
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), off);
 }
 
 TEST_F(SupervisorScenarioTest, ArmingWhileTheArmVelocityIsUnreadableRefusesTheSwitchedInPose) {
   std::array<double, kUr5eArmDof> off = kUr5eHome;
   off[0] += 0.06;
-  ASSERT_NO_FATAL_FAILURE(BringUp(
-      NearPc(), StartAxis(), 0.0, 0.6,
-      [](YAML::Node& y) { y["catching"]["planner"]["wait_pose_source"] = "current"; }, off));
+  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6, AdoptCurrentPose, off));
   publishing_ = false;
   state_.devices[0].velocity_hole_mask = 1ULL << 2;
   Ticks(2);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting());
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_reason,
-            integrated_bringup::CatchingDiagLogPod::WaitPoseRefusal::kVelocityUnreadable);
+            CatchingDiagLogPod::WaitPoseRefusal::kVelocityUnreadable);
   EXPECT_EQ(ctrl_->GetLastTickRecord().wait_pose_refuse_joint, -1)
       << "the lane is refused, not a joint of it";
   state_.devices[0].velocity_hole_mask = 0;
   Ticks(3);
   EXPECT_FALSE(ctrl_->IsWaitPoseAdoptedForTesting()) << "one decision per activation";
   EXPECT_EQ(ctrl_->GetWaitPoseRefusedCount(), 1U);
-  for (int i = 0; i < kUr5eArmDof; ++i) {
-    EXPECT_NEAR(ctrl_->GetWaitPoseForTesting()[static_cast<std::size_t>(i)],
-                kUr5eHome[static_cast<std::size_t>(i)], 1e-12)
-        << "joint " << i << ": a refused pose must leave the YAML pose in force";
-  }
+  ExpectArmNear(ctrl_->GetWaitPoseForTesting(), kUr5eHome,
+                ": a refused pose must leave the YAML pose in force");
 }
 
 // The operator's only sign of the above: nothing transitions, so the publish
@@ -6061,11 +5433,11 @@ class VelocityLaneReportTest : public SupervisorScenarioTest {
  protected:
   void SetUp() override {
     SupervisorScenarioTest::SetUp();
-    LogSink::Install();
+    log_.emplace(RCUTILS_LOG_SEVERITY_UNSET);
   }
 
   void TearDown() override {
-    LogSink::Restore();
+    log_.reset();
     SupervisorScenarioTest::TearDown();
   }
 
@@ -6080,10 +5452,12 @@ class VelocityLaneReportTest : public SupervisorScenarioTest {
                              {std::string(axis) + " velocity lane UNREADABLE"})
         .size();
   }
+
+  std::optional<LogSink> log_;
 };
 
 TEST_F(VelocityLaneReportTest, AnUnreadableVelocityLaneIsWarnedOncePerAxisAndPerEpisode) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   LogSink::Clear();
   // Negative control: readable lanes say nothing.
@@ -6117,7 +5491,7 @@ TEST_F(VelocityLaneReportTest, AnUnreadableVelocityLaneIsWarnedOncePerAxisAndPer
 TEST_F(VelocityLaneReportTest, AClosedPositionGateIsNotReportedAsAVelocityHole) {
   // The gate's own diagnostic owns that case; two lines for one cause would
   // send the operator after the wrong lane.
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   LogSink::Clear();
   state_.devices[0].valid = false;
@@ -6126,11 +5500,10 @@ TEST_F(VelocityLaneReportTest, AClosedPositionGateIsNotReportedAsAVelocityHole) 
   EXPECT_EQ(Warned("arm"), 0U);
 }
 
-// #610: the flag is "positions readable AND velocity lane holed", so a position
-// gate that closes DURING an episode used to read as the episode ending.
+// #610: a position gate closing DURING an episode must not read as its end.
 
 TEST_F(VelocityLaneReportTest, AClosingPositionGateDoesNotEndAVelocityEpisode) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   LogSink::Clear();
   state_.devices[0].velocity_hole_mask = 1;
@@ -6157,16 +5530,14 @@ TEST_F(VelocityLaneReportTest, AClosingPositionGateDoesNotEndAVelocityEpisode) {
 }
 
 TEST_F(VelocityLaneReportTest, ANewActivationWarnsAgainAboutAHoleThatIsStillThere) {
-  ASSERT_NO_FATAL_FAILURE(BringUp(NearPc(), StartAxis(), 0.0, 0.6));
+  ASSERT_NO_FATAL_FAILURE(BringUpNear(0.6));
   publishing_ = false;
   LogSink::Clear();
   state_.devices[1].velocity_hole_mask = 1;
   TicksThenPublish(2);
   ASSERT_EQ(Warned("hand"), 1U);
 
-  const rclcpp_lifecycle::State prev;
-  ASSERT_EQ(ctrl_->on_deactivate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
-  ASSERT_EQ(ctrl_->on_activate(prev), DemoCatchingController::CallbackReturn::SUCCESS);
+  ASSERT_NO_FATAL_FAILURE(Reactivate());
   LogSink::Clear();
   TicksThenPublish(2);
   EXPECT_EQ(Warned("hand"), 1U) << "the operator of this activation was never told";

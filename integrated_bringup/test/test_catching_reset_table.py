@@ -1,16 +1,8 @@
-"""The catching controller's reset table covers every RT-owned member.
-
-Every stateful member the RT tick owns must be either put back by
-a reset or explicitly exempt, with the reason. The table lives as a comment in
-the controller header, next to the members; this test is the "existence"
-half — a member declared inside an ``RT-OWNED BEGIN`` / ``RT-OWNED
-END`` range that the table does not name is red. (Whether the table's CLAIMS
-are true is the runtime half: the poison test in
-test_catching_supervisor_scenarios / test_catching_reset_probe.)
-
-The ranges are the declaration "this member is tick state": a member added
-inside one is caught here, and one added outside every range is what review
-has to catch — the marker lines are what it reads.
+"""Every RT-owned member of the catching controller is in its reset table (put back, or exempt
+with the reason; a comment in the header). A member inside an ``RT-OWNED BEGIN``/``END`` range
+that the table does not name is red; one outside every range is for review. Whether the
+table's claims hold: the poison test in test_catching_supervisor_scenarios /
+test_catching_reset_probe.
 """
 
 from __future__ import annotations
@@ -26,8 +18,7 @@ HEADER = (
     / "demo_catching_controller.hpp"
 )
 
-# `Type name_{init};`, `Type name_;`, `static constexpr ... name{...};` is not a
-# member of instance state and is skipped. Templates with commas are allowed.
+# `Type name_{init};` / `Type name_;`, commas in templates allowed; `static` is not instance state.
 _MEMBER = re.compile(r"^\s+(?!static\b)(?:[\w:<>,\s\*&]+?)\s+(\w+_)\s*(?:\{[^;]*\})?\s*;")
 
 
@@ -58,8 +49,7 @@ def _reset_table(text: str) -> str:
 def test_the_header_marks_its_rt_owned_state():
     text = HEADER.read_text()
     assert text.count("RT-OWNED BEGIN") == text.count("RT-OWNED END") > 0
-    # Sanity: the ranges hold the members the reset always handled, so an
-    # emptied range cannot pass this test by accident.
+    # Anchors, so an emptied range cannot pass.
     members = _rt_owned_members(text)
     for anchor in ("mode_", "plan_active_", "arm_q_cmd_", "hand_hold_", "outcome_"):
         assert anchor in members, f"{anchor} is not inside an RT-OWNED range"
@@ -78,8 +68,7 @@ def test_every_rt_owned_member_is_in_the_reset_table():
 
 
 def test_the_member_pattern_reads_the_declarations_it_must():
-    # The pattern is the sensor; check it on the declaration shapes the header
-    # uses, including the ones a naive pattern drops.
+    # The pattern is the sensor: the header's declaration shapes, incl. those a naive one drops.
     sample = """
   // RT-OWNED BEGIN
   bool plain_{false};

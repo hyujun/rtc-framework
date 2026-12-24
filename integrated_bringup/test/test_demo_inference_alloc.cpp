@@ -1,36 +1,17 @@
-// ── DemoInferenceController RT-1 zero-allocation gate ────────────────────────
+// DemoInferenceController RT-1 zero-allocation gate. What it can and cannot see:
 //
-// WHAT THIS GATE CAN AND CANNOT SEE, because the difference decides what the
-// green below is worth.
+//   ScopedAllocGate counts global `operator new`, across translation units, so it
+//   does cover the REAL Compute() in the integrated_bringup library. It does NOT
+//   see Eigen (aligned_malloc calls std::malloc); ScopedNoMalloc only reaches
+//   Eigen code compiled in this TU, so pointing it at Compute() would be fail-open.
 //
-//   ScopedAllocGate counts global `operator new`. It works across translation
-//   units, so it does cover the REAL Compute() compiled into the
-//   integrated_bringup library — that is a genuine measurement.
+//   It does NOT see the real model: FakeEngine is injected, so only the
+//   controller's path AROUND inference is gated. A real Run() does allocate;
+//   test_demo_inference_real_model.cpp (local only) counts that.
 //
-//   It does NOT see Eigen. Eigen's aligned_malloc calls std::malloc directly,
-//   and the gate that catches that (ScopedNoMalloc) only reaches Eigen code
-//   compiled in THIS translation unit. Compute() is in the library, so pointing
-//   that gate at it would be fail-open: a guaranteed green proving nothing.
-//
-//   It does NOT see the real model either. Every case below injects FakeEngine,
-//   so what is gated is the controller's own path AROUND inference, never ONNX
-//   Runtime — and a real Run() DOES allocate, on every call, IoBinding or not.
-//   test_demo_inference_real_model.cpp counts it against the real policy (local
-//   only: it needs the policy file); a policy-step tick there allocates exactly
-//   what Run() does, which is the cross-check that this suite's zero is the
-//   whole of the controller's share.
-//
-// The consequence is stated rather than papered over. The roster-fixture cases
-// cover the feature-packing, decimation, unpack, blend and command-tail path.
-// The shipped-config cases add the real model — named placement, fill,
-// constants, seeds, both velocity lanes, per-group forces, link poses through
-// the combined-model cache AND the closed-chain projection, and the reach
-// gate — and what they certify there is exactly "no global operator new": a
-// std::vector or std::string temporary anywhere on that path would be caught,
-// an Eigen dynamic-size temporary (std::malloc) would not.
-
-// The positive control is not decoration. Without it every assertion here could
-// be green because the gate was inert.
+// Roster cases cover packing, decimation, unpack, blend and command tail; the
+// shipped-config cases add the real model (placement, seeds, forces, link poses,
+// closed chain, reach gate). The positive control keeps a green from being inert.
 
 #include "integrated_bringup/controllers/demo_inference_controller.hpp"
 #include "rtc_base/logging/thread_csv_producer.hpp"
@@ -58,6 +39,7 @@ namespace {
 
 using integrated_bringup::DemoInferenceController;
 using rtc::ControllerState;
+constexpr auto kSuccess = rtc::RTControllerInterface::CallbackReturn::SUCCESS;
 
 constexpr int kArmDof = 6;
 constexpr int kHandDof = 10;
@@ -65,8 +47,8 @@ constexpr int kFingertips = 4;
 constexpr std::size_t kInputElements = 20;
 constexpr int kInferenceStride = 7;
 
-/// Minimal engine: real buffers, no model. Its Run() must not allocate either,
-/// since it is called from inside the gated region.
+/// Minimal engine: real buffers, no model. Run() is inside the gate, so it must
+/// not allocate either.
 class FakeEngine final : public rtc::InferenceEngine {
  public:
   explicit FakeEngine(const std::vector<std::size_t>& in_sizes = {kInputElements},
@@ -83,9 +65,7 @@ class FakeEngine final : public rtc::InferenceEngine {
 
   [[nodiscard]] bool Run() noexcept override { return true; }
 
-  // Out-of-range answers nullptr/0 rather than folding onto slot 0, so a
-  // controller that addressed a tensor this "model" does not have would hold
-  // rather than silently re-read another one.
+  // Out-of-range answers nullptr/0, so a wrong tensor index holds.
   float* input_buffer(int /*m*/, int input_idx) noexcept override {
     const auto t = static_cast<std::size_t>(input_idx);
     return (t < inputs_.size()) ? inputs_[t].data() : nullptr;
@@ -191,9 +171,8 @@ inference:
     close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
 )";
 
-/// The same observation split across TWO input tensors. Same features, same
-/// widths, so any allocation the split introduces is the split's own — the
-/// span table, the per-tensor buffer lookup and the per-tensor affine call.
+/// The same observation split across TWO tensors, so any new allocation is the
+/// split's own.
 constexpr const char* kTwoInputYaml = R"(
 command_type: "position"
 topics:
@@ -233,9 +212,7 @@ inference:
     close: [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
 )";
 
-/// A recurrent schema: `h_out` feeds `h_in` every accepted step, so the gated
-/// region below covers the reset check, the feedback copy and its finiteness
-/// screen on top of everything the feed-forward cases already cover.
+/// `h_out` feeds `h_in`: adds the reset check, feedback copy and finiteness screen.
 constexpr const char* kRecurrentYaml = R"(
 command_type: "position"
 topics:
@@ -292,10 +269,8 @@ ControllerState MakeState() {
   return state;
 }
 
-// The shipped config opens its CSV logs at configure. The package-wide
-// IsolatedSessionDir (rtc_base/testing/isolated_session_dir.hpp) keeps them
-// out of the workspace's real session tree — and is what lets registration succeed, which
-// puts the bound log push inside the shipped gates below.
+// Configure opens CSV logs; IsolatedSessionDir keeps them out of the real session
+// tree and lets registration succeed, putting the log push inside the gates.
 
 class InferenceAllocGate : public ::testing::Test {
  protected:
@@ -313,9 +288,7 @@ class InferenceAllocGate : public ::testing::Test {
 
   void SetUp() override { Build(kYaml, {kInputElements}); }
 
-  /// Bring one controller all the way to ACTIVE. Split out of SetUp so a case
-  /// can rebuild on a different schema without duplicating the three-pass
-  /// order, which is itself part of what these cases exercise.
+  /// One controller to ACTIVE through the three-pass order, on any schema.
   void Build(const char* yaml, const std::vector<std::size_t>& in_sizes,
              const std::vector<std::size_t>& out_sizes = {6, 1}) {
     rclcpp::NodeOptions opts;
@@ -327,10 +300,21 @@ class InferenceAllocGate : public ::testing::Test {
     ctrl_->LoadConfig(cfg);
     ctrl_->SetDeviceNameConfigs(MakeDeviceConfigs());
     ctrl_->OnDeviceConfigsSet();
-    ASSERT_EQ(ctrl_->on_configure(rclcpp_lifecycle::State{}, node_, cfg),
-              rtc::RTControllerInterface::CallbackReturn::SUCCESS);
-    ASSERT_EQ(ctrl_->on_activate(rclcpp_lifecycle::State{}),
-              rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_configure(rclcpp_lifecycle::State{}, node_, cfg), kSuccess);
+    ASSERT_EQ(ctrl_->on_activate(rclcpp_lifecycle::State{}), kSuccess);
+  }
+
+  void Tick(const ControllerState& state, int ticks) {
+    for (int t = 0; t < ticks; ++t) {
+      static_cast<void>(ctrl_->Compute(state));
+    }
+  }
+
+  /// `operator new` calls over @p ticks of Compute(); the gate spans only those.
+  [[nodiscard]] std::size_t AllocationsOverTicks(const ControllerState& state, int ticks) {
+    const rtc::testing::ScopedAllocGate gate;
+    Tick(state, ticks);
+    return gate.count();
   }
 
   std::shared_ptr<rclcpp_lifecycle::LifecycleNode> node_;
@@ -340,11 +324,8 @@ class InferenceAllocGate : public ::testing::Test {
 }  // namespace
 
 TEST_F(InferenceAllocGate, GatePositiveControl) {
-  // `new int(7)` does NOT work here: C++ permits eliding a new-expression, and
-  // the optimiser takes that permission, so the gate reads zero and the whole
-  // file goes vacuously green. Calling `::operator new` directly is a plain
-  // function call — not elidable — and `volatile` stops the result being
-  // reasoned away.
+  // `new int(7)` may be elided, leaving the gate at zero and the file vacuously
+  // green; a direct `::operator new` call through a `volatile` pointer is not.
   std::size_t seen = 0;
   {
     const rtc::testing::ScopedAllocGate gate;
@@ -359,127 +340,74 @@ TEST_F(InferenceAllocGate, GatePositiveControl) {
 TEST_F(InferenceAllocGate, ComputeDoesNotAllocateOnEvaluationOrHeldTicks) {
   auto state = MakeState();
 
-  // Warm up outside the gate exactly as the real loop does: the first tick
-  // takes the evaluation branch, and anything one-shot happens there.
-  for (int t = 0; t < 25; ++t) {
-    static_cast<void>(ctrl_->Compute(state));
-  }
+  // Warm up outside the gate, as the real loop does (one-shot work happens there).
+  Tick(state, 25);
   ASSERT_FALSE(ctrl_->LastTickHeldForTesting());
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    // 100 ticks at decimation 10 covers both branches: ten evaluations
-    // (pack → run → unpack → blend → tail) and ninety held ticks.
-    for (int t = 0; t < 100; ++t) {
-      static_cast<void>(ctrl_->Compute(state));
-    }
-    allocations = gate.count();
-  }
+  // 100 ticks at decimation 10: ten evaluations and ninety held ticks.
+  const std::size_t allocations = AllocationsOverTicks(state, 100);
   EXPECT_EQ(allocations, 0U) << "the RT tick allocated";
 }
 
 TEST_F(InferenceAllocGate, TheHoldPathDoesNotAllocateEither) {
-  // The hold path runs when things are already going wrong, which is the worst
-  // time to discover it allocates.
+  // The hold path runs when things are already going wrong.
   auto state = MakeState();
-  for (int t = 0; t < 5; ++t) {
-    static_cast<void>(ctrl_->Compute(state));
-  }
+  Tick(state, 5);
   state.devices[0].hole_mask = 0b10U;  // arm lane has a hole → hold every tick
 
   static_cast<void>(ctrl_->Compute(state));
   ASSERT_TRUE(ctrl_->LastTickHeldForTesting());
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    for (int t = 0; t < 100; ++t) {
-      static_cast<void>(ctrl_->Compute(state));
-    }
-    allocations = gate.count();
-  }
+  const std::size_t allocations = AllocationsOverTicks(state, 100);
   EXPECT_EQ(allocations, 0U) << "the hold path allocated";
 }
 
 TEST_F(InferenceAllocGate, AMultiTensorObservationDoesNotAllocateEither) {
-  // The N-tensor walk is where an allocation would be easiest to introduce and
-  // hardest to notice: a `std::vector<std::span<float>>` gathering the engine's
-  // buffers each tick would look perfectly ordinary, cost one allocation per
-  // policy step, and never show up as a wrong number anywhere.
+  // A per-tick `std::vector<std::span<float>>` of engine buffers would cost one
+  // allocation per policy step and never show as a wrong number.
   Build(kTwoInputYaml, {16U, 4U});
   auto state = MakeState();
 
-  for (int t = 0; t < 25; ++t) {
-    static_cast<void>(ctrl_->Compute(state));
-  }
+  Tick(state, 25);
   ASSERT_FALSE(ctrl_->LastTickHeldForTesting())
       << "the two-tensor schema must actually run, or this case gates the hold path twice";
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    for (int t = 0; t < 100; ++t) {
-      static_cast<void>(ctrl_->Compute(state));
-    }
-    allocations = gate.count();
-  }
+  const std::size_t allocations = AllocationsOverTicks(state, 100);
   EXPECT_EQ(allocations, 0U) << "the multi-tensor RT tick allocated";
 }
 
 TEST_F(InferenceAllocGate, TheRecurrentFeedbackPathDoesNotAllocate) {
-  // The state copy is engine buffer → engine buffer and must stay that way. A
-  // staging `std::vector` for the hidden state would be the obvious way to
-  // write it, would cost one allocation per policy step, and would never show
-  // up as a wrong number — the actions would be identical.
+  // The state copy is engine buffer to engine buffer; a staging vector would
+  // allocate per step while leaving the actions identical.
   Build(kRecurrentYaml, {kInputElements, 8U}, {6, 1, 8});
   auto state = MakeState();
 
-  for (int t = 0; t < 25; ++t) {
-    static_cast<void>(ctrl_->Compute(state));
-  }
+  Tick(state, 25);
   ASSERT_FALSE(ctrl_->LastTickHeldForTesting())
       << "the recurrent schema must actually run, or this case gates the hold path twice";
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    for (int t = 0; t < 100; ++t) {
-      static_cast<void>(ctrl_->Compute(state));
-    }
-    allocations = gate.count();
-  }
+  const std::size_t allocations = AllocationsOverTicks(state, 100);
   EXPECT_EQ(allocations, 0U) << "the recurrent RT tick allocated";
 }
 
 TEST_F(InferenceAllocGate, TheDiagLogPushDoesNotAllocate) {
-  // Bound to a real producer: an unbound handle returns at PushLogs' first
-  // check, and a gate around that would pass without seeing the push at all.
+  // Real producer: an unbound handle returns before the push being gated.
   using integrated_bringup::InferenceDiagLogPod;
   rtc::ThreadCsvProducer<InferenceDiagLogPod, 512> producer;
   ctrl_->SetInferenceDiagLogHandleForTesting(rtc::LogHandle<InferenceDiagLogPod>(&producer));
   auto state = MakeState();
-  for (int t = 0; t < 25; ++t) {
-    static_cast<void>(ctrl_->Compute(state));
-  }
+  Tick(state, 25);
   ASSERT_FALSE(ctrl_->LastTickHeldForTesting());
   static_cast<void>(producer.Drain([](const InferenceDiagLogPod&) {}));
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    for (int t = 0; t < 100; ++t) {
-      static_cast<void>(ctrl_->Compute(state));
-    }
-    allocations = gate.count();
-  }
+  const std::size_t allocations = AllocationsOverTicks(state, 100);
   const std::size_t rows = producer.Drain([](const InferenceDiagLogPod&) {});
   EXPECT_EQ(allocations, 0U) << "the diag log push allocated";
   EXPECT_EQ(rows, 100U) << "every gated tick must have pushed its row, or the gate did not see "
                            "the push path";
 }
 
-// ── The shipped policy path on the real ur5e_p1b model ─────────────────────
+// The shipped policy path on the real ur5e_p1b model
 
 namespace {
 
@@ -517,13 +445,10 @@ class ShippedInferenceAllocGate : public InferenceAllocGate {
     layout.inference_values_per_group = kInferenceStride;
     devices.at("p1b").sensor_layout = layout;
     ctrl_->SetDeviceNameConfigs(devices);
-    ASSERT_EQ(ctrl_->on_configure(rclcpp_lifecycle::State{}, node_, cfg),
-              rtc::RTControllerInterface::CallbackReturn::SUCCESS);
-    ASSERT_EQ(ctrl_->on_activate(rclcpp_lifecycle::State{}),
-              rtc::RTControllerInterface::CallbackReturn::SUCCESS);
+    ASSERT_EQ(ctrl_->on_configure(rclcpp_lifecycle::State{}, node_, cfg), kSuccess);
+    ASSERT_EQ(ctrl_->on_activate(rclcpp_lifecycle::State{}), kSuccess);
 
-    // The object sample: world (1.0, 0.0, 0.5), identity. Delivered OUTSIDE
-    // the gate — the callback is non-RT and allowed to allocate.
+    // Object sample, delivered OUTSIDE the gate (the callback may allocate).
     geometry_msgs::msg::TransformStamped tf;
     tf.header.frame_id = "world";
     tf.child_frame_id = "pool_pole_object";
@@ -540,8 +465,7 @@ class ShippedInferenceAllocGate : public InferenceAllocGate {
     }
   }
 
-  /// Warm up outside the gate until the policy runs: the closed-chain
-  /// projection walks in from its reference seed first, and those ticks hold.
+  /// Warm up outside the gate until the policy runs (closed-chain walk-in holds).
   ::testing::AssertionResult WarmUp() {
     for (int t = 0; t < 600; ++t) {
       ctrl_->InjectObjectTransformsForTesting(object_msg_);
@@ -563,24 +487,16 @@ TEST_F(ShippedInferenceAllocGate, TheShippedPolicyPathDoesNotAllocate) {
   ASSERT_TRUE(WarmUp());
   ctrl_->InjectObjectTransformsForTesting(object_msg_);  // fresh sample, outside the gate
 
-  std::size_t allocations = 0;
-  {
-    const rtc::testing::ScopedAllocGate gate;
-    // 50 ticks = 10 policy steps at decimation 5, and 0.1 s of object age —
-    // inside its 0.2 s timeout, so every step runs the full observation.
-    for (int t = 0; t < 50; ++t) {
-      static_cast<void>(ctrl_->Compute(state_));
-    }
-    allocations = gate.count();
-  }
+  // 50 ticks = 10 policy steps at decimation 5, and 0.1 s of object age —
+  // inside its 0.2 s timeout, so every step runs the full observation.
+  const std::size_t allocations = AllocationsOverTicks(state_, 50);
   ASSERT_FALSE(ctrl_->LastTickHeldForTesting()) << "the gated ticks must have run the policy";
   EXPECT_EQ(allocations, 0U) << "the shipped policy tick allocated";
 }
 
 TEST_F(ShippedInferenceAllocGate, ASeededResetAfterALongHoldDoesNotAllocate) {
-  // The reset path — seed extraction into the integrator, zeroing the other
-  // states, clearing the reach trigger — only runs after activation or a long
-  // hold, so the case above never reaches it inside its gate.
+  // Seed extraction, zeroing and reach-trigger clear run only after activation
+  // or a long hold, so the case above never gates them.
   ASSERT_TRUE(WarmUp());
   ctrl_->InjectObjectTransformsForTesting(object_msg_);
 
@@ -589,13 +505,9 @@ TEST_F(ShippedInferenceAllocGate, ASeededResetAfterALongHoldDoesNotAllocate) {
   {
     const rtc::testing::ScopedAllocGate gate;
     state_.devices[0].hole_mask = 0b1U;
-    for (int t = 0; t < 55; ++t) {  // 0.11 s > reset_after_hold_sec 0.1
-      static_cast<void>(ctrl_->Compute(state_));
-    }
+    Tick(state_, 55);  // 0.11 s > reset_after_hold_sec 0.1
     state_.devices[0].hole_mask = 0U;
-    for (int t = 0; t < 5; ++t) {
-      static_cast<void>(ctrl_->Compute(state_));
-    }
+    Tick(state_, 5);
     resumed = !ctrl_->LastTickHeldForTesting();
     allocations = gate.count();
   }

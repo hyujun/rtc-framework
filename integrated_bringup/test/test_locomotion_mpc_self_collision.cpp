@@ -1,15 +1,12 @@
-// locomotion_controller.mpc.kinodynamic.constraints.self_collision (g1_loco): the shipped
-// section, through the path helper the controller uses (integrated_bringup/support/
-// mpc_self_collision.hpp), on the walking MPC's model — the dynamics model the controller builds
-// (loco::BuildBodyModel, the hands locked). Every listed group binds with exactly the spec's pair
-// count. The section ships with every group on (#1312, #1329) and the OCP then carries the
-// "self_collision" cost on every stage; with every group off it carries none. At the walking
-// reference posture (reference.q_default) no pair is in contact (each is 5 mm beyond its margin)
-// and arm_leg and leg_leg are clear of their bands, so each alone costs exactly zero there;
-// arm_torso's shipped delta reaches into the reference posture (#1312 decision), so the shipped
-// cost there is finite, not negative, and its gradient pushes the pairs apart. With the hip rolls
-// turned in until a leg_leg pair is inside its band, leg_leg alone costs and its gradient pushes
-// the legs apart. Skips without the g1_loco test model. No ROS node.
+// locomotion_controller.mpc.kinodynamic.constraints.self_collision (g1_loco): the shipped section,
+// through the controller's path helper, on the walking MPC's model (loco::BuildBodyModel, hands
+// locked). Every listed group binds with exactly the spec's pair count; every group ships on
+// (#1312, #1329) and the OCP then carries the "self_collision" cost on every stage, none with all
+// groups off. At reference.q_default no pair is in contact and arm_leg / leg_leg are clear of their
+// bands (each alone costs exactly zero); arm_torso's delta reaches into the posture (#1312), so the
+// shipped cost there is finite, non-negative and pushes the pairs apart. With the hip rolls turned
+// in, leg_leg alone costs and pushes the legs apart. Skips without the g1_loco test model. No ROS
+// node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
@@ -199,8 +196,7 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedGroupsAreOnAndTheReferencePostureIs
     ASSERT_TRUE(index.has_value()) << g.name;
     const auto range = ws.GroupRange(*index);
     ASSERT_GT(range.end, range.begin) << g.name;
-    // No pair in contact; arm_leg and leg_leg also clear of their bands (arm_torso's delta
-    // reaches in, #1312).
+    // No pair in contact; arm_leg and leg_leg also clear of their bands (#1312).
     const double want = g.margin + kClearance + (g.name == "arm_torso" ? 0.0 : g.barrier.delta);
     for (std::size_t i = range.begin; i < range.end; ++i) {
       const rub::CapsulePairInfo& p = ws.Pair(i);
@@ -257,9 +253,8 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
   ASSERT_NE(off, nullptr);
   EXPECT_EQ(has_cost(*off), 0U) << "every group off adds no cost";
 
-  // The shipped cost at the reference posture: finite, not negative, and a short step down its
-  // gradient moves the closest pair apart (the barrier pushes, not pulls). The reference posture
-  // is inside arm_torso's band (mpc.yaml says so), so the gradient is not zero there.
+  // At the reference posture: finite, non-negative, and a short step down the gradient moves the
+  // closest pair apart (pushes, not pulls); inside arm_torso's band, so the gradient is non-zero.
   const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision.groups.size());
   ASSERT_NE(d, nullptr);
   EXPECT_TRUE(std::isfinite(d->value_));
@@ -293,8 +288,8 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
 }
 
 TEST_F(LocomotionMpcSelfCollision, LegLegCostsAndPushesApartWhereTheLegsCloseIn) {
-  // The reference posture with both hip rolls turned the same amount towards the other leg, as
-  // far as it takes to bring a leg_leg pair inside the band but not into contact.
+  // Both hip rolls turned towards the other leg until a leg_leg pair is inside the band, not in
+  // contact.
   const mpc::KinodynamicOCPConfig cfg =
       Load(WithGroups([](const std::string& name) { return name == "leg_leg"; }));
   const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;

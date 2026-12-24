@@ -1,9 +1,7 @@
 // locomotion_controller with `estimator.source: inekf` on the installed g1_loco
-// profile: the start on the activation tick, the start timeout, the standby
-// observation and the takeover of its estimate, a restart of
-// the estimate (a new state epoch) before and after the latch, the same q / v
-// to the WBC and the MPC, the planned mask handed to the source, and the
-// estimator's columns under the E-STOP and the fault.
+// profile: start and start timeout, standby observation and takeover, estimate
+// restarts (new state epoch), the same q / v to WBC and MPC, the planned mask,
+// and the estimator's columns under E-STOP and fault.
 #include "locomotion_controller_rig.hpp"
 #include "locomotion_mpc_stub.hpp"
 #include "rtc_controllers/testing/bit_compare.hpp"
@@ -51,8 +49,7 @@ class LocomotionEstimatorTest : public LocomotionControllerTest {
   void ExpectTheLastTicksMask(const YAML::Node& cfg);
 };
 
-// ── start ───────────────────────────────────────────────────────────────────
-
+// Start.
 TEST_F(LocomotionEstimatorTest, TheActivationTickStartsTheEstimateAndLatches) {
   BringUp(InekfConfig(false));
   ASSERT_NE(nullptr, dynamic_cast<const loco::InekfStateSource*>(ctrl_->StateSource()));
@@ -62,7 +59,7 @@ TEST_F(LocomotionEstimatorTest, TheActivationTickStartsTheEstimateAndLatches) {
   EXPECT_TRUE(Measured().estimator.initialized);
   EXPECT_EQ(loco::StateSourceKind::kEstimated, Measured().kind);
   EXPECT_EQ(Mode::kNominal, LastMode());
-  // The truth lane is never read: the base is over the soles' mean (the gauge).
+  // The truth lane is never read: the base is over the soles' mean (gauge).
   EXPECT_LT(std::abs(Measured().q[0]), 0.1);
   TickFor(20);
   EXPECT_EQ(Mode::kNominal, LastMode());
@@ -129,8 +126,7 @@ TEST_F(LocomotionEstimatorTest, TheStartTimeoutDoesNotRunUnderTheEstopAndRestart
   EXPECT_EQ(Cause::kSource, LastCause());
 }
 
-// ── before the start, and the standby ───────────────────────────────────────
-
+// Before the start, and the standby.
 TEST_F(LocomotionEstimatorTest, AnUnstartedEstimateWaitsInDampingOnTheRunGains) {
   BringUp(InekfConfig(false));
   Shake(0.025);  // above core.stationary_gyro_tolerance
@@ -161,8 +157,8 @@ TEST_F(LocomotionEstimatorTest, AStartedEstimateWhosePoseTheGuardRefusesWaitsInD
 
 class LocomotionStandbyTest : public LocomotionEstimatorTest {
  protected:
-  // One tick on which another controller is the active one: the same samples
-  // a commanding tick would read, handed to the observation instead.
+  // One tick while another controller is active: the same samples, handed to
+  // the observation.
   void StandbyTick() {
     const int64_t now = NowNs();
     state_.iteration += 1;
@@ -206,8 +202,8 @@ TEST_F(LocomotionStandbyTest, TheStandbyStartsTheEstimateAndTheActivationTakesIt
   EXPECT_EQ(Mode::kNominal, LastMode());
 }
 
-// The level start belongs to the activation: the standby's filter start opens
-// no window (the robot hangs or sits in damping there), the activation does.
+// The level start belongs to the activation: the standby's filter start opens no
+// window (robot hanging or damping), the activation does.
 TEST_F(LocomotionStandbyTest, TheLevelStartIsArmedByTheActivationNotTheStandby) {
   YAML::Node cfg = InekfConfig(false);
   cfg["estimator"]["inekf"]["level_start"]["enabled"] = true;
@@ -271,16 +267,15 @@ TEST_F(LocomotionStandbyTest, AnActivationThatFollowsNoObservedTickStartsTheEsti
   last_out_ = Tick();
   ASSERT_EQ(Mode::kNominal, LastMode());
   const std::uint32_t taken_over = Measured().state_epoch;
-  // Re-activated with no standby tick in between (a controller driven without
-  // a manager's observation): the old session's estimate is not carried in.
+  // Re-activated with no standby tick in between: the old session's estimate is
+  // not carried in.
   Deactivate();
   Activate();
   last_out_ = Tick();
   EXPECT_NE(taken_over, Measured().state_epoch);
 }
 
-// ── a restart of the estimate ───────────────────────────────────────────────
-
+// A restart of the estimate.
 TEST_F(LocomotionEstimatorTest, ARestartAfterTheLatchFaultsOnThatTickAndRestartsTheMpcStream) {
   Configure(InekfConfig(true));
   ASSERT_NE(nullptr, SpawnStandingStub(*ctrl_));
@@ -299,8 +294,8 @@ TEST_F(LocomotionEstimatorTest, ARestartAfterTheLatchFaultsOnThatTickAndRestarts
     EXPECT_FALSE(ctrl_->LastPlanSample().valid) << rep;  // nothing of the old state followed
     TickFor(5);
     EXPECT_EQ(Mode::kFault, LastMode());
-    // The reset re-latches on the restarted estimate; no plan of the old
-    // stream is followed again.
+    // The reset re-latches on the restarted estimate; no old-stream plan
+    // is followed again.
     ctrl_->ResetFault();
     ASSERT_TRUE(TickUntil([&] { return ctrl_->Source() == ReferenceSource::kStand; })) << rep;
     EXPECT_EQ(LocomotionControllerTestAccess::StateEpoch(*ctrl_),
@@ -335,8 +330,8 @@ TEST_F(LocomotionEstimatorTest, TheTruthSourceNeverChangesItsEpochAfterTheActiva
   EXPECT_EQ(0U, ctrl_->LastDiag().estimator.reset_count);
 }
 
-// A truth-driven run logs the estimator's inputs for an offline replay: the
-// primary site's sample, sequence and receipt, and the prior the tick held.
+// A truth-driven run logs the estimator's inputs for offline replay: primary
+// site's sample, sequence, receipt, and the prior the tick held.
 TEST_F(LocomotionEstimatorTest, TheTruthSourceRecordsThePrimaryImuInTheDiagnostic) {
   BringUp();
   const YAML::Node imu = cfg_["model"]["imu"];
@@ -360,8 +355,7 @@ TEST_F(LocomotionEstimatorTest, TheTruthSourceRecordsThePrimaryImuInTheDiagnosti
   EXPECT_EQ(Mode::kNominal, LastMode()) << "truth does not need the IMU";
 }
 
-// ── same state to the WBC and the MPC ───────────────────────────────────────
-
+// Same state to the WBC and the MPC.
 TEST_F(LocomotionEstimatorTest, TheWbcAndTheMpcGetTheSameStateBitForBit) {
   Configure(InekfConfig(true));
   StandingStub* stub = SpawnStandingStub(*ctrl_);
@@ -431,8 +425,8 @@ TEST_F(LocomotionEstimatorTest, TheWbcAndTheMpcGetTheSameStateBitForBit) {
   RecordProperty("snapshots_compared", static_cast<int>(compared));
 }
 
-// Either source records the prior it was given — the last tick's mask, not
-// this tick's (a truth-driven replay steps on the same timing as online).
+// Either source records the prior it was given — the LAST tick's mask (a
+// truth-driven replay steps on the same timing as online).
 void LocomotionEstimatorTest::ExpectTheLastTicksMask(const YAML::Node& cfg) {
   Configure(cfg);
   StandingStub* stub = SpawnStandingStub(*ctrl_);
@@ -467,8 +461,7 @@ TEST_F(LocomotionEstimatorTest, TheTruthSourceRecordsTheLastTicksContactMask) {
   ExpectTheLastTicksMask(MpcConfig());
 }
 
-// ── telemetry under the E-STOP and the fault ────────────────────────────────
-
+// Telemetry under the E-STOP and the fault.
 TEST_F(LocomotionEstimatorTest, TheEstimatorColumnsKeepRunningUnderTheEstopAndTheFault) {
   BringUp(InekfConfig(false));
   TickFor(5);
@@ -507,8 +500,7 @@ TEST_F(LocomotionEstimatorTest, TheEstimatorColumnsKeepRunningUnderTheEstopAndTh
   EXPECT_EQ(Mode::kNominal, LastMode());
 }
 
-// ── configure ───────────────────────────────────────────────────────────────
-
+// Configure.
 TEST_F(LocomotionEstimatorTest, ConfigureRefusesAFrameOffTheRootAnotherPeriodOrATypo) {
   const auto refused = [&](const std::function<void(YAML::Node&)>& spoil, const char* what) {
     YAML::Node cfg = InekfConfig(false);

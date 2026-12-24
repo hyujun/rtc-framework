@@ -1,13 +1,8 @@
-"""Whatever ``estop_on_clear`` a profile ships is a policy the CM accepts, and reaches a controller.
+"""A shipped ``estop_on_clear`` is a policy the CM accepts and reaches a controller.
 
-The CM's post-clear policy (``rtc_controller_manager`` README, "글로벌 E-STOP
-해제") defaults to ``resume``: the controller that was active when the E-STOP
-latched carries on once the clear is verified. A profile may instead opt into
-``initial_controller`` — the CM hands the robot back to the profile's initial
-controller. Which profiles opt in is a deployment decision and not pinned here;
-this holds what a launch needs of it: the value is one the CM accepts, and an
-``initial_controller`` policy names a controller the profile ships (otherwise
-it would refuse to configure at launch rather than here).
+Default ``resume``; which profiles opt into ``initial_controller`` is a deployment decision and
+not pinned. An ``initial_controller`` policy must name a controller the profile ships, else
+the CM refuses to configure at launch rather than here.
 """
 
 from __future__ import annotations
@@ -23,12 +18,8 @@ KEY = "estop_on_clear"
 
 
 def _parameter_files() -> list[tuple[str, str, dict]]:
-    """(profile, path relative to the profile, params) for every YAML of every
-    profile that carries a ``/**/ros__parameters`` block.
-
-    Not only ``sim.yaml`` / ``robot.yaml``: ``_base.yaml`` and the overlay
-    fragments are merged into the same parameter set at launch, so a key moved
-    into one of them would reach the CM just the same.
+    """(profile, relative path, params) of every profile YAML with a ``/**/ros__parameters`` block —
+    ``_base.yaml`` and overlay fragments merge into the same set at launch.
     """
     files = []
     for profile_dir in sorted(p for p in CONFIG_DIR.iterdir() if p.is_dir()):
@@ -40,8 +31,6 @@ def _parameter_files() -> list[tuple[str, str, dict]]:
     return files
 
 
-# Parsed once at import: parametrize, its ids and the two whole-set tests all
-# read this list.
 PARAMETER_FILES = _parameter_files()
 PARAMS = {(profile, mode): params for profile, mode, params in PARAMETER_FILES}
 
@@ -67,7 +56,6 @@ def test_the_switch_target_is_a_controller_the_profile_ships(profile, mode):
     assert isinstance(initial, str) and initial, (
         f"{profile}/{mode}: initial_controller must name the post-clear target"
     )
-    # Controllers are instantiated from the profile's controllers/ directory
-    # (REQUIRING_CONFIG): the config_key is the file stem.
+    # REQUIRING_CONFIG controllers: the config_key is the file stem under controllers/.
     shipped = CONFIG_DIR / profile / "controllers" / f"{initial}.yaml"
     assert shipped.exists(), f"{profile}: initial_controller {initial!r} has no {shipped}"

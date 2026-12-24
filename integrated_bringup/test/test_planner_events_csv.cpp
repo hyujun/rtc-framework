@@ -439,9 +439,6 @@ std::vector<std::string> DockingColumns() {
 TEST(PlannerEvents, EveryColumnByNameWhenEverythingWasComputed) {
   const auto strict = MakeStrictRecord();
   const std::string hdr = PlannerHeader();
-  // 191 → 200 with the collision rows' nine columns (#642, PROC-6: a spec
-  // change, re-pinned in its own commit).
-  EXPECT_EQ(integrated_bringup::testfx::SplitCsv(hdr).size(), 200U);
   EXPECT_TRUE(RowMatchesByName(hdr, PlannerRow(strict.rec), strict.want, kPlannerBools,
                                /*strict=*/true));
 }

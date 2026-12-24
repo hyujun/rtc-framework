@@ -1,10 +1,5 @@
-// ── FindTreeModel: the tree model declared for a device group ───────────────
-//
-// A device group and the model declared for it share one name, and every demo
-// controller looks the secondary group's tree model up by it. They all go
-// through this one function; these cases pin what it answers at the edges,
-// where a hand-written loop and the function can differ.
-
+// FindTreeModel: the tree model declared for a device group (same name). All
+// demo controllers use it; these cases pin its edges.
 #include "integrated_bringup/support/model_config_lookup.hpp"
 
 #include <gtest/gtest.h>
@@ -41,8 +36,7 @@ TEST(FindTreeModel, ReturnsNullWhenNoEntryHasThatName) {
   EXPECT_EQ(FindTreeModel(rtc_urdf_bridge::ModelConfig{}, "hand"), nullptr);
 }
 
-// "No secondary group" arrives here as an empty name. It names no model — not
-// even one that was itself declared with an empty name.
+// "No secondary group" arrives as an empty name, which names no model.
 TEST(FindTreeModel, AnEmptyNameMatchesNothing) {
   auto cfg = Config();
   EXPECT_EQ(FindTreeModel(cfg, ""), nullptr);

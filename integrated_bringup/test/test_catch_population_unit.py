@@ -1,29 +1,27 @@
-"""catch_population_trials (#821): one unit from bringup to status, over stand-in processes.
+"""catch_population_trials (#821): one unit from bringup to status, without a sim.
 
-``test_catch_population_trials.py`` holds what the command decides; this file runs
-what it DOES — the processes it starts, in their own groups, and what it leaves in
-the unit directory — without a sim. A stand-in ``ros2`` on the PATH plays the four
-things a unit starts (the sim's launch, the estimator's launch, the controller
-switch, the trial driver): each prints what the real one prints and leaves what it
-leaves, as the scenario says. The controller's mirror, the one thing a unit asks
-over ROS itself, is planted. The unit's waits run fifty times faster.
-
-What a real sim adds — that the launch arguments reach the controller, that the
-real processes stop on SIGINT, the real session — is checked in real runs.
+What the command DOES (``test_catch_population_trials.py`` holds what it decides):
+a stand-in ``ros2`` on the PATH plays the sim's launch, the estimator's launch,
+the controller switch and the trial driver; the controller's mirror is planted and
+the unit's waits run fifty times faster.
 """
 
 import contextlib
+import json
 import os
 import signal
 import stat
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from test_catch_population_trials import GRID, NLP, _unit_state
 
 from integrated_bringup import catch_population_trials as cpt
+from rtc_tools.analysis.catching_throw_list import write_throw_list
 
 # What `ros2 <verb> <what>` does in a unit. The scenario is in FAKE_* variables.
 STUB = r"""#!/bin/bash
@@ -180,7 +178,27 @@ def rig(tmp_path, monkeypatch):
     return Rig(tmp_path, monkeypatch, NLP)
 
 
-# ── a unit that throws ───────────────────────────────────────────────────────
+def _on_each_look(env, hook):
+    """Run ``hook()`` before each of the driver watch's verdicts."""
+    original = cpt.watch_verdict
+
+    def watch(**look):
+        hook()
+        return original(**look)
+
+    env.setattr(cpt, "watch_verdict", watch)
+
+
+def _raising(error):
+    """A stand-in that raises ``error`` whatever it is given."""
+
+    def raise_it(*args, **kwargs):
+        raise error
+
+    return raise_it
+
+
+# ── a unit that throws ──
 def test_a_unit_runs_from_bringup_to_done(rig):
     assert rig.run() == "DONE"
     assert rig.read("status") == "DONE\n"
@@ -250,10 +268,8 @@ def test_a_unit_records_what_it_ran_and_what_it_was_told_to_expect(rig):
 
 
 def test_the_units_overlay_is_a_record_the_unit_tools_can_read(rig):
-    """summarize.py --unit reads what a unit changed from the file conditions.txt names
-    as its overlay: here that is the launch arguments once more, in overlay form."""
-    import yaml
-
+    """summarize.py --unit reads what a unit changed from the overlay conditions.txt
+    names: here the launch arguments again, in overlay form."""
     rig.run()
     record = Path(rig.conditions()["overlay"])
     assert record == rig.unit_dir / "launch_overrides.yaml"
@@ -274,7 +290,7 @@ def test_a_limited_unit_says_so(rig):
     assert "enable_viewer:=false" in rig.read("launch.log")
 
 
-# ── a unit that does not get to throw ────────────────────────────────────────
+# ── a unit that does not get to throw ──
 def test_a_failed_bringup_ends_the_unit_before_anything_else_starts(rig):
     refusing = (
         "[integrated_rt_controller-2] [ERROR] [1.0] [integrated_bringup.demo_catching_controller]: "
@@ -297,8 +313,8 @@ def test_a_bringup_that_leaves_without_a_word_is_a_failed_startup(rig):
 
 
 def test_a_controller_that_did_not_load_the_arm_is_refused_before_a_throw(rig):
-    """The launch arguments' failure is silent (a key one level off is created and never
-    read): the controller then runs the shipped pair, and its mirror says so."""
+    """The launch arguments fail silently (a key one level off is created, never
+    read): the controller runs the shipped pair and only its mirror says so."""
     _, shipped_pair, log = _unit_state("ur5e_p1b", GRID)
     rig.mirror = shipped_pair
     (rig.fake / "launch.log").write_text(log)
@@ -335,10 +351,8 @@ def test_a_unit_records_that_its_sims_viewer_input_was_off(rig):
 
 
 def test_a_controller_that_does_not_answer_is_a_failure_of_its_own(rig, monkeypatch):
-    def unread():
-        raise RuntimeError("/demo_catching_controller/get_parameters is not there")
-
-    monkeypatch.setattr(cpt, "read_mirror", unread)
+    unread = RuntimeError("/demo_catching_controller/get_parameters is not there")
+    monkeypatch.setattr(cpt, "read_mirror", _raising(unread))
     assert rig.run() == "FAIL:mirror unread"
     assert "is not there" in rig.read("mirror.txt") and rig.nothing_left_running()
 
@@ -372,7 +386,7 @@ def test_an_old_trials_directory_is_never_thrown_over(rig):
     assert not (rig.unit_dir / "launch.log").exists()
 
 
-# ── an abnormal start ────────────────────────────────────────────────────────
+# ── an abnormal start ──
 def test_a_key_in_the_viewer_at_the_start_ends_the_unit_before_a_throw(rig):
     """2026-10-11: `G` landed in the viewer as it opened. That unit threw 82 throws."""
     with open(rig.fake / "launch.log", "a") as log:
@@ -399,16 +413,14 @@ def test_a_flapping_start_ends_the_unit_after_its_first_throw(rig):
 def test_a_key_in_the_viewer_while_the_driver_throws_ends_the_unit(rig):
     rig.set(FAKE_DRIVER_RC="hang")
     unit = rig.unit()
-    original = cpt.watch_verdict
     looks = []
 
-    def watch(**look):
-        looks.append(look)
+    def press():
+        looks.append(None)
         if len(looks) == 3:  # the unit is throwing: now the key is pressed
             (rig.fake / "key").write_text("[mujoco_simulator_node-1] [Viewer] Contacts DISABLED\n")
-        return original(**look)
 
-    rig.env.setattr(cpt, "watch_verdict", watch)
+    _on_each_look(rig.env, press)
     assert unit.run() == "FAIL:abnormal_start"
     assert "[Viewer] Contacts DISABLED" in rig.read("abnormal_start.txt")
     assert rig.nothing_left_running()
@@ -420,7 +432,7 @@ def test_a_key_pressed_under_the_drivers_last_throw_still_counts(rig):
     assert rig.run() == "FAIL:abnormal_start"
 
 
-# ── the driver's end ─────────────────────────────────────────────────────────
+# ── the driver's end ──
 def test_a_busy_host_is_the_drivers_exit_code_three(rig):
     rig.set(FAKE_DRIVER_RC="3")
     assert rig.run() == "FAIL:host_busy"
@@ -442,18 +454,12 @@ def test_a_driver_that_runs_out_of_time_is_stopped(rig, monkeypatch):
 def test_a_sim_that_leaves_under_the_driver_ends_the_unit(rig):
     rig.set(FAKE_DRIVER_RC="hang")
     unit = rig.unit()
-    original = cpt.watch_verdict
-
-    def watch(**look):
-        (rig.fake / "sim_leaves").write_text("")
-        return original(**look)
-
-    rig.env.setattr(cpt, "watch_verdict", watch)
+    _on_each_look(rig.env, lambda: (rig.fake / "sim_leaves").write_text(""))
     assert unit.run() == "FAIL:sim exited"
     assert rig.nothing_left_running()
 
 
-# ── the session ──────────────────────────────────────────────────────────────
+# ── the session ──
 def test_a_foreign_file_in_the_session_refuses_the_unit(rig):
     rig.set(FAKE_FOREIGN="iiwa7_state.csv")
     assert rig.run() == "FAIL:contaminated foreign file iiwa7_state.csv"
@@ -482,7 +488,13 @@ def test_a_fallback_session_older_than_the_units_stamp_is_not_moved(rig):
     assert (older / "sim").is_dir() and not (rig.unit_dir / "session_failed").exists()
 
 
-# ── what is left of a unit ───────────────────────────────────────────────────
+# ── what is left of a unit ──
+def _own_simulator_is_residual(rig):
+    """The unit's leftover pattern matches this test's stand-in simulator."""
+    pattern = rf"{rig.tmp}/[^ ]*mujoco_simulator_node"
+    rig.ctx = cpt.dataclasses.replace(rig.ctx, residual=(pattern,))
+
+
 def _alive(pid: int) -> bool:
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
@@ -502,9 +514,7 @@ def test_a_launch_that_must_be_killed_fails_the_unit(rig, monkeypatch):
 
 def test_what_left_the_launchs_group_is_killed_by_its_session(rig):
     executable = rig.tmp / "ws" / "lib" / "mujoco_simulator_node"
-    rig.ctx = cpt.dataclasses.replace(
-        rig.ctx, residual=(rf"{rig.tmp}/[^ ]*mujoco_simulator_node",)
-    )
+    _own_simulator_is_residual(rig)
     rig.set(FAKE_ESCAPE=executable)
     assert rig.run() == "DONE"
     escaped = int((rig.fake / "escaped").read_text())
@@ -514,12 +524,8 @@ def test_what_left_the_launchs_group_is_killed_by_its_session(rig):
 def test_another_sim_of_the_workspace_outlives_the_unit(rig):
     """The same executable in a session that is not the unit's: another domain's sim.
     Not this test's child either (``setsid -f``) — the command's own family is spared."""
-    import subprocess
-
     executable = rig.tmp / "ws" / "lib" / "mujoco_simulator_node"
-    rig.ctx = cpt.dataclasses.replace(
-        rig.ctx, residual=(rf"{rig.tmp}/[^ ]*mujoco_simulator_node",)
-    )
+    _own_simulator_is_residual(rig)
     pid_file = rig.fake / "other"
     script = f'echo $$ > "{pid_file}"; exec -a "{executable}" sleep 30'
     subprocess.run(["setsid", "-f", "bash", "-c", script], check=True)
@@ -536,7 +542,7 @@ def test_another_sim_of_the_workspace_outlives_the_unit(rig):
             os.kill(other, signal.SIGKILL)
 
 
-# ── a signal ─────────────────────────────────────────────────────────────────
+# ── a signal ──
 @pytest.fixture
 def handler():
     """The run's signal handler, as ``main`` installs it."""
@@ -568,10 +574,7 @@ def test_a_signal_as_the_launch_is_started_leaves_no_launch_behind(rig, handler)
 
 
 def test_a_signal_under_a_failed_units_shutdown_does_not_cut_it(rig, handler, monkeypatch):
-    def broken():
-        raise KeyError("planner.search.mode")
-
-    monkeypatch.setattr(cpt, "read_mirror", broken)
+    monkeypatch.setattr(cpt, "read_mirror", _raising(KeyError("planner.search.mode")))
     original = cpt.UnitRun.cleanup
 
     def signal_then_clean(self):
@@ -590,10 +593,8 @@ def test_a_signal_under_a_failed_units_shutdown_does_not_cut_it(rig, handler, mo
 def test_a_signal_ends_the_unit_and_everything_it_started(rig, monkeypatch):
     unit = rig.unit()
 
-    def signalled():
-        raise cpt.Interrupted(2)  # what the run's handler raises on SIGINT
-
-    monkeypatch.setattr(cpt, "read_mirror", signalled)
+    # Interrupted(2) is what the run's handler raises on SIGINT.
+    monkeypatch.setattr(cpt, "read_mirror", _raising(cpt.Interrupted(2)))
     with pytest.raises(cpt.Interrupted):
         unit.run()
     assert rig.read("status") == "FAIL:signal\n"
@@ -605,10 +606,7 @@ def test_a_signal_under_the_driver_stops_the_driver_too(rig):
     rig.set(FAKE_DRIVER_RC="hang")
     unit = rig.unit()
 
-    def watch(**look):
-        raise cpt.Interrupted(15)
-
-    rig.env.setattr(cpt, "watch_verdict", watch)
+    rig.env.setattr(cpt, "watch_verdict", _raising(cpt.Interrupted(15)))
     with pytest.raises(cpt.Interrupted):
         unit.run()
     assert rig.read("status") == "FAIL:signal\n"
@@ -617,17 +615,14 @@ def test_a_signal_under_the_driver_stops_the_driver_too(rig):
 
 
 def test_a_defect_of_the_command_does_not_leave_a_sim_up(rig, monkeypatch):
-    def broken():
-        raise KeyError("planner.search.mode")
-
-    monkeypatch.setattr(cpt, "read_mirror", broken)
+    monkeypatch.setattr(cpt, "read_mirror", _raising(KeyError("planner.search.mode")))
     with pytest.raises(KeyError):
         rig.run()
     assert rig.read("status").startswith("FAIL:error KeyError")
     assert rig.nothing_left_running()
 
 
-# ── retry ────────────────────────────────────────────────────────────────────
+# ── retry ──
 class Said:
     def __init__(self):
         self.lines = []
@@ -713,7 +708,7 @@ def test_a_stop_file_keeps_a_failed_unit_from_being_thrown_again(rig):
     assert rig.read("status") == "FAIL:host_busy\n"
 
 
-# ── the whole command ────────────────────────────────────────────────────────
+# ── the whole command ──
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "ur5e_p1b"
 
 
@@ -721,8 +716,6 @@ class Command:
     """A result folder stage 1 would have left for one arm, and the command's arguments."""
 
     def __init__(self, rig: Rig, chunks=1):
-        from rtc_tools.analysis.catching_throw_list import write_throw_list
-
         self.rig = rig
         tmp, env = rig.tmp, rig.env
         # The robot is the folder the configuration file is in.
@@ -756,8 +749,6 @@ class Command:
 
     def analyse(self, unit, config_dir, python):
         """Stands in for the analysis: every throw of the unit's chunk, the first caught."""
-        import json
-
         self.analysed.append(Path(unit).name)
         chunk = self.result / "nlp_mpc_docking" / "throws" / f"{Path(unit).name}.json"
         (Path(unit) / "ct").mkdir(exist_ok=True)
@@ -826,13 +817,8 @@ def test_the_command_takes_the_seeds_the_viewer_and_the_limit_from_its_arguments
 
 def test_a_signal_ends_the_run_and_collects_nothing(command):
     command.rig.set(FAKE_DRIVER_RC="hang")
-    original = cpt.watch_verdict
-
-    def watch(**look):
-        os.kill(os.getpid(), signal.SIGINT)  # Ctrl-C while the driver throws
-        return original(**look)
-
-    command.rig.env.setattr(cpt, "watch_verdict", watch)
+    # Ctrl-C while the driver throws.
+    _on_each_look(command.rig.env, lambda: os.kill(os.getpid(), signal.SIGINT))
     assert command.main() == 130
     assert (command.unit_dir / "status").read_text() == "FAIL:signal\n"
     assert (command.unit_dir / "session_failed").is_dir()
@@ -938,8 +924,6 @@ def test_a_profile_the_population_was_not_judged_for_is_refused_before_a_bringup
 
 
 def test_a_configuration_stage_one_did_not_judge_with_is_refused(command, capsys):
-    import yaml
-
     document = yaml.safe_load(command.config.read_text())
     document["population"]["speed_max_m_s"] = 14
     (command.result / "config.yaml").write_text(yaml.safe_dump(document))

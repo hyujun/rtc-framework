@@ -1,9 +1,6 @@
-"""The scene rule shared by the tests that compile a shipped MuJoCo scene.
-
-They compile only scenes in ``robot_descriptions``. A profile whose scene is in
-another package (``ur5e_p1b`` and ``g1_p1b`` load theirs from ``hand_description``,
-a separate project this workspace does not depend on) is not a case: a test here
-never resolves a package outside the repo (#952).
+"""The scene rule of the tests that compile a shipped MuJoCo scene: only ``robot_descriptions``
+scenes. A scene in another package (``hand_description``) is not a case — a test here never
+resolves a package outside the repo (#952).
 """
 
 from __future__ import annotations

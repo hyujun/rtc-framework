@@ -37,12 +37,10 @@
 // Neither adapter is instantiated outside rtc_controllers: integrated_bringup
 // registers demo_joint/task/wbc_controller and nothing else, so runtime exposure
 // is zero (#236 R1/D-S2b). The wired sixth copy of this law —
-// demo_task_controller's own inline DLS — is deliberately NOT covered here; it
-// is a binding, and #282 migrated it under its own harness
-// (integrated_bringup/test/test_task_dls_convergence.cpp). That one could not
-// borrow this file's tier-2 bound: it was an LDLT of a materialised inverse
-// rather than an LLT, and it ships on three robots, so the number was measured
-// again rather than inherited.
+// demo_task_controller's own inline DLS — is a binding that #282 migrated onto
+// the same DifferentialIk. Its binding-level checks live with that controller;
+// the one numeric claim its harness added — the solve inside the shell, where
+// λ² > 0 — is ClikDifferentialIk.InsideTheShellMatchesTheDampedPseudoInverse.
 
 // no_malloc_scope.hpp MUST precede every Eigen header — it installs the Eigen
 // allocation tripwire by defining EIGEN_RUNTIME_NO_MALLOC and its own
@@ -66,6 +64,7 @@
 
 #include <Eigen/Cholesky>
 #include <Eigen/Core>
+#include <Eigen/SVD>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -75,6 +74,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <vector>
@@ -603,6 +603,55 @@ TEST(ClikDifferentialIk, RelativeBoundRejectsTheConstantLambdaLaw) {
   const Eigen::VectorXd dq_constant =
       PreExtractionClikPseudoInverse<3>(s.J_pos, kOldLambda * kOldLambda) * twist;
   EXPECT_GT(MaxScaledDiff(dq_migrated, dq_constant), kStructuralTolerance);
+}
+
+// A Jacobian with a PRESCRIBED σ_min: composed from an SVD, so a point on the λ
+// ramp is hit exactly instead of being searched for on an arm.
+[[nodiscard]] Eigen::MatrixXd JacobianWithSigmaMin(double sigma_min, int m, int nv, unsigned seed) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> gauss(0.0, 1.0);
+  Eigen::MatrixXd A(m, nv);
+  for (int r = 0; r < m; ++r)
+    for (int c = 0; c < nv; ++c)
+      A(r, c) = gauss(rng);
+  const Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeThinU | Eigen::ComputeThinV);
+  Eigen::VectorXd s(m);
+  for (int i = 0; i < m; ++i)
+    s(i) = sigma_min * std::pow(3.0, static_cast<double>(m - 1 - i));  // smallest == sigma_min
+  return svd.matrixU() * s.asDiagonal() * svd.matrixV().transpose();
+}
+
+template <int M>
+void ExpectInShellSolveMatchesDampedPseudoInverse() {
+  constexpr int kNv = 7;
+  constexpr double kSigma0 = 0.02;
+  compliance::DifferentialIk ik;
+  ik.Resize(kNv, M);
+  Eigen::Matrix<double, M, 1> twist;
+  for (int i = 0; i < M; ++i)
+    twist(i) = 0.05 - 0.017 * static_cast<double>(i);
+  const Eigen::VectorXd zero_null = Eigen::VectorXd::Zero(kNv);
+
+  for (const double frac : {0.5, 0.1, 0.01}) {
+    const Eigen::MatrixXd J =
+        JacobianWithSigmaMin(kSigma0 * frac, M, kNv, 21U + static_cast<unsigned>(frac * 100));
+    const compliance::DifferentialIk::Result r = ik.Compute(J, kSigma0, 0.05);
+    ASSERT_TRUE(r.ok) << "m = " << M << ", frac = " << frac;
+    ASSERT_GT(r.lambda_sq, 0.0) << "the fixture must sit inside the shell";
+    Eigen::VectorXd dq = Eigen::VectorXd::Zero(kNv);
+    ik.Solve(twist, zero_null, dq);
+    // dq = Jᵀ (J Jᵀ + λ²I)⁻¹ ẋ, the closed form, at the λ² the law reported.
+    const Eigen::VectorXd dq_ref = PreExtractionClikPseudoInverse<M>(J, r.lambda_sq) * twist;
+    EXPECT_LT(MaxScaledDiff(dq, dq_ref), kStructuralTolerance)
+        << "m = " << M << ", frac = " << frac;
+  }
+}
+
+// Every other ClikDifferentialIk comparison runs at regular poses, where λ² is
+// exactly 0. A solve that ignored its own damping would pass all of them.
+TEST(ClikDifferentialIk, InsideTheShellMatchesTheDampedPseudoInverse) {
+  ASSERT_NO_FATAL_FAILURE(ExpectInShellSolveMatchesDampedPseudoInverse<6>());
+  ASSERT_NO_FATAL_FAILURE(ExpectInShellSolveMatchesDampedPseudoInverse<3>());
 }
 
 TEST(ClikNullspace, GainBeforeProjectionMatchesGainAfterWithinRounding) {

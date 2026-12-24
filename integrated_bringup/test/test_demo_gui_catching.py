@@ -1,22 +1,16 @@
-"""Catching controller panel.
+"""Catching controller panel: it shows only what the CONTROLLER reported.
 
-The panel's job is to show what the CONTROLLER reported, so most of these cases
-are about refusing to show anything else: a number for a block the tick did not
-compute, an arming state the operator asked for rather than the one the tick
-settled on, and a row of zero reject counters that hides the one that is not
-zero.
-
-The rendering is pinned through `lines()` rather than through Tk: the widget
-half is three `config(text=...)` calls and the interesting part is which
-sentence gets built. Visual confirmation is left to a manual sim run.
+Rendering is pinned through `lines()`, not Tk widgets.
 """
 
 from __future__ import annotations
 
-import inspect
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from gui_fakes import demo_gui as _gui
 
 from integrated_bringup.demo_gui.ball_launch import FEED_STALE_AFTER_S
 from integrated_bringup.demo_gui.catching import (
@@ -61,8 +55,7 @@ REJECT_NAMES = [
 
 
 def make_msg(**overrides):
-    """A CatchingState as the publisher fills it. Duck-typed — the panel reads
-    attributes, so this needs no ROS message and no message build."""
+    """A duck-typed CatchingState as the publisher fills it (no ROS message needed)."""
     msg = SimpleNamespace(
         mode=3,  # APPROACH
         reason=0,  # NONE
@@ -107,74 +100,66 @@ def make_msg(**overrides):
     return msg
 
 
+def _fed(now_s: float = 100.0, **overrides) -> CatchingStatus:
+    status = CatchingStatus()
+    status.update(make_msg(**overrides), now_s=now_s)
+    return status
+
+
 def text(status: CatchingStatus, now_s: float = 100.0) -> str:
     return "\n".join(status.lines(now_s))
 
 
-# ── The feed itself ─────────────────────────────────────────────────────────
+def _msg_constants(prefix: str) -> dict[int, str]:
+    from ament_index_python.packages import get_package_share_directory
+
+    msg = Path(get_package_share_directory("rtc_msgs")) / "msg" / "CatchingState.msg"
+    codes = {
+        int(m.group(2)): m.group(1)
+        for m in re.finditer(rf"^uint8 {prefix}_(\w+)\s*=\s*(\d+)", msg.read_text(), re.M)
+    }
+    assert codes, f"no {prefix}_* constants found in CatchingState.msg"
+    return codes
 
 
 def test_a_feed_that_never_started_says_so_and_does_not_invent_a_mode():
-    # Before anything arrives the panel must not show IDLE — that is a real
-    # state the controller can be in, and during bring-up "nothing is running"
-    # and "it is idle" call for opposite actions.
+    # IDLE is a real controller state: "nothing is running" must not read as it.
     status = CatchingStatus()
     out = text(status)
     assert "never received" in out
-    # A parked controller also never publishes: the panel names that
-    # cause too, so a parked bring-up does not read as a dead topic.
+    # A parked controller never publishes either, so that cause is named too.
     assert "parked" in out
     assert "IDLE" not in out
 
 
 def test_a_stopped_feed_is_marked_without_losing_the_last_body():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=100.0)
+    status = _fed()
     fresh = text(status, now_s=100.1)
     assert "STALE FEED" not in fresh
     stale = text(status, now_s=100.0 + FEED_STALE_AFTER_S + 0.1)
     assert "STALE FEED" in stale
-    # The body is still shown: the numbers are old, not absent, and hiding them
-    # would remove the evidence of what the controller was doing when it stopped.
+    # The body is still shown: the numbers are old, not absent.
     assert "APPROACH" in stale
 
 
-# ── Supervisor + naming ─────────────────────────────────────────────────────
-
-
 def test_mode_and_reason_are_named():
-    status = CatchingStatus()
-    status.update(make_msg(mode=9, reason=12), now_s=100.0)
+    status = _fed(mode=9, reason=12)
     out = text(status)
     assert "ABORT_SAFE" in out
     assert "TRACK_ERR" in out
 
 
 def test_an_unnamed_value_shows_the_number_rather_than_unknown():
-    # An unnamed value means the GUI and the controller are from different
-    # builds, and the NUMBER is what identifies which — "UNKNOWN" would throw
-    # away the only diagnostic information in the event.
+    # The NUMBER identifies the build skew; "UNKNOWN" would throw it away.
     assert mode_name(len(MODE_NAMES)) == f"mode:{len(MODE_NAMES)}"
     unnamed = max(REASON_NAMES) + 1
     assert reason_name(unnamed) == f"reason:{unnamed}"
-    # The reason numbers have a hole (a removed reason keeps its number
-    # unassigned), and the hole is unnamed like any other.
+    # A removed reason keeps its number unassigned; the hole is unnamed too.
     assert reason_name(11) == "reason:11"
 
 
 def test_reason_names_follow_the_message_constants():
-    import re
-    from pathlib import Path
-
-    from ament_index_python.packages import get_package_share_directory
-
-    msg = Path(get_package_share_directory("rtc_msgs")) / "msg" / "CatchingState.msg"
-    codes = {
-        int(m.group(2)): m.group(1)
-        for m in re.finditer(r"^uint8 REASON_(\w+)\s*=\s*(\d+)", msg.read_text(), re.M)
-    }
-    assert codes, "no REASON_* constants found in CatchingState.msg"
-    assert codes == REASON_NAMES
+    assert _msg_constants("REASON") == REASON_NAMES
 
 
 @pytest.mark.parametrize(
@@ -188,19 +173,13 @@ def test_reason_names_follow_the_message_constants():
     ],
 )
 def test_alarm_covers_the_states_mode_alone_would_miss(overrides, expected):
-    # E-STOP and a latched fault are not modes, so a colour driven by `mode`
-    # alone would stay calm through both.
-    status = CatchingStatus()
-    status.update(make_msg(**overrides), now_s=100.0)
+    # E-STOP and a latched fault are not modes; a `mode`-only colour misses both.
+    status = _fed(**overrides)
     assert status.alarm() is expected
 
 
-# ── Arming: observed against requested ──────────────────────────────────────
-
-
 def test_a_request_is_pending_until_a_later_tick_has_spoken():
-    status = CatchingStatus()
-    status.update(make_msg(armed=False, tick=10), now_s=100.0)
+    status = _fed(armed=False, tick=10)
     status.note_request(True)
     assert status.request_pending
     # In flight is NOT a disagreement — the controller has not answered yet.
@@ -214,16 +193,12 @@ def test_a_request_is_pending_until_a_later_tick_has_spoken():
 
 
 def test_a_request_the_tick_refuses_outright_stops_pending_and_shows_it():
-    """The case an agreement-based rule cannot see.
+    """A refused arm (fault latched) must stop pending.
 
-    An arm pressed while a fault is latched is refused by the tick and the
-    latch never reaches the requested value. Waiting for agreement would leave
-    the request "in flight" forever — and `arming_disagrees()` suppresses the
-    banner while a request is in flight, so the panel would go permanently
-    quiet about exactly the state it exists to report.
+    Waiting for agreement would keep it in flight forever, and an in-flight
+    request suppresses the `arming_disagrees()` banner.
     """
-    status = CatchingStatus()
-    status.update(make_msg(armed=False, fault_latched=True, mode=10, tick=50), now_s=100.0)
+    status = _fed(armed=False, fault_latched=True, mode=10, tick=50)
     status.note_request(True)
     assert status.request_pending
 
@@ -237,11 +212,8 @@ def test_a_request_the_tick_refuses_outright_stops_pending_and_shows_it():
 
 
 def test_a_stop_that_lowers_the_latch_is_shown_as_a_disagreement_and_named():
-    # The failure this exists for: the operator armed the controller, the tick
-    # lowered the latch on an E-STOP, and a panel that painted the
-    # REQUESTED value would show ARMED while nothing would happen.
-    status = CatchingStatus()
-    status.update(make_msg(armed=False, tick=1), now_s=100.0)
+    # A panel painting the REQUESTED value would show ARMED after an E-STOP lowered it.
+    status = _fed(armed=False, tick=1)
     status.note_request(True)
     status.update(make_msg(armed=True, tick=2), now_s=100.1)  # the request landed
     assert not status.request_pending
@@ -256,8 +228,7 @@ def test_a_stop_that_lowers_the_latch_is_shown_as_a_disagreement_and_named():
 
 
 def test_a_fault_latch_is_named_as_the_cause_when_there_is_no_stop():
-    status = CatchingStatus()
-    status.update(make_msg(armed=False, tick=1), now_s=100.0)
+    status = _fed(armed=False, tick=1)
     status.note_request(True)
     status.update(make_msg(armed=True, tick=2), now_s=100.1)
     status.update(make_msg(armed=False, fault_latched=True, mode=10, tick=3), now_s=100.2)
@@ -265,23 +236,17 @@ def test_a_fault_latch_is_named_as_the_cause_when_there_is_no_stop():
 
 
 def test_a_profile_that_cannot_arm_says_so_before_the_operator_tries():
-    status = CatchingStatus()
-    status.update(make_msg(armed=False, armable=False), now_s=100.0)
+    status = _fed(armed=False, armable=False)
     assert "profile NOT armable" in text(status)
 
 
 def test_a_controller_holding_the_arm_by_design_says_the_law_is_not_wired():
-    status = CatchingStatus()
-    status.update(make_msg(law_enabled=False), now_s=100.0)
+    status = _fed(law_enabled=False)
     assert "law not wired" in text(status)
 
 
-# ── The input lane ──────────────────────────────────────────────────────────
-
-
 def test_a_usable_prediction_reports_its_identity_and_age():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=100.0)
+    status = _fed()
     out = text(status)
     assert "n=8" in out
     assert "gen=77" in out
@@ -291,13 +256,8 @@ def test_a_usable_prediction_reports_its_identity_and_age():
 
 
 def test_an_unusable_prediction_reports_no_numbers_at_all():
-    # PROC-7 zeroes the block, so printing n / gen / horizon here would present
-    # zeros as measurements of a snapshot that does not exist.
-    status = CatchingStatus()
-    status.update(
-        make_msg(input_valid=False, input_stale=True, input_n=0, input_horizon_s=0.0),
-        now_s=100.0,
-    )
+    # PROC-7 zeroes the block; printing it would present zeros as measurements.
+    status = _fed(input_valid=False, input_stale=True, input_n=0, input_horizon_s=0.0)
     out = text(status)
     assert "no usable prediction" in out
     assert "n=0" not in out
@@ -307,108 +267,77 @@ def test_an_unusable_prediction_reports_no_numbers_at_all():
 def test_only_the_reject_counters_that_moved_are_shown():
     counts = [0] * len(REJECT_NAMES)
     counts[REJECT_NAMES.index("frame_id")] = 3
-    status = CatchingStatus()
-    status.update(make_msg(input_reject_counts=counts), now_s=100.0)
+    status = _fed(input_reject_counts=counts)
     assert status.reject_summary() == "frame_id=3"
     out = text(status)
     assert "input rejects: frame_id=3" in out
-    # And a lane that has refused nothing says nothing — a row of zeroes is
-    # what hides the one counter that is not zero.
-    clean = CatchingStatus()
-    clean.update(make_msg(), now_s=100.0)
+    # A row of zeroes would hide the one counter that moved.
+    clean = _fed()
     assert clean.reject_summary() == ""
     assert "input rejects" not in text(clean)
 
 
 def test_no_track_is_not_listed_as_a_reject():
-    # The publisher's idle state: non-zero on every healthy run. Listed, it
-    # would make the "input rejects" line permanent.
+    # no_track is the publisher's idle state; listed, the line would be permanent.
     counts = [0] * len(REJECT_NAMES)
     counts[REJECT_NAMES.index("no_track")] = 4096
-    idle = CatchingStatus()
-    idle.update(make_msg(input_reject_counts=counts), now_s=100.0)
+    idle = _fed(input_reject_counts=counts)
     assert idle.reject_summary() == ""
     assert "input rejects" not in text(idle)
     # And it does not take a real refusal down with it.
     counts[REJECT_NAMES.index("shape")] = 2
-    both = CatchingStatus()
-    both.update(make_msg(input_reject_counts=counts), now_s=100.0)
+    both = _fed(input_reject_counts=counts)
     assert both.reject_summary() == "shape=2"
 
 
 def test_a_counter_without_a_name_still_appears():
-    # The names are stamped by the publisher; a shorter list than the counter
-    # array means a version skew, and dropping the count would hide the very
-    # thing that skew produced.
+    # A shorter name list is a version skew; the count must not be dropped.
     counts = [0] * len(REJECT_NAMES)
     counts[-1] = 5
-    status = CatchingStatus()
-    status.update(make_msg(input_reject_counts=counts, input_reject_names=["none"]), now_s=100.0)
+    status = _fed(input_reject_counts=counts, input_reject_names=["none"])
     assert status.reject_summary() == f"#{len(REJECT_NAMES) - 1}=5"
 
 
-# ── The law ─────────────────────────────────────────────────────────────────
-
-
 def test_a_tick_that_did_not_solve_never_claims_status_zero():
-    # 0 is ProxQP's SOLVED. A tick that did not reach the solve carries −1, and
-    # a panel that printed "status 0" for it would report a successful solve.
-    status = CatchingStatus()
-    status.update(
-        make_msg(
-            clik_ran=False,
-            clik_converged=False,
-            clik_status=-1,
-            clik_solve_us=0.0,
-            ref_valid=False,
-            track_err_rad=0.0,
-        ),
-        now_s=100.0,
+    # 0 is ProxQP's SOLVED; a tick that did not solve carries -1.
+    status = _fed(
+        clik_ran=False,
+        clik_converged=False,
+        clik_status=-1,
+        clik_solve_us=0.0,
+        ref_valid=False,
+        track_err_rad=0.0,
     )
     out = text(status)
     assert "not solved this tick" in out
     assert "status 0" not in out
     assert "SOLVED" not in out
-    # And the tracking error of a tick that computed none is not zero, it is
-    # unknown.
+    # An uncomputed tracking error is unknown, not zero.
     assert "track err -- rad" in out
 
 
 def test_a_failed_solve_reports_the_status_and_the_streak():
-    status = CatchingStatus()
-    status.update(
-        make_msg(clik_converged=False, clik_status=1, qp_fail_streak=2),
-        now_s=100.0,
-    )
+    status = _fed(clik_converged=False, clik_status=1, qp_fail_streak=2)
     out = text(status)
     assert "FAILED (status 1)" in out
     assert "QP fail streak 2" in out
 
 
 def test_a_saturated_reference_is_called_out():
-    status = CatchingStatus()
-    status.update(make_msg(ref_saturated=True), now_s=100.0)
+    status = _fed(ref_saturated=True)
     assert "reference SATURATED" in text(status)
 
 
-# ── The plan ────────────────────────────────────────────────────────────────
-
-
 def test_no_plan_is_said_rather_than_drawn_as_the_origin():
-    status = CatchingStatus()
-    status.update(make_msg(plan_valid=False, plan_p_c=[0.0, 0.0, 0.0]), now_s=100.0)
+    status = _fed(plan_valid=False, plan_p_c=[0.0, 0.0, 0.0])
     out = text(status)
     assert "plan: none" in out
     assert "p_c=" not in out
 
 
 def test_no_plan_names_the_planners_reason_once_it_has_spoken():
-    # The planner's no-plan reason (its first bottleneck)
-    # rides plan_reason with plan_valid false; before the planner
-    # has published anything this activation (plan_id 0) there is no reason to
-    # name, and "NONE" would read as "nothing wrong".
-    status = CatchingStatus()
-    status.update(make_msg(plan_valid=False, plan_id=0, plan_reason=0), now_s=100.0)
+    # Before the planner has published (plan_id 0) there is no reason to name.
+    status = _fed(plan_valid=False, plan_id=0, plan_reason=0)
     plan_lines = [line for line in status.lines(100.0) if line.startswith("plan")]
     assert plan_lines == ["plan: none"]
     status.update(
@@ -421,57 +350,37 @@ def test_no_plan_names_the_planners_reason_once_it_has_spoken():
 
 
 def test_plan_reason_names_follow_the_message_constants():
-    # The tuple is the only place the GUI learns the codes; a code added to the
-    # message without a name here would print as "?(n)".
-    import re
-    from pathlib import Path
-
-    from ament_index_python.packages import get_package_share_directory
-
-    msg = Path(get_package_share_directory("rtc_msgs")) / "msg" / "CatchingState.msg"
-    codes = {
-        int(m.group(2)): m.group(1)
-        for m in re.finditer(r"^uint8 PLAN_REASON_(\w+)\s*=\s*(\d+)", msg.read_text(), re.M)
-    }
-    assert codes, "no PLAN_REASON_* constants found in CatchingState.msg"
+    # The GUI tuple is the only place the codes are named.
+    codes = _msg_constants("PLAN_REASON")
     assert tuple(codes[i] for i in range(len(codes))) == PLAN_REASON_NAMES
 
 
 def test_a_plan_reports_its_catch_point_and_instant():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=100.0)
+    status = _fed()
     out = text(status)
     assert "p_c=(+0.500, -0.200, +0.900)" in out
     assert "t_c=+0.420 s" in out
     assert "gamma_f=0.30" in out
-    # w5, w6 and the plan's age as well.
     assert "w5=0.147" in out
     assert "w6=0.0042" in out
     assert "age=31 ms" in out
 
 
-# ── Outcome, hand sequencer, fingertips ─────────────────────────────────────
-
-
 def test_the_last_attempt_is_named_on_the_mode_line():
-    status = CatchingStatus()
-    status.update(make_msg(mode=1, outcome=1), now_s=100.0)
+    status = _fed(mode=1, outcome=1)
     first = text(status).splitlines()[0]
     assert "ARMED" in first
     assert "last attempt: CAPTURED" in first
 
 
 def test_outcome_names_follow_the_message_constants():
-    # rtc_msgs/CatchingState OUTCOME_*, dense.
-    assert OUTCOME_NAMES == ("NONE", "CAPTURED", "MISSED", "UNDETERMINED", "ABORTED")
+    assert dict(enumerate(OUTCOME_NAMES)) == _msg_constants("OUTCOME")
     assert outcome_name(9) == "outcome:9"
 
 
 def test_a_message_from_before_s7_reads_as_not_computed():
-    # make_msg carries no outcome fields: nothing about the hand or the tips is
-    # invented from their absence.
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=100.0)
+    # make_msg carries no outcome fields: nothing is invented from their absence.
+    status = _fed()
     body = text(status)
     assert "hand: on the latch" in body
     assert "tips: no fingertip lane" in body
@@ -479,29 +388,21 @@ def test_a_message_from_before_s7_reads_as_not_computed():
 
 
 def test_the_hand_line_names_the_phase_and_calls_out_a_timeout():
-    status = CatchingStatus()
-    status.update(
-        make_msg(hand_phase_valid=True, hand_phase=3, hand_rho=0.58, hand_timeout=True),
-        now_s=100.0,
-    )
+    status = _fed(hand_phase_valid=True, hand_phase=3, hand_rho=0.58, hand_timeout=True)
     body = text(status)
     assert "hand: HOLD" in body
     assert "rho 0.58" in body
     assert "CLOSE TIMEOUT" in body
-    assert HAND_PHASE_NAMES == ("OPEN", "PRESHAPE", "CLOSE", "HOLD", "RELEASE")
+    assert dict(enumerate(HAND_PHASE_NAMES)) == _msg_constants("HAND_PHASE")
 
 
 def test_the_tips_line_marks_contact_staleness_and_never_received():
-    status = CatchingStatus()
-    status.update(
-        make_msg(
-            tip_names=["thumb", "index", "middle"],
-            tip_force=[0.73, 0.05, 0.0],
-            tip_contact=[True, False, False],
-            tip_fresh=[True, False, False],
-            tip_age_s=[0.004, 0.035, -1.0],
-        ),
-        now_s=100.0,
+    status = _fed(
+        tip_names=["thumb", "index", "middle"],
+        tip_force=[0.73, 0.05, 0.0],
+        tip_contact=[True, False, False],
+        tip_fresh=[True, False, False],
+        tip_age_s=[0.004, 0.035, -1.0],
     )
     line = [ln for ln in text(status).splitlines() if ln.startswith("tips:")][0]
     assert "thumb: CONTACT 0.73 N (4 ms)" in line
@@ -509,7 +410,6 @@ def test_the_tips_line_marks_contact_staleness_and_never_received():
     assert "middle: never" in line
 
 
-# ── Progress tally ───────────────────────────────────────────────────────────
 RETREAT = MODE_NAMES.index("RETREAT")
 ARMED = MODE_NAMES.index("ARMED")
 HOLD = MODE_NAMES.index("HOLD")
@@ -526,8 +426,7 @@ def test_each_retreat_entry_counts_one_attempt_under_the_verdict_it_carries():
     missed = OUTCOME_NAMES.index("MISSED")
     captured = OUTCOME_NAMES.index("CAPTURED")
     status = CatchingStatus()
-    # Two Missed in a row: the verdict value never changes between them, so
-    # only the mode edge can tell them apart.
+    # Two Missed in a row: only the mode edge can tell them apart.
     _feed(
         status,
         [
@@ -557,13 +456,8 @@ def test_a_panel_that_starts_inside_retreat_does_not_count_an_edge_it_did_not_se
     assert not any(line.startswith("this panel:") for line in status.lines(0.02))
 
 
-# ── Segment mode line, its query throttle, and the Catching tab ────────────────
-# Added with the `planner.segment.mode` readout. Everything above predates it.
-
-
 def test_unknown_segment_mode_is_said_and_follows_the_mode_line():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     lines = status.lines(0.0)
     assert lines[0].startswith("mode:")
     assert lines[1].startswith("segment mode: unknown")
@@ -571,8 +465,7 @@ def test_unknown_segment_mode_is_said_and_follows_the_mode_line():
 
 @pytest.mark.parametrize("law", ["mpc", "closed_form"])
 def test_a_known_segment_mode_is_shown_by_name(law):
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     status.segment_mode = law
     assert status.lines(0.0)[1] == f"segment mode: {law}"
 
@@ -582,8 +475,7 @@ def test_the_never_received_state_has_no_segment_mode_line():
 
 
 def test_only_plan_lines_start_with_plan():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     status.segment_mode = "mpc"
     plan_lines = [line for line in status.lines(0.0) if line.startswith("plan")]
     assert len(plan_lines) == 1
@@ -591,8 +483,7 @@ def test_only_plan_lines_start_with_plan():
 
 
 def test_a_backwards_tick_clears_the_cached_law_and_a_forward_one_keeps_it():
-    status = CatchingStatus()
-    status.update(make_msg(tick=500), now_s=0.0)
+    status = _fed(tick=500, now_s=0.0)
     status.segment_mode = "mpc"
     status.update(make_msg(tick=501), now_s=0.1)
     assert status.segment_mode == "mpc"
@@ -601,10 +492,8 @@ def test_a_backwards_tick_clears_the_cached_law_and_a_forward_one_keeps_it():
 
 
 def test_a_feed_that_went_silent_and_came_back_forgets_the_cached_law():
-    # A controller relaunched in the other mode and switched in later starts
-    # with a tick ABOVE the last one seen, so the tick alone does not notice.
-    status = CatchingStatus()
-    status.update(make_msg(tick=500), now_s=0.0)
+    # A relaunched controller can come back with a HIGHER tick than the last seen.
+    status = _fed(tick=500, now_s=0.0)
     status.segment_mode = "mpc"
     status.update(make_msg(tick=501), now_s=FEED_STALE_AFTER_S)  # still live
     assert status.segment_mode == "mpc"
@@ -632,10 +521,8 @@ def test_segment_mode_query_due_follows_feed_cache_flight_and_period():
 
 
 def test_a_read_with_no_reply_is_asked_again_after_the_timeout():
-    # A service reply that never arrives leaves `in_flight` up for good; past
-    # the timeout the read is taken as lost.
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=10.0)
+    # A lost service reply would otherwise leave `in_flight` up for good.
+    status = _fed(now_s=10.0)
     assert SEGMENT_MODE_REPLY_TIMEOUT_S > SEGMENT_MODE_QUERY_PERIOD_S
     just_before = 10.0 + SEGMENT_MODE_REPLY_TIMEOUT_S - 0.01
     assert segment_mode_query_due(status, just_before, 10.0, True) is False
@@ -687,8 +574,7 @@ class _FakeRoot:
 
 
 def _segment_state(ready: bool):
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     state = SimpleNamespace()
     state._catching = status
     state._segment_mode_last_query_s = None
@@ -708,48 +594,11 @@ def _segment_state(ready: bool):
 
 
 def test_services_not_ready_sends_nothing_but_stamps_the_query():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     state = _segment_state(ready=False)
-    DemoControllerGUI._query_catching_segment_mode(state)
+    _gui()._query_catching_segment_mode(state)
     assert state._client.calls == []
     assert state._segment_mode_last_query_s is not None
     assert state._segment_mode_in_flight is False
-
-
-def test_ready_services_send_one_request_and_none_while_in_flight():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _segment_state(ready=True)
-    DemoControllerGUI._query_catching_segment_mode(state)
-    assert state._client.calls == [[CATCHING_SEGMENT_MODE_PARAM]]
-    assert state._segment_mode_in_flight is True
-    state._segment_mode_last_query_s = None  # the throttle alone must not be what blocks it
-    DemoControllerGUI._query_catching_segment_mode(state)
-    assert len(state._client.calls) == 1
-
-
-@pytest.mark.parametrize("value", [None, ""])
-def test_applying_an_empty_law_is_not_cached_and_frees_the_slot(value):
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _segment_state(ready=True)
-    state._segment_mode_in_flight = True
-    DemoControllerGUI._apply_catching_segment_mode(state, value)
-    assert state._catching.segment_mode is None
-    assert state._segment_mode_in_flight is False
-    assert state.refreshes == 0
-
-
-def test_applying_a_law_caches_it_and_refreshes_the_panel():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    state = _segment_state(ready=True)
-    state._segment_mode_in_flight = True
-    DemoControllerGUI._apply_catching_segment_mode(state, "mpc")
-    assert state._catching.segment_mode == "mpc"
-    assert state._segment_mode_in_flight is False
-    assert state.refreshes == 1
 
 
 @pytest.mark.parametrize(
@@ -762,11 +611,9 @@ def test_applying_a_law_caches_it_and_refreshes_the_panel():
     ],
 )
 def test_the_done_callback_only_hands_the_value_to_the_tk_thread(future, expected):
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     state = _segment_state(ready=True)
     state._client.get_parameters = lambda _names: future
-    DemoControllerGUI._query_catching_segment_mode(state)
+    _gui()._query_catching_segment_mode(state)
     (callback,) = future.callbacks
     callback(future)
     assert state.root.after_calls == [(0, state._apply_catching_segment_mode, expected)]
@@ -776,21 +623,8 @@ def test_the_done_callback_only_hands_the_value_to_the_tk_thread(future, expecte
     assert state.refreshes == 0
 
 
-def test_the_catching_panels_are_built_on_the_catching_tab():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    source = inspect.getsource(DemoControllerGUI._run_gui)
-    for builder in ("_build_ball_panel", "_build_hand_step_panel", "_build_catching_panel"):
-        assert f"self.{builder}(catching_tab)" in source
-        assert f"self.{builder}(control_tab)" not in source
-
-
-# ── Search mode line (`planner.search.mode`) and the third segment mode ───────
-
-
 def test_unknown_search_mode_is_said_after_the_segment_mode_line():
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     lines = status.lines(0.0)
     assert lines[1].startswith("segment mode:")
     assert lines[2] == f"search mode: unknown ({CATCHING_SEARCH_MODE_PARAM} not read)"
@@ -799,8 +633,7 @@ def test_unknown_search_mode_is_said_after_the_segment_mode_line():
 @pytest.mark.parametrize("law", ["mpc", "closed_form", "mpc_docking"])
 @pytest.mark.parametrize("search", ["grid", "nlp"])
 def test_known_segment_and_search_modes_are_shown_by_name(law, search):
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     status.segment_mode = law
     status.search_mode = search
     lines = status.lines(0.0)
@@ -813,8 +646,7 @@ def test_the_never_received_state_has_no_search_mode_line():
 
 
 def test_a_restart_clears_the_cached_search_mode_with_the_segment_mode():
-    status = CatchingStatus()
-    status.update(make_msg(tick=500), now_s=0.0)
+    status = _fed(tick=500, now_s=0.0)
     status.segment_mode, status.search_mode = "mpc", "nlp"
     status.update(make_msg(tick=3), now_s=0.1)
     assert status.segment_mode is None and status.search_mode is None
@@ -845,48 +677,55 @@ def _search_state(ready: bool):
     return state
 
 
-def test_the_search_mode_read_asks_for_its_own_parameter_once():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
+_READS = pytest.mark.parametrize(
+    ("kind", "param", "law"),
+    [
+        ("segment", CATCHING_SEGMENT_MODE_PARAM, "mpc"),
+        ("search", CATCHING_SEARCH_MODE_PARAM, "nlp"),
+    ],
+    ids=["segment", "search"],
+)
 
+
+@_READS
+def test_a_mode_read_asks_for_its_own_parameter_once(kind, param, law):
     state = _search_state(ready=True)
-    DemoControllerGUI._query_catching_search_mode(state)
-    assert state._client.calls == [[CATCHING_SEARCH_MODE_PARAM]]
-    assert state._search_mode_in_flight is True
-    state._search_mode_last_query_s = None
-    DemoControllerGUI._query_catching_search_mode(state)
+    query = getattr(_gui(), f"_query_catching_{kind}_mode")
+    query(state)
+    assert state._client.calls == [[param]]
+    assert getattr(state, f"_{kind}_mode_in_flight") is True
+    # The throttle alone must not be what blocks the second request.
+    setattr(state, f"_{kind}_mode_last_query_s", None)
+    query(state)
     assert len(state._client.calls) == 1
 
 
-@pytest.mark.parametrize("value", [None, ""])
-def test_an_empty_search_mode_is_not_cached_and_frees_the_slot(value):
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+@pytest.mark.parametrize("value", [None, ""], ids=["none", "empty"])
+@_READS
+def test_an_empty_mode_is_not_cached_and_frees_the_slot(kind, param, law, value):
     state = _search_state(ready=True)
-    state._search_mode_in_flight = True
-    DemoControllerGUI._apply_catching_search_mode(state, value)
-    assert state._catching.search_mode is None
-    assert state._search_mode_in_flight is False
+    setattr(state, f"_{kind}_mode_in_flight", True)
+    getattr(_gui(), f"_apply_catching_{kind}_mode")(state, value)
+    assert getattr(state._catching, f"{kind}_mode") is None
+    assert getattr(state, f"_{kind}_mode_in_flight") is False
     assert state.refreshes == 0
 
 
-def test_applying_a_search_mode_caches_it_and_refreshes_the_panel():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
+@_READS
+def test_applying_a_mode_caches_it_and_refreshes_the_panel(kind, param, law):
     state = _search_state(ready=True)
-    state._search_mode_in_flight = True
-    DemoControllerGUI._apply_catching_search_mode(state, "nlp")
-    assert state._catching.search_mode == "nlp"
-    assert state._search_mode_in_flight is False
+    setattr(state, f"_{kind}_mode_in_flight", True)
+    getattr(_gui(), f"_apply_catching_{kind}_mode")(state, law)
+    assert getattr(state._catching, f"{kind}_mode") == law
+    assert getattr(state, f"_{kind}_mode_in_flight") is False
     assert state.refreshes == 1
 
 
 def test_the_search_done_callback_only_hands_the_value_to_the_tk_thread():
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
     future = _FakeFuture(SimpleNamespace(values=[SimpleNamespace(string_value="nlp")]))
     state = _search_state(ready=True)
     state._client.get_parameters = lambda _names: future
-    DemoControllerGUI._query_catching_search_mode(state)
+    _gui()._query_catching_search_mode(state)
     (callback,) = future.callbacks
     callback(future)
     assert state.root.after_calls == [(0, state._apply_catching_search_mode, "nlp")]
@@ -894,12 +733,8 @@ def test_the_search_done_callback_only_hands_the_value_to_the_tk_thread():
     assert state.refreshes == 0
 
 
-# ── Budgets of the selected planners and the withheld-plan hint ─────────────
-
-
 def _live(**attrs):
-    status = CatchingStatus()
-    status.update(make_msg(), now_s=0.0)
+    status = _fed(now_s=0.0)
     for k, v in attrs.items():
         setattr(status, k, v)
     return status
@@ -1003,8 +838,7 @@ _HINT_FRAGMENT = "publishes a plan only with its first segment"
 
 @pytest.mark.parametrize("mode", ["mpc", "mpc_docking"])
 def test_hint_follows_the_plan_line_when_no_plan_and_the_planner_withholds_whole_plans(mode):
-    status = CatchingStatus()
-    status.update(make_msg(plan_valid=False), now_s=0.0)
+    status = _fed(plan_valid=False, now_s=0.0)
     status.segment_mode = mode
     lines = status.lines(0.0)
     i = next(n for n, line in enumerate(lines) if line.startswith("plan:"))
@@ -1019,7 +853,6 @@ def test_hint_is_absent_for_closed_form_unknown_mode_and_a_valid_plan():
         ({"plan_valid": True}, "mpc"),
         ({"plan_valid": True}, "mpc_docking"),
     ]:
-        status = CatchingStatus()
-        status.update(make_msg(**overrides), now_s=0.0)
+        status = _fed(**overrides, now_s=0.0)
         status.segment_mode = mode
         assert _HINT_FRAGMENT not in text(status, 0.0)

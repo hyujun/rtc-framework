@@ -1,4 +1,4 @@
-"""tools/catching_eval/summarize.py: the mechanical parts of the G-1 verdict, on planted inputs.
+"""tools/catching_eval/summarize.py: its mechanical parts (joins, windows, limits), on planted inputs.
 
 Every input is built in the test — no recorded unit is read.
 """
@@ -99,7 +99,7 @@ def _row(seed, i, d4, invalid=""):
 def test_pairs_join_on_seed_and_sample_not_position():
     cf = [_row(631, i, i < 3) for i in range(5)]
     mpc = [_row(631, i, i >= 2) for i in reversed(range(5))]  # same throws, other order
-    pr = sm.pair(cf, mpc)
+    pr = sm.pair_rows(cf, mpc, names=("cf", "mpc"))
     tab = sm.table(pr["valid"], "d4")
     assert (tab["both"], tab["mpc_only"], tab["cf_only"], tab["neither"]) == (
         1,
@@ -114,7 +114,7 @@ def test_an_invalid_trial_drops_its_pair_and_is_tabled_by_arm_and_reason():
     mpc = [_row(631, i, True, "sim_stall" if i in (0, 1) else "") for i in range(8)]
     cf += [_row(632, i, True) for i in range(3)]
     mpc += [_row(632, i, False) for i in range(3)]
-    pr = sm.pair(cf, mpc)
+    pr = sm.pair_rows(cf, mpc, names=("cf", "mpc"))
     assert pr["dropped_n"] == 2
     assert pr["dropped"] == {"both/lane_drop/sim_stall": 1, "mpc_only/-/sim_stall": 1}
     assert len(pr["valid"]) == 9
@@ -126,14 +126,14 @@ def test_an_invalid_trial_drops_its_pair_and_is_tabled_by_arm_and_reason():
 def test_six_dropped_pairs_in_a_seed_ask_for_a_rerun():
     cf = [_row(633, i, True, "lane_drop" if i < 6 else "") for i in range(10)]
     mpc = [_row(633, i, True) for i in range(10)]
-    assert sm.pair(cf, mpc)["seeds_to_rerun"] == [633]
+    assert sm.pair_rows(cf, mpc, names=("cf", "mpc"))["seeds_to_rerun"] == [633]
     cf = [_row(633, i, True, "lane_drop" if i < 5 else "") for i in range(10)]
-    assert sm.pair(cf, mpc)["seeds_to_rerun"] == []
+    assert sm.pair_rows(cf, mpc, names=("cf", "mpc"))["seeds_to_rerun"] == []
 
 
 def test_a_throw_twice_in_one_arm_is_refused():
     with pytest.raises(SystemExit, match="twice"):
-        sm.pair([_row(631, 0, True), _row(631, 0, False)], [_row(631, 0, True)])
+        sm.pair_rows([_row(631, 0, True), _row(631, 0, False)], [_row(631, 0, True)])
 
 
 def test_units_sharing_a_name_are_refused():
@@ -144,53 +144,6 @@ def test_units_sharing_a_name_are_refused():
     with pytest.raises(SystemExit, match="twice"):
         sm.refuse_shared_names(["u/p1b_631", "u/p1b_631"])
     sm.refuse_shared_names(["u/cf_p1b_631", "u/mpc_p1b_631"])
-
-
-def test_the_test_block_is_the_repo_tango_on_the_table():
-    t = sm.test_block({"n": 200, "both": 85, "mpc_only": 38, "cf_only": 48, "neither": 29})
-    assert t["z"] == pytest.approx(1.0826, abs=1e-4)
-    assert not t["noninferior"]
-    assert t["wald_ci95"] == pytest.approx([-0.14062, 0.04062], abs=1e-5)
-
-
-def test_worst_case_counts_dropped_pairs_as_mpc_failures():
-    tab = {"n": 100, "both": 40, "mpc_only": 10, "cf_only": 10, "neither": 40}
-    w = sm.worst_case(tab, 5)
-    assert (w["n"], w["cf_only"]) == (105, 15)
-
-
-def _solves(search=True, first=True, replan=True):
-    def blk(p):
-        return {"pass": p}
-
-    return (
-        {"search": blk(search)},
-        {"search": blk(True), "first": blk(first), "replan": blk(replan)},
-    )
-
-
-def _lim(win, bad):
-    return {"trials_with_window": win, "violating_trials": bad}
-
-
-def test_verdict_labels():
-    ok = {"noninferior": True}
-    cf, mp = _solves()
-    assert sm.verdict(ok, _lim(10, 0), cf, mp, "pass")[1] == "PASS"
-    assert sm.verdict({"noninferior": False}, _lim(10, 0), cf, mp, "pass")[1] == "FAIL"
-    # the control arm's search over budget fails the robot too (both arms)
-    cf_bad, _ = _solves(search=False)
-    assert sm.verdict(ok, _lim(10, 0), cf_bad, mp, "pass")[1] == "FAIL"
-    assert sm.verdict(ok, _lim(10, 1), cf, mp, "pass")[1] == "FAIL"
-    # an empty sample is not a PASS
-    label = sm.verdict(ok, _lim(0, 0), cf, mp, "pass")[1]
-    assert label.startswith("PASS 아님") and "2_limits" in label
-    _, mp_none = _solves(replan=None)
-    label = sm.verdict(ok, _lim(10, 0), cf, mp_none, "pass")[1]
-    assert label.startswith("PASS 아님") and "3.replan" in label
-    # FAIL outranks not-evaluable
-    assert sm.verdict({"noninferior": False}, _lim(0, 0), cf, mp_none, "pass")[1] == "FAIL"
-    assert sm.verdict(ok, _lim(10, 0), cf, mp, "unknown")[1].startswith("PASS 아님")
 
 
 def test_limit_check_is_strict():
@@ -402,7 +355,7 @@ def test_list_units_pair_on_throw_id_and_a_seedless_row_does_not_crash():
     mpc = [_list_row(sha, 44 - i, i >= 3) for i in range(5)]  # the same ids, other order
     mpc.append(_list_row("cd" * 32, 40, True))  # another list: pairs with nothing
     mpc.append({**_list_row(None, 41, True), "seed": None})  # a row that lost its list
-    pr = sm.pair(cf, mpc)
+    pr = sm.pair_rows(cf, mpc, names=("cf", "mpc"))
     assert pr["keys"] == 5 and pr["unpaired_cf"] == 0 and pr["unpaired_mpc"] == 1
     assert pr["unkeyed"] == {"mpc": 1}
     assert [k for k, _, _ in pr["valid"]] == [("list", sha, 40 + i) for i in range(5)]
@@ -415,13 +368,12 @@ def test_list_units_pair_on_throw_id_and_a_seedless_row_does_not_crash():
         (False, False),
         (False, False),
     ]
-    assert sm.seed_block(pr["valid"])["per_seed"].keys() == {"list:abababababab"}
 
 
 def test_a_dropped_list_pair_is_counted_against_its_list():
     sha = "ab" * 32
     cf = [_list_row(sha, i, True) for i in range(8)]
     mpc = [_list_row(sha, i, True, invalid="lane_drop" if i < 6 else "") for i in range(8)]
-    pr = sm.pair(cf, mpc)
+    pr = sm.pair_rows(cf, mpc, names=("cf", "mpc"))
     assert pr["dropped_n"] == 6 and pr["seed_drops"] == {"list:abababababab": 6}
     assert pr["seeds_to_rerun"] == ["list:abababababab"]

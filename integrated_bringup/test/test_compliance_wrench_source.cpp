@@ -1,21 +1,8 @@
-// ── test_compliance_wrench_source.cpp ────────────────────────────────────────
-// #469 S1: the pull → compliance-wrench adapter, driven end to end from a known
-// external load through the SHIPPED iiwa7_leap profile.
-//
-// WHAT THIS ADDS OVER THE S0 TESTS. Those pin `PullEstimate` itself: a known
-// load L on the fingertip lane comes back as P∥L. This file continues the same
-// chain one step further — into the tuple the compliance core actually consumes
-// — and pins the three things the adapter decides and the estimator does not:
-// which components of the estimate become the force half (and that the torque
-// half is zero rather than synthesised), when a tick is WITHHELD from the
-// pipeline, and when `ComplianceFaults::quality_low` is raised. That last one
-// has had no producer at all until now (compliance-conventions.md §5: "자리만
-// 있고 현재 아무도 세우지 않는다"), so every branch of it is new behaviour and
-// none of it is covered anywhere else.
-//
-// The load, the pinch axis, the fingertip rotations and why none of them are
-// axis-aligned are documented in pull_known_load_fixture.hpp.
-// ─────────────────────────────────────────────────────────────────────────────
+// #469 S1: the pull → compliance-wrench adapter under a known external load through the
+// SHIPPED iiwa7_leap profile. S0 tests pin `PullEstimate`; this pins the adapter's choices:
+// which components become the force half (torque is zero, not synthesised), when a tick is
+// WITHHELD, and when `ComplianceFaults::quality_low` is raised (compliance-conventions.md
+// §5). Load, pinch axis and fingertip rotations: pull_known_load_fixture.hpp.
 #include "integrated_bringup/support/compliance_wrench_source.hpp"
 #include "pull_known_load_fixture.hpp"
 
@@ -35,7 +22,6 @@
 
 namespace {
 
-using integrated_bringup::ComplianceWrenchSource;
 using integrated_bringup::ConfigurePullEstimatorWiring;
 using integrated_bringup::FromPullEstimate;
 using integrated_bringup::PullEstimatorWiring;
@@ -45,8 +31,8 @@ namespace fx = integrated_bringup::testfx;
 
 constexpr int kSettleTicks = 1500;
 
-// Where the virtual TCP sits. Deliberately unlike the wrench in every
-// component, so a verdict that crossed the two fields would be visible.
+// The virtual TCP: unlike the wrench in every component, so a verdict that
+// crossed the two fields would be visible.
 const Eigen::Vector3d kApplyPoint(0.34, 0.05, 0.19);
 
 VirtualTcpResult MakeVtcp(const Eigen::Vector3d& p, bool valid = true) {
@@ -68,20 +54,25 @@ class PullWrenchSource : public ::testing::Test {
     ASSERT_EQ(w_.thumb_contact, 0);
   }
 
+  // Settle `load` through the wiring with no grasp detected.
+  const rtc::grasp::PullEstimate& Settle(const Eigen::Vector3d& load = fx::kLoad) {
+    return fx::RunPullLoad(w_, load, /*grasp_detected=*/false, kSettleTicks);
+  }
+
+  // The adapter's verdict with a valid virtual TCP at kApplyPoint.
+  WrenchSourceVerdict Verdict() { return FromPullEstimate(w_, MakeVtcp(kApplyPoint)); }
+
   PullEstimatorWiring w_;
 };
 
-// ── 1. The load reaches the pipeline as a wrench, unrotated and un-negated ──
-//
-// The acceptance core of S1. The load is diagonal with three distinct
-// magnitudes, so a swapped or duplicated component cannot reproduce it, and the
-// answer is compared against the same hand-derived P∥L the S0 tests use.
+// The load reaches the pipeline as a wrench, unrotated and un-negated
+// Three distinct magnitudes, so a swapped or duplicated component cannot
+// reproduce the hand-derived P∥L.
 TEST_F(PullWrenchSource, KnownLoadBecomesTheWrenchHandedToThePipeline) {
-  const rtc::grasp::PullEstimate& est =
-      fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
+  const rtc::grasp::PullEstimate& est = Settle();
   ASSERT_TRUE(est.valid) << "invalid_reason = " << static_cast<int>(est.invalid_reason);
 
-  const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint));
+  const WrenchSourceVerdict v = Verdict();
 
   EXPECT_TRUE(v.publish);
   EXPECT_FALSE(v.quality_low);
@@ -91,10 +82,8 @@ TEST_F(PullWrenchSource, KnownLoadBecomesTheWrenchHandedToThePipeline) {
   EXPECT_NEAR(v.wrench[1], fx::kExpectedInPlane.y(), 1e-3);
   EXPECT_NEAR(v.wrench[2], fx::kExpectedInPlane.z(), 1e-3);
 
-  // The torque half is a measurement of zero, not an unset field: the estimator
-  // projects onto the pinch plane and produces no moment. A lever arm exists
-  // here (the apply point is 0.4 m from the origin) so anything that
-  // synthesised r × f would land far from zero.
+  // Torque is a measured zero (the estimator produces no moment). The lever arm
+  // here means a synthesised r × f would land far from zero.
   EXPECT_DOUBLE_EQ(v.wrench[3], 0.0);
   EXPECT_DOUBLE_EQ(v.wrench[4], 0.0);
   EXPECT_DOUBLE_EQ(v.wrench[5], 0.0);
@@ -105,14 +94,12 @@ TEST_F(PullWrenchSource, KnownLoadBecomesTheWrenchHandedToThePipeline) {
   EXPECT_NEAR((v.p_apply - kApplyPoint).norm(), 0.0, 1e-12);
 }
 
-// ── 2. An invalid estimate is WITHHELD, and says why ────────────────────────
-//
-// D-A7: withholding is the staleness mechanism. Publishing a zero wrench here
-// would be a *fresh* sample of zero — the pipeline's age would never grow, the
-// §10.6 fade would never start, and `wrench_timeout` would never be reported.
+// An invalid estimate is WITHHELD, and says why
+// D-A7: withholding is the staleness mechanism. A zero wrench would be a fresh
+// sample: no age growth, no §10.6 fade, no `wrench_timeout`.
 TEST_F(PullWrenchSource, InvalidEstimateIsWithheldFromThePipeline) {
-  fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
-  ASSERT_TRUE(FromPullEstimate(w_, MakeVtcp(kApplyPoint)).publish) << "precondition";
+  Settle();
+  ASSERT_TRUE(Verdict().publish) << "precondition";
 
   // Drop the thumb — a `required_roles` tip — through the real staging path.
   std::array<fx::FtSample, 4> samples = fx::PullLaneSamples(fx::kLoad);
@@ -120,48 +107,34 @@ TEST_F(PullWrenchSource, InvalidEstimateIsWithheldFromThePipeline) {
   const rtc::grasp::PullEstimate& est = fx::RunPullTicks(w_, samples, /*grasp_detected=*/false, 10);
   ASSERT_FALSE(est.valid);
 
-  const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint));
+  const WrenchSourceVerdict v = Verdict();
   EXPECT_FALSE(v.publish);
   EXPECT_EQ(v.reason,
             static_cast<std::uint8_t>(rtc::grasp::PullInvalidReason::kRequiredContactMissing));
-  // The timeout lane owns this tick's fault, not the quality lane: the source
-  // is behaving correctly by declining to speak.
+  // The timeout lane owns this fault, not the quality lane.
   EXPECT_FALSE(v.quality_low);
 }
 
-// ── 3. A usable estimate with nowhere to put it degrades NOW ────────────────
-//
-// An invalid virtual TCP resolves to the identity, whose origin is finite and
-// completely wrong as a place to hang a force. Withholding is right; staying
-// silent about it is not, because the consumer would not hear about it until
-// `wrench_timeout` seconds later.
+// A usable estimate with nowhere to put it degrades NOW
+// An invalid virtual TCP resolves to the identity (finite, wrong origin):
+// withhold, and say so without waiting `wrench_timeout`.
 TEST_F(PullWrenchSource, InvalidApplicationPointWithholdsAndDegradesImmediately) {
-  const rtc::grasp::PullEstimate& est =
-      fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
+  const rtc::grasp::PullEstimate& est = Settle();
   ASSERT_TRUE(est.valid);
 
   const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint, /*valid=*/false));
   EXPECT_FALSE(v.publish);
   EXPECT_TRUE(v.quality_low);
-  // reason stays 0 because the PULL was fine — that pair (quality_low with
-  // reason 0) is the signature no ordinary invalid tick can produce.
+  // quality_low with reason 0: the pull itself was fine.
   EXPECT_EQ(v.reason, 0);
 }
 
-// ── 4. A non-finite application point is caught here, not downstream ────────
-//
+// A non-finite application point is caught here, not downstream
 // NUM-7: every magnitude comparison is false for NaN, so nothing else on this
-// path would stop it. `WrenchInput::Set` would drop the sample and leave a
-// counter as the only trace while the arm ran on a fading stale wrench.
-//
-// Not reachable from `ComputeVirtualTcp` today — #316 made that function fail
-// to identity on a non-finite pose — so this gate is a boundary defence rather
-// than a fix, and the verdict is constructed directly to reach it. The class of
-// bug is not hypothetical: that same function shipped returning `valid=true`
-// with a NaN pose, and its consumer latched it as a control point.
+// path stops it. A boundary defence: since #316 `ComputeVirtualTcp` fails to
+// identity, so the verdict input is constructed directly.
 TEST_F(PullWrenchSource, NonFiniteApplicationPointWithholdsAndDegradesImmediately) {
-  const rtc::grasp::PullEstimate& est =
-      fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
+  const rtc::grasp::PullEstimate& est = Settle();
   ASSERT_TRUE(est.valid);
 
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -171,7 +144,7 @@ TEST_F(PullWrenchSource, NonFiniteApplicationPointWithholdsAndDegradesImmediatel
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 5. A controller configured without this source is silent, not faulted ───
+// A controller configured without this source is silent, not faulted
 TEST(PullWrenchSourceDisabled, DisabledWiringPublishesNothingAndFaultsNothing) {
   PullEstimatorWiring w;  // never configured → no estimator
   ASSERT_FALSE(w.enabled());
@@ -186,75 +159,56 @@ TEST(PullWrenchSourceDisabled, DisabledWiringPublishesNothingAndFaultsNothing) {
   }
 }
 
-// ── 6. Slip risk degrades the estimate without silencing it ─────────────────
-//
-// The wrench is still the best available reading, so it keeps flowing; what
-// changes is that the state machine is told to stop trusting it fully. Grip
-// dropped to 2 N against the same load puts friction utilisation past 1.0.
+// Slip risk degrades the estimate without silencing it
+// Grip at 2 N against the same load puts friction utilisation past 1.0; the
+// wrench keeps flowing.
 TEST_F(PullWrenchSource, SlipRiskRaisesQualityLowButStillPublishes) {
   const rtc::grasp::PullEstimate& est =
       fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks, /*squeeze=*/2.0);
   ASSERT_TRUE(est.valid) << "invalid_reason = " << static_cast<int>(est.invalid_reason);
   ASSERT_TRUE(est.slip_risk) << "utilisation = " << est.max_friction_utilization;
 
-  const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint));
+  const WrenchSourceVerdict v = Verdict();
   EXPECT_TRUE(v.publish) << "a slipping grasp still reports the best force it has";
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 7. A saturated tip degrades the estimate too ────────────────────────────
+// A saturated tip degrades the estimate too
 TEST_F(PullWrenchSource, SaturatedTipRaisesQualityLow) {
-  fx::RunPullLoad(w_, fx::kLoad, /*grasp_detected=*/false, kSettleTicks);
+  Settle();
 
-  // Push one non-required tip past the profile's 25 N per-axis saturation gate.
-  // Thumb + index still clear `min_valid_contacts: 2`, so the tick stays valid
-  // and the flag is what changes.
+  // One non-required tip past the 25 N saturation gate; thumb + index still
+  // meet `min_valid_contacts: 2`, so only the flag changes.
   std::array<fx::FtSample, 4> samples = fx::PullLaneSamples(fx::kLoad);
   samples[2].force = {30.0F, 0.0F, 0.0F};
   const rtc::grasp::PullEstimate& est = fx::RunPullTicks(w_, samples, /*grasp_detected=*/false, 50);
   ASSERT_TRUE(est.valid) << "invalid_reason = " << static_cast<int>(est.invalid_reason);
   ASSERT_TRUE(est.any_saturated);
 
-  const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint));
+  const WrenchSourceVerdict v = Verdict();
   EXPECT_TRUE(v.publish);
   EXPECT_TRUE(v.quality_low);
 }
 
-// ── 8. Leakage that could account for the whole signal degrades it ──────────
-//
-// `leakage_bound` is Σ|f_n,i|·sin(δθ): an upper bound on how much of the grip
-// could be masquerading as pull. The adapter compares it to the estimate rather
-// than to a tuned threshold, so the condition it states is "this reading could
-// be entirely leakage" — at which point not even its direction survives. Here a
-// firm 10 N grip carries a 0.3 N in-plane load, and the bound is ~0.7 N.
+// Leakage that could account for the whole signal degrades it
+// `leakage_bound` = Σ|f_n,i|·sin(δθ). Above the estimate the reading could be
+// all leakage: 10 N grip, 0.3 N in-plane load, bound ~0.7 N.
 TEST_F(PullWrenchSource, LeakageBoundThatSwallowsTheEstimateRaisesQualityLow) {
   // In-plane unit vector: (2,1,2)·(1,-2,0) = 0.
   const Eigen::Vector3d in_plane = Eigen::Vector3d(1.0, -2.0, 0.0).normalized();
   const Eigen::Vector3d faint_load = 0.8 * fx::kPinchNormal + 0.3 * in_plane;
 
-  const rtc::grasp::PullEstimate& est =
-      fx::RunPullLoad(w_, faint_load, /*grasp_detected=*/false, kSettleTicks);
+  const rtc::grasp::PullEstimate& est = Settle(faint_load);
   ASSERT_TRUE(est.valid) << "invalid_reason = " << static_cast<int>(est.invalid_reason);
-  // Isolate the predicate: neither of the other two quality inputs is set, so a
-  // pass here is the leakage comparison and nothing else.
+  // Neither other quality input is set, so only the leakage comparison can pass.
   ASSERT_FALSE(est.slip_risk);
   ASSERT_FALSE(est.any_saturated);
   ASSERT_GT(est.leakage_bound, est.magnitude)
       << "fixture no longer puts the estimate under its own leakage bound";
 
-  const WrenchSourceVerdict v = FromPullEstimate(w_, MakeVtcp(kApplyPoint));
+  const WrenchSourceVerdict v = Verdict();
   EXPECT_TRUE(v.publish);
   EXPECT_TRUE(v.quality_low);
-}
-
-// ── 9. The enum carries no value it cannot serve ────────────────────────────
-//
-// Pins the enum to exactly one value, so adding a second one has to come with
-// a deliberate edit here. WHY there is only one — and why it is absent rather
-// than declared-and-rejected — is owned by the enum's own comment in
-// support/compliance_wrench_source.hpp.
-TEST(PullWrenchSourceEnum, OnlyTheImplementedSourceIsDeclared) {
-  EXPECT_EQ(static_cast<std::uint8_t>(ComplianceWrenchSource::kPullEstimator), 0);
 }
 
 }  // namespace

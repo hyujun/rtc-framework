@@ -1,14 +1,10 @@
-// locomotion_controller's RT tick allocates nothing on any of its paths:
-// nominal (the QP), degraded (a short source drop), fault (damping), the reset
-// and E-STOP services (the hold's waiting ticks, the clear's guard refusals,
-// the first passing tick), and a re-latch; with the MPC, the stand on its plan
-// and the fall back to the latched pose; with the inekf source, its start,
-// hold, restart and timeout in the tick. Own binary: the gate replaces the global
-// `operator new` (alloc_gate.hpp contract item 1).
+// locomotion_controller's RT tick allocates nothing on any of its paths. Own
+// binary: the gate replaces the global `operator new` (alloc_gate.hpp contract
+// item 1).
 //
-// WHAT THIS GATE SEES: global `operator new` across translation units, so the
-// QP solver's and pinocchio's heap use counts too. It does not see Eigen's
-// aligned_malloc, which none of the fixed-size types here reach.
+// The gate sees global `operator new` across translation units (QP solver and
+// pinocchio included), not Eigen's aligned_malloc, which none of the fixed-size
+// types here reach.
 #include "locomotion_controller_rig.hpp"
 #include "locomotion_mpc_stub.hpp"
 #include "rtc_controllers/testing/alloc_gate.hpp"
@@ -31,6 +27,8 @@ using namespace loco_rig;  // NOLINT(google-build-using-namespace) — the share
 
 class LocomotionAlloc : public LocomotionControllerTest {
  protected:
+  using Source = LocomotionController::ReferenceSource;
+
   // Ticks one call under the gate; the stamps are written before it.
   std::size_t GatedTick(bool stale) {
     const int64_t now = NowNs();
@@ -43,6 +41,13 @@ class LocomotionAlloc : public LocomotionControllerTest {
     return gate.count();
   }
 
+  // n gated ticks; the most any tick allocated goes into `worst`.
+  void GatedTicks(int n, std::size_t& worst, bool stale = false) {
+    for (int k = 0; k < n; ++k) {
+      worst = std::max(worst, GatedTick(stale));
+    }
+  }
+
   // Gated ticks at about the control rate (the MPC's plans and their age are
   // wall time) until `done` or 1000 ticks; the most any tick allocated goes
   // into `worst`.
@@ -52,6 +57,11 @@ class LocomotionAlloc : public LocomotionControllerTest {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
   }
+
+  // Ungated ticks until the reference comes from `want`.
+  bool TickUntilSource(Source want) {
+    return TickUntil([this, want] { return ctrl_->Source() == want; });
+  }
 };
 
 TEST_F(LocomotionAlloc, EveryTickPathAllocatesNothing) {
@@ -59,22 +69,16 @@ TEST_F(LocomotionAlloc, EveryTickPathAllocatesNothing) {
   Tick();  // warm the solver and the latches outside the gate
   Tick();
   std::size_t worst = 0;
-  for (int k = 0; k < 50; ++k) {  // nominal: the QP
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(50, worst);  // nominal: the QP
   ASSERT_EQ(LastMode(), Mode::kNominal);
   const int n = cfg_["fault"]["max_source_bad_ticks"].as<int>();
-  for (int k = 0; k <= n + 3; ++k) {  // degraded, then the latch and damping
-    worst = std::max(worst, GatedTick(true));
-  }
+  GatedTicks(n + 4, worst, /*stale=*/true);  // degraded, then the latch and damping
   ASSERT_EQ(LastMode(), Mode::kFault);
   ctrl_->ResetFault();                        // off-RT hook, outside the gate
   worst = std::max(worst, GatedTick(false));  // the reset and the re-latch
   ASSERT_EQ(LastMode(), Mode::kNominal);
   ctrl_->TriggerEstop();
-  for (int k = 0; k < 10; ++k) {  // the hold: waiting, models updated, logs written
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(10, worst);  // the hold: waiting, models updated, logs written
   ASSERT_EQ(LastMode(), Mode::kWaiting);
   // The clear onto a pitched base: the guard refuses, the controller waits;
   // then the base comes up and the first passing tick latches.
@@ -82,26 +86,20 @@ TEST_F(LocomotionAlloc, EveryTickPathAllocatesNothing) {
   pose[4] = std::sin(0.5 * 0.7);
   pose[6] = std::cos(0.5 * 0.7);
   ctrl_->ClearEstop();
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(10, worst);
   ASSERT_EQ(LastMode(), Mode::kWaiting);
   ASSERT_NE(ctrl_->LastDiag().pose_guard_mask, 0U);
   pose[4] = 0.0;
   pose[6] = 1.0;
-  worst = std::max(worst, GatedTick(false));  // the guard passes: the latch
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(11, worst);  // the guard passes: the latch, then nominal
   ASSERT_EQ(LastMode(), Mode::kNominal);
   EXPECT_EQ(worst, 0U);
 }
 
-// The MPC path: the state write, the sample, the plausibility check, the plan
-// copy and the contact mask, refused plans answered by the plan before them,
-// then the plan lost and the pose re-latched. The
-// plans come from a stub on the MPC thread (the gate counts the ticking thread
-// only).
+// The MPC path: state write, sample, plausibility check, plan copy and contact
+// mask; refused plans answered by the plan before them, then the plan lost and
+// the pose re-latched. Plans come from a stub on the MPC thread (the gate counts
+// the ticking thread only).
 TEST_F(LocomotionAlloc, TheMpcPathAllocatesNothing) {
   Configure(MpcConfig(), rclcpp::NodeOptions{}, "test_locomotion_mpc_alloc");
   StandingStub* const s = SpawnStandingStub(*ctrl_);
@@ -109,33 +107,23 @@ TEST_F(LocomotionAlloc, TheMpcPathAllocatesNothing) {
   Activate();
   MakeStanding();
   // Until the first stand, outside the gate (the plan arrives from another thread).
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
-  ASSERT_EQ(ctrl_->Source(), LocomotionController::ReferenceSource::kStand);
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
+  ASSERT_EQ(ctrl_->Source(), Source::kStand);
   std::size_t worst = 0;
-  for (int k = 0; k < 30; ++k) {
-    worst = std::max(worst, GatedTick(false));
-  }
-  EXPECT_EQ(ctrl_->Source(), LocomotionController::ReferenceSource::kStand);
+  GatedTicks(30, worst);
+  EXPECT_EQ(ctrl_->Source(), Source::kStand);
   s->joint_offset = 1e3;  // every new plan refused: held, then aged out (still: re-latched)
   GatedTickUntil(
-      [this] {
-        return ctrl_->LastDiag().plan_holds > 0 &&
-               ctrl_->Source() == LocomotionController::ReferenceSource::kIdle;
-      },
+      [this] { return ctrl_->LastDiag().plan_holds > 0 && ctrl_->Source() == Source::kIdle; },
       worst);
   EXPECT_GT(ctrl_->LastDiag().plan_holds, 0U);
-  EXPECT_EQ(ctrl_->Source(), LocomotionController::ReferenceSource::kIdle);
+  EXPECT_EQ(ctrl_->Source(), Source::kIdle);
   s->joint_offset = 0.0;
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
   s->fail = true;  // the plan ages out (max_policy_age_s): the fall back and the re-latch
-  GatedTickUntil([this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kIdle; },
-                 worst);
-  for (int k = 0; k < 20; ++k) {  // the re-latched pose, still under the gate
-    worst = std::max(worst, GatedTick(false));
-  }
-  EXPECT_EQ(ctrl_->Source(), LocomotionController::ReferenceSource::kIdle);
+  GatedTickUntil([this] { return ctrl_->Source() == Source::kIdle; }, worst);
+  GatedTicks(20, worst);  // the re-latched pose, still under the gate
+  EXPECT_EQ(ctrl_->Source(), Source::kIdle);
   EXPECT_EQ(worst, 0U);
 }
 
@@ -163,8 +151,8 @@ TEST_F(LocomotionAlloc, TheSaturatedPlanPathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
-// The observed contact on the tick: the observer, the gate, the anchor gains
-// and the re-latch, through a wait for the load and an early contact.
+// The observed contact on the tick (observer, gate, anchor gains, re-latch),
+// through a wait for the load and an early contact.
 TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   YAML::Node cfg = MpcConfig();
   YAML::Node co = cfg["contact_observation"];
@@ -216,8 +204,7 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
     return [this, mask] { return ctrl_->LastDiag().contact_mask == mask; };
   };
   const auto phase1 = [this] { return (ctrl_->LastDiag().contact_phases >> 4) & 0xF; };
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
   s->mask = 0b01U;
   force(1, 0.0);
   ASSERT_TRUE(until(applied(0b01U)));
@@ -237,9 +224,9 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
-// The residual observer on the tick: the momentum update, the touch, the
-// warm-up, the wrench solve and the debounce, through a stale tick (the
-// reseed), a swing and a restarted stream.
+// The residual observer on the tick (momentum update, touch, warm-up, wrench
+// solve, debounce), through a stale tick (the reseed), a swing and a restarted
+// stream.
 TEST_F(LocomotionAlloc, TheResidualObserverPathAllocatesNothing) {
   YAML::Node cfg = MpcConfig();
   YAML::Node co = cfg["contact_observation"];
@@ -260,30 +247,25 @@ TEST_F(LocomotionAlloc, TheResidualObserverPathAllocatesNothing) {
   for (int c = 0; c < body.num_channels; ++c) {
     body.efforts[static_cast<std::size_t>(c)] = 5.0 * std::sin(0.3 * c);
   }
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
   std::size_t worst = 0;
   GatedTickUntil([this] { return ctrl_->LastDiag().obs_seed_ticks > 20; }, worst);
   ASSERT_GT(ctrl_->LastDiag().obs_seed_ticks, 20);
   EXPECT_TRUE(std::isfinite(ctrl_->LastDiag().obs_fz[0])) << "the solve ran";
   worst = std::max(worst, GatedTick(/*stale=*/true));  // no state: the reseed
-  for (int k = 0; k < 20; ++k) {                       // the warm-up and the verdicts after
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(20, worst);                               // the warm-up and the verdicts after
   s->mask = 0b01U;
   GatedTickUntil([this] { return ctrl_->LastDiag().contact_mask == 0b01U; }, worst);
   s->mask = 0b11U;
   GatedTickUntil([this] { return ctrl_->LastDiag().contact_mask == 0b11U; }, worst);
   ctrl_->TriggerEstop();  // the stream restarts: the gate's and the observer's reset
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, GatedTick(false));
-  }
+  GatedTicks(10, worst);
   EXPECT_EQ(worst, 0U);
 }
 
-// The MPC lock-step in the tick: the trigger (the state write, the request),
-// the delivery (the wait on the channel, the plan taken), the command filter's
-// step and the plain ticks between — all under the gate, on the stub.
+// The MPC lock-step in the tick: trigger (state write, request), delivery (wait
+// on the channel, plan taken), the command filter's step and the plain ticks
+// between, on the stub.
 TEST_F(LocomotionAlloc, TheMpcLockstepPathAllocatesNothing) {
   YAML::Node cfg = MpcConfig();
   cfg["mpc"]["sync"]["mode"] = "lockstep";
@@ -296,21 +278,17 @@ TEST_F(LocomotionAlloc, TheMpcLockstepPathAllocatesNothing) {
   ASSERT_NE(s, nullptr);
   Activate();
   MakeStanding();
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
   std::size_t worst = 0;
-  for (int k = 0; k < 2 * 35 + 7; ++k) {  // two periods: triggers, deliveries, command steps
-    worst = std::max(worst, GatedTick(false));
-  }
-  EXPECT_EQ(ctrl_->Source(), LocomotionController::ReferenceSource::kStand);
+  GatedTicks(2 * 35 + 7, worst);  // two periods: triggers, deliveries, command steps
+  EXPECT_EQ(ctrl_->Source(), Source::kStand);
   EXPECT_GE(ctrl_->LastDiag().mpc_wait_count, 2U) << "the deliveries waited under the gate";
   EXPECT_EQ(worst, 0U);
 }
 
-// The inekf source in the tick: the start on the activation tick, nominal
-// steps, a held then stale IMU (degraded, the latch), the reset and the
-// re-latch, a restart of the estimate after the latch (the epoch fault), the
-// E-STOP's waiting ticks, and an estimate that cannot start (the timeout).
+// The inekf source in the tick: start on activation, nominal steps, held then
+// stale IMU (degraded, latch), reset and re-latch, a restart of the estimate
+// (epoch fault), E-STOP waiting ticks, and a start that times out.
 TEST_F(LocomotionAlloc, TheInekfSourcePathsAllocateNothing) {
   YAML::Node cfg = YAML::Clone(ShippedConfig());
   cfg["estimator"]["source"] = "inekf";
@@ -334,31 +312,26 @@ TEST_F(LocomotionAlloc, TheInekfSourcePathsAllocateNothing) {
     return gate.count();
   };
   std::size_t worst = gated(1);  // the activation tick: the start and the latch
+  const auto gated_ticks = [&](int ticks, uint64_t advance) {
+    for (int k = 0; k < ticks; ++k) {
+      worst = std::max(worst, gated(advance));
+    }
+  };
   ASSERT_EQ(LastMode(), Mode::kNominal);
-  for (int k = 0; k < 50; ++k) {
-    worst = std::max(worst, gated(1));
-  }
+  gated_ticks(50, 1);
   const int n = cfg_["fault"]["max_source_bad_ticks"].as<int>();
-  for (int k = 0; k < n + 6; ++k) {  // held, stale, degraded, the latch
-    worst = std::max(worst, gated(0));
-  }
+  gated_ticks(n + 6, 0);  // held, stale, degraded, the latch
   ASSERT_EQ(LastMode(), Mode::kFault);
   ctrl_->ResetFault();
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, gated(1));
-  }
+  gated_ticks(10, 1);
   ASSERT_EQ(LastMode(), Mode::kNominal);
   worst = std::max(worst, gated(11));  // a gap: the estimate restarts, the epoch fault
   ASSERT_EQ(LastMode(), Mode::kFault);
   ctrl_->ResetFault();
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, gated(1));
-  }
+  gated_ticks(10, 1);
   ASSERT_EQ(LastMode(), Mode::kNominal);
   ctrl_->TriggerEstop();
-  for (int k = 0; k < 10; ++k) {
-    worst = std::max(worst, gated(1));
-  }
+  gated_ticks(10, 1);
   ASSERT_EQ(LastMode(), Mode::kWaiting);
   state_.devices[kBody].imu[0][0] = 0.1;  // shaking: a restart cannot start again
   worst = std::max(worst, gated(11));
@@ -370,9 +343,9 @@ TEST_F(LocomotionAlloc, TheInekfSourcePathsAllocateNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
-// The T-tier log on the tick: bound handle, the moment lane, both soles and
-// the base fresh, then each lane stale — the fill and the push allocate
-// nothing (the file opens on the drain timer, off the tick).
+// The T-tier log on the tick (bound handle, moment lane, soles and base fresh,
+// then each lane stale): fill and push allocate nothing (the file opens on the
+// drain timer).
 TEST_F(LocomotionAlloc, TheTruthLogPathAllocatesNothing) {
   const YAML::Node cfg = ShippedConfig();
   ConfigureWithDevices(cfg, ShippedLaneDevices(cfg), rclcpp::NodeOptions{},
@@ -405,9 +378,8 @@ TEST_F(LocomotionAlloc, TheTruthLogPathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
-// The external wrench lane: the subscription callback (the message is built
-// before the gate, as the executor hands it over) and the tick that copies it
-// into the truth log.
+// The external wrench lane: the subscription callback (message built before the
+// gate, as the executor hands it over) and the tick that copies it into the log.
 TEST_F(LocomotionAlloc, TheExternalWrenchPathAllocatesNothing) {
   YAML::Node cfg = YAML::Clone(ShippedConfig());
   cfg["external_wrench"]["topic"] = "sim/external_wrench";
@@ -436,9 +408,8 @@ TEST_F(LocomotionAlloc, TheExternalWrenchPathAllocatesNothing) {
   EXPECT_EQ(worst, 0U);
 }
 
-// velocity_command.type joy: the tick under the Joy configuration, and the Joy
-// subscription callback itself (the mapping is a fixed table from configure;
-// the message is built before the gate, as the executor hands it over).
+// velocity_command.type joy: the tick under it and the Joy callback itself (the
+// message built before the gate).
 TEST_F(LocomotionAlloc, TheJoyCommandPathAllocatesNothing) {
   YAML::Node cfg = MpcConfig();
   SetJoyCommand(cfg);
@@ -448,8 +419,7 @@ TEST_F(LocomotionAlloc, TheJoyCommandPathAllocatesNothing) {
   ASSERT_NE(s, nullptr);
   Activate();
   MakeStanding();
-  ASSERT_TRUE(TickUntil(
-      [this] { return ctrl_->Source() == LocomotionController::ReferenceSource::kStand; }));
+  ASSERT_TRUE(TickUntilSource(Source::kStand));
   sensor_msgs::msg::Joy pressed;
   pressed.axes.assign(6, 0.0F);
   pressed.buttons.assign(21, 0);

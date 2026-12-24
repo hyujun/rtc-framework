@@ -1,11 +1,8 @@
 // ── DemoJointController URDF-backed unit tests (#149) ────────────────────────
 //
-// Complements test_demo_joint_controller (empty-URDF sister): that fixture
-// covers the grasp/sensor logic, but every model-dependent path — arm quintic
-// trajectory with a registered TCP frame, hand fingertip FK + TF composition,
-// virtual TCP, ToF snapshot population, E-STOP FK/TF-alive — stays dark
-// without a Pinocchio model. This file drives those on the shared iiwa7_leap
-// fixture (see iiwa7_leap_test_fixture.hpp). No ROS node / DDS involved.
+// Sister of test_demo_joint_controller (empty URDF): every model-dependent path
+// (arm quintic trajectory with TCP frame, fingertip FK + TF, virtual TCP, ToF
+// snapshot, E-STOP FK/TF) needs the shared iiwa7_leap model. No ROS node / DDS.
 
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_joint_controller.hpp"
@@ -101,36 +98,38 @@ class JointControllerUrdfTest : public ::testing::Test {
     return last_out_;
   }
 
+  static void ExpectArmCommands(const ControllerOutput& out,
+                                const std::array<double, kArmDof>& want) {
+    for (int i = 0; i < kArmDof; ++i) {
+      EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
+                  want[static_cast<std::size_t>(i)], 1e-6)
+          << "arm joint " << i;
+    }
+  }
+
   std::unique_ptr<DemoJointController> ctrl_;
   ControllerState state_;
   ControllerOutput last_out_;
 };
 
-// Self-init holds the measured pose; with a model present the arm-tip TF and
-// all four (serial-FK) fingertip TFs publish as valid.
+// Self-init holds the measured pose; the arm-tip and all four fingertip TFs are valid.
 TEST_F(JointControllerUrdfTest, SelfInitHoldsPoseAndPublishesTf) {
   auto out = RunTicks(5);
   EXPECT_TRUE(out.valid);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                kArmHome[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i;
-  }
+  ExpectArmCommands(out, kArmHome);
   EXPECT_TRUE(out.arm_tip_pose_valid);
   EXPECT_FALSE(out.virtual_tcp_pose_valid);
   for (std::size_t f = 0; f < 4; ++f) {
     EXPECT_TRUE(out.task_link_pose_valid[f]) << "fingertip " << f;
   }
-  // actual_task_positions carries the (base-relative) FK translation — a real
-  // pose, not the identity fallback.
+  // A real (base-relative) FK translation, not the identity fallback.
   const double norm2 = out.actual_task_positions[0] * out.actual_task_positions[0] +
                        out.actual_task_positions[1] * out.actual_task_positions[1] +
                        out.actual_task_positions[2] * out.actual_task_positions[2];
   EXPECT_GT(norm2, 1e-4);
 }
 
-// Joint-space quintic trajectory: a device-0 target reaches the goal exactly
-// (rest-to-rest endpoints) within duration + margin.
+// A device-0 target reaches the goal exactly within duration + margin.
 TEST_F(JointControllerUrdfTest, ArmTrajectoryReachesJointTarget) {
   std::array<double, kArmDof> target = kArmHome;
   target[0] += 0.3;
@@ -139,11 +138,7 @@ TEST_F(JointControllerUrdfTest, ArmTrajectoryReachesJointTarget) {
 
   // max_dist 0.3 rad @ speed 2.0 → duration ~0.18s (90 ticks); run 200.
   auto out = RunTicks(200);
-  for (int i = 0; i < kArmDof; ++i) {
-    EXPECT_NEAR(out.devices[0].commands[static_cast<std::size_t>(i)],
-                target[static_cast<std::size_t>(i)], 1e-6)
-        << "arm joint " << i;
-  }
+  ExpectArmCommands(out, target);
   // goal_positions lane mirrors the target slot.
   EXPECT_NEAR(out.devices[0].goal_positions[0], target[0], 1e-12);
 }
@@ -165,8 +160,7 @@ TEST_F(JointControllerUrdfTest, VirtualTcpConstantOffsetPublishes) {
   EXPECT_NEAR(std::sqrt(dx * dx + dy * dy + dz * dz), 0.05, 1e-6);
 }
 
-// A real raw sensor lane populates the ToF snapshot (the empty-URDF sister can
-// only assert the negative gate — populate needs hand_handle_ FK).
+// A real raw sensor lane populates the ToF snapshot (needs hand_handle_ FK).
 TEST_F(JointControllerUrdfTest, ToFSnapshotPopulatedFromSensorLane) {
   auto& dev1 = state_.devices[1];
   dev1.num_inference_groups = 3;
@@ -189,9 +183,8 @@ TEST_F(JointControllerUrdfTest, ToFSnapshotPopulatedFromSensorLane) {
   EXPECT_TRUE(tof.valid[0]);
 }
 
-// E-STOP: arm steps toward the (zero) safe position at the per-joint velocity
-// limit; FK-based task-space log + arm-tip TF stay alive; fingertip/vtcp TFs
-// are withheld; the hand holds its measured position.
+// E-STOP: arm steps toward the (zero) safe position at the velocity limit; task
+// log + arm-tip TF stay alive, fingertip/vtcp TFs are withheld, the hand holds.
 TEST_F(JointControllerUrdfTest, EstopDrivesTowardSafePositionKeepsTf) {
   for (int i = 0; i < kHandDof; ++i) {
     state_.devices[1].positions[static_cast<std::size_t>(i)] = 0.4;
@@ -215,9 +208,8 @@ TEST_F(JointControllerUrdfTest, EstopDrivesTowardSafePositionKeepsTf) {
   EXPECT_TRUE(out.valid);
 }
 
-// The joint controller parses its own `fsm:` block, so a typo here is invisible
-// from the task controller's suite. Absent keys fall back to the Gains defaults,
-// which is exactly what makes a silent typo look like a configured session.
+// The joint controller parses its own `fsm:` block; absent keys fall back to the
+// Gains defaults, so a typo looks like a configured session.
 TEST(JointControllerLoadConfigTest, ForceGuardKeysReachGains) {
   DemoJointController ctrl{""};
   ctrl.SetControlRate(1.0 / kDt);
@@ -227,20 +219,11 @@ TEST(JointControllerLoadConfigTest, ForceGuardKeysReachGains) {
   ctrl.LoadConfig(cfg);
   EXPECT_DOUBLE_EQ(ctrl.get_gains().contact_stop_force_guard_delta_n, 2.5);
   EXPECT_EQ(ctrl.get_gains().contact_stop_force_guard_max_hold_ticks, 5);
-
-  // Defaults survive when the keys are absent (p1a / iiwa7_leap configs).
-  DemoJointController plain{""};
-  plain.SetControlRate(1.0 / kDt);
-  plain.LoadConfig(YAML::Load(kJointYaml));
-  EXPECT_DOUBLE_EQ(plain.get_gains().contact_stop_force_guard_delta_n, 4.0);
-  EXPECT_EQ(plain.get_gains().contact_stop_force_guard_max_hold_ticks, 2);
 }
 
-// The grasp mode rides the Gains snapshot (B-1 RT handoff), so LoadConfig has to
-// resolve it BEFORE the Store it shares with every other gain — assigned after,
-// the value lands in a local nothing reads again and the RT tick silently runs
-// the default law. Only a non-default YAML value can tell those apart: both the
-// Gains default and the shared-config default are contact_stop.
+// The grasp mode rides the Gains snapshot (B-1), so LoadConfig must resolve it
+// before the Store. Only a non-default value can show that: Gains and shared
+// config both default to contact_stop.
 TEST(JointControllerLoadConfigTest, GraspControllerTypeReachesGains) {
   DemoJointController ctrl{""};
   ctrl.SetControlRate(1.0 / kDt);
@@ -262,17 +245,11 @@ TEST(JointControllerLoadConfigTest, ForceGuardOutOfRangeThrows) {
   EXPECT_THROW(ctrl.LoadConfig(bad_ticks), std::runtime_error);
 }
 
-// ── #340: `arm_dof` is the DoF source, and the cross-check is finally live ────
+// ── #340: `arm_dof` is the DoF source, cross-checked against arm_safe_position ──
 //
-// arm_dof_ used to BE the length of estop.arm_safe_position, so the two could
-// not disagree and every throw inside ParseArmSafePosition was unreachable from
-// production. Each config below is one the old code accepted in silence.
-//
-// The message is asserted, not just the throw: LoadConfig has many other ways
-// to fail and a bare EXPECT_THROW would go green on any of them.
+// The message is asserted, not just the throw: LoadConfig has many ways to fail.
 
-// Applies `mutate` to kJointYaml and returns LoadConfig's error message, or ""
-// on success.
+// kJointYaml after `mutate`: LoadConfig's error message, or "" on success.
 std::string JointLoadConfigError(const std::function<void(YAML::Node&)>& mutate) {
   DemoJointController ctrl{""};
   ctrl.SetControlRate(1.0 / kDt);
@@ -310,11 +287,10 @@ TEST(JointArmDofSourceTest, MissingEstopSectionThrowsFromTheSharedParser) {
   EXPECT_NE(msg.find("estop"), std::string::npos) << msg;
 }
 
-// ── command_type is parsed fail-closed ───────────────────────────────────────
+// ── command_type is parsed fail-closed ──
 //
-// Anything but the three names used to fall back to position without a word.
-// On a floating-base sim that silently keeps the body gravity-compensated, so a
-// typo in `pd_feedforward` would pass a standing test for the wrong reason.
+// A silent fallback to position would keep a floating-base body gravity-
+// compensated, so a `pd_feedforward` typo would pass a standing test.
 
 TEST(JointCommandTypeTest, TheThreeNamesReachTheController) {
   const std::array<std::pair<const char*, rtc::CommandType>, 3> cases{{

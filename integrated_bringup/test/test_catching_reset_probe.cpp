@@ -1,15 +1,10 @@
-// ── The catching controller's reset table, checked at run time ──────────────
+// The catching controller's reset table, checked at run time.
 //
 // test_catching_reset_table.py proves every RT-owned member HAS a row in the
-// header's reset table. This proves the rows are TRUE: every member is set to
-// a value no reset would produce ("poisoned"), a reset runs, and each member
-// must then be exactly what its row says — put back by that reset, or left
-// alone because it is exempt from it. A member the table claims is reset but
-// the function forgot is red here; so is one the table calls exempt that the
-// function quietly clears.
-//
-// It reads and writes private state, which is what the probe is for: it is
-// the header's one test-only friend.
+// header's reset table; this proves the rows are TRUE. Every member is poisoned,
+// a reset runs, and each must be what its row says: put back, or left alone
+// because exempt. Private state is reached through the header's one test-only
+// friend.
 
 #include "integrated_bringup/controllers/demo_catching_controller.hpp"
 
@@ -238,14 +233,14 @@ class DemoCatchingControllerResetProbe {
     Rearm();
     auto& c = c_;
 
-    // ── R rows: the trial scope (shared with RETREAT → IDLE), plus what only
-    // the re-arm may claim — the arm is at rest at the wait pose ──
+    // R rows: the trial scope (shared with RETREAT → IDLE), plus what only the
+    // re-arm may claim — the arm is at rest at the wait pose.
     ExpectTrialScopeReset();
     EXPECT_EQ(c.arm_qd_cmd_[0], 0.0);
     EXPECT_FALSE(c.homing_);
     EXPECT_TRUE(c.homing_done_) << "RETREAT ends at the wait pose";
 
-    // ── Exempt from R: untouched ──
+    // Exempt from R: untouched.
     EXPECT_EQ(c.arm_hold_.width, 3) << "the latch is the activation's, not the trial's";
     EXPECT_EQ(c.hand_hold_.width, 2);
     EXPECT_EQ(c.hand_target_width_, 2);
@@ -375,52 +370,38 @@ using integrated_bringup::DemoCatchingController;
 using integrated_bringup::DemoCatchingControllerResetProbe;
 using Probe = DemoCatchingControllerResetProbe;
 
-// ── ResetForRearm (RETREAT → ARMED) ─────────────────────────────────────────
+/// A fresh controller and the probe on it.
+struct Rig {
+  DemoCatchingController ctrl{""};
+  Probe p{ctrl};
+};
 
 TEST(CatchingResetProbe, ResetForRearmPutsBackItsRowsAndLeavesItsExemptions) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckRearm();
+  Rig{}.p.CheckRearm();
 }
-
-// ── ResetTrialState (activation / E-STOP / explicit) ────────────────────────
 
 TEST(CatchingResetProbe, ResetTrialStatePutsBackEveryTrialRow) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckTrialReset();
+  Rig{}.p.CheckTrialReset();
 }
 
-// ── RETREAT → IDLE (a disarm or a release timeout on the return) ────────────
-
 TEST(CatchingResetProbe, RetreatToIdlePutsBackTheTrialButDoesNotClaimTheWaitPose) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckIdleFromRetreat();
+  Rig{}.p.CheckIdleFromRetreat();
 }
 
 TEST(CatchingResetProbe, IdleEnteredFromArmedResetsNoTrialState) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckIdleFromArmedResetsNothing();
+  Rig{}.p.CheckIdleFromArmedResetsNothing();
 }
 
 TEST(CatchingResetProbe, AnEstopKeepsTheQpStreakAndResetsLeaveTheFaultRowsAlone) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckTheStreakAndTheFaultRowsAcrossResets();
+  Rig{}.p.CheckTheStreakAndTheFaultRowsAcrossResets();
 }
 
 TEST(CatchingResetProbe, AbortRetreatAndHoldEntriesDropTheirSegmentRows) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckTheSegmentRowsOnModeEntry();
+  Rig{}.p.CheckTheSegmentRowsOnModeEntry();
 }
 
 TEST(CatchingResetProbe, AnEstopResetLeavesTheModeToTheTable) {
-  DemoCatchingController ctrl{""};
-  Probe p(ctrl);
-  p.CheckEstopKeepsTheMode();
+  Rig{}.p.CheckEstopKeepsTheMode();
 }
 
 }  // namespace

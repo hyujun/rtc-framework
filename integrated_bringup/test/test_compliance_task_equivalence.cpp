@@ -1,60 +1,29 @@
 // ── DemoComplianceController ≡ DemoTaskController while the wrench is withheld
 //
-// Outside the §7 admittance lane the compliance controller is DemoTaskController
-// with renamed identifiers (#469 S2 made it as a copy), and while the external
-// wrench is withheld the law contributes nothing. On that input "identical
-// output on identical input" is the specification of everything it copied, and
-// this file is the only place that specification is checked.
+// Outside the §7 admittance lane the compliance controller is a renamed copy of
+// DemoTaskController (#469 S2), and with the external wrench withheld the law
+// contributes nothing: identical output on identical input is the specification
+// of everything it copied, checked only here.
 //
-// WHY IT HAS TO EXIST AT ALL. Adding a controller to this package breaks
-// nothing. Every per-controller suite here — the device-readability gate, the
-// gate-closure diagnostic, the activation-generation gate, the momentum-observer
-// embedding, the shipped-config lint — enumerates its controller names by hand,
-// so a new controller is not covered, not counted, and not failed until someone
-// lists it. A rename that silently changed which YAML key is read, a source
-// file left out of CMakeLists, a constant that kept pointing at the sibling's
-// value: all of those ship green. When this controller was added, the
-// package's existing tests executed none of its lines.
+// Needed because adding a controller breaks nothing: the per-controller suites
+// enumerate controller names by hand, so a rename that changed which YAML key is
+// read or a source left out of CMakeLists ships green. Equivalence composes with
+// those suites (they assert DemoTaskController is right in scenario S, this file
+// that compliance does the SAME in S), so the tick programs transcribe their
+// scenarios: narrow device, invalid device, E-STOP ramp, mid-flight target,
+// fingertip contact. Where those suites also list demo_compliance they watch what
+// the copy does NOT share; this file does not cover that.
 //
-// WHY EQUIVALENCE RATHER THAN A COPY OF EACH OF THOSE FIVE SUITES. Because
-// equivalence composes with them for free. Each of those suites asserts,
-// absolutely, that DemoTaskController does the right thing in scenario S; this
-// file asserts that DemoComplianceController does the SAME thing in scenario S.
-// The conjunction is the absolute property, for every S this file replays —
-// which is why the tick programs below are not a happy path but a transcription
-// of those suites' scenarios: a narrow device, an invalid device, an E-STOP
-// ramp, a target applied mid-flight, a fingertip in contact.
+// Compared (narrowed by the law, #469 S3):
+//   * config, minus the blocks and three renamed gains the compliance controller
+//     owns, each with its own assertion here;
+//   * behaviour WHILE THE WRENCH IS WITHHELD — RunAndCompare asserts the
+//     withholding, or this would go vacuous once the fixture gains a grasp.
+// The law itself: test_compliance_admittance_coupling.cpp.
 //
-// Those suites also list demo_compliance by hand, for a different job: the
-// places where the copy is not a copy — a lane the law makes this controller's
-// own, or a contract that must hold whatever the law does to the arm — and
-// each such case's comment says which. They are not duplicates of this file,
-// and this file does not cover what they watch.
-//
-// WHAT IS COMPARED. The law (#469 S3) narrowed this file rather than retiring
-// it — the copy would otherwise go unobserved:
-//
-//   * the config comparison, minus the blocks and the three renamed gains the
-//     compliance controller owns, each of which has its own assertion here;
-//   * the behavioural comparison, restricted to "WHILE THE WRENCH IS WITHHELD".
-//     The admittance integrator is a no-op on a zero wrench and the tick skips
-//     the pose composition entirely when the law contributes nothing, so those
-//     programs must be bit-identical — and RunAndCompare ASSERTS the
-//     withholding rather than relying on a fixture that happens not to produce
-//     a pull estimate. Without that assertion this file would go quietly
-//     vacuous the day someone gives the fixture a grasp.
-//
-// What the law itself does lives in test_compliance_admittance_coupling.cpp.
-//
-// COMPARISON IS BITWISE, not near-equal. On the replayed programs the lanes
-// this controller owns are inert — the wrench is withheld, the shipped
-// `joint_limit_margin` is the core default 0, and no §7 fault is raised — so
-// both controllers compute the same values from the same input, and every
-// double must match to the last bit. That makes those lanes a precondition
-// here, not something this file tests (their own suites do). A tolerance would
-// silently absorb exactly the small divergence a bad rename produces. Bitwise
-// also makes NaN == NaN, which matters because "both produce NaN here" is a
-// legitimate equivalence and `==` would call it a difference.
+// Comparison is BITWISE: the owned lanes are inert here (wrench withheld,
+// `joint_limit_margin` 0, no §7 fault), so every double must match; a tolerance
+// would absorb the small divergence a bad rename produces. Also NaN == NaN.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "iiwa7_leap_test_fixture.hpp"
 #include "integrated_bringup/controllers/demo_compliance_controller.hpp"
@@ -113,11 +82,9 @@ using integrated_bringup::testfx::ShippedControllerNode;
 // reads it. Updated together with that list, never on its own.
 constexpr std::size_t kExpectedControllerOutputSize = 41944;
 
-// The three shipped profiles. Only iiwa7_leap gets the behavioural half — it is
-// the profile the URDF fixture models — so the other two are held by the config
-// comparison alone. That asymmetry is deliberate and stated rather than hidden:
-// a ur5e-shaped fixture would be a second model harness for a comparison that,
-// by construction, never exercises the law.
+// Only iiwa7_leap gets the behavioural half (the URDF fixture models it); the
+// other two are held by the config comparison alone.
+
 constexpr std::array<const char*, 3> kProfiles = {"iiwa7_leap", "ur5e_p1a", "ur5e_p1b"};
 
 // ── Bitwise field-by-field output comparison ─────────────────────────────────
@@ -152,8 +119,7 @@ template <std::size_t N>
   return ::testing::AssertionSuccess();
 }
 
-// Every field of DeviceOutput, named. A loop over raw bytes would be shorter and
-// would also compare padding, which is uninitialised and free to differ.
+// Every field named: a byte loop would also compare uninitialised padding.
 ::testing::AssertionResult SameDevice(const DeviceOutput& a, const DeviceOutput& b, int d) {
   const std::string p = "devices[" + std::to_string(d) + "].";
   if (a.num_channels != b.num_channels) {
@@ -198,8 +164,7 @@ template <std::size_t N>
   if (a.command_type != b.command_type) {
     return ::testing::AssertionFailure() << "command_type";
   }
-  // Every slot, not just num_devices of them: a controller that writes a device
-  // it does not declare is a divergence worth seeing.
+  // Every slot: writing an undeclared device is a divergence too.
   for (int d = 0; d < ControllerOutput::kMaxDevices; ++d) {
     const auto r = SameDevice(a.devices[static_cast<std::size_t>(d)],
                               b.devices[static_cast<std::size_t>(d)], d);
@@ -225,17 +190,11 @@ template <std::size_t N>
   if (a.virtual_tcp_pose_valid != b.virtual_tcp_pose_valid) {
     return ::testing::AssertionFailure() << "virtual_tcp_pose_valid";
   }
-  {
-    const auto r = SamePose(a.arm_tip_pose, b.arm_tip_pose, "arm_tip_pose");
-    if (!r) {
-      return r;
-    }
+  if (const auto r = SamePose(a.arm_tip_pose, b.arm_tip_pose, "arm_tip_pose"); !r) {
+    return r;
   }
-  {
-    const auto r = SamePose(a.virtual_tcp_pose, b.virtual_tcp_pose, "virtual_tcp_pose");
-    if (!r) {
-      return r;
-    }
+  if (const auto r = SamePose(a.virtual_tcp_pose, b.virtual_tcp_pose, "virtual_tcp_pose"); !r) {
+    return r;
   }
   for (std::size_t i = 0; i < a.task_link_poses.size(); ++i) {
     if (a.task_link_pose_valid[i] != b.task_link_pose_valid[i]) {
@@ -252,9 +211,7 @@ template <std::size_t N>
 
 // ── Tick programs ────────────────────────────────────────────────────────────
 
-// One tick's worth of stimulus. Both controllers receive the identical struct,
-// so a scenario is data rather than two hand-written call sequences that could
-// drift apart and make the comparison vacuous.
+// One tick's stimulus, identical for both controllers.
 struct Tick {
   int arm_channels{kArmDof};  ///< < kArmDof exercises the device-readability gate
   bool arm_valid{true};       ///< false exercises the F5 device-validity gate
@@ -265,8 +222,7 @@ struct Tick {
   std::vector<double> hand_target{};  ///< non-empty → SetDeviceTarget(1, ·)
 };
 
-// Apply the controller-level half of a tick. Templated because the two classes
-// share no base that exposes these — which is itself the point of the copy.
+// Templated: the two classes share no base exposing these.
 template <class Ctrl>
 void ApplyTick(Ctrl& ctrl, const Tick& t) {
   if (t.estop != ctrl.IsEstopped()) {
@@ -284,10 +240,8 @@ void ApplyTick(Ctrl& ctrl, const Tick& t) {
   }
 }
 
-// Build the state for a tick, carrying `arm_meas` forward as the closed-loop
-// measurement. The loop is closed from the TASK controller's command: both
-// controllers are fed the same state either way, and any tick where that is not
-// true has already failed the comparison.
+// State for a tick, with `arm_meas` as the measurement; the loop is closed from
+// the TASK command (any mismatch has already failed the comparison).
 ControllerState MakeTickState(const Tick& t, const std::array<double, kArmDof>& arm_meas,
                               std::uint64_t iteration) {
   ControllerState state = MakeIiwa7LeapState();
@@ -297,9 +251,7 @@ ControllerState MakeTickState(const Tick& t, const std::array<double, kArmDof>& 
   auto& dev0 = state.devices[0];
   dev0.num_channels = t.arm_channels;
   dev0.valid = t.arm_valid;
-  // Only the reported channels carry a measurement — an unreported joint must
-  // read back as a finite 0.0, which is what makes the narrow-device tick a real
-  // gate exercise instead of a full-width tick wearing a smaller number.
+  // An unreported joint reads 0.0, so the narrow tick really exercises the gate.
   dev0.positions = {};
   for (int i = 0; i < t.arm_channels && i < kArmDof; ++i) {
     dev0.positions[static_cast<std::size_t>(i)] = arm_meas[static_cast<std::size_t>(i)];
@@ -322,24 +274,26 @@ std::unique_ptr<Ctrl> BringUp(const YAML::Node& cfg) {
   ctrl->SetControlRate(1.0 / kDt);
   ctrl->LoadConfig(cfg);
   ctrl->SetDeviceNameConfigs(MakeIiwa7LeapDeviceConfigs());
-  // ACTIVATE, or every `arm_target` in the programs below is silently dropped by
-  // the #196 activation-generation gate (a target queued while Inactive is
-  // stale by definition) and the "nominal tracking" comparison is two arms
-  // holding still. Found by #469 S3's coupling fixture, which needed the arm to
-  // actually travel and did not get it.
+  // ACTIVATE, or the #196 activation-generation gate drops every `arm_target`
+  // and "nominal tracking" compares two arms holding still.
   const rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE,
                                          "inactive");
   EXPECT_EQ(ctrl->on_activate(inactive), rtc::RTControllerInterface::CallbackReturn::SUCCESS);
   return ctrl;
 }
 
+/// A profile's shipped controller node with the shared config merged in.
+YAML::Node MergedShipped(const std::string& profile, const char* controller) {
+  YAML::Node cfg = ShippedControllerNode(profile, controller);
+  MergeShippedShared(cfg, profile);
+  return cfg;
+}
+
 // Drive both controllers through the same program and compare every tick.
 void RunAndCompare(const std::vector<Tick>& program, const char* what) {
   const std::string profile = "iiwa7_leap";
-  YAML::Node task_cfg = ShippedControllerNode(profile, "demo_task_controller");
-  YAML::Node comp_cfg = ShippedControllerNode(profile, "demo_compliance_controller");
-  MergeShippedShared(task_cfg, profile);
-  MergeShippedShared(comp_cfg, profile);
+  const YAML::Node task_cfg = MergedShipped(profile, "demo_task_controller");
+  const YAML::Node comp_cfg = MergedShipped(profile, "demo_compliance_controller");
 
   auto task = BringUp<DemoTaskController>(task_cfg);
   auto comp = BringUp<DemoComplianceController>(comp_cfg);
@@ -358,12 +312,9 @@ void RunAndCompare(const std::vector<Tick>& program, const char* what) {
     const ControllerOutput a = task->Compute(state);
     const ControllerOutput b = comp->Compute(state);
 
-    // The precondition this whole comparison now rests on (#469 S3). These
-    // programs drive no grasp, so the pull adapter withholds and the compliance
-    // lane integrates nothing — which is the ONLY regime in which the two
-    // controllers are still expected to agree. If this fires, the fixture has
-    // grown a wrench source and the program belongs in the coupling suite, not
-    // in a looser tolerance here.
+    // Precondition (#469 S3): the only regime where the two must agree. If this
+    // fires the fixture grew a wrench source — the program belongs in the
+    // coupling suite, not in a looser tolerance.
     const auto probe = comp->GetComplianceProbeForTesting();
     ASSERT_FALSE(probe.status.valid)
         << what << ": tick " << k
@@ -376,8 +327,7 @@ void RunAndCompare(const std::vector<Tick>& program, const char* what) {
       return;  // one divergence is the finding; the rest is noise
     }
 
-    // Close the loop so the arm actually travels — a program that never moves
-    // compares two controllers holding still, which almost nothing can break.
+    // Close the loop so the arm actually travels.
     for (int i = 0; i < kArmDof && i < a.devices[0].num_channels; ++i) {
       arm_meas[static_cast<std::size_t>(i)] = a.devices[0].commands[static_cast<std::size_t>(i)];
     }
@@ -394,25 +344,19 @@ void Append(std::vector<Tick>& dst, const std::vector<Tick>& src) {
 
 // ── 1. The shipped configs are one config ───────────────────────────────────
 //
-// This is the half that covers ur5e_p1a and ur5e_p1b, and the half that fails
-// when someone tunes a gain in one file and not the other. Comparing the parsed
-// node rather than the file text is deliberate: the two files differ in comments
-// and in the top-level key by design, and neither of those is configuration.
-// Keys the compliance controller owns outright, excluded from the equality
-// above and covered instead by the tests after it. An exclusion with no
-// replacement assertion is a hole, which is why the list lives three lines from
-// the tests that fill it.
+// Covers ur5e_p1a / ur5e_p1b too. Parsed nodes, not text: comments and the
+// top-level key differ by design.
+// Keys the compliance controller owns, excluded from the equality and each
+// covered by the tests after it (an exclusion without one is a hole).
 constexpr std::array<const char*, 3> kComplianceOwnedKeys = {
     "external_wrench",  // no sibling equivalent — the whole point of the controller
     "pull_estimator",   // per-profile override, see the D-A8 test below
     "stiffness",        // §7.2 K_p^a — D-A3, see the hand-guiding test below
 };
 
-// The §7 keys that decide how the arm answers a pull, written out rather than
-// inherited from the core defaults. Owned outright as well — excluded by
-// WithoutComplianceOwnedKeys alongside the list above, and asserted by
-// EveryProfileWritesTheAdmittanceResponse and its two neighbours. Kept as a
-// separate list because those tests iterate it.
+// §7 keys deciding how the arm answers a pull, written out rather than inherited
+// from core defaults. Also excluded; asserted by
+// EveryProfileWritesTheAdmittanceResponse and its neighbours.
 constexpr std::array<const char*, 8> kAdmittanceResponseKeys = {
     "damping",                         // K_d
     "desired_inertia",                 // Λ_d
@@ -424,8 +368,7 @@ constexpr std::array<const char*, 8> kAdmittanceResponseKeys = {
     "degraded_recovery_time",          // read by LoadConfig, not the §7 parser
 };
 
-// ...and the ones inside `external_wrench`, which kComplianceOwnedKeys already
-// excludes whole — so nothing but the tests below says they are there.
+// ...and those inside the wholly-excluded `external_wrench`.
 constexpr std::array<const char*, 4> kWrenchResponseKeys = {
     "deadband",
     "filter_enabled",
@@ -433,12 +376,9 @@ constexpr std::array<const char*, 4> kWrenchResponseKeys = {
     "fadeout_time",
 };
 
-// The task gains, which the two files now SPELL differently (#469 D-A13): the
-// compliance controller uses the §7 schema's names because
-// ParseTaskAdmittanceParams reads its node and would otherwise parse a second,
-// unread copy of the same gain. Same physical quantity, same value — so these
-// are excluded from the textual comparison and re-asserted pairwise below,
-// which keeps the property that mattered (tune one file, the other fails).
+// Gains the two files SPELL differently (#469 D-A13): the compliance controller
+// uses the §7 names (ParseTaskAdmittanceParams reads its node). Excluded from
+// the textual comparison, re-asserted pairwise below.
 struct RenamedGain {
   const char* compliance;  ///< §7 spelling, what demo_compliance_controller.yaml says
   const char* task;        ///< CLIK spelling, what demo_task_controller.yaml says
@@ -450,12 +390,8 @@ constexpr std::array<RenamedGain, 3> kRenamedGains = {{
     {"nullspace_kp", "null_kp"},
 }};
 
-// The compliance controller owns ONE ENTRY inside `logs:` (#469 S4), not the
-// whole key. Excluding `logs` outright would be the easy move and would stop
-// comparing the other seven channels — the shipped instance names, the pull and
-// momentum lanes — which is most of what this equality is for. So only the
-// owned entry is dropped, and the test below asserts it is present here and
-// absent from the sibling.
+// Only ONE ENTRY of `logs:` is compliance-owned (#469 S4): excluding the key
+// would stop comparing the other channels.
 YAML::Node WithoutComplianceDiagLogEntry(const YAML::Node& logs) {
   YAML::Node out(YAML::NodeType::Sequence);
   for (const auto& entry : logs) {
@@ -468,9 +404,8 @@ YAML::Node WithoutComplianceDiagLogEntry(const YAML::Node& logs) {
   return out;
 }
 
-// `which` selects which half of each pair to strip, because the key to remove
-// differs per file — stripping both names from both nodes would hide a
-// compliance file that still carried the old spelling.
+// Strips only the file's own spelling of each pair, so a compliance file still
+// carrying the old one is not hidden.
 YAML::Node WithoutComplianceOwnedKeys(const YAML::Node& node, bool is_compliance) {
   YAML::Node out = YAML::Clone(node);
   for (const char* key : kComplianceOwnedKeys) {
@@ -504,12 +439,8 @@ TEST(ComplianceTaskEquivalence, ShippedConfigsAreTheSameConfig) {
 
 // ── 1b. What the excluded keys must say ─────────────────────────────────────
 
-// The renamed half of the exclusion. Both directions are asserted: the §7 name
-// must be present on the compliance side (a file that kept the old spelling
-// would leave the gain at the parser's default and this test would be the only
-// place that noticed), the CLIK name must be ABSENT there (both spellings in one
-// file is exactly the parsed-but-unread trap D-A13 exists to prevent), and the
-// values must match — which is what still fails when someone tunes one file.
+// §7 name present on the compliance side (else the parser default, silently),
+// CLIK name ABSENT there (parsed-but-unread trap, D-A13), values equal.
 TEST(ComplianceTaskEquivalence, RenamedGainsCarryTheSiblingsValues) {
   for (const char* profile : kProfiles) {
     const YAML::Node task = ShippedControllerNode(profile, "demo_task_controller");
@@ -528,11 +459,9 @@ TEST(ComplianceTaskEquivalence, RenamedGainsCarryTheSiblingsValues) {
   }
 }
 
-// The `logs:` half of the exclusion (#469 S4). Both directions again: the entry
-// must be here (without it the channel registers on no profile and a hardware
-// session ships with no compliance_diag.csv at all — a failure whose
-// only symptom is an absent file), and it must NOT be on the sibling, which has
-// no §7 law to describe and whose LoadConfig rejects the msg_type outright.
+// `logs:` half (#469 S4): the entry must be here (else no compliance_diag.csv,
+// whose only symptom is an absent file) and NOT on the sibling, whose LoadConfig
+// rejects the msg_type.
 TEST(ComplianceTaskEquivalence, EveryProfileOwnsTheDiagLaneAndTheSiblingDoesNot) {
   for (const char* profile : kProfiles) {
     const YAML::Node comp = ShippedControllerNode(profile, "demo_compliance_controller");
@@ -569,30 +498,18 @@ TEST(ComplianceTaskEquivalence, EveryProfileNamesTheOnlyImplementedWrenchSource)
               std::string(integrated_bringup::kPullEstimatorSourceName))
         << profile;
   }
-  // The task controller must NOT have grown one: a wrench source on a
-  // controller with no compliance law would be configuration nobody reads.
+  // No wrench source on a controller with no law: nobody would read it.
   for (const char* profile : kProfiles) {
     EXPECT_FALSE(ShippedControllerNode(profile, "demo_task_controller")["external_wrench"])
         << profile << ": demo_task_controller has no compliance law to feed";
   }
 }
 
-// #469 D-A8. The pull estimate this controller integrates must be a DELTA,
-// on every profile, however that profile configures the measurement lane for the
-// other three controllers.
-//
-// p1b is the case that forced the decision: its shared block ships
-// `use_baseline_subtraction: false` deliberately (it mirrors the control PC, and
-// #177 crit#4's plate rung needs the plate's weight to read as pull). Absolute-
-// with-offset is right for a measurement and wrong for this law — with K_p^a = 0
-// a constant offset integrates to constant velocity, so the compliant frame
-// walks to the displacement limit and stays there. The controller's own YAML
-// overrides it; demo_shared.yaml is untouched and the other three controllers
-// keep the setting they ship with.
-//
-// Asserted on the RESOLVED config rather than on p1b's override text, so a
-// fourth profile added later with the baseline off fails here instead of
-// silently inheriting the wrong regime.
+// #469 D-A8: the integrated pull estimate must be a DELTA on every profile.
+// With K_p^a = 0 a constant offset integrates to constant velocity up to the
+// displacement limit. p1b's shared block ships `use_baseline_subtraction: false`
+// on purpose (#177), so the controller's own YAML overrides it. Asserted on the
+// RESOLVED config so a new profile cannot silently inherit the wrong regime.
 TEST(ComplianceTaskEquivalence, EveryProfileGivesTheComplianceLaneABaselinedEstimate) {
   for (const char* profile : kProfiles) {
     const DemoSharedConfig comp = ResolvedShared(profile, "demo_compliance_controller");
@@ -601,46 +518,29 @@ TEST(ComplianceTaskEquivalence, EveryProfileGivesTheComplianceLaneABaselinedEsti
         << ": the compliance controller resolves to an absolute-with-offset pull estimate. Add "
            "`pull_estimator: {use_baseline_subtraction: true}` to its YAML — do NOT flip the "
            "shared block, which the other three controllers read.";
-    // With the baseline on, a gravity model would subtract the object weight
-    // twice (the snapshot already removed it).
+    // With the baseline on, a gravity model would subtract the weight twice.
     EXPECT_TRUE(comp.pull_estimator_params.gravity_force.isZero(0.0))
         << profile << ": gravity_force is non-zero while the baseline snapshot is on";
   }
 }
 
-// #469 D-A3 and D-A5, asserted on the RESOLVED §7 parse rather than on the YAML
-// text. Both are decisions about WHICH LAW RUNS, and both shipped for a while as
-// core defaults that read as plausible tunings — so a profile that merely omits
-// the key has to fail here instead of quietly inheriting the rejected behaviour.
+// #469 D-A3 / D-A5, on the RESOLVED §7 parse. Both decide WHICH LAW RUNS, so a
+// profile that omits the key must fail rather than inherit the core default.
 //
-// K_p^a = 0 IS THE LAW, not a gain. With a spring the steady state is a position
-// (the default K_p = 200 N/m puts a 1.4 N pull 7 mm from X_d, which on hardware
-// reads as "the controller did nothing"); with K_p = 0 it is a velocity, and
-// losing the grasp leaves the arm standing rather than snapping home. The
-// default is the wrong one of the two and nothing else in the build said so.
+// K_p^a = 0 IS THE LAW: with a spring the steady state is a position, without it
+// a velocity, and a lost grasp leaves the arm standing instead of snapping home.
 //
-// bias_calibration_samples = 0 IS AN INTERLOCK, not a sample count. The pull
-// baseline asserted directly above already removes the bias, so the default 100
-// removes it twice — and it also makes `bias_calibrated` conditional on the
-// source delivering 100 samples before it goes stale, which a grasp-gated source
-// owes nobody. When it does not, the §10.7 ramp is suspended AND
-// BIAS_CALIBRATING re-arms every tick: measured on p1b 2026-09-04 (`260904_1023`)
-// as alpha pinned at 0 for a whole 16.8 s activation with a live source.
+// bias_calibration_samples = 0 IS AN INTERLOCK: the pull baseline already removes
+// the bias, and `bias_calibrated` would wait on N samples a grasp-gated source
+// need not deliver before going stale — the §10.7 ramp then stays at alpha 0.
 TEST(ComplianceTaskEquivalence, EveryProfileShipsTheHandGuidingLawAndOneBiasRemoval) {
   for (const char* profile : kProfiles) {
     const YAML::Node node = ShippedControllerNode(profile, "demo_compliance_controller");
 
-    // PRESENCE ON THE TEXT, VALUE ON THE PARSE — and neither substitutes for the
-    // other. `ParseTaskAdmittanceParams`'s loaders return early on an absent
-    // node, so the value assertions below read a DEFAULT just as happily as a
-    // shipped one. They catch an omission today only because two of the three
-    // defaults (K_p = 200, 100 samples) happen to BE the rejected values — the
-    // moment either moves to what D-A3/D-A5 want, a profile that drops the line
-    // passes here in silence, and `ShippedConfigsAreTheSameConfig` cannot catch
-    // it either because both keys sit in kComplianceOwnedKeys. `payload_mass`
-    // has no such luck at all: its default already equals the shipped value, so
-    // this is the ONLY assertion in the build that can tell the key from its
-    // absence, and it is what makes writing it down worth the config surface.
+    // Presence on the text AND value on the parse: the §7 loaders return early on
+    // an absent node, so a value assertion also passes on a default, and these
+    // keys are excluded from ShippedConfigsAreTheSameConfig. `payload_mass`'s
+    // default equals the shipped value, so only presence can see its absence.
     ASSERT_TRUE(node["stiffness"])
         << profile
         << ": no `stiffness` key — K_p^a is whatever the core default is, and D-A3 is "
@@ -669,23 +569,16 @@ TEST(ComplianceTaskEquivalence, EveryProfileShipsTheHandGuidingLawAndOneBiasRemo
     EXPECT_EQ(config.wrench.payload_mass, 0.0)
         << profile << ": this wrench measures a force on the grasped object, not a tool load";
 
-    // The sibling must not have grown a §7.2 gain: it has no admittance law, so
-    // a `stiffness` key there would be parsed by nobody — the same
-    // written-and-never-read trap D-A13 covers for the renamed CLIK gains.
+    // The sibling has no admittance law to read a `stiffness` key.
     EXPECT_FALSE(ShippedControllerNode(profile, "demo_task_controller")["stiffness"])
         << profile << ": demo_task_controller has no §7.2 virtual dynamics to gain";
   }
 }
 
-// The rest of how the arm answers a pull, written out instead of inherited from
-// the core defaults — so a default moving in rtc_controllers cannot quietly
-// retune a shipped arm.
-//
-// PRESENCE IS THE LOAD-BEARING HALF, for the reason the test above gives, only
-// worse: every one of these ships AT its core default today, so a deleted line
-// parses to the identical struct and no value assertion could ever notice. The
-// value half asserts only what each key must be for the law to stay the law —
-// not the tuning, which is allowed to move.
+// The rest of the pull response, written out so a default moving in
+// rtc_controllers cannot quietly retune a shipped arm. PRESENCE is the
+// load-bearing half: every key ships AT its core default, so no value assertion
+// could notice a deleted line. Values assert only what keeps the law the law.
 TEST(ComplianceTaskEquivalence, EveryProfileWritesTheAdmittanceResponse) {
   for (const char* profile : kProfiles) {
     const YAML::Node node = ShippedControllerNode(profile, "demo_compliance_controller");
@@ -705,28 +598,23 @@ TEST(ComplianceTaskEquivalence, EveryProfileWritesTheAdmittanceResponse) {
     rtc::params::ParseTaskAdmittanceParams(node, params, config);
     const auto& law = params.admittance;
 
-    // The parser accepts K_d = 0 because it is legal beside a spring. With
-    // K_p = 0 (asserted above) there is no spring, and a zero-damped axis has no
-    // steady state: it accelerates until the velocity guard stops it.
+    // K_d = 0 is legal beside a spring; with K_p = 0 a zero-damped axis
+    // accelerates until the velocity guard.
     for (std::size_t i = 0; i < law.damping.size(); ++i) {
       EXPECT_GT(law.damping[i], 0.0) << profile << ": K_d[" << i << "] is not positive";
     }
-    // `<= 0` switches each of these guards OFF (the §7.5 idiom), so a 0 would
-    // read as the tightest setting and be no setting at all.
+    // `<= 0` switches these guards OFF (§7.5 idiom).
     EXPECT_GT(law.max_displacement_lin, 0.0) << profile << ": §7.4 linear box disabled";
     EXPECT_GT(law.max_displacement_ang, 0.0) << profile << ": §7.4 angular box disabled";
     EXPECT_GT(law.max_velocity_lin, 0.0) << profile << ": §7.5 linear ceiling disabled";
     EXPECT_GT(law.max_velocity_ang, 0.0) << profile << ": §7.5 angular ceiling disabled";
-    // No ramp steps the arm with the first force of every grasp (§10.7), and a
-    // zero fade drops a held force in one step instead of fading it (§10.6).
+    // No ramp steps the arm (§10.7); zero fade drops a held force at once (§10.6).
     EXPECT_GT(params.activation_ramp_time, 0.0) << profile << ": §10.7 ramp disabled";
     EXPECT_GT(params.wrench.timeout, 0.0) << profile;
     EXPECT_GT(params.wrench.fadeout_time, 0.0) << profile << ": §10.6 fade is a step";
 
-    // One low-pass, and it is the pull estimator's — the measurement that
-    // decided this is written in ur5e_p1b's YAML. With the conditioning filter
-    // off the core neither validates nor reads the two cutoffs, so writing them
-    // would ship settings that change nothing.
+    // One low-pass, the pull estimator's (see ur5e_p1b's YAML). With the filter
+    // off the core ignores the cutoffs, so none may be written.
     EXPECT_FALSE(config.wrench.filter_enabled)
         << profile << ": the pull wrench is low-passed a second time on top of the estimator";
     if (!config.wrench.filter_enabled) {
@@ -745,12 +633,9 @@ TEST(ComplianceTaskEquivalence, EveryProfileWritesTheAdmittanceResponse) {
   }
 }
 
-// ONE response across the three profiles, on purpose. The §7 law's behavioural
-// suite (test_compliance_admittance_coupling) drives iiwa7_leap only, so the ur5e
-// profiles' values are exercised by it only because they are these values. The
-// day a profile is tuned on its own hardware this fails — and that is exactly
-// when its numbers stop being covered by that suite, which deserves a decision
-// rather than a drift nobody sees.
+// ONE response across the profiles: the behavioural suite
+// (test_compliance_admittance_coupling) drives iiwa7_leap only, so ur5e values
+// are covered only by being equal. Tuning one profile should be a decision.
 TEST(ComplianceTaskEquivalence, TheThreeProfilesShipOneAdmittanceResponse) {
   const char* reference = kProfiles[0];
   const YAML::Node ref = ShippedControllerNode(reference, "demo_compliance_controller");
@@ -767,19 +652,16 @@ TEST(ComplianceTaskEquivalence, TheThreeProfilesShipOneAdmittanceResponse) {
   }
 }
 
-// Keys the §7 parser reads and this binding never uses. Each would be
-// configuration that changes nothing, and one would also say something false:
-//   * `integrate_from_measured` — the tick integrates the COMMAND and re-seeds it
-//     from the measurement only on hold (the fault block in
-//     compliance/compute.cpp), so the parser's `true` default already disagrees
-//     with what runs, and a written `true` would repeat that in the config;
-//   * `command_divergence_limit` — a joint-axis guard; this task-space binding
-//     sees the same event as `pose_error_limit` (#478);
-//   * `saturation_persist_time` — a torque-lane fault on a position lane;
-//   * `external_wrench.enabled` — must be true, which is the default (§7.1);
+// Keys the §7 parser reads and this binding never uses — configuration that
+// changes nothing:
+//   * `integrate_from_measured` — the tick integrates the COMMAND and re-seeds
+//     from measurement only on hold, so even the `true` default is not what runs;
+//   * `command_divergence_limit` — joint-axis guard; here it is
+//     `pose_error_limit` (#478);
+//   * `saturation_persist_time` — torque-lane fault on a position lane;
+//   * `external_wrench.enabled` — must be true, the default (§7.1);
 //   * `external_wrench.sensor_frame` / `payload_com` — the source hands over a
-//     base-frame force, so no sensor rotation is looked up, and there is no
-//     payload (`payload_mass: 0`) for a centre of mass to belong to.
+//     base-frame force and there is no payload.
 constexpr std::array<const char*, 3> kUnreadAdmittanceKeys = {
     "integrate_from_measured",
     "command_divergence_limit",
@@ -808,10 +690,8 @@ TEST(ComplianceTaskEquivalence, NoProfileWritesAnAdmittanceKeyThisBindingDoesNot
 
 // ── 2. The comparator sees the whole struct ─────────────────────────────────
 //
-// SameOutput names every field by hand, so a field added to ControllerOutput
-// would be compared by nobody and this file would quietly get weaker. There is
-// no way to ask C++ for "did I cover every member", so the proxy is the size:
-// when this fails, add the new field to SameOutput and then update the constant.
+// SameOutput names fields by hand; the size is the proxy for "a field was added".
+// When this fails, add the field to SameOutput, then update the constant.
 TEST(ComplianceTaskEquivalence, OutputStructHasNotGrownPastTheComparator) {
   EXPECT_EQ(sizeof(ControllerOutput), kExpectedControllerOutputSize)
       << "rtc::ControllerOutput changed size — SameOutput() in this file compares members by "
@@ -822,8 +702,7 @@ TEST(ComplianceTaskEquivalence, OutputStructHasNotGrownPastTheComparator) {
 
 TEST(ComplianceTaskEquivalence, NominalTrackingIsIdentical) {
   std::vector<Tick> program = Repeat(Tick{}, 20);
-  // A task-space goal mid-flight: the arm has to actually go somewhere, or the
-  // CLIK / trajectory / virtual-TCP paths never run.
+  // A task-space goal mid-flight, or CLIK / trajectory / virtual-TCP never run.
   program[2].arm_target = {0.45, 0.10, 0.55, 0.0, 0.0, 0.0};
   program[2].hand_target = std::vector<double>(kHandDof, 0.3);
   Append(program, Repeat(Tick{}, 80));
@@ -873,39 +752,28 @@ TEST(ComplianceTaskEquivalence, FingertipContactIsSeenIdentically) {
 
 // ── 4. external_wrench.source, through the real configure path ──────────────
 //
-// The three tests above read the YAML. These run it through LoadConfig, which is
-// what actually decides whether a bring-up survives — a shipped file that parses
-// as text but throws at configure would pass every assertion above.
+// A file that parses as text can still throw at configure.
 
-// iiwa7_leap only, because BringUp needs a model and the fixture builds one
-// robot. That is not a coverage gap for the parse — the code is profile-blind —
-// but it IS one for "this file configures": the ur5e profiles are held by
-// EveryProfileNamesTheOnlyImplementedWrenchSource, which reads their YAML but
-// never runs LoadConfig over it.
+// iiwa7_leap only (the fixture builds one robot); the ur5e profiles are never run
+// through LoadConfig.
 TEST(ComplianceWrenchSourceConfig, TheShippedProfileConfiguresToThePullEstimator) {
-  YAML::Node cfg = ShippedControllerNode("iiwa7_leap", "demo_compliance_controller");
-  MergeShippedShared(cfg, "iiwa7_leap");
+  const YAML::Node cfg = MergedShipped("iiwa7_leap", "demo_compliance_controller");
   std::unique_ptr<DemoComplianceController> ctrl;
   ASSERT_NO_THROW(ctrl = BringUp<DemoComplianceController>(cfg));
   EXPECT_EQ(ctrl->GetWrenchSourceForTesting(), ComplianceWrenchSource::kPullEstimator);
 }
 
 TEST(ComplianceWrenchSourceConfig, AMissingSourceRefusesToConfigure) {
-  YAML::Node cfg = ShippedControllerNode("iiwa7_leap", "demo_compliance_controller");
-  MergeShippedShared(cfg, "iiwa7_leap");
+  YAML::Node cfg = MergedShipped("iiwa7_leap", "demo_compliance_controller");
   cfg.remove("external_wrench");
-  // Not "returns a default": there is no correct default for which measurement
-  // drives an arm, and a silent one would be indistinguishable from a config
-  // that named the source and got it.
+  // No default: a silent one would look like a config that named the source.
   EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
 }
 
 TEST(ComplianceWrenchSourceConfig, AnUnimplementedSourceRefusesToConfigure) {
-  YAML::Node cfg = ShippedControllerNode("iiwa7_leap", "demo_compliance_controller");
-  MergeShippedShared(cfg, "iiwa7_leap");
-  // The value that matters: momentum_observer is a source the design named
-  // (#469 S6) and #502 closed without building. It must be refused exactly like
-  // a typo rather than accepted into a lane that produces nothing.
+  YAML::Node cfg = MergedShipped("iiwa7_leap", "demo_compliance_controller");
+  // momentum_observer was named by the design (#469 S6) and never built (#502):
+  // refuse it like a typo.
   cfg["external_wrench"]["source"] = "momentum_observer";
   EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
 
@@ -913,52 +781,38 @@ TEST(ComplianceWrenchSourceConfig, AnUnimplementedSourceRefusesToConfigure) {
   EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
 }
 
-// The §7 schema is parsed off this SAME node. This is the configure-side
-// assertion that `ParseTaskAdmittanceParams` is called on it: deleting the call
-// leaves every other test in this file green.
-//
-// The positive control runs FIRST and is an ASSERT: three EXPECT_THROWs on a
-// config that never configured would pass for a reason that has nothing to do
-// with the schema.
+// The §7 schema is parsed off this SAME node; without this, deleting the
+// ParseTaskAdmittanceParams call leaves every other test green. The positive
+// control runs FIRST and is an ASSERT, else the rejections prove nothing.
 TEST(ComplianceWrenchSourceConfig, AMalformedAdmittanceSchemaRefusesToConfigure) {
-  YAML::Node base = ShippedControllerNode("iiwa7_leap", "demo_compliance_controller");
-  MergeShippedShared(base, "iiwa7_leap");
+  const YAML::Node base = MergedShipped("iiwa7_leap", "demo_compliance_controller");
   ASSERT_NO_THROW(BringUp<DemoComplianceController>(base))
       << "the shipped profile must configure — every rejection below is measured against it";
 
   {
-    // §7.2: the law divides by the virtual inertia, so a non-positive entry is
-    // not a soft setting. Chosen over a mis-shaped sequence because a length
-    // error would also be caught by yaml-cpp's own conversion.
+    // §7.2: the law divides by the virtual inertia. A value error rather than a
+    // length error, which yaml-cpp's conversion would also catch.
     YAML::Node cfg = YAML::Clone(base);
     cfg["desired_inertia"] = std::vector<double>{1.0, 1.0, 0.0, 1.0, 1.0, 1.0};
     EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
   }
   {
-    // §7.1: admittance takes force as its INPUT, so `enabled: false` is a
-    // rejection and not a fallback. This key lives in the very `external_wrench`
-    // map the source does — which is the reason that block is SHARED with the
-    // core rather than owned by the binding, and the reason `source` must not be
-    // "cleaned up" for not appearing in the core schema.
+    // §7.1: force is admittance's INPUT, so `enabled: false` is rejected. The
+    // `external_wrench` map is SHARED with the core, `source` included.
     YAML::Node cfg = YAML::Clone(base);
     cfg["external_wrench"]["enabled"] = false;
     EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
   }
   {
-    // The §7 parser forces a position command lane. Note what this NARROWS: the
-    // binding's own reader maps any non-"torque" string to kPosition and never
-    // throws, so before the parser was wired this controller silently accepted
-    // `command_type: torque`. It no longer does — deliberately, since the
-    // admittance law has no torque lane — and no shipped profile used it.
+    // The parser forces a position command lane (there is no torque lane); the
+    // binding's own reader would map any non-"torque" string and never throw.
     YAML::Node cfg = YAML::Clone(base);
     cfg["command_type"] = "torque";
     EXPECT_THROW(BringUp<DemoComplianceController>(cfg), std::runtime_error);
   }
   {
-    // A scalar `damping` is the constant λ retired in #282, left over from the
-    // CLIK schema this controller was copied from. The §7 parser would refuse it
-    // too, as a mis-shaped K_d — so a bare EXPECT_THROW passes with or without
-    // the binding's own check, and only the message tells them apart.
+    // A scalar `damping` is the λ retired in #282. The parser refuses it too (as a
+    // mis-shaped K_d), so only the message shows the binding's own check.
     YAML::Node cfg = YAML::Clone(base);
     cfg["damping"] = 0.01;
     try {
@@ -971,17 +825,12 @@ TEST(ComplianceWrenchSourceConfig, AMalformedAdmittanceSchemaRefusesToConfigure)
   }
 }
 
-// The response keys through the REAL configure path, on the one profile the
-// fixture can bring up. The parse-level tests above cannot see two of them:
-// `degraded_recovery_time` is read by LoadConfig itself, and `damping` has a
-// SECOND reader in LoadConfig — the retired-λ check — which must leave a K_d
-// sequence to the §7 parser rather than take it for that λ.
-//
-// Distinct values, not the shipped ones: those equal the core defaults, so a
-// read-back of them would pass just as well if neither key were read at all.
+// Response keys through the REAL configure path: `degraded_recovery_time` is read
+// by LoadConfig itself, and `damping` has a second reader there (retired-λ check)
+// that must leave a K_d sequence to the §7 parser. Distinct values: the shipped
+// ones equal the core defaults and would read back even if never read.
 TEST(ComplianceWrenchSourceConfig, TheResponseKeysReachTheControllerThroughConfigure) {
-  YAML::Node cfg = ShippedControllerNode("iiwa7_leap", "demo_compliance_controller");
-  MergeShippedShared(cfg, "iiwa7_leap");
+  YAML::Node cfg = MergedShipped("iiwa7_leap", "demo_compliance_controller");
   const std::vector<double> k_d = {41.0, 42.0, 43.0, 1.1, 1.2, 1.3};
   const double recovery = 0.7;
   cfg["damping"] = k_d;

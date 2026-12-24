@@ -1,12 +1,10 @@
-// locomotion_controller.model.* (humanoid_model_config.hpp): every refusal next to the
-// same rig accepted, so a check that accepts everything (or nothing) is red; then the
-// shipped g1_loco files through the CM's own loader, the CM model and the shipped
-// rosters; then the handoff to rtc_mpc's RobotModelHandler, and the shipped
-// whole_body_qp.* building rtc_tsid's humanoid QP on the CM models.
+// locomotion_controller.model.* (humanoid_model_config.hpp): every refusal next to
+// the same rig accepted, so a check that accepts everything (or nothing) is red;
+// then the shipped g1_loco files, the handoff to rtc_mpc's RobotModelHandler and
+// rtc_tsid's humanoid QP on the CM models.
 //
-// The model is the g1_loco CM model (G1 + p1b surrogate hand; floating root, W1-F04),
-// built the way the CM builds it
-// (shipped_catching_bringup_fixture.hpp). No ROS node.
+// The model is the g1_loco CM model (G1 + p1b surrogate hand; floating root,
+// W1-F04), built the way the CM builds it. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
@@ -151,7 +149,7 @@ TEST(HumanoidModelConfig, AcceptedRig) {
   EXPECT_NO_THROW(RunAll(Rig(), ShippedRosters()));
 }
 
-// ── Pass 1, schema ──────────────────────────────────────────────────────────
+// Pass 1, schema.
 
 TEST(HumanoidModelConfig, RefusesAnUnknownKeyAndWordsItApartFromAMissingOne) {
   // A misspelling is both unknown and missing; it is reported as unknown.
@@ -284,7 +282,7 @@ TEST(HumanoidModelConfig, AcceptsAnImuSectionAndKeepsItsSiteOrder) {
   EXPECT_NO_THROW(RunAll(one, ShippedRosters()));
 }
 
-// ── Pass 1, model-derived ───────────────────────────────────────────────────
+// Pass 1, model-derived.
 
 TEST(HumanoidModelConfig, RefusesAFrameTheModelDoesNotHave) {
   ExpectRefused([](YAML::Node& n) { n["contacts"][0]["frame"] = "left_ankle_sole"; },
@@ -330,7 +328,7 @@ TEST(HumanoidModelConfig, RefusesAContactOnTheBaseFrame) {
                 "a contact cannot be the base frame 'universe'");
 }
 
-// ── Pass 3, device-derived ──────────────────────────────────────────────────
+// Pass 3, device-derived.
 
 TEST(HumanoidModelConfig, RefusesAMissingDeviceGroup) {
   ExpectRefused([](YAML::Node& n) { n["body_group"] = "b7"; },
@@ -377,12 +375,18 @@ TEST(HumanoidModelConfig, RefusesARosterOutOfTheModelOrderAndSaysWhere) {
                 shorter);
 }
 
-// ── Shipped files and the rtc_mpc handoff ───────────────────────────────────
+// Shipped files and the rtc_mpc handoff.
+
+// The installed g1_loco controller file through the CM's own loader.
+YAML::Node InstalledLocomotionConfig() {
+  return rtc::LoadControllerConfig(
+      ament_index_cpp::get_package_share_directory("integrated_bringup") +
+          "/config/g1_loco/controllers/locomotion_controller.yaml",
+      "locomotion_controller");
+}
 
 YAML::Node InstalledModelSection() {
-  const std::string main = ament_index_cpp::get_package_share_directory("integrated_bringup") +
-                           "/config/g1_loco/controllers/locomotion_controller.yaml";
-  return rtc::LoadControllerConfig(main, "locomotion_controller")["model"];
+  return InstalledLocomotionConfig()["model"];
 }
 
 TEST(HumanoidModelConfig, TheInstalledG1LocoFilesPassAllThreePasses) {
@@ -421,10 +425,7 @@ TEST(HumanoidModelConfig, TheHandlerYamlInitsRobotModelHandlerWithTheContactOrde
 // (nv 39) is over rtc_mpc's kMaxNv, so which floating model the locomotion MPC
 // runs on is the MPC feature's call; this pins the config, not that choice.
 TEST(HumanoidModelConfig, TheShippedReferenceCoversTheActuatedJointsAndInitsTheBuilder) {
-  const YAML::Node root =
-      rtc::LoadControllerConfig(ament_index_cpp::get_package_share_directory("integrated_bringup") +
-                                    "/config/g1_loco/controllers/locomotion_controller.yaml",
-                                "locomotion_controller");
+  const YAML::Node root = InstalledLocomotionConfig();
   const std::shared_ptr<const pinocchio::Model> actuated =
       fx::ShippedModelBuilder(kProfile)->GetActuatedModel();
   ASSERT_TRUE(actuated);
@@ -468,10 +469,7 @@ TEST(HumanoidModelConfig, TheShippedReferenceCoversTheActuatedJointsAndInitsTheB
 // both soles at half the weight each it solves on the first tick with every
 // row in its budget. The contact order is model.contacts'.
 TEST(HumanoidModelConfig, TheShippedWholeBodyQpBuildsAndSolvesOnTheCmModels) {
-  const YAML::Node root =
-      rtc::LoadControllerConfig(ament_index_cpp::get_package_share_directory("integrated_bringup") +
-                                    "/config/g1_loco/controllers/locomotion_controller.yaml",
-                                "locomotion_controller");
+  const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["whole_body_qp"].IsMap()) << "the include: merge did not bring it in";
   const loco::HumanoidModelConfig model_cfg =
       loco::LoadHumanoidModelConfig(root["model"], kContext);
