@@ -239,6 +239,20 @@
 # solves end at the iteration cap. mu 6000 and 24000 changed none of it (four
 # of those pushes, same day), so mu stays at the arms' 1500 — the overlap there
 # is where a fall ends, not something this cost's weight decides.
+# On eight uneven cells (a 5 deg slope up and down, a 0.03 m step up and down,
+# two rough grids, two fields of 0.02 m objects; paired the same way, same
+# day) no pair entered the band but in one object field (0.1 % of its ticks,
+# closest 0.037 m); plan holds, rejects and solve failures stayed at the off
+# rate and no walk was lost to the group. Not evaluated: commands that bring
+# the feet closer than the side step does (the two shanks' barrier starts
+# where their axes are 0.155 m apart).
+# The two shanks are the one pair whose axes stay near parallel, where the
+# closest points can jump along the shanks and the distance gradient with
+# them (capsule_barrier_cost.hpp). The shapes are fitted mirrored, so the axes
+# are 5.4 deg apart standing and were 6.9 - 7.4 deg apart whenever the pair
+# was inside the band (the right side step); the solve's iteration count, its
+# count of solves at the cap and its dual residual were the same there with
+# the group off, on, and at mu 24000.
 #
 # 32 nodes × 0.035 s = 1.12 s (the reference: 1.1 s, its last interval 0.015 s).
 # The reference integrates with RK4; the two offered here are semi-implicit
