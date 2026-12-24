@@ -106,6 +106,8 @@ locomotion_controller:
       # The contact rows constraints.contact.soft_axes moves out of the hard
       # equality (#1300). 1e3 leaves them about 0.004 m/s² off on flat ground
       # and small objects (1e2: 0.035); 1e2 and 1e3 completed the same.
+      # axis_weights (optional, six values [lin; ang]): the weight per axis in
+      # place of `weight`; the entries of hard axes are not used.
       contact_soft: {weight: 1000.0}
     constraints:
       eom: {}

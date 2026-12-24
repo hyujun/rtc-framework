@@ -27,7 +27,14 @@ namespace rtc::tsid {
 // finds the same state). Without a constraint, while the constraint is off,
 // or without soft axes the task has no rows.
 //
-// YAML keys: weight (double, > 0 and finite), priority (int, default 0).
+// YAML keys: weight (double, > 0 and finite), priority (int, default 0),
+// axis_weights (optional, six doubles in the contact's axis order [lin; ang],
+// each > 0 and finite): the weight of that axis's rows in place of `weight`
+// (cost = Σ w_k · ‖row‖²); the entries of hard axes are read and not used.
+// Absent = `weight` on every soft row, the same doubles as before the key.
+// The rows this task hands out are then scaled by √(w_k / weight), so that
+// Weight() stays the one factor the formulation applies; ResidualNorm is the
+// unweighted residual either way.
 // Wired by its owner (SetContactConstraint after both are built); it is not
 // a task_factory type, since a task without its constraint means nothing.
 // ────────────────────────────────────────────────
@@ -66,6 +73,8 @@ class ContactSoftTask final : public TaskBase {
   int nv_{0};
   int current_residual_dim_{0};
   ContactConstraint* constraint_{nullptr};
+  bool scaled_{false};  // axis_weights given
+  Eigen::Matrix<double, 6, 1> row_scale_{Eigen::Matrix<double, 6, 1>::Ones()};  // √(w_k / weight)
 };
 
 }  // namespace rtc::tsid

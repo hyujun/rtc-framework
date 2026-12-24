@@ -56,7 +56,7 @@ namespace rtc::tsid {
 //                                   # t_ramp must be 0 (instant switching)
 //   contact_overrides: {<contact name>: {…same keys but t_ramp}}  # optional
 //   tasks:       {posture: {…}, feet: {…}, torso: {…}, force: {…}, com: {…}?,
-//                 contact_soft: {weight, priority?}?}
+//                 contact_soft: {weight, priority?, axis_weights?}?}
 //   constraints: {eom: {}, contact: {…}, friction_cone: {zero_torsion_equality?},
 //                 joint_limit: {…}, torque_limit: {…}}
 //   health: {…}                       # ParseSolveHealthConfig keys, optional

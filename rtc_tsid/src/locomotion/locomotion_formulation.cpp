@@ -277,7 +277,7 @@ void LocomotionFormulationBuilder::Init(const pinocchio::Model& model,
           "whole_body_qp.tasks.contact_soft: required when constraints.contact.soft_axes has a "
           "soft axis");
     }
-    RefuseUnknownKeys(tasks["contact_soft"], {"weight", "priority"},
+    RefuseUnknownKeys(tasks["contact_soft"], {"weight", "priority", "axis_weights"},
                       "whole_body_qp.tasks.contact_soft");
     auto soft = std::make_unique<ContactSoftTask>();
     soft->Init(model, robot_info, cache,

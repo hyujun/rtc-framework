@@ -19,6 +19,21 @@ void ContactSoftTask::Init(const pinocchio::Model& /*model*/, const RobotModelIn
   if (task_config["priority"]) {
     priority_ = task_config["priority"].as<int>();
   }
+  scaled_ = false;
+  row_scale_.setOnes();
+  if (const YAML::Node axis = task_config["axis_weights"]) {
+    if (!axis.IsSequence() || axis.size() != 6) {
+      throw std::invalid_argument("contact_soft: axis_weights must be six values [lin; ang]");
+    }
+    for (std::size_t k = 0; k < 6; ++k) {
+      const double w_k = axis[k].as<double>();
+      if (!(std::isfinite(w_k) && w_k > 0.0)) {
+        throw std::invalid_argument("contact_soft: axis_weights must be finite and > 0");
+      }
+      row_scale_(static_cast<Eigen::Index>(k)) = std::sqrt(w_k / weight_);
+    }
+    scaled_ = true;
+  }
   current_residual_dim_ = 0;
 }
 
@@ -71,6 +86,10 @@ void ContactSoftTask::ComputeResidual(const PinocchioCache& cache, const Control
         r_block(row) = -fc.dJv(k);
         if (constraint_->HasTarget(i)) {
           r_block(row) += constraint_->TargetAcceleration(i)(k);
+        }
+        if (scaled_) {
+          J_block.row(row).head(nv_) *= row_scale_(k);
+          r_block(row) *= row_scale_(k);
         }
       }
       ++row;
