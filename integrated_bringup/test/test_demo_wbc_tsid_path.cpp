@@ -582,8 +582,11 @@ TEST_F(WbcTsidPathTest, FallbackTickPublishesTheMeasuredArmTipPose) {
   ASSERT_GT(shift, 1e-2) << "the two measured poses must be distinguishable";
 
   state_.devices[0].positions[1] = q1_home;
+  // kFallback leaves for kIdle on grasp_cmd 0, inside the same Compute: hold it.
+  ctrl_->SetGraspCmdForTesting(1);
   ctrl_->ForcePhaseForTesting(WbcPhase::kFallback);
   const auto fallback = ctrl_->Compute(state_);
+  ASSERT_EQ(ctrl_->GetPhaseForTesting(), WbcPhase::kFallback) << "the tick was not a fallback tick";
   ASSERT_TRUE(fallback.arm_tip_pose_valid);
   for (std::size_t i = 0; i < 3; ++i) {
     EXPECT_NEAR(fallback.arm_tip_pose.position[i], at_home.arm_tip_pose.position[i], 1e-9)
