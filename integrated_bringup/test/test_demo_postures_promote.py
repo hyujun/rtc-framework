@@ -1,8 +1,5 @@
-"""tools/demo_postures/promote.py (demo_gui.promote) on tmp trees only.
-
-A source config tree, an installed one (the driver in use) and a logging root
-are built under tmp_path from this package's p2 / p2_left profile files; the
-real checkout, share and logging_data are never touched.
+"""tools/demo_postures/promote.py (demo_gui.promote) on tmp trees built from the p2 / p2_left
+profile files; the real checkout, share and logging_data are never touched.
 """
 
 from __future__ import annotations
@@ -40,8 +37,7 @@ def trees(tmp_path):
         (share / robot).mkdir(parents=True)
         driver = share / robot / "udp_hand_node_p2.yaml"
         shutil.copy(_CONFIG / robot / "udp_hand_node_p2.yaml", driver)
-        # The record is whatever the driver in use runs: the values are not
-        # this test's business, only that promote compares them.
+        # Recorded from the driver in use: only promote's comparison is under test.
         in_use = s.driver_calibration(str(driver), side)
         (src / robot / s.SHIPPED_DIR / s.CALIBRATION_FILE).write_text(
             yaml.safe_dump(
@@ -178,8 +174,7 @@ def test_the_tool_writes_into_its_own_checkout():
 
 @pytest.mark.parametrize("check", [True, False])
 def test_promote_prints_the_posture_code_the_field_run_shows(trees, capsys, check):
-    """The code the author announces is the one demo_controller_sequence
-    computes from the shipped files (shipped.posture_code), per robot."""
+    """The announced code is the one demo_controller_sequence computes from the shipped files."""
     assert _run(trees, "--robot", "p2", "--robot", "p2_left", *(["--check"] if check else [])) == 0
     out = capsys.readouterr().out
     log = trees[2]

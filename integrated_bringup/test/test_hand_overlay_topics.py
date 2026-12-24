@@ -1,27 +1,13 @@
-"""Every topic ``udp_hand_node`` declares must be set, absolutely, in each robot overlay.
+"""Every topic ``udp_hand_node`` declares is set, absolutely, in each robot overlay.
 
-**The failure this exists for is silent.** The robot launches start
-``udp_hand_node`` with ``namespace=""``, and the node declares every topic as a
-*relative* name (``"estop"``, ``"joint_states"``, ...) so the standalone launch
-can push them under ``/hand``. A topic key an overlay leaves out therefore
-falls back to that relative default and resolves to a *global* name — ``/estop``
-rather than ``/p1b/estop``. Nothing fails: the node starts, the topic exists,
-and it is wired to nothing the robot publishes or reads. ``estop_topic`` shipped
-that way in both overlays.
+The failure is silent: the robot launches use ``namespace=""`` and the node declares relative
+names, so a key an overlay leaves out resolves to a global topic (``/estop``, not
+``/p1b/estop``) wired to nothing — ``estop_topic`` shipped that way. So the key list comes from
+the node's ``"*_topic"`` declarations (``declare_parameter`` / ``declare_once``), scanned as
+text with comments stripped and known keys required before the result is trusted.
 
-Checking only the keys an overlay already has would miss exactly that case, so
-the list of keys comes from the node: the ``"*_topic"`` string literals that
-``udp_hand_node_lifecycle.cpp`` declares (``declare_parameter`` or its
-re-configure guard ``declare_once``). Scanning C++ as text is the
-weaker instrument and is guarded the way ``test_shipped_sim_param_declared``
-guards it — comments are stripped first, and the scan must find known keys
-before its result is trusted, so a regex that stops matching fails loudly
-instead of passing vacuously.
-
-A hand config run through ``udp_hand.launch.py`` (``params_file`` +
-``namespace:=``) is the opposite case: there the namespace is the prefix, and
-with two hands an absolute per-hand topic is refused at configure (both hands
-would share it). Those files must leave every topic relative.
+A config run through ``udp_hand.launch.py`` (``namespace:=``) is the opposite: every topic
+stays relative, and with two hands an absolute one is refused at configure.
 """
 
 from __future__ import annotations
@@ -33,9 +19,7 @@ import pytest
 import yaml
 from ament_index_python.packages import get_package_share_directory
 
-# Robot profile → (overlay file a robot launch hands to udp_hand_node
-# (namespace=""), the robot namespace every topic in it must sit under). The
-# namespace is the robot's, not the profile key's: p2_left is the p2 robot.
+# Profile → (overlay a robot launch gives udp_hand_node, the robot's namespace; p2_left is p2).
 OVERLAYS = {
     "ur5e_p1a": ("udp_hand_node_p1a.yaml", "/p1a/"),
     "ur5e_p1b": ("udp_hand_node_p1b.yaml", "/p1b/"),
@@ -48,8 +32,7 @@ NAMESPACED_CONFIGS = {
     "b7_p2": "udp_hand_node_p2.yaml",
 }
 
-# Topic keys that have shipped in both overlays for a long time; their absence
-# from the scan means the scanner broke, not the config.
+# Long-shipped keys: a scan that misses them is broken.
 SCANNER_CANARIES = {"command_topic", "joint_state_topic"}
 
 
@@ -60,9 +43,8 @@ def _node_source() -> str:
     path = os.path.join(repo, "udp_hand_driver", "src", "udp_hand_node_lifecycle.cpp")
     with open(path) as handle:
         text = handle.read()
-    # One left-to-right pass over strings and both comment kinds: stripping block
-    # comments first would read the `/*` in a line comment's "/hand/*" as an
-    # opener and swallow everything up to the next `*/`.
+    # One pass over strings and both comment kinds: block-first stripping would take the `/*` in
+    # a line comment's "/hand/*" as an opener.
     token = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
     return token.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", text)
 
@@ -75,8 +57,7 @@ def declared_topics() -> set[str]:
         f"declare_parameter scan found none of {sorted(missing)} — the scanner is "
         f"broken, not the config. Found {sorted(keys)}."
     )
-    # The key this test exists for; if the scan stops seeing it (declared through
-    # a constant, moved to another file), the coverage went with it.
+    # The key this test exists for.
     assert "estop_topic" in keys, f"scan no longer finds estop_topic — test is vacuous: {keys}"
     return keys
 
@@ -123,13 +104,10 @@ def test_namespaced_config_leaves_every_topic_relative(
 
 
 def test_p2_sides_agree_on_the_launch_build_time_values() -> None:
-    """robot_p2 / sim_p2 ``side:=`` picks config/p2 or config/p2_left at run
-    time, but a launch argument's default is built before any argument is read,
-    so the right hand's files supply ``sil_mode`` / ``max_log_sessions`` and
-    the fake firmware's ``protocol_version`` / ``cmd_ack`` for both sides. That
-    holds only while the two profiles agree on them; the fake's ``hand_side``
-    is the ``side`` argument itself, so each profile's driver must name its
-    own side."""
+    """robot_p2 / sim_p2 ``side:=`` picks the profile at run time, but launch-argument defaults come
+    from the right hand's files (``sil_mode``, ``max_log_sessions``, the fake firmware's
+    ``protocol_version`` / ``cmd_ack``), so the two must agree; each driver names its own side.
+    """
     right = _params("p2", "udp_hand_node_p2.yaml")
     left = _params("p2_left", "udp_hand_node_p2.yaml")
     for key in ("sil_mode", "protocol_version", "cmd_ack"):

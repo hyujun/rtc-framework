@@ -1,16 +1,9 @@
 """The logging switches the shipped YAML carries (#1126).
 
-``enable_device_log`` was removed from the CM: a key left in a shipped file
-would make every bring-up of that profile print the removal warning, so none
-may carry it. The hand driver's ``enable_timing_log`` is the one switch for
-``timing/hand_timing_log.csv`` and is spelled out in every driver file: the
-launch's empty ``enable_logging`` argument passes that value through, so the
-file states what a bring-up gets.
-
-Which way a switch points is not pinned: the shipped state is on, a rig may
-hold it off, and either is a working bring-up. What breaks a bring-up is a
-switch that is not a boolean (``"false"`` in quotes is declared as a string
-and the node refuses the parameter), so that is what is held.
+``enable_device_log`` was removed from the CM: a left-over key prints the removal warning at
+every bring-up. ``enable_timing_log`` (``timing/hand_timing_log.csv``) is spelled out in every
+driver file, since the launch's empty ``enable_logging`` passes it through. Which way a switch
+points is not pinned; a non-boolean (quoted ``"false"``) makes the node refuse it.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
-"""``--throws-file``: so an offline tool and the sim throw the same launches, the file reads
-back bit for bit and in order, refuses what a trial record or join key could not carry,
-and excludes ``--dist``.
+"""``--throws-file``: so an offline tool and the sim throw the same launches, the file reads back
+bit for bit and in order, refuses what a trial record or join key could not carry, and
+excludes ``--dist``.
 """
 
 from __future__ import annotations

@@ -1,31 +1,20 @@
-"""Shipped ``urdf.extra_frames.scene_world`` — where each profile defines the scene's world.
+"""Shipped ``urdf.extra_frames.scene_world`` — where each profile defines the scene's world (#779).
 
-A task goal's ``header.frame_id`` names its frame: the arm's ``root_link`` or
-``scene_world`` (#779). ``scene_world`` is a model frame the CM adds from
-``urdf.extra_frames``, and where it is defined decides which bring-ups take
-world goals at all:
+A task goal's ``frame_id`` is the arm's ``root_link`` or ``scene_world``; where the latter is
+defined decides which bring-ups take world goals:
 
-- ``sim.yaml`` — the shipped scene's world, so sim takes world goals.
-- ``_base.yaml`` / ``robot.yaml`` — never. A real arm has no measured world
-  until someone calibrates one; a sim value there would be read on hardware
-  without any error, displaced by the pedestal.
-- every sim overlay — its own. ROS params overlay key by key, so an overlay
-  that swaps the scene and says nothing about the world keeps ``sim.yaml``'s,
-  which belongs to a different scene.
-- ``g1_p1b`` — none (its dual-arm targets name model frames, not this one).
+- ``sim.yaml`` — the shipped scene's world.
+- ``_base.yaml`` / ``robot.yaml`` — never: a sim value on hardware is read without error,
+  displaced by the pedestal.
+- every sim overlay — its own: params overlay key by key, so it would keep ``sim.yaml``'s.
+- ``g1_p1b`` — none (its dual-arm targets name model frames).
 
-The other frame a goal may name is the arm's ``root_link``. The producers that
-send task goals (``ur5e_bt_coordinator``, ``shape_estimation``) stamp their
-``base_frame`` parameter, so its shipped default has to be the root_link of the
-profiles they run with (read from the source tree: neither is a dependency).
-The controllers publish their poses under that root_link too, and the digital
-twin hangs its TCP marker off the frame they publish under unless
-``tcp_viz.frame_id`` names one — which then has to be that root_link (``base``
-is not a frame of the arm on every URDF).
+The producers of task goals (``ur5e_bt_coordinator``, ``shape_estimation``) stamp their
+``base_frame``, so its default is the root_link of their profiles (read from the source tree:
+neither is a dependency). Controllers publish poses under that root_link and the digital twin's
+TCP marker follows that frame unless ``tcp_viz.frame_id`` names one, which must then be it.
 
-Structural only. The values themselves were checked against each scene when
-they were written: MuJoCo body positions against Pinocchio frames mapped
-through the placement, over random arm poses (#779).
+Structural only; the values were checked against each scene when written.
 """
 
 from __future__ import annotations
@@ -130,8 +119,7 @@ def test_profiles_without_a_world_define_none(profile: str) -> None:
         assert _scene_world(_rt_params(path)) is None, f"{profile}/{path.name}"
 
 
-# The producers run with the UR5e profiles; their configs live in sibling
-# packages of the source tree.
+# Producers run with the UR5e profiles; configs in sibling packages.
 PRODUCERS = {
     "ur5e_bt_coordinator": ("config/bt_coordinator.yaml", "bt_coordinator"),
     "shape_estimation": ("config/shape_estimation_node.yaml", "shape_estimation_node"),

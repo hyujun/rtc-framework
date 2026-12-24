@@ -1,8 +1,6 @@
-"""tools/standing_eval/terrain_report.py (not installed — read from the source tree).
-
-One run directory as run_arms leaves it, read back: the run's own terrain,
-script and command start reach the summary, and a run it cannot read is an
-error line rather than a verdict.
+"""tools/standing_eval/terrain_report.py (source tree): a run_arms run directory read back — its
+own terrain, script and command start reach the summary; an unreadable run is an error line,
+not a verdict.
 """
 
 from __future__ import annotations

@@ -1,41 +1,19 @@
-"""Shipped ``scene_world`` vs each shipped scene — the arm root where the scene puts it.
+"""Shipped ``urdf.extra_frames.scene_world`` (#779, ``p_root = R(rpy) p_world + xyz``) puts the
+arm root where each shipped scene does.
 
-**Two files in two nodes state one fact.** The simulator's ``model_path`` scene
-places the arm in the world; the RT node's ``urdf.extra_frames.scene_world``
-(#779, ``p_root = R(rpy) p_world + xyz``) tells every consumer where that is:
-the catching controller reads it as the vision world (applied to every
-prediction), the inference controller as the object lane's source frame, and
-the task-goal controllers convert ``scene_world`` goals through it. Nothing at
-runtime compares the two: a scene that moves the base and a frame that does not
-follow it give poses that are entirely plausible and uniformly displaced. The
-offline tools (``rtc_tools`` ``catching_trials``) read the same frame, through
-the same ``_base.yaml`` + ``sim.yaml`` (+ overlay) merge the launch does — this
-test reads it through them too, so a tool that stopped merging fails here.
+The simulator's scene and the RT node's frame state one fact and nothing at runtime compares
+them: a moved base gives plausible, uniformly displaced poses. Params are read through the
+``rtc_tools`` ``catching_trials`` merge (``_base.yaml`` + ``sim.yaml`` + overlay), so a tool that
+stops merging fails here. Frame shape: ``test_shipped_scene_world``.
 
-**Structural lane (always runs).** No shipped catching config carries the
-``catching.io`` pair the frame replaced (``arm_base_frame`` / ``base_T_world``);
-the controller refuses it. The frame's own shape (parent, float types,
-``provisional``) is ``test_shipped_scene_world``'s.
+The structural lane always runs (the retired ``catching.io`` frame keys stay gone). The scene
+lane compiles each bring-up's scene and compares body ``scene_world.parent`` with ``-R^T xyz`` —
+positions only (MJCF body and URDF frame may differ in orientation; rotation is pinned by
+``test_catching_planner_lane`` / ``test_catching_trials``). Scenes outside
+``robot_descriptions`` are skipped (#952) and checked by hand.
 
-**Scene lane (needs the ``mujoco`` module).** For ``sim.yaml`` and every sim
-overlay of every profile that defines a world, the scene that bring-up loads is
-compiled and the world position of the body named ``scene_world.parent`` must
-be the point the frame maps to the root origin, ``-R^T xyz``. Positions only:
-an MJCF body and the URDF frame of the same name share an origin but not
-necessarily an orientation convention (``ur5e_p1b``'s ``base`` is one such
-pair), so the rotation is not judged here — the unit tests pin it
-(``test_catching_planner_lane`` / ``test_catching_trials``, an asymmetric
-frame on both sides).
-
-Only scenes in ``robot_descriptions`` are compiled (robot_descriptions_scenes.py).
-A bring-up whose scene is in another package (``ur5e_p1b``'s are in
-``hand_description``, a separate project this workspace does not depend on) is
-skipped with that reason: a test here never resolves a package outside the repo
-(#952), so those frames are checked by hand, not here.
-
-Like the keyframe lane of ``test_shipped_initial_qpos``, the scene lane is
-manual: a local ``colcon test`` runs under ``/usr/bin/python3``, which has no
-``mujoco``. Run it after touching a scene, ``sim.yaml`` or an overlay::
+The scene lane is manual (colcon's /usr/bin/python3 has no ``mujoco``). After touching a scene,
+``sim.yaml`` or an overlay::
 
     .venv/bin/python -m pytest \
         src/rtc-framework/integrated_bringup/test/test_shipped_base_T_world.py

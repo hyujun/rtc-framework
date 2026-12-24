@@ -1,11 +1,6 @@
-"""The locomotion diagnostic's enum labels in rtc_tools match the C++ definitions.
-
-``rtc_tools.analysis.locomotion_diag`` names the ``mode``, ``fault_cause`` and
-``ref_source`` codes of ``locomotion_diag.csv`` for its plots and its summary.
-Those codes are the enums of ``logging/locomotion_diag_log_pod.hpp`` (read here
-from the source tree, as test_demo_gui_hand_joint reads its header): a cause
-added on one side and not the other would plot as a bare number. The CSV header
-and the status topic's keys are pinned by the C++ tests.
+"""``rtc_tools.analysis.locomotion_diag`` names the ``mode`` / ``fault_cause`` / ``ref_source``
+codes like the C++ enums (read from the source tree): a code added on one side only would plot
+as a bare number. CSV header and status-topic keys are pinned by the C++ tests.
 """
 
 from __future__ import annotations
@@ -15,21 +10,9 @@ from pathlib import Path
 
 from rtc_tools.analysis import locomotion_diag as ld
 
-_SOURCE_HEADER = (
-    Path(__file__).resolve().parents[1]
-    / "include"
-    / "integrated_bringup"
-    / "controllers"
-    / "locomotion"
-    / "measured_state_source.hpp"
-)
-_HEADER = (
-    Path(__file__).resolve().parents[1]
-    / "include"
-    / "integrated_bringup"
-    / "logging"
-    / "locomotion_diag_log_pod.hpp"
-)
+_INCLUDE = Path(__file__).resolve().parents[1] / "include" / "integrated_bringup"
+_SOURCE_HEADER = _INCLUDE / "controllers" / "locomotion" / "measured_state_source.hpp"
+_HEADER = _INCLUDE / "logging" / "locomotion_diag_log_pod.hpp"
 
 
 def _enum_values(name: str) -> dict[str, int]:

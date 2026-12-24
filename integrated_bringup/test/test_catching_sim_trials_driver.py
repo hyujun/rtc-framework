@@ -1,11 +1,6 @@
-"""Sim-trial driver: the throws a run names, and the mirror.
-
-The frozen series of before #798 (``s35b`` · ``reference``) are gone: a run
-names its throws (``--throws-file`` or a ``--dist`` hand design) or is refused
-before the sim is touched — the driver has no throws of its own.
-
-The mirror is the other half: a runner that aligned to the installed YAML would
-refuse every trial of an overlay run.
+"""Sim-trial driver: a run names its throws (``--throws-file`` or a ``--dist`` hand design) or
+is refused before the sim is touched, and aligns to the running controller's mirror — a runner
+aligned to the installed YAML would refuse every trial of an overlay run.
 """
 
 import os
@@ -27,8 +22,7 @@ CONFIG = os.path.join(os.path.dirname(__file__), "..", "config")
 
 
 def test_a_run_that_names_no_throws_is_refused(capsys):
-    """#798: no series is built in — --throws-file or a --dist hand design, else an
-    argument error before the sim is touched (``parse_args`` exits 2)."""
+    """#798: no series is built in; ``parse_args`` exits 2 before the sim is touched."""
     with pytest.raises(SystemExit) as exc:
         parse_args(["out"])
     assert exc.value.code == 2
@@ -104,8 +98,8 @@ def test_a_missing_mirror_value_or_a_wrong_length_pose_is_refused():
     ],
 )
 def test_a_function_that_does_not_run_owes_no_mirror(search, segment, absent):
-    # The controller mirrors only the functions it runs. Their names
-    # being absent is the selection, not a parked configure.
+    # Only the functions that run are mirrored: absent names are the selection, not a parked
+    # configure.
     arm = load_arm_profile(os.path.join(CONFIG, "ur5e_p1b"))
     mirror = _mirror(list(arm.wait_pose))
     mirror["planner.search.mode"] = search
@@ -134,8 +128,7 @@ def test_a_selector_that_was_not_read_owes_every_name_and_is_named_itself():
 
 
 def test_a_parked_controller_is_named_even_though_the_batch_reply_is_empty():
-    # rclcpp's get_parameters answers [] when ANY name is undeclared. The
-    # runner must still say which one, so it re-asks name by name.
+    # rclcpp answers [] when ANY name is undeclared: the runner re-asks name by name.
     declared = {"control.dt": (3, 0.002), "planner.wait_pose": (8, [0.0] * 6)}
     calls = []
 
@@ -168,9 +161,9 @@ def test_a_full_reply_is_read_in_one_call_and_not_set_reads_as_absent():
 
 
 def test_every_mirrored_parameter_type_decodes_to_a_value():
-    """A mirror type the decoder does not know reads as ``None`` — the same answer
-    as an undeclared parameter — so the runner would refuse a running controller
-    as parked. ``io.n_min`` is the first integer in the mirror."""
+    """An unknown mirror type reads as ``None``, like an undeclared parameter: a running controller
+    would be refused as parked. ``io.n_min`` is the first integer in the mirror.
+    """
     rcl = pytest.importorskip("rcl_interfaces.msg")
     t = rcl.ParameterType
     cases = [

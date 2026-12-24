@@ -1,7 +1,5 @@
-"""#711: the tools of integrated_bringup refuse a renamed key and read recorded mirror names.
-
-The helper itself is pinned in ``rtc_tools/test/test_catching_keys.py``; this is
-each tool that loads a catching profile or reads a recorded ``mirror.txt``.
+"""#711: each tool that loads a catching profile or reads a recorded ``mirror.txt`` refuses a
+renamed key (the helper itself: ``rtc_tools/test/test_catching_keys.py``).
 """
 
 import os
@@ -61,9 +59,7 @@ def test_show_catch_frame_reads_the_shipped_pocket_at_its_new_path():
 
 
 def test_mk_overlay_writes_the_new_mode_key_and_nothing_else(tmp_path):
-    # mk_overlay.py copied the catch_lead_on overlay and refused one that still wrote a
-    # pre-#711 key; since #821 it reads no file (the lead ships), so there is no source
-    # to refuse — what is left to hold is that the mode key is the new one, alone.
+    # Since #821 mk_overlay.py reads no source file: the new mode key is written, alone.
     out = tmp_path / "o.yaml"
     mk_overlay.main([str(out), "p1b", "closed_form"])
     doc = yaml.safe_load(out.read_text())
@@ -151,7 +147,7 @@ def test_run_unit_mirrors_and_checks_the_search_mode():
     assert "EXPECT_SEARCH:-grid" in text and "search_mirror" in text
 
 
-# ── mk_overlay.py --set (#822): one controller value, checked against the shipped tree ──
+# mk_overlay.py --set (#822): one controller value, checked against the shipped tree.
 _GRID = "planner.segment.mpc.approach"
 
 

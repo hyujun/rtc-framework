@@ -1,8 +1,6 @@
-"""The locomotion sims' controller parameter layers and ``command_input:=``.
-
-The default (twist) must build the list the launch built before the argument
-existed; joy inserts the shipped overlay after the enable_mpc mapping and
-before the user's sim_overlay.
+"""The locomotion sims' controller parameter layers and ``command_input:=``: the default (twist)
+builds the pre-argument list; joy inserts its overlay after the enable_mpc mapping and before
+the user's sim_overlay.
 """
 
 from __future__ import annotations

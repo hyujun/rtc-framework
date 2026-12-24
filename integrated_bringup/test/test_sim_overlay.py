@@ -1,10 +1,6 @@
-"""``sim_overlay:=`` resolution, shared by the per-profile sim launches.
-
-The one behaviour worth pinning is the refusal. An overlay that does not
-resolve and is skipped runs the SHIPPED scene under a command line naming a
-different one — every measurement from that run then describes the wrong scene,
-and nothing in the log says so. Returning None on a non-empty value would be
-exactly that failure, so the tests below separate "unset" from "unresolvable".
+"""``sim_overlay:=`` resolution. What is pinned is the refusal: a skipped unresolvable overlay
+runs the SHIPPED scene under a command line naming another, so "unset" (None) and
+"unresolvable" (raise) must stay apart.
 """
 
 import os
@@ -27,8 +23,7 @@ def test_a_bare_name_resolves_against_the_profiles_shipped_overlays():
 
 
 def test_the_lookup_is_profile_scoped():
-    """A name shipped by one profile must not resolve for another — the overlay
-    changes the scene, and another robot's scene is not a fallback."""
+    """Another profile's overlay changes to another robot's scene: not a fallback."""
     with pytest.raises(RuntimeError):
         resolve_sim_overlay("inference_pole", "iiwa7_leap")
 
@@ -37,9 +32,7 @@ def test_an_unresolvable_name_raises_rather_than_returning_none():
     with pytest.raises(RuntimeError) as excinfo:
         resolve_sim_overlay("no_such_overlay", "ur5e_p1b")
     message = str(excinfo.value)
-    # The message has to carry the resolved path and what IS shipped, because
-    # the usual cause is a typo and the usual next question is "then what is
-    # there?".
+    # Usually a typo: the message names it and what IS shipped.
     assert "no_such_overlay" in message
     assert "inference_pole" in message
 
@@ -56,7 +49,6 @@ def test_a_missing_explicit_path_still_raises(tmp_path):
 
 
 def test_the_argument_description_names_the_profile():
-    # Both launches show the operator their OWN overlay directory; a shared
-    # description that named one profile would send the other's users there.
+    # Each launch must show the operator its OWN overlay directory.
     assert "config/iiwa7_leap/sim_overlays" in sim_overlay_argument_description("iiwa7_leap")
     assert "config/ur5e_p1b/sim_overlays" in sim_overlay_argument_description("ur5e_p1b")

@@ -1,19 +1,8 @@
-"""Each real-robot launch feeds controller_manager a usable RT parameter file (#343).
+"""The shipped configs feed controller_manager a usable RT parameter file (#343).
 
-``rtc_tools/test/test_cm_rt_params.py`` locks the generator in isolation; this
-locks the *wiring* — that the shipped robot configs actually satisfy it, which no
-unit test can see:
-
-* ``control_rate`` exists in each ``_base.yaml`` and is a whole number of Hz, so
-  it survives the conversion to controller_manager's integer ``update_rate``.
-  The two rates were never cross-checked before: the CM ran at whatever the
-  upstream default file said (500) while the RTC controller used ``control_rate``,
-  and nothing would have noticed them diverging.
-* ``use_cpu_affinity:=false`` drops ``cpu_affinity`` and nothing else.
-
-The launch modules are loaded from the *installed* share directory, so a launch
-file that stops calling the generator, or a config that loses ``control_rate``,
-fails here rather than at robot bringup.
+The generator is locked by ``rtc_tools/test/test_cm_rt_params.py``; this locks the wiring,
+with launch modules loaded from the installed share: ``control_rate`` exists and survives as
+CM's integer ``update_rate``, and ``use_cpu_affinity:=false`` drops ``cpu_affinity`` only.
 """
 
 from __future__ import annotations
@@ -69,8 +58,7 @@ def test_affinity_present_when_enabled(variant, launch_file, tmp_path):
     path, _ = module._build_cm_rt_params(_context(True), str(tmp_path), variant)
     params = _written_params(path)
 
-    # The pin is the whole point of the file; a run that silently loses it is the
-    # pre-#343 state with better logging.
+    # Silently losing the pin is the pre-#343 state.
     assert "cpu_affinity" in params
     assert params["thread_priority"] > 0
     assert params["lock_memory"] is True
