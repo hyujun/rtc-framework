@@ -1,9 +1,6 @@
-"""sim_recover against fake peers, in one process (domain 52, CMakeLists).
-
-The fakes: the CM's two latched topics and the group's joint_states, the joint
-controller's joint_goal subscriber (it "moves" the plant by echoing the goal
-into the joint state, or not), and a /sim/reset server. Distances are tiny and
-the margin short so the waits are a fraction of a second.
+"""sim_recover against fake peers in one process (domain 52, CMakeLists): the CM's latched
+topics and joint_states, a joint_goal subscriber that does or does not "move" the plant,
+and /sim/reset. Small distances and margin keep the waits under a second.
 """
 
 from __future__ import annotations
@@ -31,6 +28,13 @@ PROFILE = Path(__file__).resolve().parents[1] / "config" / "g1_loco"
 CTRL = "demo_joint_controller"
 MARGIN = 0.1
 NAMES, POSE = stand_pose(PROFILE, CTRL, "g1")
+
+
+def _wait(done, timeout: float, period: float = 0.01) -> None:
+    """Poll until ``done()`` or ``timeout``; the caller asserts."""
+    deadline = time.monotonic() + timeout
+    while not done() and time.monotonic() < deadline:
+        time.sleep(period)
 
 
 def _latched() -> QoSProfile:
@@ -129,16 +133,12 @@ class Stack:
 
     def call(self) -> Trigger.Response:
         fut = self.recover.call_async(Trigger.Request())
-        deadline = time.monotonic() + 15.0
-        while not fut.done() and time.monotonic() < deadline:
-            time.sleep(0.01)
+        _wait(fut.done, 15.0)
         assert fut.done()
         return fut.result()
 
     def wait_for_goal(self) -> None:
-        deadline = time.monotonic() + 5.0
-        while self.goal_at is None and time.monotonic() < deadline:
-            time.sleep(0.005)
+        _wait(lambda: self.goal_at is not None, 5.0, period=0.005)
         assert self.goal_at is not None
 
     def close(self) -> None:
@@ -208,9 +208,7 @@ def test_a_second_request_during_a_recovery_is_refused(make):
     s.wait_for_goal()  # the first request is now inside its wait
     second = s.call()
     assert not second.success and "already running" in second.message
-    deadline = time.monotonic() + 10.0
-    while not first.done() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    _wait(first.done, 10.0)
     assert first.done() and first.result().success
     assert s.reset_calls == 1
 
@@ -220,9 +218,7 @@ def test_estop_latching_during_the_wait_aborts(make):
     fut = s.recover.call_async(Trigger.Request())
     s.wait_for_goal()
     s.estop_pub.publish(Bool(data=True))
-    deadline = time.monotonic() + 10.0
-    while not fut.done() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    _wait(fut.done, 10.0)
     assert fut.done()
     assert not fut.result().success and "E-STOP" in fut.result().message
     assert s.reset_calls == 0
@@ -268,9 +264,7 @@ def test_stop_ends_a_running_wait_without_a_reset(make):
     s.wait_for_goal()
     stopped_at = time.monotonic()
     s.node.stop()  # what main() does on shutdown, before the executor's
-    deadline = time.monotonic() + 5.0
-    while not fut.done() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    _wait(fut.done, 5.0)
     assert fut.done() and time.monotonic() - stopped_at < 1.0
     assert not fut.result().success and "shutting down" in fut.result().message
     assert s.reset_calls == 0

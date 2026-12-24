@@ -1,14 +1,14 @@
-"""catching_sim_trials — the throw list file (``--throws-file``).
-
-What must hold for an offline tool and the sim to throw the same launches: the
-writer's file reads back bit for bit and in order, the loader refuses what a
-trial record or the join key could not carry, and the file and ``--dist`` (a
-hand design) are exclusive.
+"""``--throws-file``: so an offline tool and the sim throw the same launches, the file reads
+back bit for bit and in order, refuses what a trial record or join key could not carry,
+and excludes ``--dist``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -35,9 +35,12 @@ def _throws():
     ]
 
 
+_ENTRY = {"throw_id": 0, "pos": [0, 0, 1], "vel": [1, 2, 3]}
+
+
 def _doc(**over):
-    entry = {"throw_id": 0, "pos": [0, 0, 1], "vel": [1, 2, 3]}
-    doc = {"schema": "catching_throw_list/1", "frame": "sim_world", "meta": {}, "throws": [entry]}
+    doc = {"schema": "catching_throw_list/1", "frame": "sim_world", "meta": {}}
+    doc["throws"] = [dict(_ENTRY)]
     doc.update(over)
     return doc
 
@@ -49,9 +52,7 @@ def _file(tmp_path, doc):
 
 
 def _entry_file(tmp_path, **entry):
-    base = {"throw_id": 0, "pos": [0, 0, 1], "vel": [1, 2, 3]}
-    base.update(entry)
-    return _file(tmp_path, _doc(throws=[base]))
+    return _file(tmp_path, _doc(throws=[{**_ENTRY, **entry}]))
 
 
 def test_round_trip_is_bit_exact_and_ordered(tmp_path):
@@ -123,14 +124,11 @@ def test_entry_rejections(tmp_path, entry, needle):
 
 def test_missing_keys_and_duplicate_id(tmp_path):
     for key in ("throw_id", "pos", "vel"):
-        entry = {"throw_id": 0, "pos": [0, 0, 1], "vel": [1, 2, 3]}
+        entry = dict(_ENTRY)
         del entry[key]
         with pytest.raises(ValueError, match=key):
             cst.load_throw_list(_file(tmp_path, _doc(throws=[entry])))
-    dup = [
-        {"throw_id": 4, "pos": [0, 0, 1], "vel": [1, 2, 3]},
-        {"throw_id": 4, "pos": [0, 0, 1], "vel": [1, 2, 3]},
-    ]
+    dup = [{**_ENTRY, "throw_id": 4}, {**_ENTRY, "throw_id": 4}]
     with pytest.raises(ValueError, match="duplicated"):
         cst.load_throw_list(_file(tmp_path, _doc(throws=dup)))
 
@@ -177,15 +175,11 @@ def test_throws_file_and_dist_conflict(capsys):
 
 
 def test_run_meta_record(tmp_path):
-    import hashlib
-    import os
-    import pathlib
-
     path = str(tmp_path / "t.json")
     cst.write_throw_list(path, _throws(), {"source": "unit"})
     rec = cst.throw_list_record(path)
     assert rec["path"] == os.path.abspath(path)
-    assert rec["sha256"] == hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    assert rec["sha256"] == hashlib.sha256(Path(path).read_bytes()).hexdigest()
     assert rec["n_throws"] == 2
     assert rec["meta"] == {"source": "unit"}
 
@@ -195,14 +189,13 @@ def test_the_format_is_rtc_tools_catching_throw_list(tmp_path):
 
     for name in ("THROW_LIST_SCHEMA", "THROW_LIST_FRAME", "THROW_RECORD_KEYS"):
         assert getattr(cst, name) is getattr(ctl, name)
-    # a list the shared writer wrote is the list this driver throws, and the
-    # reverse — and an entry one side refuses the other refuses as well
+    # each side reads the other's writes, and refuses the other's refusals
     path = str(tmp_path / "t.json")
     ctl.write_throw_list(path, _throws(), {"tool": "x"})
     assert cst.load_throw_list(path) == ctl.load_throw_list(path)
     cst.write_throw_list(path, _throws(), {"tool": "y"})
     assert ctl.load_throw_list(path) == (_throws(), {"tool": "y"})
-    bad = _doc(throws=[{"throw_id": 0, "pos": [0, 0, 1], "vel": [1, 2, 3], "kind": 3}])
+    bad = _doc(throws=[{**_ENTRY, "kind": 3}])
     for parse in (cst.parse_throw_list, ctl.parse_throw_list):
         with pytest.raises(ValueError, match="kind"):
             parse(bad, "src")
@@ -235,21 +228,17 @@ def test_the_file_is_read_once_when_the_arguments_are_parsed(tmp_path):
     assert args.throw_list.record() == record
 
 
-def test_a_file_run_records_no_seed():
-    import pathlib
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as tmp:
-        path = str(pathlib.Path(tmp) / "t.json")
-        cst.write_throw_list(path, _throws(), {})
-        args = cst.parse_args(["out", "--throws-file", path])
-        assert args.seed is None
-        meta_args = cst.run_meta_args(args)
-        assert meta_args["seed"] is None and meta_args["throws_file"] == path
-        assert "throw_list" not in meta_args
-        json.dumps(meta_args)  # what run_meta.json is written from
-        with pytest.raises(SystemExit):
-            cst.parse_args(["out", "--throws-file", path, "--seed", "7"])
+def test_a_file_run_records_no_seed(tmp_path):
+    path = str(tmp_path / "t.json")
+    cst.write_throw_list(path, _throws(), {})
+    args = cst.parse_args(["out", "--throws-file", path])
+    assert args.seed is None
+    meta_args = cst.run_meta_args(args)
+    assert meta_args["seed"] is None and meta_args["throws_file"] == path
+    assert "throw_list" not in meta_args
+    json.dumps(meta_args)  # what run_meta.json is written from
+    with pytest.raises(SystemExit):
+        cst.parse_args(["out", "--throws-file", path, "--seed", "7"])
     # a --dist (hand design) run keeps its seed, given or default
     assert cst.parse_args(["out", "--dist", "hand_lhs"]).seed == cst.DEFAULT_SEED == 42
     assert (

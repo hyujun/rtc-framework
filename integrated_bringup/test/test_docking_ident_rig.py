@@ -1,20 +1,14 @@
 """tools/docking_ident/rig.py on a hand small enough to compute by hand.
 
-**This file needs the ``mujoco`` module and therefore runs nowhere automatic.**
-A local ``colcon test`` runs pytest under ``/usr/bin/python3``, which has no
-``mujoco`` (it is a pip package of the workspace venv), so every test here
-skips there. Run it deliberately after touching the rig::
+**Manual only:** needs ``mujoco`` (a pip package of the workspace venv), which colcon's
+``/usr/bin/python3`` lacks. After touching the rig, with the workspace env sourced::
 
     .venv/bin/python -m pytest \\
         src/rtc-framework/integrated_bringup/test/test_docking_ident_rig.py
 
-(with the workspace environment sourced — the rig imports ``rtc_tools``).
-
-The hand is a flat palm with one sliding finger on a one-joint arm; a post
-that is NOT part of the hand stands beside it. The catch frame's origin is
-where the ball rests on the palm, so a ball coming straight down the approach
-axis touches the palm exactly when its free flight reaches ``s = 0`` — which
-pins the frame, the timing of the arrival and the line the ball is put on.
+The hand is a flat palm with one sliding finger on a one-joint arm, beside a post that
+is not part of the hand. The catch frame's origin is where the ball rests on the palm,
+so a ball coming down the approach axis touches it exactly at ``s = 0``.
 """
 
 from __future__ import annotations
@@ -95,6 +89,13 @@ CAGE = "".join(
 )
 
 
+def _groups(arm_joints=("arm_j",), arm_kp=(500.0,), arm_kd=(50.0,)):
+    return (
+        rc.SimGroup("arm", arm_joints, arm_kp, arm_kd),
+        rc.SimGroup("hand", ("finger_j",), (300.0,), (10.0,)),
+    )
+
+
 def make_config(tmp_path, *, option="", cage="", extra_actuator="", **overrides) -> rc.RigConfig:
     scene = tmp_path / "scene.xml"
     scene.write_text(
@@ -112,10 +113,7 @@ def make_config(tmp_path, *, option="", cage="", extra_actuator="", **overrides)
         "n_substeps": 3,
         "solver": rc._ros_parameters(rc.SIM_DEFAULTS)["solver"],
         "use_yaml_servo_gains": True,
-        "groups": (
-            rc.SimGroup("arm", ("arm_j",), (500.0,), (50.0,)),
-            rc.SimGroup("hand", ("finger_j",), (300.0,), (10.0,)),
-        ),
+        "groups": _groups(),
         "arm_joints": ("arm_j",),
         "arm_pose": (0.0,),
         "hand_joints": ("finger_j",),
@@ -131,9 +129,6 @@ def make_config(tmp_path, *, option="", cage="", extra_actuator="", **overrides)
     }
     fields.update(overrides)
     return rc.RigConfig(**fields)
-
-
-# ── build_model: the simulator's load-time steps ──────────────────────────────
 
 
 def _id(model, kind, name):
@@ -209,28 +204,13 @@ def test_configs_the_simulator_would_refuse_are_refused(tmp_path):
     with pytest.raises(ValueError, match="physics_timestep"):
         rg.build_model(make_config(tmp_path, control_period=0.001))
     with pytest.raises(ValueError, match="servo_kp"):
-        rg.build_model(
-            make_config(
-                tmp_path,
-                groups=(
-                    rc.SimGroup("arm", ("arm_j",), (500.0, 1.0), (50.0,)),
-                    rc.SimGroup("hand", ("finger_j",), (300.0,), (10.0,)),
-                ),
-            )
-        )
+        rg.build_model(make_config(tmp_path, groups=_groups(arm_kp=(500.0, 1.0))))
     with pytest.raises(ValueError, match="not in the model"):
         rg.DockingRig(make_config(tmp_path, hand_joints=("thumb_j",)))
     # A group joint the model lacks must not compensate some other body.
     with pytest.raises(ValueError, match="group joint 'ghost_j'"):
-        rg.build_model(
-            make_config(
-                tmp_path,
-                groups=(
-                    rc.SimGroup("arm", ("arm_j", "ghost_j"), (500.0, 500.0), (50.0, 50.0)),
-                    rc.SimGroup("hand", ("finger_j",), (300.0,), (10.0,)),
-                ),
-            )
-        )
+        ghost = _groups(("arm_j", "ghost_j"), (500.0, 500.0), (50.0, 50.0))
+        rg.build_model(make_config(tmp_path, groups=ghost))
     with pytest.raises(ValueError, match="ball_type"):
         rg.build_model(make_config(tmp_path, ball=rc.BallConfig("marble", RADIUS, 0.057, 1, 1)))
 
@@ -239,9 +219,6 @@ def test_the_ball_rebounds_near_the_presets_restitution(tmp_path):
     measured = rg.measure_restitution(make_config(tmp_path))
     # The simulator's own note: within about 0.04 of the target at these substeps.
     assert measured == pytest.approx(rc.BALL_PRESETS["tennis"][1], abs=0.05)
-
-
-# ── The rig ───────────────────────────────────────────────────────────────────
 
 
 @pytest.fixture
@@ -317,27 +294,20 @@ def test_the_catch_frame_follows_the_arm_and_its_own_rotation(tmp_path):
     assert turned.origin == pytest.approx(
         np.array([0.0, 0.0, 0.5]) + ry @ np.array([0.0, 0.0, 0.2 + PALM_TOP + RADIUS]), abs=1e-4
     )
-    # The approach axis is the tilted palm's normal: straight down it, the ball
-    # still meets the palm at s = 0, on time.
+    # Straight down the tilted palm's normal the ball still meets it at s = 0, on time.
     out = turned.fly_in((0.0, 0.0), 1.0, 0.2)
     assert abs(out["s_first"]) < 2 * turned.h + 1e-4 and abs(out["t_first"]) < 2.5 * turned.h
-    # An acceleration is given in that frame too: along its approach axis the
-    # ball still comes down the palm's normal, only sooner.
+    # Acceleration is in that frame too: along the approach axis, only sooner.
     s_pass, a_s = 0.04, -9.81
     fast = turned.fly_in((0.0, 0.0), 1.0, 0.2, s_pass=s_pass, accel=(0.0, 0.0, a_s))
     tau = (1.0 - math.sqrt(1.0 - 2.0 * a_s * s_pass)) / a_s
     assert fast["t_first"] == pytest.approx(tau - s_pass, abs=2.5 * turned.h)
     assert abs(fast["s_first"]) < 3 * turned.h + 1e-4
-    # Sideways it is the FRAME's axes that count. The finger stands on the
-    # palm's +x, which the yaw makes the frame's −y: pulled that way from 0.1
-    # above the palm the ball runs into it, pulled along the frame's +x (the
-    # palm's +y, where nothing stands) it passes the hand by.
+    # Sideways the FRAME's axes count: the yaw puts the finger (palm +x) on the frame's
+    # −y, so pulled that way the ball hits it; along frame +x nothing stands.
     assert turned.fly_in((0.0, 0.0), 1.0, 0.2, s_pass=0.1, accel=(0.0, -20.0, 0.0))["s_first"]
     beside = turned.fly_in((0.0, 0.0), 1.0, 0.2, s_pass=0.1, accel=(20.0, 0.0, 0.0))
     assert beside["s_first"] is None and beside["why"] == "missed"
-
-
-# ── A ball that accelerates in the catch frame ────────────────────────────────
 
 
 def test_no_acceleration_is_the_straight_flight(rig):
@@ -350,9 +320,8 @@ def test_no_acceleration_is_the_straight_flight(rig):
     ("c", "a_s"), [(1.0, -9.81), (1.0, 6.0), (0.3, -9.81)], ids=["toward", "away", "slow"]
 )
 def test_the_ball_accelerates_from_the_named_plane_on(rig, c, a_s):
-    # It crosses s_pass at speed c when the line does, so it meets the palm
-    # (s = 0) the time tau after that with c tau − a_s tau² / 2 = s_pass —
-    # earlier than the line's arrival when it speeds up, later when it slows.
+    # It crosses s_pass at speed c with the line, and meets the palm tau later with
+    # c tau − a_s tau² / 2 = s_pass: early when it speeds up, late when it slows.
     s_pass = 0.04
     out = rig.fly_in((0.0, 0.0), c, 0.2, s_pass=s_pass, accel=(0.0, 0.0, a_s))
     tau = (c - math.sqrt(c * c - 2.0 * a_s * s_pass)) / a_s
@@ -365,15 +334,13 @@ def test_the_ball_accelerates_from_the_named_plane_on(rig, c, a_s):
 
 
 def test_a_sideways_acceleration_bends_the_line_below_the_named_plane_only(rig):
-    # The ball is aimed at the catch point on the plane 0.1 above it and
-    # pulled along +y at 20 m/s²: by the palm, 0.1 s later, it is 0.1 m off —
-    # beside the palm's 50 mm half-width. Without the pull it lands on it.
+    # Pulled along +y at 20 m/s² from 0.1 above: 0.1 m off after 0.1 s, beyond the
+    # palm's 50 mm half-width. Without the pull it lands on it.
     straight = rig.fly_in((0.0, 0.0), 1.0, 0.2, s_pass=0.1)
     assert straight["s_first"] is not None
     out = rig.fly_in((0.0, 0.0), 1.0, 0.2, s_pass=0.1, accel=(0.0, 20.0, 0.0))
     assert out["s_first"] is None and out["why"] == "missed"
-    # Named on the origin plane, the same pull starts where the palm is: the
-    # flight down to the first contact is the straight one, to the digit.
+    # Named on the origin plane the pull starts at the palm: same flight to the digit.
     late = rig.fly_in((0.0, 0.0), 1.0, 0.2, accel=(0.0, 20.0, 0.0))
     for key in ("s_first", "t_first", "rho_first"):
         assert late[key] == straight[key]
@@ -436,9 +403,6 @@ def test_closure_progress_runs_from_the_preshape_to_the_closed_pose(rig):
     assert rig.progress() < rig.cfg.eta_close
     mujoco.mj_step(rig.model, rig.data)
     assert rig.progress() >= rig.cfg.eta_close
-
-
-# ── The verdict ───────────────────────────────────────────────────────────────
 
 
 def test_the_shake_tells_a_caged_ball_from_a_resting_one(tmp_path, rig):

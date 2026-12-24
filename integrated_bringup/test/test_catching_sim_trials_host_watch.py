@@ -1,19 +1,6 @@
-"""The sim-trial runner's host load watch (#601).
-
-A sim that runs slower than the wall makes the controller drop a healthy ball
-as ``BALL_STALE``, so a loaded run measures the host. What is
-pinned here:
-
-* the verdict is read off the truth rows the runner already records — a slow
-  stretch inside an otherwise real-time trial is found, a real-time trial is
-  not, and the rows of a measured unloaded run (2026-09-27, receive jitter
-  included) stay far from the threshold;
-* the runner does what its mode says — ``abort`` ends the run on the loaded
-  throw and says so in ``run_meta.json``, ``warn`` goes on, ``off`` writes no
-  key at all;
-* the cause report never names the runner's own family: these tests run under
-  ``pytest`` (under ``colcon test``), which is exactly what the pattern looks
-  for.
+"""The sim-trial runner's host load watch (#601): a sim slower than the wall makes the
+controller drop a healthy ball as ``BALL_STALE``, so a loaded run measures the host.
+The cause report must never name the runner's own family — these tests run under pytest.
 """
 
 import json
@@ -101,11 +88,9 @@ def test_a_slow_stretch_is_found_and_a_real_time_trial_is_not():
     assert truth_rtf(truth_rows(REAL_TIME))["host_rtf_min"] == pytest.approx(1.0, abs=1e-6)
     loaded = truth_rtf(truth_rows(LOADED))
     assert loaded["host_rtf_min"] == pytest.approx(0.5, abs=1e-6)
-    # The ball looked 0.5 s older than its stamp after the slow stretch: the
-    # quantity the controller's age check reads.
+    # What the controller's age check reads: 0.5 s older than the stamp.
     assert loaded["host_lag_max_ms"] == pytest.approx(500.0 - 0.5, abs=1.0)
-    # Whole-trial RTF would hide it: 3 s of sim in 3.5 s of wall is 0.857, and a
-    # shorter stretch hides further. The window is what finds it.
+    # Whole-trial RTF would hide a short stretch; the window finds it.
     short = truth_rtf(truth_rows([(5.0, 1.0), (0.25, 0.5), (5.0, 1.0)]))
     assert short["host_rtf_min"] < 0.6
 
@@ -122,8 +107,8 @@ def test_rows_that_decide_nothing_are_not_called_load():
 
 
 def test_receive_jitter_of_an_unloaded_run_stays_far_from_the_threshold():
-    # Receive − stamp of an unloaded run measured 0.1–4.0 ms (8 throws, 2026-09-27). The worst case for a window is its two end rows
-    # pulled apart by the whole spread.
+    # Unloaded receive − stamp measured 0.1–4.0 ms (8 throws, 2026-09-27). Worst case
+    # for a window: its two end rows pulled apart by the whole spread.
     rows = truth_rows(REAL_TIME)
     jittered = [
         (w + (0.004 if i % 25 == 24 else 0.0001 if i % 25 == 0 else 0.0006), *r)
@@ -205,8 +190,7 @@ def test_the_runner_does_not_report_its_own_family():
 
 
 def test_a_command_that_only_mentions_a_test_runner_is_not_one():
-    # A shell left behind by another session: its -c script greps for the
-    # runners' names, it runs none of them.
+    # Another session's leftover shell only greps for the runners' names.
     watcher = command_line(
         b"/bin/bash\0-c\0while true; do ps -eo args | grep -E 'colcon test|ctest|pytest'; "
         b"sleep 10; done\0"
@@ -228,8 +212,7 @@ def test_a_command_that_only_mentions_a_test_runner_is_not_one():
 
 
 def test_a_process_that_rewrote_its_title_is_read_by_that_title():
-    # setproctitle leaves one string without separators: it is the command,
-    # not a text the command carries.
+    # setproctitle leaves one unseparated string: the command, not a text it carries.
     title = command_line(b"colcon test --packages-select rtc_tools\0")
     assert title == "colcon test --packages-select rtc_tools"
     assert busy_processes([(1, 0, "/sbin/init"), (60, 1, title)], os.getpid()) == [
@@ -241,8 +224,7 @@ def test_the_real_process_table_holds_this_process_and_excludes_its_pytest():
     table = process_table()
     pids = {p for p, _, _ in table}
     assert os.getpid() in pids and os.getppid() in pids
-    # Under pytest the pattern matches this very process (or its parent);
-    # nothing in the report may be in the family.
+    # Under pytest the pattern matches this process or its parent.
     family = process_family(table, os.getpid())
     assert all(int(line.split()[0]) not in family for line in busy_processes(table, os.getpid()))
 

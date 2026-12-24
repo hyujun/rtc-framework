@@ -1,18 +1,8 @@
-"""tools/docking_ident: what the rig reads from the shipped config, and the
-arithmetic between its raw verdicts and the report — without a simulator.
+"""tools/docking_ident without a simulator: what the rig reads from the shipped
+config, the rig's copy of the C++ ball, and report.py's arithmetic on planted stores.
 
-Three things are pinned here, all under a plain ``colcon test`` (no ``mujoco``):
-
-* both shipped catching profiles give the rig everything it needs, with the
-  lengths that have to agree (the scene file itself is opened only when it is
-  in ``robot_descriptions``: ``ur5e_p1b``'s is in ``hand_description``, which a
-  test here never resolves, #952);
-* the rig's COPY of the simulator's ball (material constants and the way the
-  contact is built live only in C++) still equals the C++;
-* report.py turns planted stores into the boxes, the lateral set and the
-  entrance plane they were planted to give.
-
-The rig itself needs ``mujoco`` and is tested in test_docking_ident_rig.py.
+The rig itself needs ``mujoco`` (test_docking_ident_rig.py). ``ur5e_p1b``'s scene is in
+``hand_description``, which a test here never resolves (#952).
 """
 
 from __future__ import annotations
@@ -45,9 +35,6 @@ def _load_rig_config(profile: str, monkeypatch) -> rc.RigConfig:
 
     monkeypatch.setattr(rc, "resolve_model_path", scene)
     return rc.load_rig_config(profile)
-
-
-# ── The shipped profiles ──────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -124,8 +111,8 @@ def test_a_store_flown_at_other_conditions_is_refused(tmp_path):
     ri.fly_all(None, store, [spec], "same")  # nothing to fly, nothing to refuse
     with pytest.raises(SystemExit, match="other conditions"):
         ri.fly_all(None, store, [ri._spec("v000", (0.02, 0.0), 1.0, 0.0)], "moved")
-    # A result without `accel` was a straight flight; one in the catch frame is
-    # compared, one given in the world frame is not (its record is rotated).
+    # No `accel` = straight flight. A catch-frame one is compared, a world-frame one
+    # is not (its record is rotated).
     with pytest.raises(SystemExit, match="other conditions"):
         ri.fly_all(None, store, [{**spec, "accel": [0.0, 0.0, -9.81]}], "accel")
     ri.fly_all(None, store, [{**spec, "accel": [0.0, 0.0, -9.81], "accel_frame": "world"}], "w")
@@ -142,9 +129,7 @@ def test_stores_flown_against_another_closure_time_are_not_added_to(tmp_path):
         ri.check_closure_axis(tmp_path, 0.098)
 
 
-# ── The copy of the simulator's ball ──────────────────────────────────────────
-
-
+# The rig's copy of the simulator's ball (material constants and contact build live in C++).
 def _cpp(rel: str) -> str:
     return (REPO / "rtc_mujoco_sim" / rel).read_text()
 
@@ -203,9 +188,6 @@ def test_the_damping_ratio_gives_back_its_restitution(restitution):
     zeta = rc.damping_ratio_for(restitution)
     assert rc.spring_damper_restitution(zeta) == pytest.approx(restitution, abs=2e-3)
     assert rc.spring_damper_restitution(0.0) == pytest.approx(1.0, abs=2e-3)
-
-
-# ── report.py on planted stores ───────────────────────────────────────────────
 
 
 def _store(path: Path, items: dict) -> rp.Store:
@@ -279,10 +261,8 @@ def test_two_widths_asking_for_one_box_measure_it_once():
 
 
 def _plant_lateral(first: set[tuple[int, int]], lost: dict | None = None) -> dict:
-    """A lateral store flown to the end: the first pass at every cell (held at
-    ``first``), then every candidate under every condition. A fly-in holds
-    where the first pass did, except the first ``lost[(q, i, j)]`` fly-ins
-    after fly-in 0 of that condition and cell."""
+    """A lateral store flown to the end; a fly-in holds where the first pass did
+    (``first``), except the ``lost[(q, i, j)]`` fly-ins after fly-in 0."""
     lost = lost or {}
     n = rp.LATERAL[2]
     items = {f"q0_x{i}_y{j}_k0": _result((i, j) in first) for i in range(n) for j in range(n)}
@@ -387,8 +367,7 @@ def test_a_hand_that_holds_nowhere_has_no_lateral_set(tmp_path):
 
 
 def _plant_rings(failures: dict[int, int], rings: int = 4) -> dict:
-    """Speed rings 0 … ``rings`` − 1 (ring 0: no lateral speed), all held but
-    for ``failures[ring]`` fly-ins."""
+    """Speed rings (ring 0: no lateral speed), all held but ``failures[ring]`` fly-ins."""
     items = {}
     for r in range(rings):
         left = failures.get(r, 0)
@@ -403,8 +382,8 @@ def _plant_rings(failures: dict[int, int], rings: int = 4) -> dict:
 def test_a_speed_ring_is_judged_by_its_hold_rate_against_the_zero_speed_ring(tmp_path):
     ring = len(rp.CONDITIONS) * rp.VPERP_DIRECTIONS * rp.TRIALS
     assert ring == 160
-    # The reference loses 8 (0.95). Within 5 points: 0.90 = 16 lost. Ring 1 loses
-    # 16 and passes, ring 2 loses 17 and does not, ring 3 holds everything.
+    # The reference loses 8 (0.95), so within 5 points = up to 16 lost: ring 1 (16)
+    # passes, ring 2 (17) does not, ring 3 holds everything.
     store = _store(tmp_path / "vperp_w020.json", _plant_rings({0: 8, 1: 16, 2: 17}))
     held, flown = rp.vperp_counts(store)
     assert flown[:4].tolist() == [ring] * 4 and not flown[4:].any()
@@ -420,8 +399,7 @@ def test_a_speed_ring_is_judged_by_its_hold_rate_against_the_zero_speed_ring(tmp
 
 
 def test_the_speed_rings_are_aimed_at_the_centre_of_the_lateral_set(tmp_path):
-    box = _plant_identification(tmp_path)
-    fine = rp.FineMap(rp.Store(tmp_path / "map_fine.json"))
+    box, fine = _planted(tmp_path)
     assert rp.vperp_aim(rp.identify(tmp_path, "w020", box, fine)) == pytest.approx((0.0, 0.0))
     # The set moved 15 mm along +x and 10 mm along −y: so does the aim.
     path = tmp_path / "lateral_w020.json"
@@ -434,8 +412,8 @@ def test_the_speed_rings_are_aimed_at_the_centre_of_the_lateral_set(tmp_path):
 
 
 def _plant_identification(directory: Path) -> rp.cs.Box:
-    """A hand whose every answer can be read off: a box of 3 x 5 fine cells, a
-    lateral square of 5 x 5 cells, two speed rings, and a palm with a rim."""
+    """A hand whose answers can be read off: a 3 x 5 fine-cell box, a 5 x 5 lateral
+    square, two speed rings, a palm with a rim."""
     directory.mkdir(parents=True, exist_ok=True)
     fine = {}
     for a in (5, 6, 7):
@@ -461,9 +439,13 @@ def _plant_identification(directory: Path) -> rp.cs.Box:
     return rp.FineMap(rp.Store(directory / "map_fine.json")).boxes()[0.020]
 
 
+def _planted(directory: Path) -> tuple[rp.cs.Box, rp.FineMap]:
+    box = _plant_identification(directory)
+    return box, rp.FineMap(rp.Store(directory / "map_fine.json"))
+
+
 def test_one_box_is_identified_all_the_way(tmp_path):
-    box = _plant_identification(tmp_path)
-    fine = rp.FineMap(rp.Store(tmp_path / "map_fine.json"))
+    box, fine = _planted(tmp_path)
     assert (box.c_lo, box.c_hi) == pytest.approx((0.5, 0.8))
     assert (box.delta_o_lo, box.delta_o_hi) == pytest.approx((0.0, 0.020))
     ident = rp.identify(tmp_path, "w020", box, fine)
@@ -499,8 +481,7 @@ def test_one_box_is_identified_all_the_way(tmp_path):
 
 
 def _plant_accel(directory: Path) -> None:
-    """Every verification condition again at each level: the first level loses
-    three that the straight flight held and holds the one it dropped."""
+    """Each level re-flies every verify condition; level 0 loses three, holds v007."""
     again = {
         f"g{g}_v{n:03d}": {**_result(True), "accel": [0.1 * g, 0.0, -5.0]}
         for g in range(len(rp.ACCEL_CASES))
@@ -513,8 +494,7 @@ def _plant_accel(directory: Path) -> None:
 
 
 def test_the_accelerated_flights_are_compared_condition_by_condition(tmp_path):
-    box = _plant_identification(tmp_path)
-    fine = rp.FineMap(rp.Store(tmp_path / "map_fine.json"))
+    box, fine = _planted(tmp_path)
     assert "accel" not in rp.identify(tmp_path, "w020", box, fine)  # not flown
     _plant_accel(tmp_path)
     first, second, third = rp.identify(tmp_path, "w020", box, fine)["accel"]
@@ -541,8 +521,7 @@ def test_the_accelerated_flights_are_compared_condition_by_condition(tmp_path):
 
 
 def test_stages_that_have_not_run_are_absent_not_guessed(tmp_path):
-    box = _plant_identification(tmp_path)
-    fine = rp.FineMap(rp.Store(tmp_path / "map_fine.json"))
+    box, fine = _planted(tmp_path)
     (tmp_path / "verify_w020.json").unlink()
     (tmp_path / "static.npz").unlink()
     ident = rp.identify(tmp_path, "w020", box, fine)
@@ -551,11 +530,16 @@ def test_stages_that_have_not_run_are_absent_not_guessed(tmp_path):
     assert set(rp.identify(tmp_path, "w020", box, fine)) == {"tag", "box"}
 
 
+def _report(data: Path, monkeypatch) -> str:
+    """Run report.py for ``some_robot`` under ``data`` and return report.md."""
+    monkeypatch.setenv("DATA", str(data))
+    assert rp.main(["some_robot"]) == 0
+    return (data / "some_robot" / "report.md").read_text()
+
+
 def test_the_report_states_what_was_planted(tmp_path, monkeypatch):
     _plant_identification(tmp_path / "some_robot")
-    monkeypatch.setenv("DATA", str(tmp_path))
-    assert rp.main(["some_robot"]) == 0
-    text = (tmp_path / "some_robot" / "report.md").read_text()
+    text = _report(tmp_path, monkeypatch)
     assert "| 20 ms | 0.5 – 0.8 | +0 … +20 | 20 | 15 |" in text
     assert "| 40 ms | 없음 |" in text
     assert "- lateral: 후보 81 셀" in text and "- 집합: 25 셀 (6.2 cm²)" in text
@@ -581,11 +565,9 @@ def test_the_report_states_what_was_planted(tmp_path, monkeypatch):
         "collision_checked": 400,
     }
     (tmp_path / "some_robot" / "selfcheck.json").write_text(json.dumps(check))
-    assert rp.main(["some_robot"]) == 0
-    text = (tmp_path / "some_robot" / "report.md").read_text()
-    # The window again as what the sequencer has to do: command the closure this
-    # long before the ball crosses s_ent. The stores' axis has 250 ms in it, and
-    # the window is 0 + 1 mm / 0.5 m/s … 20 ms + 1 mm / 0.8 m/s = 2 … 21.25 ms.
+    text = _report(tmp_path, monkeypatch)
+    # The window as the sequencer uses it (command the closure this long before s_ent):
+    # 250 ms of axis, window 0 + 1 mm / 0.5 m/s … 20 ms + 1 mm / 0.8 m/s = 2 … 21.25 ms.
     assert "폐쇄 명령에서 $s_{ent}$ 통과까지: 228.8 … 248.0 ms, 가운데 238.38 ms" in text
     # The box itself the same way: delta_o 0 … 20 ms before the origin.
     assert "폐쇄 명령에서 원점 도착까지: 230.0 … 250.0 ms, 가운데 240.00 ms" in text
@@ -648,19 +630,15 @@ def test_a_lateral_store_of_another_rule_is_reported_as_not_flown(tmp_path, monk
     path = tmp_path / "some_robot" / "lateral_w020.json"
     items = json.loads(path.read_text())
     path.write_text(json.dumps({k: v for k, v in items.items() if int(k.split("_k")[1]) < 4}))
-    monkeypatch.setenv("DATA", str(tmp_path))
-    assert rp.main(["some_robot"]) == 0
-    text = (tmp_path / "some_robot" / "report.md").read_text()
+    text = _report(tmp_path, monkeypatch)
     assert "끝까지 날려지지 않았다" in text and "무접촉 일관성" not in text
 
 
 def test_an_empty_lateral_set_is_reported_as_empty(tmp_path, monkeypatch):
     _plant_identification(tmp_path / "some_robot")
     path = tmp_path / "some_robot" / "lateral_w020.json"
-    # Nothing holds at all. (One condition that never holds lowers every cell's
-    # rate alike, the reference cell's too: the report shows that rate.)
+    # Nothing holds at all (a single never-holding condition would lower every cell
+    # alike, reference included, and only show in the rate).
     items = {key: _result(False) for key in json.loads(path.read_text())}
     path.write_text(json.dumps(items))
-    monkeypatch.setenv("DATA", str(tmp_path))
-    assert rp.main(["some_robot"]) == 0
-    assert "가 빈다" in (tmp_path / "some_robot" / "report.md").read_text()
+    assert "가 빈다" in _report(tmp_path, monkeypatch)

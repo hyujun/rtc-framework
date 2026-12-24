@@ -1,11 +1,9 @@
 """integrated_bringup.catching_startup: what a unit driver reads off a bringup's logs.
 
-The startup and mode checks are the ones ``tools/catching_eval/check_startup.py`` and
-``check_segment_mode.py`` held before #821 (their tests moved here with them, every
-assertion kept); the two files are shims now, and the script tests below still run
-THEM — what ``run_unit.sh`` calls. The abnormal-start checks are new: both are held
-against excerpts shaped like the 2026-10-11 unit that came up without gravity (a key
-in the viewer) and like the units that ran normally beside it.
+The startup and mode checks were ``tools/catching_eval``'s before #821; the two scripts
+are shims now and the script tests still run them, as ``run_unit.sh`` does. The
+abnormal-start excerpts are shaped like the 2026-10-11 unit that came up without gravity
+(a viewer key) and the normal units beside it.
 """
 
 import subprocess
@@ -14,13 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from integrated_bringup import catching_startup as st
+from integrated_bringup import catch_modes, catching_startup as st
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools" / "catching_eval"
 
 
-# ── which mode did the controller log? (check_segment_mode.py) ───────────────
-
+# check_segment_mode.py: which mode did the controller log?
 _MPC_LINE = (
     "[INFO] [1.0] [demo_catching_controller]: segment mode: mpc — takes a plan with its first "
     "segment and follows the MPC's segments from APPROACH to the end of the stop"
@@ -122,8 +119,7 @@ def test_the_segment_mode_script_checks_the_search_line_with_the_flag(tmp_path):
     assert subprocess.run([*run, "--bogus", "nlp"], capture_output=True).returncode == 2
 
 
-# ── has the controller come up, or has the bringup failed? (check_startup.py) ─
-
+# check_startup.py: has the controller come up, or has the bringup failed?
 _READY = (
     "[integrated_rt_controller-2] [INFO] [1.0] [integrated_bringup.demo_catching_controller]: "
     "supervisor: trials enabled — commit at t_c − 0.370 s"
@@ -191,9 +187,6 @@ def test_the_startup_script_exits_on_the_state(tmp_path):
     assert subprocess.run(run, capture_output=True).returncode == 0
 
 
-# ── the two mains, asked directly (the scripts above are shims over them) ────
-
-
 def test_the_two_shims_hold_no_check_of_their_own():
     assert "import startup_main as main" in (TOOLS / "check_startup.py").read_text()
     assert "import segment_mode_main as main" in (TOOLS / "check_segment_mode.py").read_text()
@@ -229,16 +222,11 @@ def test_the_segment_mode_main_returns_the_verdict(tmp_path, capsys):
 
 
 def test_the_modes_are_the_ones_the_launch_arguments_take():
-    from integrated_bringup import catch_modes
-
     assert set(st.MODES) == set(catch_modes.SEGMENT_MODES)
     assert {"grid", "nlp"} == set(catch_modes.SEARCH_MODES)
 
 
-# ── abnormal start: a key in the viewer (#821) ───────────────────────────────
-
-# The viewer's banner as the simulator prints it at start, and what it logged on
-# 2026-10-11 when `G` and `O` were pressed in its window as it opened.
+# Abnormal start, a viewer key (#821): the banner, and what `G`/`O` logged on 2026-10-11.
 _VIEWER_BANNER = "\n".join(
     [
         "[mujoco_simulator_node-1] [Viewer] Ready — press F1 in the window for help",
@@ -310,18 +298,15 @@ def test_a_key_pressed_twice_is_two_lines():
     ]
 
 
-# ── abnormal start: a throw that never ends (#821) ───────────────────────────
-
+# Abnormal start, a throw that never ends (#821).
 _PREFIX = "[INFO] [1791726035.271574798] [catching_sim_trials]: "
-# The driver's two lines per throw. The aligned line carries lists too and must not
-# be read as a mode list.
+# The aligned line carries lists too and must not be read as a mode list.
 _ALIGNED = (
     _PREFIX + "trial {idx}: aligned {{'armed_at_throw': True, 'home_start_q': [-0.0003, "
     "-0.5608], 'home_total_s': 0.3, 'q_at_throw': [-0.00038, -0.56081], "
     "'err_q_at_throw': 0.0, 'err_qd_at_throw': 0.0}}\n"
 )
-# Mode lists of the abnormal unit (p1b nlp x mpc_docking, 2026-10-11): the ball never
-# came down, so the controller saw it for the whole 12 s cap ...
+# Abnormal unit (p1b nlp x mpc_docking, 2026-10-11): the ball never came down (12 s cap) ...
 _FLAP = ["TRACKING", "ARMED"] * 80 + ["TRACKING"]
 # ... or the cycle opened on it and aborted a second after APPROACH.
 _ABORTED = ["TRACKING", "APPROACH", "COMMITTED", "CLOSING", "ABORT_SAFE", "RETREAT", "ARMED"]
@@ -393,14 +378,12 @@ def test_the_normal_unit_is_let_go_after_its_first_throws():
 
 
 def test_an_outcome_never_ends_a_unit():
-    """Five ABORTED throws are what the arm did with five throws — a finding, not a rig
-    failure: a unit ended (and thrown again) for them would choose its outcomes."""
+    """ABORTED throws are a finding, not a rig failure: re-throwing would choose outcomes."""
     assert st.flapping_start(_trials_log(*[(_ABORTED, "ABORTED")] * 5)) == (st.READY, None)
 
 
 def test_the_flap_is_looked_for_in_the_first_throws_only():
-    """A long list at the sixth throw is not a START — a key in the viewer later in a
-    unit is the launch log's to say (viewer_interference)."""
+    """A late flap is not a START: a mid-unit viewer key is viewer_interference's to say."""
     log = _trials_log(*[(_CYCLE, "MISSED")] * st.ABNORMAL_START_THROWS, (_FLAP, "None"))
     assert st.flapping_start(log) == (st.READY, None)
     early = _trials_log(*[(_CYCLE, "MISSED")] * (st.ABNORMAL_START_THROWS - 1), (_FLAP, "None"))

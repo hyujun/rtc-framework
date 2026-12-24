@@ -1,10 +1,8 @@
 """The catching sim-trial driver's non-ROS half: profile resolution and the throw series.
 
-What matters most is that the driver homes the arm to the pose the planner
-seeds from. A driver that guessed the device or read the wrong roster would
-still produce trials — aligned to the wrong pose — so resolution is checked on
-both shipped profiles, whose arms differ in joint count (6 vs 7): a resolver
-that picked the wrong device or roster cannot pass both.
+The driver must home the arm to the pose the planner seeds from, so resolution is
+checked on both shipped profiles (6 vs 7 joints): a wrong device or roster cannot
+pass both.
 """
 
 import os
@@ -74,18 +72,15 @@ def test_the_alignment_error_is_the_worst_joint_and_needs_matching_lengths():
 
 
 def test_a_cycle_is_closed_by_a_re_arm_after_retreat_whatever_follows():
-    # Measured 2026-09-23: after the re-arm the controller sees the next track
-    # and goes on to TRACKING — the cycle is still closed.
+    # Measured 2026-09-23: after the re-arm it goes on to TRACKING the next track.
     assert _cycle_closed(["TRACKING", "APPROACH", "HOLD", "RETREAT", "ARMED", "TRACKING"])
     assert not _cycle_closed(["TRACKING", "APPROACH", "RETREAT"])
     assert not _cycle_closed(["ARMED", "TRACKING", "APPROACH"])
 
 
 def test_the_fault_reset_names_the_controller_not_its_config_key():
-    # Measured 2026-10-08: the driver sent the config key, the CM
-    # answered "'demo_catching_controller' is not the active controller
-    # ('DemoCatchingController')", the latch stayed up and the unit ended at
-    # the next trial's homing.
+    # Measured 2026-10-08: the driver sent the config key, the CM refused ("is not
+    # the active controller"), the latch stayed up and the unit ended at homing.
     listed = [
         SimpleNamespace(name="DemoJointController", type="demo_joint_controller"),
         SimpleNamespace(name="DemoCatchingController", type="demo_catching_controller"),
@@ -99,26 +94,25 @@ def test_the_fault_reset_names_the_controller_not_its_config_key():
 
 
 def test_a_fault_reset_that_leaves_the_latch_up_is_named():
-    # ok is false only while the latch is still up, and an unanswered call is
-    # not a reset either: the driver stops on the CM's own words instead of
-    # running into the homing timeout with "not ARMED (mode FAULT)".
+    # ok is false only while the latch is up; unanswered is no reset either. Stop on
+    # the CM's words, not on a homing timeout "not ARMED (mode FAULT)".
     assert reset_fault_failure(SimpleNamespace(ok=True, message="cleared")) is None
     refused = reset_fault_failure(SimpleNamespace(ok=False, message="re-latched: nan_inf"))
     assert refused == "/rtc_cm/reset_fault refused: re-latched: nan_inf"
     assert reset_fault_failure(None) == "/rtc_cm/reset_fault did not answer"
 
 
-# ── ball-height end (--end-on-ball-low, #747) ───────────────────────────────
+# Ball-height end (--end-on-ball-low, #747).
 THR, GRACE, CAP = 0.25, 1.0, 12.0
 FALL = [(0.0, 1.5), (0.2, 0.9), (0.4, 0.4), (0.6, 0.2), (0.8, 0.1)]  # crosses 0.25 at 0.6
 
 
-def end_of(modes, truth, *, after=-1.0, wall=1.0, latch=None):
+def end_of(modes, truth, *, after=-1.0, wall=1.0, latch=None, grace=GRACE):
     return decide_throw_end(
         modes,
         truth,
         threshold_m=THR,
-        grace_s=GRACE,
+        grace_s=grace,
         after_stamp_s=after,
         wall_elapsed_s=wall,
         cap_s=CAP,
@@ -155,22 +149,13 @@ def test_a_missed_ball_ends_on_the_ball_height_once_the_grace_has_run_out():
 
 
 def test_a_zero_grace_ends_at_the_crossing_itself():
-    done = decide_throw_end(
-        ["ARMED"],
-        FALL,
-        threshold_m=THR,
-        grace_s=0.0,
-        after_stamp_s=-1.0,
-        wall_elapsed_s=1.0,
-        cap_s=CAP,
-    )
+    done = end_of(["ARMED"], FALL, grace=0.0)
     assert (done.reason, done.outcome_missing) == ("ball_low", True)
 
 
 def test_an_outcome_inside_the_grace_ends_the_throw_with_it():
-    # The controller opened a late cycle after the crossing: the outcome on its
-    # RETREAT entry arrived inside the grace, so nothing is missing and the
-    # throw does not wait for the re-arm.
+    # A late cycle whose RETREAT outcome arrived inside the grace: nothing is
+    # missing and the throw does not wait for the re-arm.
     latch = 0.6
     modes = ["ARMED", "TRACKING", "APPROACH", "RETREAT"]
     done = end_of(modes, [*FALL, (1.0, 0.05)], latch=latch)
@@ -212,8 +197,8 @@ def test_a_ball_launched_below_the_threshold_has_not_missed():
 
 
 def test_samples_of_the_previous_throw_cannot_end_this_one():
-    # A parked ball at the floor, stamped before this launch, preceded by a
-    # fall: a rule that did not drop it by stamp would fire on it.
+    # A parked floor ball stamped before this launch: without dropping by stamp
+    # the rule would fire on it.
     stale = [(0.0, 1.0), (0.2, 0.1), (0.4, 0.05)]
     mine = [(5.0, 1.2), (5.2, 1.0)]
     assert ball_crossing_s(stale + mine, THR, after_stamp_s=0.4) is None

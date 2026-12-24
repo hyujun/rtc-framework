@@ -1,9 +1,4 @@
-"""tools/standing_eval/estimator_gate.py (not installed — read from the source tree).
-
-The rule's rounding, every baseline / standing / walking item failing on its
-own, the verdict's precedence, the A/A size of the three walking tests, the
-standing run's reader, and the constants the document states.
-"""
+"""tools/standing_eval/estimator_gate.py (not installed — read from the source tree)."""
 
 from __future__ import annotations
 
@@ -16,6 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from rtc_tools.analysis import estimator_metrics as em
+
 _PATH = Path(__file__).resolve().parents[1] / "tools" / "standing_eval" / "estimator_gate.py"
 _SPEC = importlib.util.spec_from_file_location("standing_eval_estimator_gate", _PATH)
 gate = importlib.util.module_from_spec(_SPEC)
@@ -23,8 +20,8 @@ _SPEC.loader.exec_module(gate)
 
 DOC = Path(__file__).resolve().parents[1] / "docs" / "locomotion-controller.md"
 FEET = ("left_foot", "right_foot")
-# An example registration for the judge's logic: the numbers withdrawn with the support-height
-# pin (#1300). No registration is in force (test_no_registration_is_in_force).
+# Example registration for the judge's logic: the numbers withdrawn with the support-height pin
+# (#1300); none is in force (test_no_registration_is_in_force).
 EXAMPLE_REGISTERED = {
     "walk_vel_rms_median": 0.003,
     "walk_vel_rms_max": 0.003,
@@ -44,9 +41,6 @@ def registration(monkeypatch):
 
 def names(checks):
     return {c["name"] for c in checks if not c["pass"] and not c.get("record")}
-
-
-# ── open loop ─────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
@@ -178,8 +172,6 @@ def test_without_thresholds_the_threshold_checks_are_absent():
     assert not {c["name"] for c in out["checks"]} & set(gate.THRESHOLD_KEYS)
 
 
-# ── (b) standing ──────────────────────────────────────────────────────────
-
 CONTROL = {"foot_slip_max": 1e-3, "base_tilt_max": 5e-3, "height_vs_plan_max": 1e-3,
            "base_pos_drift_max": 2e-3}  # fmt: skip
 
@@ -256,9 +248,6 @@ def test_the_control_is_the_truth_runs_max_and_a_missing_value_fails_everything(
     assert math.isnan(gate.stand_control(truth)["height_vs_plan_max"])
 
 
-# ── (c) walking ───────────────────────────────────────────────────────────
-
-
 def walk_run(completed=True, survival=40.0, v=0.2, cause=None):
     return {"completed": completed, "survival_s": survival, "v_ratio_truth": v,
             "fault_cause": cause, "v_ratio_est": v, "lateral_mps_truth": 0.01,
@@ -284,8 +273,8 @@ def test_tracking_with_too_few_speed_windows_is_undecidable_not_rejected():
 
 
 def test_the_three_tests_together_falsely_fail_at_most_alpha():
-    """A/A: both arms drawn from one law shaped like the matched-plant baseline
-    (completion ≈ 0.24, survival median ≈ 9 s censored at 40 s, ratio 0.2 ± 0.04)."""
+    """A/A: both arms from one law like the matched-plant baseline (completion ≈ 0.24,
+    survival median ≈ 9 s censored at 40 s, ratio 0.2 ± 0.04)."""
     rng = np.random.default_rng(1150)
     trials, k = 200, 36
     false_fail = 0
@@ -343,9 +332,6 @@ def test_a_run_without_a_speed_window_has_no_agreement_checks():
     assert not got & {"v_ratio_agree", "lateral_agree_mps"}
 
 
-# ── the verdict ───────────────────────────────────────────────────────────
-
-
 def batch(stand_over=None, walk_v=0.2, k=24):
     walk = {"arms": {
         "truth": [{"run": f"t{i}", "metrics": walk_run(v=walk_v), "replay": replay(file=f"t{i}"),
@@ -357,16 +343,22 @@ def batch(stand_over=None, walk_v=0.2, k=24):
     return {"walk": walk}, stand
 
 
+def set_walk_anees(scripts, value):
+    for r in scripts["walk"]["arms"]["truth"]:
+        r["replay"]["nees_walk_mean_per_dof_truth"] = value
+
+
+def derived_from(scripts, stand):
+    walk = [r["replay"] for r in scripts["walk"]["arms"]["truth"]]
+    return gate.derive_thresholds(walk, [r["replay"] for r in stand["truth"]])["thresholds"]
+
+
 def test_a_good_batch_passes(registration):
     scripts, stand = batch()
     # A batch on the registered condition: its walking ANEES is the registered baseline's
     # (G1 is a same-condition regression bar, so a batch far from it is not "good").
-    for r in scripts["walk"]["arms"]["truth"]:
-        r["replay"]["nees_walk_mean_per_dof_truth"] = gate.ANEES_WALK_BASELINE
-    thresholds = gate.derive_thresholds(
-        [r["replay"] for r in scripts["walk"]["arms"]["truth"]],
-        [r["replay"] for r in stand["truth"]],
-    )["thresholds"]
+    set_walk_anees(scripts, gate.ANEES_WALK_BASELINE)
+    thresholds = derived_from(scripts, stand)
     out = gate.judge(scripts, stand, thresholds, n_perm=199)
     assert out["verdict"] == "PASS", (out["open_loop"]["failed"], out["stand"]["failed"],
                                       out["walk"]["failed"])  # fmt: skip
@@ -376,8 +368,6 @@ def test_a_good_batch_passes(registration):
 
 
 def test_g1_fails_an_in_band_batch_against_a_baseline_below_the_band(registration):
-    from rtc_tools.analysis import estimator_metrics as em
-
     # Under the same noise values a walking ANEES above ANEES_RATIO × a below-band
     # baseline means larger errors, even if 1.0 lies inside the band: G1 is an upper
     # bound only (a covariance that grows more conservative is not caught).
@@ -387,12 +377,8 @@ def test_g1_fails_an_in_band_batch_against_a_baseline_below_the_band(registratio
     anees = 0.5 * (max(bound, lo) + hi)  # in the band, above the bound
     assert lo <= anees <= hi and anees > bound
     scripts, stand = batch()
-    for r in scripts["walk"]["arms"]["truth"]:
-        r["replay"]["nees_walk_mean_per_dof_truth"] = anees
-    thresholds = gate.derive_thresholds(
-        [r["replay"] for r in scripts["walk"]["arms"]["truth"]],
-        [r["replay"] for r in stand["truth"]],
-    )["thresholds"]
+    set_walk_anees(scripts, anees)
+    thresholds = derived_from(scripts, stand)
     out = gate.judge(scripts, stand, thresholds, n_perm=199)
     assert out["open_loop"]["failed"] == ["anees_walk_g1"]
 
@@ -424,12 +410,8 @@ def test_arm_groups_are_the_name_before_the_dot():
 
 def test_g1_is_judged_only_with_the_registered_thresholds(registration):
     scripts, stand = batch()
-    for r in scripts["walk"]["arms"]["truth"]:
-        r["replay"]["nees_walk_mean_per_dof_truth"] = 3.0  # above 1.5 × the registered baseline
-    thresholds = gate.derive_thresholds(
-        [r["replay"] for r in scripts["walk"]["arms"]["truth"]],
-        [r["replay"] for r in stand["truth"]],
-    )["thresholds"]
+    set_walk_anees(scripts, 3.0)  # above 1.5 × the registered baseline
+    thresholds = derived_from(scripts, stand)
     out = gate.judge(scripts, stand, thresholds, n_perm=199)
     assert "anees_walk_g1" in out["open_loop"]["failed"] and out["verdict"] == "FAIL"
     assert out["open_loop"]["g1_anees_walk_max"] == gate.g1_bound(gate.ANEES_WALK_BASELINE)
@@ -444,9 +426,6 @@ def test_the_judge_refuses_to_run_without_registered_thresholds(tmp_path, monkey
     monkeypatch.setattr(gate, "REGISTERED", None)
     with pytest.raises(SystemExit):
         gate.main([str(tmp_path), "--spec", str(spec)])
-
-
-# ── the standing run's reader ─────────────────────────────────────────────
 
 
 def write_csv(path, cols):
@@ -473,11 +452,12 @@ def test_the_standing_reader_splits_stale_lanes_and_reads_the_truth_height(tmp_p
     truth_z = np.full(n, 0.75)
     truth_z[3000] = 0.70  # 5 cm low, but in the first 10 s: outside the last 20 s
     truth_z[12000] = 0.746  # 4 mm low, inside
-    write_csv(tmp_path / walk_gate_diag(), {
+    diag = gate.walk_gate.DIAG
+    write_csv(tmp_path / diag, {
         "tick": np.arange(n), "t_relative_s": t, "ref_source": ref, "source_status": status,
         "fault_cause": fault, "qp_status": qp, "ref_base_pz": ref_z,
     })  # fmt: skip
-    write_csv(tmp_path / walk_gate_diag().with_name("locomotion_truth.csv"),
+    write_csv(tmp_path / diag.with_name("locomotion_truth.csv"),
               {"tick": np.arange(n), "truth_base_pz": truth_z})  # fmt: skip
     (tmp_path / "stance.json").write_text(json.dumps(
         {"fallen": False, "foot_slip_max": 1e-3, "base_tilt_max": 4e-3, "base_pos_drift_max": 2e-3}
@@ -494,10 +474,6 @@ def test_the_standing_reader_splits_stale_lanes_and_reads_the_truth_height(tmp_p
     assert (nb["failed_solves"], nb["refused_epoch"], nb["refused_dim"]) == (2, 0, 1)
 
 
-def walk_gate_diag():
-    return gate.walk_gate.DIAG
-
-
 def test_a_truth_arm_names_the_truth_overlay_its_runs_carry(tmp_path):
     # run_arms names the source on every arm: a truth run launched with estimator_truth.
     (tmp_path / "launch.log").write_text("")
@@ -508,8 +484,8 @@ def test_a_truth_arm_names_the_truth_overlay_its_runs_carry(tmp_path):
 
 
 def test_no_registration_is_in_force():
-    # The last one was measured with the support-height pin on, which is gone (#1300): the
-    # thresholds and the walking ANEES baseline are withdrawn together, --derive only.
+    # Measured with the support-height pin on, which is gone (#1300): thresholds and walking
+    # ANEES baseline are withdrawn together, --derive only.
     assert gate.REGISTERED is None and gate.ANEES_WALK_BASELINE is None
     assert gate.registered() is None
 
@@ -547,13 +523,8 @@ def test_the_registered_numbers_match_only_their_own_baseline(registration):
         assert not gate.registered_matches(regs, {**derived, "thresholds": {**regs, k: None}}), k
 
 
-# ── the document ──────────────────────────────────────────────────────────
-
-
 def test_the_document_states_the_registered_constants():
     doc = DOC.read_text()
-    from rtc_tools.analysis import estimator_metrics as em
-
     for token in (
         f"⌈{gate.SCALE:g} × baseline 통계⌉ ({gate.STEP:.0e} 단위)".replace("e-0", "e-"),
         f"ANEES ≤ {gate.ANEES_RATIO:g} × baseline",

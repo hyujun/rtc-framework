@@ -1,8 +1,7 @@
 """Shipped hand postures (demo_gui.shipped) and the GUI's load of them.
 
-The load rule is a pure function (``choose``); the GUI's half — moving a file
-aside, seeding it, recording the seed — runs here on a stub instance against
-tmp files, never the workspace's logging root.
+The load rule is pure (``choose``); the GUI's half (move aside, seed, record)
+runs on a stub instance against tmp files, never the workspace's logging root.
 """
 
 from __future__ import annotations
@@ -31,9 +30,9 @@ SHIPPED = {"a": _preset([1.0, 2.0]), "b": _preset([3.0, 4.0])}
 EDITED = {"a": _preset([1.0, 2.5]), "b": _preset([3.0, 4.0])}
 NEWER = {"a": _preset([1.5, 2.0]), "b": _preset([3.0, 4.0])}
 ROSTER = {"open_flat": _preset([0.0, 0.0])}
-
-
-# ── The load rule ────────────────────────────────────────────────────────────
+H = s.content_hash(SHIPPED)
+LEFT = _preset([0.0, 0.0], side="left")
+TWO_JOINTS = {"joint_state_names": ["j0", "j1"]}
 
 
 @pytest.mark.parametrize(
@@ -43,29 +42,20 @@ ROSTER = {"open_flat": _preset([0.0, 0.0])}
         (s.MISSING, None, None, SHIPPED, s.SEED, False, False, True),
         # unreadable / the other hand's → moved aside, then seed
         (s.CORRUPT, None, None, SHIPPED, s.SEED, True, False, True),
-        (
-            s.REFUSED,
-            {"a": _preset([0.0, 0.0], side="left")},
-            None,
-            SHIPPED,
-            s.SEED,
-            True,
-            False,
-            True,
-        ),
+        (s.REFUSED, {"a": LEFT}, None, SHIPPED, s.SEED, True, False, True),
         # a default roster written before anything shipped → seed
         (s.PRESENT, ROSTER, None, SHIPPED, s.SEED, False, False, True),
         # the shipped copy, seed not yet recorded → keep, record it
         (s.PRESENT, SHIPPED, None, SHIPPED, s.KEEP, False, False, True),
         # the shipped copy, seed recorded → keep, nothing to write
-        (s.PRESENT, SHIPPED, s.content_hash(SHIPPED), SHIPPED, s.KEEP, False, False, False),
+        (s.PRESENT, SHIPPED, H, SHIPPED, s.KEEP, False, False, False),
         # unedited since its seed, shipped changed (a pull) → seed the new one
-        (s.PRESENT, SHIPPED, s.content_hash(SHIPPED), NEWER, s.SEED, False, False, True),
+        (s.PRESENT, SHIPPED, H, NEWER, s.SEED, False, False, True),
         # edited → kept, and said to differ — also when shipped changed since
-        (s.PRESENT, EDITED, s.content_hash(SHIPPED), SHIPPED, s.KEEP, False, True, False),
-        (s.PRESENT, EDITED, s.content_hash(SHIPPED), NEWER, s.KEEP, False, True, False),
+        (s.PRESENT, EDITED, H, SHIPPED, s.KEEP, False, True, False),
+        (s.PRESENT, EDITED, H, NEWER, s.KEEP, False, True, False),
         # an edit that emptied the file is an edit
-        (s.PRESENT, {}, s.content_hash(SHIPPED), SHIPPED, s.KEEP, False, True, False),
+        (s.PRESENT, {}, H, SHIPPED, s.KEEP, False, True, False),
     ],
 )
 def test_the_load_rule(state, working, seed, shipped, action, aside, differs, records):
@@ -96,8 +86,6 @@ def test_read_working_classifies_the_file(tmp_path):
     path.write_text(json.dumps({"steps": "no"}))
     assert s.read_working(str(path), sequence=True)[0] == s.CORRUPT
 
-
-# ── Validation of a preset table as a release ────────────────────────────────
 
 LIMITS = ((-90.0, 90.0), (-10.0, 120.0))
 
@@ -133,8 +121,7 @@ def test_a_table_that_cannot_play_is_refused(table, match):
 
 
 def test_a_position_on_a_limit_read_from_radians_is_inside_it():
-    # π rad is 179.9999998 deg in a YAML that spells 3.14159265; the GUI's
-    # 180.0 is on that limit, not past it.
+    # π rad spelled 3.14159265 is 179.9999998 deg: the GUI's 180.0 is on the limit.
     limits = ((-math.degrees(3.14159265), math.degrees(3.14159265)),) * 2
     s.validate_presets({"a": _preset([180.0, -180.0])}, "f", "right", 2, limits)
     with pytest.raises(FileProblem):
@@ -152,25 +139,9 @@ def test_robot_fields_are_checked_on_an_arm():
 
 def test_limits_are_read_by_joint_name(tmp_path):
     base = tmp_path / "_base.yaml"
-    base.write_text(
-        yaml.safe_dump(
-            {
-                "/**": {
-                    "ros__parameters": {
-                        "devices": {
-                            "g": {
-                                "joint_state_names": ["j0", "j1"],
-                                "joint_limits": {
-                                    "position_lower": [-1.0, -0.5],
-                                    "position_upper": [1.0, 2.0],
-                                },
-                            }
-                        }
-                    }
-                }
-            }
-        )
-    )
+    limits = {"position_lower": [-1.0, -0.5], "position_upper": [1.0, 2.0]}
+    group = {**TWO_JOINTS, "joint_limits": limits}
+    base.write_text(yaml.safe_dump({"/**": {"ros__parameters": {"devices": {"g": group}}}}))
     # Asked in the other order: the limits follow the names, not the slots.
     lo_hi = s.hand_limits_deg(str(base), "g", ("j1", "j0"))
     flat = [v for pair in lo_hi for v in pair]
@@ -188,9 +159,6 @@ def test_a_sequence_must_play_on_the_presets():
         s.validate_sequence({"steps": []}, "q", SHIPPED, 2)
 
 
-# ── Calibration the postures were recorded under ─────────────────────────────
-
-
 def _driver(tmp_path, params, name="drv.yaml"):
     path = tmp_path / name
     path.write_text(yaml.safe_dump({"/**": {"ros__parameters": params}}))
@@ -202,14 +170,9 @@ def _recorded(signs=(1.0, -1.0), offsets=(0.0, 5.0)):
 
 
 def test_the_driver_in_use_matches_or_names_the_joint(tmp_path):
-    flat = _driver(
-        tmp_path,
-        {
-            "joint_state_names": ["j0", "j1"],
-            "joint_direction_signs": [1.0, -1.0],
-            "joint_position_offsets_deg": [0.0, 5.0],
-        },
-    )
+    signs, offsets = [1.0, -1.0], [0.0, 5.0]
+    params = {**TWO_JOINTS, "joint_direction_signs": signs, "joint_position_offsets_deg": offsets}
+    flat = _driver(tmp_path, params)
     assert s.calibration_mismatch(_recorded(), s.driver_calibration(flat, "right")) == ""
     problem = s.calibration_mismatch(
         _recorded(offsets=(0.0, 4.0)), s.driver_calibration(flat, "right")
@@ -221,7 +184,7 @@ def test_the_driver_side_keys_win_and_absent_keys_are_the_node_defaults(tmp_path
     per_hand = _driver(
         tmp_path,
         {
-            "joint_state_names": ["j0", "j1"],
+            **TWO_JOINTS,
             "joint_position_offsets_deg": [9.0, 9.0],
             "left": {"joint_position_offsets_deg": [0.0, 5.0]},
         },
@@ -234,10 +197,7 @@ def test_the_driver_side_keys_win_and_absent_keys_are_the_node_defaults(tmp_path
 
 def test_check_calibration_reads_the_shipped_record(tmp_path):
     (tmp_path / "r" / "demo_gui").mkdir(parents=True)
-    _driver(
-        tmp_path / "r",
-        {"joint_state_names": ["j0", "j1"], "joint_position_offsets_deg": [0.0, 5.0]},
-    )
+    _driver(tmp_path / "r", {**TWO_JOINTS, "joint_position_offsets_deg": [0.0, 5.0]})
     record = {
         "driver_config": "drv.yaml",
         "joint_names": ["j0", "j1"],
@@ -253,17 +213,13 @@ def test_check_calibration_reads_the_shipped_record(tmp_path):
     assert s.check_calibration(str(tmp_path), "other", "") == ""
 
 
-# ── Every shipped copy in this package plays on its robot ────────────────────
-
-
 def _shipped_dirs():
     return sorted(p.parent.name for p in _CONFIG.glob(f"*/{s.SHIPPED_DIR}"))
 
 
 @pytest.mark.parametrize("robot", _shipped_dirs())
 def test_every_shipped_copy_plays_on_its_robot(robot):
-    # Properties only — the values are the rig's and change with it. The
-    # limits are read from the robot's _base.yaml as it is now.
+    # Properties only: the values are the rig's. Limits come from _base.yaml as it is now.
     presets, _ = s.load_shipped(str(_CONFIG), s.ShippedProfile.for_robot(robot))
     assert presets, f"config/{robot}/{s.SHIPPED_DIR} ships no {s.PRESETS_FILE}"
     s.read_calibration(str(_CONFIG / robot / s.SHIPPED_DIR / s.CALIBRATION_FILE))
@@ -271,9 +227,8 @@ def test_every_shipped_copy_plays_on_its_robot(robot):
 
 @pytest.mark.parametrize("robot", _shipped_dirs())
 def test_every_shipped_driver_runs_the_calibration_its_postures_record(robot):
-    """A commit that changes the driver's signs or offsets without
-    calibration.yaml (or the other way round) would make every field PC that
-    pulls it refuse to start. Property, not values: the two files agree."""
+    """Changing the driver's signs/offsets without calibration.yaml (or the reverse)
+    would make every field PC refuse to start. Property, not values."""
     prof = s.ShippedProfile.for_robot(robot)
     assert s.check_calibration(str(_CONFIG), robot, prof.side) == ""
 
@@ -297,8 +252,7 @@ def test_the_posture_code_names_the_content():
     ],
 )
 def test_a_malformed_base_yaml_is_a_file_problem(tmp_path, params):
-    # Never another exception: the GUI starts on its defaults after a
-    # FileProblem, and an operator's typo must not stop it from starting.
+    # Only FileProblem: the GUI then starts on its defaults despite an operator's typo.
     base = tmp_path / "_base.yaml"
     base.write_text(yaml.safe_dump({"/**": params}))
     with pytest.raises(FileProblem):
@@ -315,7 +269,7 @@ def test_a_malformed_base_yaml_is_a_file_problem(tmp_path, params):
     ],
 )
 def test_a_malformed_driver_yaml_is_a_file_problem(tmp_path, extra):
-    path = _driver(tmp_path, {"joint_state_names": ["j0", "j1"], **extra})
+    path = _driver(tmp_path, {**TWO_JOINTS, **extra})
     with pytest.raises(FileProblem):
         s.driver_calibration(path, "right")
 
@@ -324,9 +278,6 @@ def test_an_unhashable_goal_type_is_a_file_problem():
     bad = _preset([1.0, 2.0], controller="c", robot_goal_type=[], robot_target=[0.0] * 6)
     with pytest.raises(FileProblem, match="robot_goal_type"):
         s.validate_presets({"a": bad}, "f", "right", 2, None, arm_dof=6)
-
-
-# ── The GUI's half, on tmp files ─────────────────────────────────────────────
 
 
 class _Log:
@@ -396,7 +347,7 @@ def test_the_gui_sets_a_corrupt_or_refused_copy_aside(tmp_path):
     Path(gui._preset_path).write_text("{")
     assert gui._load_presets() == SHIPPED
     assert Path(gui._preset_path + ".refused").read_text() == "{"
-    left = {"x": _preset([0.0, 0.0], side="left")}
+    left = {"x": LEFT}
     Path(gui._preset_path).write_text(json.dumps(left))
     assert gui._load_presets() == SHIPPED
     assert _read(gui._preset_path + ".refused.1") == left  # the first one is kept
@@ -431,8 +382,7 @@ def test_the_gui_seeds_the_sequence_only_when_it_plays(tmp_path):
     gui._presets = {"b": SHIPPED["b"]}
     assert gui._load_sequence().steps == ()
     assert not Path(gui._sequence_path).exists()
-    # Unreadable and not seedable: still moved aside, so a save cannot
-    # overwrite it.
+    # Unreadable and not seedable: still moved aside, so a save cannot overwrite it.
     Path(gui._sequence_path).write_text("{")
     assert gui._load_sequence().steps == ()
     assert Path(gui._sequence_path + ".refused").read_text() == "{"

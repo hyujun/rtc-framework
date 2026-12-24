@@ -1,17 +1,6 @@
-"""Unit tests for the hand speed of a demo GUI preset send.
-
-A preset's ``grasp_time`` becomes the hand trajectory speed of the controller
-the goal goes to. What these tests hold:
-
-- the parameter names per controller, read against the C++ that declares them
-  (the GUI set ``hand_trajectory_speed`` on ``hand_joint_controller``, which
-  declares ``trajectory_speed``, and every preset send was refused),
-- the speed plan: lowered to the read-only cap instead of sent and refused, and
-  an honest lower bound on the duration (quintic peak = 15/8 of the mean),
-- the ``app.py`` wiring pytest can see: the goal is published from the
-  completion of the set, on the Tk thread, and exactly once.
-
-Tk layout is checked at runtime, as for every other panel.
+"""Hand speed of a demo GUI preset send: ``grasp_time`` becomes the controller's hand
+trajectory speed. Pins the per-controller parameter names (against the C++), the cap-aware
+speed plan (quintic peak = 15/8 of the mean) and the ``app.py`` wiring. No Tk layout.
 """
 
 from __future__ import annotations
@@ -27,6 +16,7 @@ from integrated_bringup.demo_gui import config
 from integrated_bringup.demo_gui.hand_joint import HAND_JOINT_OWNERS
 from integrated_bringup.demo_gui.preset_speed import (
     DEMO_HAND_SPEED_PARAMS,
+    DUALARM_HAND_SPEED_PARAMS,
     FALLBACK_SPEED,
     HAND_JOINT_SPEED_PARAMS,
     QUINTIC_PEAK_FACTOR,
@@ -51,9 +41,6 @@ def _params(ctrl: str):
     return hand_speed_params(ctrl, config.GAIN_PARAM_DISPATCH, HAND_JOINT_OWNERS)
 
 
-# ── Parameter names ──────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("ctrl", sorted(_PARAMETER_SOURCES))
 def test_speed_params_are_the_ones_the_controller_declares(ctrl):
     names = _params(ctrl)
@@ -67,16 +54,13 @@ def test_hand_joint_controller_does_not_get_the_demo_spelling():
     assert _params("hand_joint_controller") == HAND_JOINT_SPEED_PARAMS
     assert HAND_JOINT_SPEED_PARAMS == ("trajectory_speed", "max_traj_velocity")
     assert _params("demo_joint_controller") == DEMO_HAND_SPEED_PARAMS
-    # demo_task_controller declares BOTH trajectory_speed (the arm's) and
-    # hand_trajectory_speed: the hand one is the preset's.
+    # demo_task_controller also declares trajectory_speed (the arm's): not the preset's.
     assert _params("demo_task_controller") == DEMO_HAND_SPEED_PARAMS
 
 
 def test_the_dualarm_rows_are_recognised_by_their_declared_name():
-    """Its schema is registered at GUI start from the YAML; the pair is found
-    in whatever rows that produced, and is what parameters.cpp declares."""
-    from integrated_bringup.demo_gui.preset_speed import DUALARM_HAND_SPEED_PARAMS
-
+    """Its schema is registered at GUI start from the YAML; the pair is found in those
+    rows and is what parameters.cpp declares."""
     dispatch = {
         "demo_dualarm_controller": {
             "hand speed": (DUALARM_HAND_SPEED_PARAMS[0], config._set_double),
@@ -105,9 +89,6 @@ def test_every_static_gain_schema_with_a_hand_speed_also_shows_its_cap():
         declared = dict(dispatch.values())
         assert declared[names[1]] is config._read_only, ctrl
         assert declared[names[0]] is config._set_double, ctrl
-
-
-# ── Speed plan ───────────────────────────────────────────────────────────────
 
 
 def test_within_the_cap_the_speed_is_distance_over_time():
@@ -164,9 +145,6 @@ def test_the_log_line_says_when_the_cap_cut_the_request():
     assert "lowered" in text and "0.94" in text
 
 
-# ── app.py wiring ────────────────────────────────────────────────────────────
-
-
 def _gui():
     from integrated_bringup.demo_gui.app import DemoControllerGUI
 
@@ -180,8 +158,7 @@ def test_send_preset_no_longer_names_a_parameter_itself():
 
 
 def test_the_hand_goal_is_published_from_the_set_completion():
-    """`_publish_hand` sits in the callback handed to the speed set, not after
-    the call — published at the click, the goal raced the set."""
+    """Published from the speed set's callback: at the click, the goal raced the set."""
     source = inspect.getsource(_gui()._send_preset)
     callback = source.index("def _send_hand_goal")
     assert callback < source.index("_publish_hand(") < source.index("_set_hand_speed_then(")
@@ -201,8 +178,7 @@ def test_the_speed_set_reads_the_cap_first_and_marshals_to_tk():
 
 
 class _SpeedHarness:
-    """`_set_hand_speed_then` against fake parameter services and a fake Tk
-    `after` queue — the completion contract without a display."""
+    """`_set_hand_speed_then` against fake parameter services and a fake Tk `after`."""
 
     def __init__(self, *, ready=True, cap=2.0, accept=True, answer=True):
         self.cap, self.accept, self.answer = cap, accept, answer
