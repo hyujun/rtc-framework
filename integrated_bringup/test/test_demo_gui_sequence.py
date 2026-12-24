@@ -134,14 +134,13 @@ def test_steps_resolve_to_the_presets_hand_targets_only():
     assert resolved[1] == ResolvedStep(
         "close", (math.radians(30.0), math.radians(60.0)), 0.75, 0.2
     )
-    # The step's own time, not the preset's grasp_time; no arm, no controller.
-    assert {f.name for f in resolved[1].__dataclass_fields__.values()} == {
-        "preset",
-        "target_rad",
-        "time_s",
-        "dwell_s",
-        "next_at_pct",
+    # The step's own time, not the preset's grasp_time; no arm, no controller: a preset
+    # that names them resolves to the same step as one that does not.
+    hand_only = {
+        name: {k: v for k, v in data.items() if k not in ("controller", "robot_target")}
+        for name, data in _PRESETS.items()
     }
+    assert resolve_steps(steps, hand_only, 2) == (resolved, "")
 
 
 @pytest.mark.parametrize(
@@ -545,21 +544,76 @@ def test_a_button_is_refused_while_playing_and_works_otherwise():
     assert any("Send Command ignored" in line for line in gui.logger.lines)
 
 
-def test_the_tick_unlocks_the_tab_when_it_raises():
-    source = inspect.getsource(DemoControllerGUI._sequence_tick)
-    handler = source.index("except Exception")
-    assert handler < source.index("runner.stop(", handler) < source.index("raise", handler)
-    assert "self._sequence_finished()" in source[handler:]
-    # The repaint and the reschedule are inside the guarded part too.
-    reschedule = source.index("self.root.after(SEQUENCE_TICK_MS, self._sequence_tick)")
-    assert source.index("self._paint_sequence()") < reschedule < handler
+def _run_loop_gui(**overrides):
+    """_fake_gui plus what the run loop reads; ``pending`` holds the Tk ticks still due."""
+    pending: dict[object, object] = {}
+    unlocked: list[bool] = []
+
+    def _after(_ms, fn, *args):
+        handle = object()
+        pending[handle] = fn
+        return handle
+
+    gui = _fake_gui(
+        root=SimpleNamespace(after=_after, after_cancel=lambda h: pending.pop(h, None)),
+        pending=pending,
+        unlocked=unlocked,
+        _sequence_after=None,
+        _sequence_message="",
+        _sequence_note="",
+        _hand_state_stamp=None,
+        _sequence_run_block=lambda: "",
+        _send_sequence_step=lambda _step, _token: None,
+        _paint_sequence=lambda ok=None: None,
+        _apply_sequence_lock=lambda: unlocked.append(not gui._sequence_runner.running),
+    )
+    for name in ("_sequence_tick", "_sequence_finished"):
+        setattr(gui, name, MethodType(getattr(DemoControllerGUI, name), gui))
+    for key, value in overrides.items():
+        setattr(gui, key, value)
+    return gui
+
+
+@pytest.mark.parametrize("failing", ["send", "repaint", "reschedule"])
+def test_the_tick_unlocks_the_tab_when_it_raises(failing):
+    """An exception out of the run loop must end the run, or the tab stays locked."""
+    gui = _run_loop_gui()
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    if failing == "send":
+        gui._send_sequence_step = _boom
+    elif failing == "repaint":
+        # Only the in-run repaint: the end-of-run paint comes after the unlock.
+        gui._paint_sequence = lambda ok=None: _boom() if ok is None else None
+    else:
+        gui.root.after = _boom
+    assert gui._sequence_runner.start((_B,), MODE_LOOP) == ""
+
+    with pytest.raises(RuntimeError, match="boom"):
+        gui._sequence_tick()
+
+    assert not gui._sequence_runner.running
+    assert "internal error" in gui._sequence_runner.result
+    assert gui.unlocked == [True]
 
 
 def test_play_cancels_a_leftover_tick_before_starting_its_own():
-    source = inspect.getsource(DemoControllerGUI._play_sequence)
-    assert source.index("after_cancel(self._sequence_after)") < source.index(
-        "self._sequence_tick()"
+    """Two tick chains would run the list twice as fast and interleave goals."""
+    gui = _run_loop_gui(
+        _sequence=SequenceFile((SequenceStep("open", 1.0),)),
+        _presets=_PRESETS,
+        _sequence_tolerance_spin=None,
+        _sequence_spin_value=lambda *_args: seq.DEFAULT_TOLERANCE_DEG,
+        _sequence_start_block=lambda _ctrl: "",
     )
+    gui._sequence_after = gui.root.after(SEQUENCE_TICK_MS, gui._sequence_tick)
+
+    DemoControllerGUI._play_sequence(gui, MODE_ONCE)
+
+    assert gui._sequence_runner.running
+    assert list(gui.pending) == [gui._sequence_after]
 
 
 class _OneSeverityPerCallSite:
@@ -601,16 +655,15 @@ def test_the_end_of_a_run_unlocks_the_tab_and_logs_at_either_severity():
 
 
 def test_a_switch_point_is_a_whole_percent_within_range():
-    assert [SequenceStep("a", 1.0, 0.0, v).next_at_pct for v in (0, -5, 50.4, 50.6, 101, 1)] == [
-        1,
-        1,
-        50,
-        51,
-        100,
-        1,
-    ]
+    def pct(value):
+        return SequenceStep("a", 1.0, 0.0, value).next_at_pct
+
+    # A floor above 0 % (a switch at 0 would hand over at once), a ceiling of 100 %.
+    assert pct(0) == pct(-5) > 0
+    assert pct(101) == clamp_next_at_pct(1000) == 100
+    assert (pct(50.4), pct(50.6)) == (50, 51)
+    # Unset means the step settles.
     assert SequenceStep("a", 1.0).next_at_pct == 100
-    assert clamp_next_at_pct(1000) == 100
     assert with_all_times((SequenceStep("a", 1.0), SequenceStep("b", 2.0)), next_at_pct=40) == (
         SequenceStep("a", 1.0, 0.0, 40),
         SequenceStep("b", 2.0, 0.0, 40),

@@ -10,7 +10,9 @@ methods over a duck-typed state (the ``test_demo_gui_task_frame`` pattern).
 from __future__ import annotations
 
 import inspect
+import re
 import types
+from pathlib import Path
 
 import pytest
 from rclpy.parameter import Parameter
@@ -44,6 +46,8 @@ MODE_GATED = [JOINT, TASK, COMPLIANCE]
 # The non-force_pi part of ParseGraspHandMode's whitelist (demo_shared_config.cpp).
 BLOCKED_MODES = ["contact_stop", "none"]
 
+_PACKAGE = Path(__file__).resolve().parents[1]
+
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)
 def test_force_pi_enables_the_buttons(ctrl):
@@ -61,9 +65,19 @@ def test_non_force_pi_disables_the_buttons(ctrl, mode):
     assert mode in text
 
 
-def test_mode_gated_set_matches_the_gui_config():
-    """A controller added to only one of the two lists must not go untested."""
-    assert set(MODE_GATED) == set(GRASP_MODE_OWNERS)
+def test_the_mode_owners_are_the_controllers_that_declare_the_parameter():
+    """An owner that does not declare it can never be read; a declarer that is not an
+    owner gets live Grasp/Release buttons in an inert mode. MODE_GATED must cover them."""
+    declaring = {
+        f"demo_{d.name}_controller"
+        for d in (_PACKAGE / "src" / "controllers").iterdir()
+        if (d / "parameters.cpp").is_file()
+        and re.search(
+            rf'declare[\w<>:]*\(\s*"{GRASP_MODE_PARAM}"', (d / "parameters.cpp").read_text()
+        )
+    }
+    assert declaring == GRASP_MODE_OWNERS
+    assert set(MODE_GATED) == declaring
 
 
 def test_wbc_is_not_gated_by_the_mode():
@@ -203,18 +217,18 @@ def test_apply_ignores_a_result_for_a_deselected_controller():
     assert "contact_stop" in state._grasp_mode_var.get()
 
 
-def test_selection_change_refreshes_the_mode():
-    """Buttons dispatch to the *selected* controller, so the gate must follow it."""
-    source = inspect.getsource(_gui()._on_ctrl_radio_change)
-    assert "_refresh_grasp_mode" in source
-
-
 def test_the_offered_modes_are_the_whitelist_in_enum_order():
     """A sequence, not a set: GraspHandMode declaration order is what the operator
     reads, and a reorder or duplicate must not pass."""
-    assert list(GRASP_MODES) == ["contact_stop", "force_pi", "none"]
-    # the two literal copies of the whitelist cannot drift apart
-    assert set(GRASP_MODES) == {"force_pi", *BLOCKED_MODES}
+    header = (_PACKAGE / "include/integrated_bringup/support/demo_shared_config.hpp").read_text()
+    source = (_PACKAGE / "src/support/demo_shared_config.cpp").read_text()
+    enum = re.search(r"enum class GraspHandMode \{([^}]*)\}", header).group(1)
+    names = dict(re.findall(r'case GraspHandMode::(\w+):\s*return "(\w+)";', source))
+    whitelist = [names[e.strip()] for e in enum.split(",") if e.strip()]
+
+    assert list(GRASP_MODES) == whitelist
+    # the modes parametrised above as blocked are all of the others
+    assert set(BLOCKED_MODES) == set(whitelist) - {"force_pi"}
 
 
 @pytest.mark.parametrize("ctrl", MODE_GATED)

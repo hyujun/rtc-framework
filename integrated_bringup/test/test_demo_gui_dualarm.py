@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from ament_index_python.packages import get_package_share_directory
 
 from integrated_bringup.demo_gui import config as gui_config, dualarm
@@ -96,14 +97,30 @@ def _doc(**overrides):
     return {DUALARM_CONFIG_KEY: root}
 
 
-def test_shipped_config_yields_the_tasks_frames_and_groups(shipped):
-    assert [(t.name, t.frame, t.base_frame) for t in shipped.tasks] == [
-        ("right_hand", "catch_frame", "pelvis"),
-        ("left_hand", "left_rubber_hand", "torso_link"),
+def test_the_spec_carries_the_yaml_tasks_frames_and_groups(tmp_path):
+    """Goal topics, TF children and the frame choices all come from these fields: a
+    swapped frame/base_frame or a dropped task aims a goal in the wrong frame."""
+    doc = _doc()
+    clik = doc[DUALARM_CONFIG_KEY]["clik"]
+    clik["tasks"].append(
+        {**clik["tasks"][0], "name": "elbow", "frame": "elbow_link", "base_frame": "torso"}
+    )
+    clik["posture_groups"].append({"name": "waist", "joints": ["w"], "gain": 0.5})
+    path = tmp_path / "demo_dualarm_controller.yaml"
+    path.write_text(yaml.safe_dump(doc))
+
+    spec = load_dualarm_spec(str(path))
+
+    assert [(t.name, t.frame, t.base_frame) for t in spec.tasks] == [
+        ("tool", "tool_link", "base"),
+        ("elbow", "elbow_link", "torso"),
     ]
-    assert shipped.target_frames == ("world", "pelvis", "torso_link")
-    assert [g.name for g in shipped.posture_groups] == ["waist", "left_arm", "right_arm"]
-    assert shipped.diag_instance == "dualarm_diag"
+    assert spec.target_frames == ("world", "base")
+    assert [(g.name, g.joints) for g in spec.posture_groups] == [
+        ("arm", ("j1", "j2")),
+        ("waist", ("w",)),
+    ]
+    assert spec.diag_instance == "diag"
 
 
 def test_shipped_posture_groups_cover_the_profile_joints_in_order(shipped):
@@ -165,30 +182,25 @@ def test_a_run_without_the_diag_log_has_no_instance():
     assert parse_dualarm_config(_doc()).diag_instance == "diag"
 
 
-def test_gain_rows_name_the_parameters_after_the_configured_names(shipped):
-    rows = gain_rows(shipped)
-    assert [r.param for r in rows] == [
-        "tasks.right_hand.gain_linear",
-        "tasks.right_hand.gain_angular",
-        "tasks.left_hand.gain_linear",
-        "tasks.left_hand.gain_angular",
-        "posture.waist.gain",
-        "posture.left_arm.gain",
-        "posture.right_arm.gain",
-        "trajectory.linear_speed",
-        "trajectory.linear_speed_max",
-        "trajectory.angular_speed",
-        "trajectory.angular_speed_max",
-        "trajectory.hand_speed",
-        "trajectory.hand_speed_max",
-    ]
-    # A writable row marked read-only would silently never be applied.
-    assert [r.param for r in rows if r.read_only] == [
-        "trajectory.linear_speed_max",
-        "trajectory.angular_speed_max",
-        "trajectory.hand_speed_max",
-    ]
-    assert [r.default for r in rows[:4]] == [10.0, 5.0, 10.0, 5.0]
+def test_gain_rows_name_the_parameters_after_the_configured_names():
+    """Every parameter the controller declares has its row, seeded from the YAML: a
+    missing row cannot be tuned, a writable row marked read-only is never applied."""
+    source = _source(_PARAMETERS)
+    declared = re.findall(r'declare(_cap)?\(\s*"(trajectory\.\w+)"', source)
+    spec = parse_dualarm_config(_doc())
+
+    rows = {r.param: r for r in gain_rows(spec)}
+
+    per_name = {"tasks.tool.gain_linear", "tasks.tool.gain_angular", "posture.arm.gain"}
+    assert set(rows) == per_name | {name for _cap, name in declared}
+    assert {p for p, r in rows.items() if r.read_only} == {n for cap, n in declared if cap}
+    yaml_values = _doc()[DUALARM_CONFIG_KEY]
+    task = yaml_values["clik"]["tasks"][0]
+    assert rows["tasks.tool.gain_linear"].default == task["gain_linear"]
+    assert rows["tasks.tool.gain_angular"].default == task["gain_angular"]
+    assert rows["posture.arm.gain"].default == yaml_values["clik"]["posture_groups"][0]["gain"]
+    for key, value in yaml_values["trajectory"].items():
+        assert rows[f"trajectory.{key}"].default == value, key
 
 
 def test_gain_rows_follow_the_config_not_a_fixed_roster():
@@ -343,9 +355,10 @@ def _pose(parent="pelvis", stamp=10.0):
 
 
 def test_measured_frame_is_the_actual_suffixed_task_frame(shipped):
+    owner = _source(_PARAMETERS.parents[2] / "support" / "owned_topics.cpp")
+    suffix = re.search(r'return link \+ "(\w+)";', owner).group(1)
     assert [measured_child_frame(t) for t in shipped.tasks] == [
-        "catch_frame_actual",
-        "left_rubber_hand_actual",
+        t.frame + suffix for t in shipped.tasks
     ]
 
 

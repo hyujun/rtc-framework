@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import math
 import re
+import types
 from pathlib import Path
 
 import pytest
@@ -157,14 +158,6 @@ def test_send_preset_no_longer_names_a_parameter_itself():
     assert "_set_hand_speed_then(" in source
 
 
-def test_the_hand_goal_is_published_from_the_set_completion():
-    """Published from the speed set's callback: at the click, the goal raced the set."""
-    source = inspect.getsource(_gui()._send_preset)
-    callback = source.index("def _send_hand_goal")
-    assert callback < source.index("_publish_hand(") < source.index("_set_hand_speed_then(")
-    assert source.count("_publish_hand(") == 1
-
-
 def test_the_speed_set_reads_the_cap_first_and_marshals_to_tk():
     source = inspect.getsource(_gui()._set_hand_speed_then)
     assert source.index("get_parameters([cap_param])") > source.index("def _on_cap_done")
@@ -180,8 +173,9 @@ def test_the_speed_set_reads_the_cap_first_and_marshals_to_tk():
 class _SpeedHarness:
     """`_set_hand_speed_then` against fake parameter services and a fake Tk `after`."""
 
-    def __init__(self, *, ready=True, cap=2.0, accept=True, answer=True):
+    def __init__(self, *, ready=True, cap=2.0, accept=True, answer=True, hold_set=False):
         self.cap, self.accept, self.answer = cap, accept, answer
+        self.held: list[object] = []  # set answers not delivered yet (hold_set)
         self.sets: list[tuple[str, float]] = []
         self.shown: list[tuple[str, str, float]] = []
         self.logs: list[str] = []
@@ -216,7 +210,10 @@ class _SpeedHarness:
             def set_parameters_atomically(self, params):
                 harness.sets.append((params[0].name, params[0].value))
                 result = type("S", (), {"successful": harness.accept, "reason": "no"})()
-                return _Future(type("R", (), {"result": result})())
+                future = _Future(type("R", (), {"result": result})())
+                if hold_set:
+                    future.add_done_callback = lambda cb: harness.held.append(lambda: cb(future))
+                return future
 
         class _Root:
             def after(self, ms, fn, *args):
@@ -244,21 +241,51 @@ class _SpeedHarness:
     def _show_param_value(self, ctrl, param, value):
         self.shown.append((ctrl, param, value))
 
+    def drain(self):
+        """Run the zero-delay callbacks (the executor → Tk hops)."""
+        while any(ms == 0 for ms, *_ in self.queue):
+            i = next(i for i, (ms, *_) in enumerate(self.queue) if ms == 0)
+            _ms, fn, args, _h = self.queue.pop(i)
+            fn(*args)
+
     def run(self, ctrl="hand_joint_controller", max_dist=1.0, grasp_time=0.2):
         done: list[bool] = []
         _gui()._set_hand_speed_then(
             self, ctrl, max_dist, grasp_time, "Preset 'x'", lambda: done.append(True)
         )
-        # Drain zero-delay callbacks (the executor → Tk hops), then the timer.
-        while any(ms == 0 for ms, *_ in self.queue):
-            i = next(i for i, (ms, *_) in enumerate(self.queue) if ms == 0)
-            _ms, fn, args, _h = self.queue.pop(i)
-            fn(*args)
+        self.drain()  # then the timer
         before_timer = len(done)
         for _ms, fn, args, handle in list(self.queue):
             if handle not in self.cancelled:
                 fn(*args)
         return before_timer, len(done)
+
+
+def test_the_hand_goal_is_published_from_the_set_completion():
+    """Published at the click, the goal races the speed set and runs at the old speed."""
+    h = _SpeedHarness(hold_set=True)
+    published = []
+    h.selected_ctrl = types.SimpleNamespace(get=lambda: "demo_joint_controller")
+    h._active_ctrl = "demo_joint_controller"
+    h._presets = {"p": {"positions_deg": [30.0, 30.0], "grasp_time": 1.0}}
+    h._shape = types.SimpleNamespace(hand_dof=2, hand_motor_names=("thumb", "index"))
+    h.current_hand_positions = [0.0, 0.0]
+    h.estop_active = False
+    h.hand_cmd_pub = types.SimpleNamespace(publish=published.append)
+    h._set_hand_target_entries = lambda _values: None
+    h._hand_joint_modes = {}
+    for name in ("_hand_goal_block", "_publish_hand", "_set_hand_speed_then"):
+        setattr(h, name, types.MethodType(getattr(_gui(), name), h))
+
+    _gui()._send_preset(h, preset_name="p")
+    h.drain()
+    assert [name for name, _value in h.sets] == ["hand_trajectory_speed"]
+    assert published == [], "published before the speed set answered"
+
+    for answer in h.held:
+        answer()
+    h.drain()
+    assert len(published) == 1
 
 
 def test_set_is_capped_then_the_goal_goes_out_once():

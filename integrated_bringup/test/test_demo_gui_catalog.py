@@ -7,12 +7,16 @@ from ``ControllerState.type`` (== snake_case registry/config key), NOT
 ``ControllerState.name`` (the C++ class name from ``Name()``).
 """
 
+import re
+from pathlib import Path
+
+import pytest
+
+from integrated_bringup.demo_gui import config
 from integrated_bringup.demo_gui.catalog import build_entries
 from integrated_bringup.demo_gui.config import (
-    COMPLIANCE_GAIN_RENAMES,
     GAIN_DEFS,
     GAIN_PARAM_DISPATCH,
-    GAIN_ROW_NAMES,
     NO_EXTERNAL_COMMAND_CONTROLLERS,
     target_panel_states,
 )
@@ -169,51 +173,41 @@ def test_claimed_groups_and_active_preserved():
     assert entry.claimed_groups == ("ur5e", "p1b")
 
 
-def test_compliance_gain_tables_differ_from_the_sibling_only_by_the_documented_renames():
-    """#469 D-A13: demo_compliance's gain tables are written out, not mirrored.
+# C++ declare helper → the builder the GUI must send that parameter with.
+_BUILDER_OF = {
+    "double_array": config._set_double_array,
+    "double": config._set_double,
+    "bool": config._set_bool,
+    "int": config._set_int,
+}
 
-    S2 generated them with a deepcopy loop; the rename to the §7 schema's
-    parameter names ended that, and a hand-transcribed table is exactly the kind
-    that drifts silently. So the claim is stated as a test instead: same rows, in
-    the same order, with the same widths / defaults / groups, and names that
-    differ from the sibling's in EXACTLY the three places
-    ``COMPLIANCE_GAIN_RENAMES`` documents.
 
-    This is also what protects the flat wire index ``app.py`` uses to find
-    grasp_target_force: the widths are pinned row by row, so the rename cannot
-    have moved it. S3 adds admittance ROWS, at which point this test fails and
-    that sprint states the new relationship — which is the intended way to find
-    out that the two controllers have stopped taking the same parameters.
-    """
-    task = GAIN_DEFS["demo_task_controller"]
-    comp = GAIN_DEFS["demo_compliance_controller"]
-    assert len(comp) == len(task)
-
-    for t_row, c_row in zip(task, comp, strict=True):
-        expected_name = COMPLIANCE_GAIN_RENAMES.get(t_row[0], t_row[0])
-        assert c_row[0] == expected_name
-        # width, defaults, is_bool, group — everything but the name
-        assert c_row[1:] == t_row[1:], f"{c_row[0]}: layout drifted from {t_row[0]}"
-
-    # Every rename must actually be used; a stale entry in the map would let a
-    # transcription error read as an intended rename.
-    comp_names = {row[0] for row in comp}
-    for old, new in COMPLIANCE_GAIN_RENAMES.items():
-        assert new in comp_names, f"{new} is declared a rename of {old} but no row uses it"
-        assert old not in comp_names, f"{old} survived the rename"
-
-    # The declared ROS parameter each row dispatches to follows the same rule.
-    task_dispatch = GAIN_PARAM_DISPATCH["demo_task_controller"]
-    comp_dispatch = GAIN_PARAM_DISPATCH["demo_compliance_controller"]
-    assert set(comp_dispatch) == comp_names
-    for t_key, (t_param, t_builder) in task_dispatch.items():
-        c_key = COMPLIANCE_GAIN_RENAMES.get(t_key, t_key)
-        c_param, c_builder = comp_dispatch[c_key]
-        assert c_param == COMPLIANCE_GAIN_RENAMES.get(t_param, t_param)
-        assert c_builder is t_builder
-
-    # Per-axis row labels move with the names they key on.
-    assert GAIN_ROW_NAMES["demo_compliance_controller"] == {
-        COMPLIANCE_GAIN_RENAMES.get(k, k): v
-        for k, v in GAIN_ROW_NAMES["demo_task_controller"].items()
+@pytest.mark.parametrize("ctrl", ["task", "compliance"])
+def test_gain_tables_match_what_the_controller_declares(ctrl):
+    """#469 D-A13: the two tables are hand-written. A misspelt name fails Apply / Load, a
+    wrong kind or width is refused, and a row out of dispatch order gets another row's
+    loaded value."""
+    path = Path(__file__).resolve().parents[1] / "src" / "controllers" / ctrl / "parameters.cpp"
+    source = path.read_text()
+    declared = {
+        m.group(2): (m.group(1), "/*read_only=*/true" in m.group(3))
+        for m in re.finditer(
+            r'declare_(double_array|double|bool|int)\(\s*"(\w+)"(.*?)\);', source, re.S
+        )
     }
+    widths = {m.group(1): int(m.group(2)) for m in re.finditer(r'"(\w+) requires (\d+)', source)}
+    key = f"demo_{ctrl}_controller"
+    defs, dispatch = GAIN_DEFS[key], GAIN_PARAM_DISPATCH[key]
+
+    # Load Gain flattens in dispatch order and fills the widgets in row order.
+    assert list(dispatch) == [row[0] for row in defs]
+    row_names = config.GAIN_ROW_NAMES[key]
+    assert set(row_names) <= set(dispatch), "a per-axis label keyed on a row that is gone"
+    for label, size, _defaults, is_bool, _group in defs:
+        assert len(row_names.get(label, [None] * size)) == size, label
+        param, builder = dispatch[label]
+        assert param in declared, f"{ctrl}/parameters.cpp does not declare '{param}'"
+        kind, read_only = declared[param]
+        assert builder is (config._read_only if read_only else _BUILDER_OF[kind]), label
+        assert size == (widths[param] if kind == "double_array" else 1), label
+        assert is_bool == (kind == "bool"), label

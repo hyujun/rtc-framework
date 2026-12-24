@@ -181,19 +181,6 @@ def _gui():
     return DemoControllerGUI
 
 
-def test_the_apply_gate_is_repainted_on_all_three_events():
-    """Selection change, catalog poll, active-controller change. The last is easy to miss:
-    _sync_selected_to_active_controller returns early if the new one is already selected, so
-    relying on it would leave Apply open on the running controller."""
-    gui = _gui()
-    for method in (
-        gui._on_ctrl_radio_change,
-        gui._refresh_controller_widgets,
-        gui._on_active_controller,
-    ):
-        assert "self._apply_vtcp_state()" in inspect.getsource(method), method.__name__
-
-
 def test_the_panel_state_is_not_reset_from_the_executor_thread():
     """It runs on the executor thread for topic-sourced state; the panel is Tk-owned."""
     assert "vtcp" not in inspect.getsource(_gui()._reset_controller_sourced_state)

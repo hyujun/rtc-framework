@@ -380,7 +380,7 @@ def test_the_last_attempt_is_named_on_the_mode_line():
 
 
 def test_outcome_names_follow_the_message_constants():
-    assert OUTCOME_NAMES == ("NONE", "CAPTURED", "MISSED", "UNDETERMINED", "ABORTED")
+    assert dict(enumerate(OUTCOME_NAMES)) == _msg_constants("OUTCOME")
     assert outcome_name(9) == "outcome:9"
 
 
@@ -399,7 +399,7 @@ def test_the_hand_line_names_the_phase_and_calls_out_a_timeout():
     assert "hand: HOLD" in body
     assert "rho 0.58" in body
     assert "CLOSE TIMEOUT" in body
-    assert HAND_PHASE_NAMES == ("OPEN", "PRESHAPE", "CLOSE", "HOLD", "RELEASE")
+    assert dict(enumerate(HAND_PHASE_NAMES)) == _msg_constants("HAND_PHASE")
 
 
 def test_the_tips_line_marks_contact_staleness_and_never_received():

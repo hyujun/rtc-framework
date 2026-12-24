@@ -2,12 +2,12 @@
 
 A profile-fixed ``tool0_actual`` with a controller on a virtual TCP put the shown pose
 and the published goal in different frames: copying the pose commanded a real motion.
-``TaskFrameSelector`` is pure Python; the last group reads ``app.py`` source (wiring).
+``TaskFrameSelector`` is pure Python; the last group drives ``app.py`` methods over a
+duck-typed state (wiring).
 """
 
 from __future__ import annotations
 
-import inspect
 import math
 import types
 
@@ -161,15 +161,41 @@ def test_rewire_replaces_the_tf_buffer_and_invalidates_the_frame():
     assert state._pull is PULL_UNAVAILABLE
 
 
-def test_switch_controller_does_not_seed_the_task_panel():
+@pytest.mark.parametrize(
+    ("ctrl", "joint_seeds"),
+    [("demo_task_controller", []), ("demo_wbc_controller", [[0.5] * 6])],
+    ids=["task", "dual-space"],
+)
+def test_switch_controller_does_not_seed_the_task_panel(ctrl, joint_seeds):
     """At switch time current_task_positions still holds the PREVIOUS controller's
-    pose; the Tk refresh seeds the box once the frame settles instead."""
+    pose; the Tk refresh seeds the box once the frame settles instead. The joint
+    panel has no frame ambiguity and is seeded at the click."""
     from integrated_bringup.demo_gui.app import DemoControllerGUI
 
-    source = inspect.getsource(DemoControllerGUI._on_switch_controller)
-    assert "_set_task_target_entries" not in source
-    # The joint panel is unaffected — it has no frame ambiguity.
-    assert "_set_joint_target_entries" in source
+    seeds = {"joint": [], "task": []}
+    nothing = lambda *_args: None  # noqa: E731
+    gui = types.SimpleNamespace(
+        selected_ctrl=types.SimpleNamespace(get=lambda: ctrl),
+        switch_controller_client=types.SimpleNamespace(
+            service_is_ready=lambda: True,
+            call_async=lambda _req: types.SimpleNamespace(add_done_callback=nothing),
+        ),
+        current_positions=[0.5] * 6,
+        current_task_positions=[9.0] * 6,  # the previous controller's pose
+        current_hand_positions=[],
+        _status_labels_names=[],
+        _status_joint_label_texts=[],
+        _paint_active_status=nothing,
+        _show_gains_panel=nothing,
+        _update_target_inputs_state=nothing,
+        _set_joint_target_entries=seeds["joint"].append,
+        _set_task_target_entries=seeds["task"].append,
+        _set_hand_target_entries=nothing,
+    )
+
+    DemoControllerGUI._on_switch_controller(gui)
+
+    assert seeds == {"joint": joint_seeds, "task": []}
 
 
 def _seed_once(gui, task_live):
@@ -215,30 +241,119 @@ def test_the_refresh_waits_for_a_live_pose_and_a_controller(selected, task_live)
     assert not gui._task_frame.seeded()
 
 
-def test_every_task_goal_egress_passes_the_frame_gate():
-    """All three routes to the wire; _send_preset publishes right after a switch,
+def _egress(route: str, *, settled: bool) -> list:
+    """Drive one route to a task goal; return what it sent or filled in."""
+    from integrated_bringup.demo_gui.app import DemoControllerGUI
+
+    ctrl = "demo_task_controller"
+    out = []
+    nothing = lambda *_args: None  # noqa: E731
+    selector = TaskFrameSelector(FALLBACK)
+    if settled:
+        selector.observe(SETTLED_FRAMES)
+
+    def _publish(msg):
+        if msg.goal_type == "task":
+            out.append(list(msg.task_target))
+
+    gui = types.SimpleNamespace(
+        selected_ctrl=types.SimpleNamespace(get=lambda: ctrl),
+        _task_frame=selector,
+        _task_pose_valid=True,
+        _task_pose_in_goal_frame=lambda: [0.1] * 6,
+        _set_task_target_entries=out.append,
+        _set_joint_target_entries=nothing,
+        _set_hand_target_entries=nothing,
+        _show_root_task_goal=nothing,
+        _task_target_entries=[types.SimpleNamespace(get=lambda: "0.1")] * 6,
+        _hand_target_entries=[],
+        _entries_world=None,
+        _scene_world=None,
+        _profile=types.SimpleNamespace(tcp_parent="base"),
+        _shape=types.SimpleNamespace(
+            arm_dof=6, arm_joint_names=["j"] * 6, hand_dof=1, hand_motor_names=["h"]
+        ),
+        _presets={
+            "p": {
+                "controller": ctrl,
+                "robot_goal_type": "task",
+                "robot_target": [0.1] * 6,
+                "positions_deg": [0.0],
+            }
+        },
+        _active_ctrl=ctrl,
+        estop_active=False,
+        current_positions=[0.0] * 6,
+        current_hand_positions=[0.0],
+        robot_cmd_pub=types.SimpleNamespace(publish=_publish),
+        hand_cmd_pub=types.SimpleNamespace(publish=nothing),
+        _hand_goal_block=lambda: "",
+        _publish_hand=lambda _msg, _what: "",
+        _set_hand_speed_then=lambda _ctrl, _dist, _time, _what, then: then(),
+        get_logger=lambda: types.SimpleNamespace(info=nothing, warn=nothing, error=nothing),
+    )
+    for name in ("_task_space_ready", "_selected_world", "_task_goal_frame_id"):
+        setattr(gui, name, types.MethodType(getattr(DemoControllerGUI, name), gui))
+
+    if route == "send":
+        DemoControllerGUI._publish_target(gui)
+    elif route == "copy":
+        DemoControllerGUI._copy_current_to_target(gui)
+    else:
+        DemoControllerGUI._send_preset(gui, preset_name="p", atomic=route == "toggle")
+    return out
+
+
+@pytest.mark.parametrize("route", ["send", "preset", "toggle", "copy"])
+@pytest.mark.parametrize(("settled", "count"), [(True, 1), (False, 0)])
+def test_every_task_goal_egress_passes_the_frame_gate(route, settled, count):
+    """All routes to a task goal; _send_preset publishes right after a switch,
     inside the window the gate closes."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
-
-    for method in (
-        DemoControllerGUI._publish_target,
-        DemoControllerGUI._send_preset,
-        DemoControllerGUI._copy_current_to_target,
-    ):
-        assert "_task_space_ready" in inspect.getsource(method), method.__name__
-
-    gate = inspect.getsource(DemoControllerGUI._task_space_ready)
-    assert "selection() is not None" in gate
+    assert len(_egress(route, settled=settled)) == count
 
 
-def test_task_pose_lookup_uses_the_selected_frame():
-    """Follow the selector, not the profile's child frame; no pose while unsettled."""
-    from integrated_bringup.demo_gui.app import DemoControllerGUI
+@pytest.mark.parametrize(
+    ("frames", "lookup_fails", "pose_x"),
+    [
+        (SETTLED_FRAMES, False, 2.0),  # the virtual TCP, not the profile's tool0
+        (WALKIN_FRAMES, False, None),  # unsettled: no frame to read
+        (SETTLED_FRAMES, True, None),  # settled, but tf cannot resolve it
+    ],
+    ids=["selected-frame", "unsettled", "lookup-failed"],
+)
+def test_task_pose_lookup_uses_the_selected_frame(frames, lookup_fails, pose_x):
+    """Follow the selector, not the profile's child frame; a pose that cannot be read
+    in that frame must stop reading as live."""
+    from integrated_bringup.demo_gui.app import DemoControllerGUI, TransformException
 
-    source = inspect.getsource(DemoControllerGUI._arm_joint_cb)
-    assert "_task_frame.selection()" in source
-    assert "_tf_child_frame" not in source, "still reading the profile-fixed frame"
-    assert "_task_pose_valid = False" in source
+    x_of = {FALLBACK: 1.0, VIRTUAL_TCP_FRAME: 2.0}
+
+    def _lookup(_parent, child, _time):
+        if lookup_fails:
+            raise TransformException("no such frame")
+        return types.SimpleNamespace(
+            transform=types.SimpleNamespace(
+                translation=types.SimpleNamespace(x=x_of[child], y=0.0, z=0.0),
+                rotation=types.SimpleNamespace(w=1.0, x=0.0, y=0.0, z=0.0),
+            )
+        )
+
+    selector = TaskFrameSelector(FALLBACK)
+    selector.observe(frames)
+    gui = types.SimpleNamespace(
+        _shape=types.SimpleNamespace(arm_dof=6),
+        _task_frame=selector,
+        _tf_parent_frame="base",
+        _tf_child_frame=FALLBACK,
+        _tf_buffer=types.SimpleNamespace(lookup_transform=_lookup),
+        _task_pose_valid=True,
+        current_task_positions=[0.0] * 6,
+    )
+
+    DemoControllerGUI._arm_joint_cb(gui, types.SimpleNamespace(position=[], name=[]))
+
+    assert gui._task_pose_valid is (pose_x is not None)
+    assert gui.current_task_positions[0] == (pose_x or 0.0)
 
 
 def test_task_entry_degree_round_trip_is_identity():

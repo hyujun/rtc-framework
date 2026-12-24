@@ -594,8 +594,38 @@ def test_rewire_resets_controller_sourced_state():
 
 
 def test_rewire_reset_is_called_by_rewire_owned_topics():
-    source = inspect.getsource(_app().DemoControllerGUI._rewire_owned_topics)
-    assert "_reset_controller_sourced_state()" in source
+    """A rewire that skips the reset leaves the old controller's estimate on screen."""
+    methods = _app().DemoControllerGUI
+
+    class _State:
+        _arm_joint_cb = _hand_joint_cb = _grasp_state_cb = None
+        _wbc_state_cb = _transforms_cb = None
+
+        def create_publisher(self, *_args):
+            return object()
+
+        create_subscription = create_publisher
+
+        def get_logger(self):
+            return type("L", (), {"info": lambda _self, _msg: None})()
+
+    state = _State()
+    state._pull = _snap(now=_FRESH, magnitude=7.0, valid=True)
+    state._pull_peak = PullPeakHold()
+    state._wbc_active = True
+    state._task_frame = TaskFrameSelector("tool0_actual")
+    state._tf_buffer = None
+    state._task_pose_valid = True
+    state._owned_topics_lock = threading.Lock()
+    state._active_ctrl = "demo_joint_controller"
+    for name in ("_reset_controller_sourced_state", "_recreate_owned_topics"):
+        setattr(state, name, getattr(methods, name).__get__(state))
+
+    methods._rewire_owned_topics(state, "/demo_joint_controller", "arm", "hand")
+
+    assert state._pull is PULL_UNAVAILABLE
+    assert state._wbc_active is False
+    assert state._owned_topics_ns == "/demo_joint_controller"
 
 
 def test_panel_declares_a_widget_for_every_rendered_field():
