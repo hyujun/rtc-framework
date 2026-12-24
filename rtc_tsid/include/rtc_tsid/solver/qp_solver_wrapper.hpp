@@ -227,6 +227,13 @@ class QPSolverWrapper {
   Eigen::MatrixXd c_seed_;
   Eigen::VectorXd l_inf_;
   Eigen::VectorXd u_inf_;
+  // Row-major copies of this Solve()'s H / A / C (max dims, allocated in
+  // Init()). ProxQP takes its matrices as row-major Refs, so a column-major
+  // argument makes Eigen build a heap temporary per matrix at the call (RT-1).
+  using RowMatrixXd = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  RowMatrixXd h_rm_;
+  RowMatrixXd a_rm_;
+  RowMatrixXd c_rm_;
   // C·x_prev scratch of clear_slack_duals (max_n_ineq, allocated in Init()).
   Eigen::VectorXd cx_buf_;
   // The start (iterates, ρ, μ_eq, 1/μ_eq, μ_in, 1/μ_in, ν) a clear replaced —
