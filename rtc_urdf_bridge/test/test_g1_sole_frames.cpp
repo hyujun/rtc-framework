@@ -1,4 +1,4 @@
-// G1 sole contact frames (W1-F03, WD-31): the floating G1 URDF carries `left_sole` /
+// G1 sole contact frames: the floating G1 URDF carries `left_sole` /
 // `right_sole` as bare fixed links on `*_ankle_roll_link`, at the sole's bottom face.
 //
 // This is the asset PR's own sensor (AP-PROC-7): the frames are checked on the two URDFs the

@@ -128,7 +128,7 @@ GUI 의 컨트롤러 라디오에서 컨트롤러를 고르고 `Switch Controlle
 
 빈 문자열 기본값은 YAML 의 값을 쓴다는 뜻이고, 값을 주면 YAML 을 덮는다. `sim_ur5e_p1b` 의 기본 scene 은 `scene_pedestal.xml` (0.7 m 받침대) 이다. 작업대 씬은 `model_path:=package://hand_description/robots/ur5e_p1b/mjcf/scene_with_table.xml` 로 고른다. 공 발사는 `ur5e_p1b` 와 `iiwa7_leap` 의 `mujoco_simulator.yaml` `projectile_ball:` 블록이 켠다 (launch 인자가 아니다). 발사 서비스 `/sim/launch_ball` · `/sim/launch_ball_at` 의 계약은 [LaunchBall.srv](../rtc_msgs/srv/LaunchBall.srv) 와 [rtc_mujoco_sim README](../rtc_mujoco_sim/README.md#projectile-ball-발사-공) 가 갖는다.
 
-공 추정기 (`ball_perception_sim` 의 `sim_estimator_node`) 는 ball_perception 의 별도 colcon workspace 에서 띄우며, 그 workspace 의 `install/setup.bash` 를 추가로 source 해야 한다. 실행 명령은 [포구 sim 시행 안내](../docs/catching-sim-trials.md#1-한-번-던지기) 에 있다.
+공 추정기 (`ball_perception_sim` 의 `sim_estimator_node`) 는 ball_perception 의 별도 colcon workspace 에서 띄우며, 그 workspace 의 `install/setup.bash` 를 추가로 source 해야 한다. 실행 명령은 [포구 sim 시행 안내](docs/catching-sim-trials.md#1-한-번-던지기) 에 있다.
 
 #### UR 캘리브레이션 (`kinematics_params_file`)
 
@@ -218,7 +218,7 @@ ros2 param set /hand_joint_controller/hand_joint_controller mode damping        
 - `side:=left` 는 `config/p2_left` (group `p2_left`, `/p2/left/*`, 왼손 모델 · scene · mid 자세) 를 싣고 나머지는 같다. 두 손을 한 번에 띄우지는 않는다 — controller manager 의 토픽 · 서비스가 절대 이름이다. 왼손은 `index_pip` · `middle_pip` 의 관절 이름이 `*_pip_link02_joint` 이고 열 관절 중 일곱의 굽힘 방향이 오른손과 반대다.
 - device group 은 `p2_right` 하나 (관절 10, URDF 의 접두 없는 이름 — `b7_loco` 의 `right_*` roster 와 다르다). 컨트롤러는 `hand_joint_controller` 뿐이다 ([hand-joint-controller.md](docs/hand-joint-controller.md)): `joint_goal` 을 quintic 으로 따르고 매 tick `pd_feedforward` 로 폐쇄 체인 모델의 중력·관성 토크를 feedforward 에 싣는다.
 - 모델은 비공개 `hand_description` 의 `robots/proto2` (xacro 기본 인자 → 손가락 +Z, 손바닥 +X, 기본 중력 −Z = **손가락 위** 장착). sim scene (`scene_right_p2.xml`) 도 같은 규약이라 기본 중력 −Z 가 같은 장착이고, timestep 만 0.002 로 덮어 500 Hz 를 만든다. 그 패키지가 없으면 두 노드가 뜨지 않는 것이 의도다 — configure gtest 는 in-repo 대리 손 (`robots/p1b_surrogate` 단독 sidecar) 위에서 돈다.
-- sim 의 servo 는 **일부러 낮다** (`servo_kp` 1 · `servo_kd` 0.05, `use_yaml_servo_gains: true`): MJCF 자체의 kp 20 은 feedforward 없이도 손가락을 들어 올려 결함을 가린다. 판정은 mid 자세 hold 에서 `dynamics_feedforward.enabled` 를 on/off/on 으로 돌린 `joint_ff.csv` 를 `analyze_hand_gravity_ff <session>` 이 읽는다 (큰 5 관절 |e| ≤ 1 mrad 이고 off 의 5 % 이하 등 — 문턱은 도구 기본값, 근거는 [testing.md](../docs/testing.md)).
+- sim 의 servo 는 **일부러 낮다** (`servo_kp` 1 · `servo_kd` 0.05, `use_yaml_servo_gains: true`): MJCF 자체의 kp 20 은 feedforward 없이도 손가락을 들어 올려 결함을 가린다. 판정은 mid 자세 hold 에서 `dynamics_feedforward.enabled` 를 on/off/on 으로 돌린 `joint_ff.csv` 를 `analyze_hand_gravity_ff <session>` 이 읽는다 (큰 5 관절 |e| ≤ 1 mrad 이고 off 의 5 % 이하 등 — 문턱은 도구 기본값, [절차](docs/hand-joint-controller.md#sim-확인-절차)).
 - `enable_mpc` 는 CPU layout 만 고른다 (기본 `false`). `mpc_engine` 인자는 없다. GUI 는 `--robot p2` / `--robot p2_left` (팔 열이 비고 손 10 개만; preset · sequence 파일은 손마다 따로, `Import Mirrored` 가 다른 손의 preset 을 관절 부호대로 뒤집어 가져온다; Hand Joint 패널이 `mode` 를, Gains 패널이 `dynamics_feedforward.*` · `trajectory_speed` 를 쓴다).
 
 #### 기동 자세
@@ -241,7 +241,7 @@ ros2 param set /hand_joint_controller/hand_joint_controller mode damping        
 | `demo_dualarm_controller` | 두 손 frame 과제 + 자세를 QP 하나로 푸는 상체 제어 | `g1_p1b` | [demo-dualarm-controller.md](docs/demo-dualarm-controller.md) |
 | `locomotion_controller` | 부동 베이스 전신 QP (측정 상태 → full · reduced 모델 → TSID) 를 `pd_feedforward` + 자기 PD 게인으로. MPC plan (`mpc.enabled`) 또는 latch 자세로 서 있기 | `g1_loco` · `b7_loco` | [locomotion-controller.md](docs/locomotion-controller.md) |
 
-컨트롤러가 지켜야 하는 계약은 [agent_docs/controllers.md](../agent_docs/controllers.md), 컨트롤러별 게인 · 토픽 카탈로그는 [docs/controllers.md](../docs/controllers.md) 에 있다. 공통 파라미터 · 팔 끝 frame · 손끝 FK 배선 · grasp mode 전환은 [demo-shared-params.md](docs/demo-shared-params.md), 컨트롤러가 남기는 CSV 는 [controller-logs.md](docs/controller-logs.md) 가 갖는다.
+컨트롤러별 게인 · 토픽 카탈로그는 [docs/controllers.md](../docs/controllers.md) 에 있다. 공통 파라미터 · 팔 끝 frame · 손끝 FK 배선 · grasp mode 전환은 [demo-shared-params.md](docs/demo-shared-params.md), 컨트롤러가 남기는 CSV 는 [controller-logs.md](docs/controller-logs.md) 가 갖는다.
 
 #### 컨트롤러 전환
 
@@ -297,7 +297,7 @@ ros2 run integrated_bringup catching_sim_trials <out> \
 ros2 run integrated_bringup catch_population_trials --config <catch_population.yaml> --out <결과 폴더> --estimator-ws <추정기 workspace>
 ```
 
-sim · 공 추정기 · 컨트롤러 전환을 먼저 해 둬야 한다. 전체 순서, 투척 목록 JSON 형식, 러너 · 모집단 · 평가 도구 (`tools/`) 의 인자와 결과 읽기는 [포구 sim 시행 실행 안내](../docs/catching-sim-trials.md) 에 있다.
+sim · 공 추정기 · 컨트롤러 전환을 먼저 해 둬야 한다. 전체 순서, 투척 목록 JSON 형식, 러너 · 모집단 · 평가 도구 (`tools/`) 의 인자와 결과 읽기는 [포구 sim 시행 실행 안내](docs/catching-sim-trials.md) 에 있다.
 
 ### 상태 추정기 재생 (`estimator_replay`)
 
@@ -453,7 +453,7 @@ ros2 service call /rtc_cm/switch_controller rtc_msgs/srv/SwitchController \
 
 | 키 | 파일 | 의미 |
 |---|---|---|
-| `control_rate` | `_base.yaml` | RT 루프 주기 (Hz). 범위는 [invariants.md](../agent_docs/invariants.md) §RT Path |
+| `control_rate` | `_base.yaml` | RT 루프 주기 (Hz). 100 – 5000 |
 | `device_timeout_names` / `device_timeout_values` | `_base` / mode 파일 | 디바이스별 timeout (ms). sim 은 여유 있게 10000 |
 | `enable_logging` · `enable_timing_log` · `max_log_sessions` | `_base.yaml` | 세션 로깅 |
 | `initial_controller` | mode 파일 | 시작 컨트롤러 (launch 인자로 override) |
@@ -475,7 +475,7 @@ ros2 service call /rtc_cm/switch_controller rtc_msgs/srv/SwitchController \
 
 ### 로깅 (Logging)
 
-레벨 분류 기준 · THROTTLE 규칙 · 서브-로거 네이밍은 [agent_docs/conventions.md](../agent_docs/conventions.md#logging) 가 SSoT 이고, 이 패키지의 로거 factory 와 THROTTLE 상수는 [bringup_logging.hpp](include/integrated_bringup/support/bringup_logging.hpp) 에 있다. 컨트롤러 로거 이름은 `integrated_bringup.<config_key>` 이고, 런타임에 컨트롤러 하나만 DEBUG 로 올릴 수 있다.
+이 패키지의 로거 factory 와 THROTTLE 상수는 [bringup_logging.hpp](include/integrated_bringup/support/bringup_logging.hpp) 에 있다. 컨트롤러 로거 이름은 `integrated_bringup.<config_key>` 이고, 런타임에 컨트롤러 하나만 DEBUG 로 올릴 수 있다.
 
 ```bash
 ros2 service call /integrated_rt_controller/set_logger_levels rcl_interfaces/srv/SetLoggerLevels \
@@ -511,15 +511,21 @@ integrated_bringup/
 └── test/
 ```
 
+## 문제 해결
+
+기동 · 종료 · 세션 로그의 증상별 처방은 [docs/testing.md](../docs/testing.md#debugging), 손 링크는 [udp_hand_driver README](../udp_hand_driver/README.md#문제-해결) 에 있다.
+
 ## 더 읽기
 
 - [docs/demo-controller-gui.md](docs/demo-controller-gui.md) — GUI 패널 동작 상세
 - [rtc_controller_manager README](../rtc_controller_manager/README.md#설정-파일) — YAML 합성 · override · include
 - [rtc_urdf_bridge README](../rtc_urdf_bridge/README.md) — 모델 빌더와 관절 분류
 - [architecture.md](../agent_docs/architecture.md) — 의존성 그래프와 threading model
-- [docs/controllers.md](../docs/controllers.md) — 컨트롤러 계약
+- [docs/controllers.md](../docs/controllers.md) — 카탈로그 · [계약](../agent_docs/controllers.md)
+- [invariants.md](../agent_docs/invariants.md) — RT 경로 규칙
+- [conventions.md](../agent_docs/conventions.md#logging) — 로깅 규칙
 - `g1_loco` 프로파일의 결정 · 측정: #977 (W0-F03), `b7_loco`: #980 (W0-F06), 계획: #974
 
 ## 의존성
 
-빌드 · 실행 의존성은 [package.xml](package.xml) 이 SSoT 입니다. 의존성 그래프는 [architecture.md](../agent_docs/architecture.md) 를 봅니다. 라이선스: MIT ([LICENSE](../LICENSE)).
+빌드 · 실행 의존성은 [package.xml](package.xml) 이 SSoT 입니다. 라이선스: MIT ([LICENSE](../LICENSE)).

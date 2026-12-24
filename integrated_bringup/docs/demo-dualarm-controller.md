@@ -98,4 +98,4 @@ ros2 param set /demo_dualarm_controller/demo_dualarm_controller tasks.right_hand
 | 충돌 damper | `clik.collision_damper` (#642) — capsule 쌍의 접근 속도 제한, 기본 꺼짐 | 쌍 선택 · 이득 튜닝은 범위 밖 |
 | 자세 항 | $K_q>0$ 이라 정상점에 과제 오차가 남음 ($K_q=0$ 에서만 거의 0) | 자세 항이 과제를 끌 수 있음 |
 
-E-STOP 은 sim 에서 걸 수단이 없어 gtest 로만 확인한다 ([docs/testing.md](../../docs/testing.md)).
+E-STOP 은 sim 에서 걸 수단이 없어 gtest 로만 확인한다 (`test_demo_dualarm_controller`).

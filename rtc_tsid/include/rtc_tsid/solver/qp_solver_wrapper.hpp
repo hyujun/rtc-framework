@@ -39,6 +39,11 @@ namespace rtc::tsid {
 // seed the next one. Resetting the proximal penalties and restarting from the
 // equality-constrained solution after a failure removes both on such
 // sequences; it costs nothing per solve (a settings enum, no buffer).
+//
+// Neither mode — nor a cold start — is the better one for every QP sequence:
+// each consumer picks its mode by comparing against an independently computed
+// reference solution on its own sequence, not by carrying over another
+// consumer's choice.
 enum class WarmStartMode : std::uint8_t { kPreviousResult, kPreviousResultResetMu };
 
 // ────────────────────────────────────────────────

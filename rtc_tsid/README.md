@@ -4,7 +4,7 @@ TSID (Task-Space Inverse Dynamics) QP 솔버 라이브러리와 velocity-level C
 
 ## 개요
 
-URDF 기반 매니퓰레이터의 전신 제어(Whole-Body Control)용 QP 를 구성하고 푼다. WQP · HQP formulation 을 Strategy 패턴으로 교체할 수 있고, 백엔드는 ProxSuite (ProxQP) 다. compute 경로는 사전 할당 workspace 만 쓰고 (RT-1) 동역학은 Pinocchio 공유 캐시 하나로 한다. phase 별 가중치·태스크 활성은 YAML preset 으로 바꾼다.
+URDF 기반 매니퓰레이터의 전신 제어(Whole-Body Control)용 QP 를 구성하고 푼다. WQP · HQP formulation 을 Strategy 패턴으로 교체할 수 있고, 백엔드는 ProxSuite (ProxQP) 다. compute 경로는 사전 할당 workspace 만 쓰고 동역학은 Pinocchio 공유 캐시 하나로 한다. phase 별 가중치·태스크 활성은 YAML preset 으로 바꾼다.
 
 ROS 2 노드나 `RTControllerInterface` 구현이 아니라 정적 라이브러리다. 소비자는 [rtc_controllers](../rtc_controllers/README.md) 와 [integrated_bringup](../integrated_bringup/README.md) 의 컨트롤러다. `rtc_mpc` 에는 의존하지 않는다 — 둘을 잇는 것은 컨트롤러의 몫이다:
 
@@ -115,7 +115,7 @@ QP 행은 등록한 제약의 `MaxEqDim`·`MaxIneqDim` 합이다. 넘치면 풀�
 
 `kinematics/clik_reference.hpp`. TSID 가속도 적분의 대안으로, 측정 상태에 anchor 한 velocity-level CLIK one-step reference `(q_ref, v_ref)` 를 단일 box-constrained QP 로 만든다. Robot-agnostic 이며 arm/hand velocity index 는 컨트롤러가 주입한다. 호출 형태는 단일 SE3 과제 · 위치 + 접근축 과제 · 다중 frame (`MultiFrameInput`) 세 가지다.
 
-옵션 (속도·위치 box, 평활, twist feedforward, 가속 제약, 제동 거리 한계, 상대 과제, 자세 군, 충돌 damper — `Config::collision_damper`, rtc_urdf_bridge 의 capsule 거리 행을 다중 frame 호출에만 더한다), 진단 (`LastSolve()`), frame 규약, 입력 검증(NUM-7) 의 사양은 **전부 `clik_reference.hpp` 의 머리 주석과 `Config` 필드 주석**이 갖는다. 옵션은 기본 off 다. 보조 헤더는 `kinematics/se3_error.hpp` (kinematics·dynamics 공유 SE(3) 오차) · `kinematics/relative_jacobian.hpp` 다.
+옵션 (속도·위치 box, 평활, twist feedforward, 가속 제약, 제동 거리 한계, 상대 과제, 자세 군, 충돌 damper — `Config::collision_damper`, rtc_urdf_bridge 의 capsule 거리 행을 다중 frame 호출에만 더한다), 진단 (`LastSolve()`), frame 규약, 입력 검증의 사양은 **전부 `clik_reference.hpp` 의 머리 주석과 `Config` 필드 주석**이 갖는다. 옵션은 기본 off 다. 보조 헤더는 `kinematics/se3_error.hpp` (kinematics·dynamics 공유 SE(3) 오차) · `kinematics/relative_jacobian.hpp` 다.
 
 ### QPSolverWrapper
 
@@ -213,7 +213,7 @@ rtc_tsid/
 ## 더 읽기
 
 - NUM-7 입력 유한성 가드의 근거·실측: [invariants-rationale.md](../docs/reference/invariants-rationale.md) §NUM-7 의 실측
-- 테스트 명령·카운트 측정: [docs/testing.md](../docs/testing.md) §Test 측정
+- 테스트 명령 · 결과 읽기: [docs/testing.md](../docs/testing.md#결과-읽기)
 - 규칙: [invariants.md](../agent_docs/invariants.md) (RT · ARCH-1 · ARCH-2)
 
 ## 의존성

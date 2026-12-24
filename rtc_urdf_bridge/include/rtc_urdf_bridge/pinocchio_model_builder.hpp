@@ -51,12 +51,12 @@ class PinocchioModelBuilder {
   [[nodiscard]] std::shared_ptr<const pinocchio::Model> GetFullModel() const noexcept;
 
   /// 이름으로 축소(reduced) 서브모델 조회. free-flyer root 는 항상 neutral (단위 자세) 로
-  /// 잠긴다 — sub · tree 모델은 root 와 무관하게 fixed root 빌드와 같다 (WD-37).
+  /// 잠긴다 — sub · tree 모델은 root 와 무관하게 fixed root 빌드와 같다.
   /// @throws std::out_of_range 이름 미등록 시
   [[nodiscard]] std::shared_ptr<const pinocchio::Model> GetReducedModel(
       std::string_view sub_model_name) const;
 
-  /// 이름으로 트리모델 조회. free-flyer root 는 sub 모델과 같이 잠긴다 (WD-37).
+  /// 이름으로 트리모델 조회. free-flyer root 는 sub 모델과 같이 잠긴다.
   /// @throws std::out_of_range 이름 미등록 시
   [[nodiscard]] std::shared_ptr<const pinocchio::Model> GetTreeModel(
       std::string_view tree_model_name) const;
@@ -200,7 +200,7 @@ class PinocchioModelBuilder {
   /// 두 경우 모두 closure_passive_lock_names_ (Extended-URDF loop-passive) 를 합집합.
   [[nodiscard]] std::vector<std::string> CollectPassiveLockNames() const;
 
-  /// full 모델이 free-flyer root 면 그 이름을 sub · tree 잠금 목록에 더한다 (WD-37).
+  /// full 모델이 free-flyer root 면 그 이름을 sub · tree 잠금 목록에 더한다.
   void AppendFreeFlyerLock(std::vector<std::string>& names) const;
 
   /// 잠금 관절의 기준 설정값 구성

@@ -48,7 +48,7 @@ mujoco_simulator:
     # <position kp=20 kv=0.4> would hold the fingers up by itself and hide a
     # missing feedforward. At kp = 1 the hand sags by ≥ 10 mrad on the five
     # heaviest joints without the feedforward torque and by ≤ 1 mrad with it —
-    # the pre-registered gate of docs/testing.md (p2 row). kd keeps the same
+    # the hold gate of docs/hand-joint-controller.md (sim 확인 절차). kd keeps the same
     # kv/kp ratio scaled for the lower stiffness. SIM choices, not the firmware's
     # PD; retune here, never in the MJCF.
     use_yaml_servo_gains: true

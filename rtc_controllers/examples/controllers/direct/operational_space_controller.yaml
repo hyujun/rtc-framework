@@ -15,7 +15,7 @@
 #      rtc_controllers ships laws, not bindings. Worked example:
 #      integrated_bringup/src/controllers/. Gates:
 #      agent_docs/modification-guide.md §Adding a New Controller; steps:
-#      docs/modification-procedures.md, same section.
+#      agent_docs/procedures/modification.md, same section.
 #   2) copying this YAML to `<robot>_bringup/config/controllers/direct/` and
 #      replacing the placeholder topic group ("<robot>" below) with their own
 #      robot identity (matches their CM `devices.<group>` key).

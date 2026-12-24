@@ -92,6 +92,16 @@ static_assert(kDemoJointMaxHands + 1 <= ControllerState::kMaxDevices,
 //   DeclareGainParameters() in demo_joint_controller.cpp. Read-only caps
 //   robot_max_traj_velocity, hand_max_traj_velocity. Force-PI grasp
 //   transitions: ~/grasp_command srv (rtc_msgs/GraspCommand).
+//
+// Contract (구속 규범 — 깨면 조용히 틀린다):
+//   - seed 는 그 lane 의 readable 로만 연다. 다른 lane 의 플래그나 `valid` 로 열면 아직 안 올라온
+//   손이 0 으로 seed 되어 래치된다.
+//   - 비대칭: 손끝 FK · TF slot · GraspState · contact-stop · Force-PI · 결합 arm+hand 모델은 첫 손
+//   (lane 0) 뿐이다. 두 번째 손은 위치 지령 lane 만 있다. 단 closed-chain 손 FK 의 q_a 브릿지는
+//   모든 lane 을 본다 — sidecar 하나가 모델 전체를 닫으므로 두 번째 손의 actuated 관절도 독립
+//   관절이고, 그 lane 을 빼면 브릿지 미완성으로 serial FK 에 떨어진다.
+//   - E-STOP 손 블록은 readable 을 보지 않고 측정값을 hold 한다 — 모든 손 lane 이 같다 (바꾸려면
+//   E-8).
 class DemoJointController final : public RTControllerInterface {
  public:
   struct Gains {

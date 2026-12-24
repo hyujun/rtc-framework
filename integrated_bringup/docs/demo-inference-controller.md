@@ -1,6 +1,6 @@
 # DemoInferenceController
 
-ONNX 정책으로 UR5e 와 proto_1b 손을 구동하는 position 컨트롤러다. 입출력 텐서 · 정규화 · 프레임 · 관절 부호 · 모델 경로가 전부 YAML 이라 모델을 바꿔도 재컴파일이 없다. config_key 는 `demo_inference_controller`, YAML 은 `ur5e_p1b` 만 싣는다 (`config/ur5e_p1b/controllers/demo_inference_controller.yaml`). 계약은 [agent_docs/controllers.md](../../agent_docs/controllers.md), 이유는 [controllers-rationale.md](../../docs/reference/controllers-rationale.md#demoinferencecontroller-근거) 에 있다.
+ONNX 정책으로 UR5e 와 proto_1b 손을 구동하는 position 컨트롤러다. 입출력 텐서 · 정규화 · 프레임 · 관절 부호 · 모델 경로가 전부 YAML 이라 모델을 바꿔도 재컴파일이 없다. config_key 는 `demo_inference_controller`, YAML 은 `ur5e_p1b` 만 싣는다 (`config/ur5e_p1b/controllers/demo_inference_controller.yaml`). 설계 이유는 [controllers-rationale.md](../../docs/reference/controllers-rationale.md#demoinferencecontroller-근거) 에 있다.
 
 ## 실행
 
@@ -38,3 +38,7 @@ ros2 service call /rtc_cm/switch_controller rtc_msgs/srv/SwitchController \
 | `force_<tip>` | reach gate 가 읽는 손끝별 힘 |
 
 컬럼의 정확한 뜻은 [inference_diag_log_pod.hpp](../include/integrated_bringup/logging/inference_diag_log_pod.hpp) 가 갖는다. 파일이 없으면 `logs:` 블록에 그 채널이 없다는 뜻이다. 전체 목록은 [controller-logs.md](controller-logs.md).
+
+## 더 읽기
+
+- [agent_docs/controllers.md](../../agent_docs/controllers.md) — 컨트롤러 계약

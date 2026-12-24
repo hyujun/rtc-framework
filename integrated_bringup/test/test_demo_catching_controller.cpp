@@ -17,8 +17,8 @@
 //      diagnostic off, and an arm target at any time.
 //   4. A target queued while Inactive does not leak into the next activation.
 //
-// Deliberately NOT in the four shared per-controller suites (docs/testing.md
-// §Sensor Matrix, the catching-binding row): device-readability and
+// Deliberately NOT in the four shared per-controller suites (agent_docs/sensor-matrix.md,
+// the compliance · catching row): device-readability and
 // gate-closure assertions live HERE instead of in
 // test_device_readability_gate because half of that suite's contract is the
 // E-STOP safe-position ramp, which this controller does not have (it overrides
@@ -3337,7 +3337,7 @@ TEST(CatchingJointGroupsConfigure, RefusesAJointOfNoGroupAndOneTheDeviceLacks) {
   }
 }
 
-// D9′: the angular-momentum term reads every joint of the segment model, so a
+// The angular-momentum term reads every joint of the segment model, so a
 // joint the search's plan leaves out (the chain locks shoulder_pan_joint) needs
 // its group's rest weight — refused by the group's name without one.
 TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLeavesOut) {
@@ -3398,7 +3398,7 @@ TEST(CatchingJointGroupsConfigure, TheAngularTermNeedsARestWeightOnAGroupAPlanLe
   }
 }
 
-// D9′ for the docking planner, per node range: the angular term on the stop
+// The same rule for the docking planner, per node range: the angular term on the stop
 // nodes needs the left-out group's stop rest; the pre-catch half is w_q_nom
 // (shipped 0.1 on every joint).
 TEST(CatchingJointGroupsConfigure, TheDockingAngularTermNeedsTheStopRestOfAGroupAPlanLeavesOut) {

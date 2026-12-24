@@ -301,7 +301,7 @@ void DemoWbcController::ConfigureReducedDynamicsProvider() {
 
 // ── TSID task/constraint factories ───────────────────────────────────────────
 //
-// The `type:` dispatch is rtc_tsid's (formulation/task_factory.hpp, WD-58);
+// The `type:` dispatch is rtc_tsid's (formulation/task_factory.hpp);
 // this controller supplies its context and post-processes what was built.
 
 rtc::tsid::TaskFactoryContext DemoWbcController::TsidFactoryContext() {

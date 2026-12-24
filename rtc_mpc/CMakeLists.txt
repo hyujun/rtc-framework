@@ -300,7 +300,7 @@ if(BUILD_TESTING)
     set_tests_properties(test_kinodynamic_receding PROPERTIES TIMEOUT 900 RUN_SERIAL TRUE)
   endif()
   # The headless soak: a 3 s smoke of each of its twelve combinations by
-  # default; armed (RTC_RUN_MPC_SOAK=1, docs/testing.md) it runs
+  # default; armed (RTC_RUN_MPC_SOAK=1, docs/kinodynamic-mpc-soak.md) it runs
   # RTC_MPC_SOAK_SECONDS each, by hand and outside the verification hook.
   # It defines the C allocator to count allocations, so it stays out of the
   # mimalloc preload list below.

@@ -399,7 +399,7 @@ class CanFdHandCommVcan : public ::testing::Test {
     if (seen > 0) {
       FAIL() << "proto2 hand traffic on " << kVcanInterface << " (id 0x" << std::hex << seen
              << ") — a firmware SIL is running there. Stop it before running "
-                "test_canfd_hand_comm (docs/testing.md).";
+                "test_canfd_hand_comm (docs/canfd-hand-gate.md).";
     }
   }
 

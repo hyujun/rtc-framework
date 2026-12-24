@@ -1,6 +1,6 @@
 # 포구 분석 도구의 판정 규칙
 
-`rtc_tools.analysis` 의 포구 분석 도구가 **무엇을 읽고 무엇을 판정하는가** 만 둔다. 실행 방법은 [rtc_tools/README.md](../rtc_tools/README.md), 열 정의와 절차는 각 도구의 머리 docstring, 투척 실행은 [catching-sim-trials.md](catching-sim-trials.md) 가 갖는다.
+`rtc_tools.analysis` 의 포구 분석 도구가 **무엇을 읽고 무엇을 판정하는가** 만 둔다. 실행 방법은 [rtc_tools/README.md](../README.md), 열 정의와 절차는 각 도구의 머리 docstring, 투척 실행은 [catching-sim-trials.md](../../integrated_bringup/docs/catching-sim-trials.md) 가 갖는다.
 
 ## 공통 규약
 

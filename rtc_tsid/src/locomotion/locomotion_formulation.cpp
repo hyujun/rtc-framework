@@ -317,7 +317,7 @@ ContactState LocomotionFormulationBuilder::MakeContactState() const {
 
 bool LocomotionFormulationBuilder::UpdateReferences(const ControlReference& ref,
                                                     const ContactState& contacts) noexcept {
-  // Each foot task works while its contact does not (WD-59).
+  // Each foot task works while its contact does not.
   for (std::size_t i = 0; i < feet_.size() && i < contacts.contacts.size(); ++i) {
     feet_[i]->SetActive(!contacts.contacts[i].active);
   }

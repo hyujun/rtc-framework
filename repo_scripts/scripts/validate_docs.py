@@ -4,8 +4,8 @@
 The agent-facing documentation in this repository carries executable claims:
 relative links, code-location citations, and the invariant *detection patterns*
 that the constitution tells an agent to run as a pre-commit self-check.  None of that
-is covered by ``colcon test``, and the CI workflow explicitly ``paths-ignore``s
-``agent_docs/**``.  When a detection pattern rots, it does not fail loudly --
+is covered by ``colcon test``, and no build-and-test CI exists (the one workflow,
+``docs-validate``, runs this script).  When a detection pattern rots, it does not fail loudly --
 ``grep`` exits 1 with no output, which reads exactly like "no violations".
 This validator turns that silence into a red build.
 
@@ -152,6 +152,21 @@ D16 a markdown file name is kebab-case lower case (``rt-setup-rationale.md``);
     nothing checked it.  MD_NAME_EXEMPT lists the files that keep another name
     for a reason of their own (a test golden named after its test) -- not a
     backlog: the existing names were renamed in the same change (#849).
+D17 a user document stays a user document.  A document's reader is decided by
+    its path (the audience table in AGENTS.md): ``docs/reference/`` is design
+    rationale, ``AGENTS.md`` / ``CLAUDE.md`` / ``agent_docs/`` / ``.claude/`` /
+    ``.github/`` are for agents, a file listed in
+    ``repo_scripts/config/docs_audience.yaml`` is ``design`` or ``spec``, and
+    every other markdown file is for the person running the system.  A user
+    document carries no constitution rule ID (``RT-1``, ``ARCH-5``, ``PROC-3``,
+    ``NUM-7``, ``AP-...``, ``E-8``) and no ``[CONCERN]``, and links into
+    ``agent_docs/`` only from its ``## 더 읽기`` section -- a reader who came to
+    run a launch file cannot act on either.  Fenced blocks are exempt and
+    ``allow D17`` covers a line.  The audience file itself is checked too: an
+    entry names a tracked file, its value is ``design`` or ``spec``, and it is
+    not hidden behind a path rule that decides first.  This is a pass of its
+    own, on only while the audience file exists: the hook's test suite and the
+    document fixtures below run in trees that have none.
 
 Both a static lint *and* a probe are required, and neither subsumes the other.
 A doubled backslash (``\\\\b``) makes grep exit 2 -- loud.  But ``\\|`` inside
@@ -339,7 +354,6 @@ CONSTITUTION_COMPANION_DOCS = (
     "docs/reference/",
     "docs/testing.md",
     "docs/controllers.md",
-    "docs/modification-procedures.md",
 )
 
 # Corpus whose code citations must be symbol-based (D4), and where a detection
@@ -923,6 +937,18 @@ class Repo:
             self._readme = (parse_budgets(text), parse_strict(text))
         return self._readme
 
+    def audience(self) -> dict[str, tuple[str, int]]:
+        """D17 entries of AUDIENCE_FILE: ``path -> (value, line)``."""
+        try:
+            text = (self.root / AUDIENCE_FILE).read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        return parse_audience(text)
+
+    def has_audience_file(self) -> bool:
+        """D17 is on only in a tree that declares audiences (see has_budget_file)."""
+        return (self.root / AUDIENCE_FILE).is_file()
+
     def has_readme_budget_file(self) -> bool:
         """Same guard as :meth:`has_budget_file`, for the README budget file."""
         return (self.root / README_BUDGET_FILE).is_file()
@@ -1257,6 +1283,119 @@ def check_md_name(rel: str) -> list[Finding]:
             "rename it and every reference to it in the same change",
         )
     ]
+
+
+AUDIENCE_FILE = "repo_scripts/config/docs_audience.yaml"
+AUDIENCE_VALUES = ("design", "spec")
+AUDIENCE_LINE_RE = re.compile(r"^([^\s#:][^:]*?)\s*:\s*(\S+)\s*(?:#.*)?$")
+AUDIENCE_AGENT_PATHS = ("agent_docs/", ".claude/", ".github/")
+AUDIENCE_DESIGN_DIR = "docs/reference/"
+AUDIENCE_EXCLUDED_PART = "/test/data/"
+USER_DOC_FURTHER_READING = "더 읽기"
+USER_DOC_RULE_ID_RE = re.compile(
+    r"(?<![\w-])(?:RT-\d|ARCH-\d|PROC-\d|NUM-\d|AP-[A-Z]|E-\d)|\[CONCERN\]"
+)
+USER_DOC_AGENT_LINK_RE = re.compile(r"\]\((?:\.\./)*agent_docs/[^)]*\)")
+
+
+def parse_audience(text: str) -> dict[str, tuple[str, int]]:
+    """``path -> (value, line)`` of the audience file (read by regex, no PyYAML)."""
+    out: dict[str, tuple[str, int]] = {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        m = AUDIENCE_LINE_RE.match(raw)
+        if m:
+            out[m.group(1)] = (m.group(2), lineno)
+    return out
+
+
+def path_audience(rel: str) -> str | None:
+    """The audience a path decides by itself, or None when the path does not decide."""
+    if AUDIENCE_EXCLUDED_PART in f"/{rel}":
+        return "excluded"
+    if rel.startswith(AUDIENCE_DESIGN_DIR):
+        return "design"
+    if rel in CONSTITUTION_DOCS or rel.startswith(AUDIENCE_AGENT_PATHS):
+        return "agent"
+    return None
+
+
+def audience_of(rel: str, registered: dict[str, tuple[str, int]]) -> str:
+    """D17 -- who ``rel`` is written for: excluded / design / agent / spec / user."""
+    decided = path_audience(rel)
+    if decided is not None:
+        return decided
+    if rel in registered:
+        return registered[rel][0]
+    return "user"
+
+
+def check_audience_file(
+    registered: dict[str, tuple[str, int]], existing: set[str]
+) -> list[Finding]:
+    """D17 -- every audience entry is a real file, a known value, and not shadowed."""
+    findings: list[Finding] = []
+    for rel, (value, lineno) in sorted(registered.items()):
+        if rel not in existing:
+            findings.append(
+                Finding(AUDIENCE_FILE, lineno, "D17", f"'{rel}' is not a tracked file")
+            )
+        if value not in AUDIENCE_VALUES:
+            findings.append(
+                Finding(
+                    AUDIENCE_FILE,
+                    lineno,
+                    "D17",
+                    f"'{rel}: {value}' -- the value is one of {', '.join(AUDIENCE_VALUES)}",
+                )
+            )
+        decided = path_audience(rel)
+        if decided is not None:
+            findings.append(
+                Finding(
+                    AUDIENCE_FILE,
+                    lineno,
+                    "D17",
+                    f"'{rel}' is already '{decided}' by its path -- the entry is never read",
+                )
+            )
+    return findings
+
+
+def check_user_doc(rel: str, text: str) -> list[Finding]:
+    """D17 -- no rule ID and no agent_docs link in the body of a user document."""
+    findings: list[Finding] = []
+    allowed = suppressions(text)
+    in_further_reading = False
+    for lineno, (raw, in_fence) in enumerate(iter_lines_with_fence_state(text), 1):
+        if in_fence:
+            continue
+        heading = HEADING_RE.match(raw)
+        if heading and len(heading.group(1)) <= 2:
+            in_further_reading = heading.group(2).strip() == USER_DOC_FURTHER_READING
+        if in_further_reading or "D17" in allowed.get(lineno, ()):
+            continue
+        m = USER_DOC_RULE_ID_RE.search(raw)
+        if m:
+            findings.append(
+                Finding(
+                    rel,
+                    lineno,
+                    "D17",
+                    f"'{m.group(0)}' in a user document -- say what the reader must do in "
+                    "plain words; rule IDs and escalation tags belong to the agent documents",
+                )
+            )
+        if USER_DOC_AGENT_LINK_RE.search(raw):
+            findings.append(
+                Finding(
+                    rel,
+                    lineno,
+                    "D17",
+                    f"link into agent_docs/ outside '## {USER_DOC_FURTHER_READING}' -- "
+                    "a user document points at the constitution only from that section",
+                )
+            )
+    return findings
 
 
 def is_budgeted(rel: str) -> bool:
@@ -2591,7 +2730,7 @@ DOC_FIXTURES: list[tuple[str, str, str, list[str]]] = [
     ),
     (
         "D10 covers the constitution's companions",
-        "docs/modification-procedures.md",
+        "docs/controllers.md",
         "특이점 처리는 §6.5 를 따른다.\n",
         ["D10"],
     ),
@@ -3066,6 +3205,55 @@ README_STRICT_CASES: list[tuple[str, set[str]]] = [
 ]
 
 
+_AUD = {"pkg/docs/spec.md": ("spec", 3), "pkg/docs/why.md": ("design", 4)}
+
+# (name, rel, expected audience)
+AUDIENCE_OF_CASES: list[tuple[str, str, str]] = [
+    ("a package README is a user document", "pkg/README.md", "user"),
+    ("docs/*.md is a user document", "docs/testing.md", "user"),
+    ("a package docs file defaults to user", "pkg/docs/usage.md", "user"),
+    ("docs/reference is design", "docs/reference/x.md", "design"),
+    ("agent_docs is for agents", "agent_docs/procedures/x.md", "agent"),
+    ("the constitution is for agents", "AGENTS.md", "agent"),
+    ("a skill is for agents", ".claude/skills/x/SKILL.md", "agent"),
+    ("a registered spec", "pkg/docs/spec.md", "spec"),
+    ("a registered design note", "pkg/docs/why.md", "design"),
+    ("test data is excluded", "pkg/test/data/run/README.md", "excluded"),
+]
+
+# (name, body, number of D17 findings)
+USER_DOC_CASES: list[tuple[str, str, int]] = [
+    ("plain prose", "# x\n\nE-STOP 을 건다. RT 루프는 500 Hz 다.\n", 0),
+    ("a rule ID in the body", "# x\n\n전체 빌드 대상이다 (PROC-3).\n", 1),
+    ("an escalation ID", "# x\n\n분리돼 있다 (E-8).\n", 1),
+    ("an anti-pattern ID", "# x\n\nAP-PROC-9 가 정한다.\n", 1),
+    ("a concern tag", "# x\n\n착수 전 [CONCERN] 이다.\n", 1),
+    ("a hyphenated word is not a rule ID", "# x\n\nPRE-1 · SE-3 · NUM-TRAJ.\n", 0),
+    ("an agent_docs link in the body", "# x\n\n[i](../agent_docs/invariants.md) 를 본다.\n", 1),
+    (
+        "both are fine under 더 읽기",
+        "# x\n\n## 더 읽기\n\n- RT-1: [i](../agent_docs/invariants.md)\n",
+        0,
+    ),
+    (
+        "더 읽기 ends at the next H2",
+        "# x\n\n## 더 읽기\n\n- a\n\n## 의존성\n\n[i](../agent_docs/invariants.md)\n",
+        1,
+    ),
+    ("a fenced block is exempt", "# x\n\n```\nRT-1\n```\n", 0),
+    ("allow marker", "# x\n\n<!-- validate-docs: allow D17 -->\nARCH-5 라는 이름의 규칙\n", 0),
+    ("a docs/reference link is fine", "# x\n\n[r](../docs/reference/x.md)\n", 0),
+]
+
+# (name, entries, tracked files, number of D17 findings)
+AUDIENCE_FILE_CASES: list[tuple[str, dict[str, tuple[str, int]], set[str], int]] = [
+    ("a clean entry", {"pkg/docs/spec.md": ("spec", 1)}, {"pkg/docs/spec.md"}, 0),
+    ("the file is gone", {"pkg/docs/spec.md": ("spec", 1)}, set(), 1),
+    ("an unknown value", {"pkg/docs/spec.md": ("user", 1)}, {"pkg/docs/spec.md"}, 1),
+    ("hidden behind a path rule", {"agent_docs/x.md": ("spec", 1)}, {"agent_docs/x.md"}, 1),
+]
+
+
 def self_test() -> int:
     failures: list[str] = []
 
@@ -3274,6 +3462,23 @@ def self_test() -> int:
     )
     if wired_codes != ["D15"]:
         failures.append(f"check_markdown does not apply D15 to documents: codes={wired_codes}")
+    for name, rel, want_audience in AUDIENCE_OF_CASES:
+        got_audience = audience_of(rel, _AUD)
+        if got_audience != want_audience:
+            failures.append(f"audience case {name!r}: {got_audience}, want {want_audience}")
+    for name, body, want_n in USER_DOC_CASES:
+        got = check_user_doc("pkg/README.md", body)
+        if len(got) != want_n or any(f.code != "D17" for f in got):
+            failures.append(f"user-doc case {name!r}: {[str(f) for f in got]}, want {want_n}")
+    for name, entries, tracked, want_n in AUDIENCE_FILE_CASES:
+        got = check_audience_file(entries, tracked)
+        if len(got) != want_n:
+            failures.append(f"audience-file case {name!r}: {len(got)} finding(s), want {want_n}")
+    if parse_audience("# c\n\na/b.md: spec  # why\nc.md: design\n") != {
+        "a/b.md": ("spec", 3),
+        "c.md": ("design", 4),
+    }:
+        failures.append("parse_audience: entries or line numbers are wrong")
     failures.extend(scanned_files_failures())
 
     if failures:
@@ -3305,6 +3510,10 @@ def self_test() -> int:
         + len(SECTION_NAME_SOURCE_CASES)
         + 2  # D15 wiring (README, document)
         + 1  # scanned_files
+        + len(AUDIENCE_OF_CASES)
+        + len(USER_DOC_CASES)
+        + len(AUDIENCE_FILE_CASES)
+        + 1  # parse_audience
     )
     print(f"self-test: {total} fixtures passed")
     return 0
@@ -3443,6 +3652,18 @@ def main(argv: list[str] | None = None) -> int:
                 noun="README",
             )
         )
+
+    if not args.section_refs and repo.has_audience_file():
+        registered = repo.audience()
+        if args.files is None:
+            findings.extend(check_audience_file(registered, repo.fileset))
+        for rel in targets:
+            if rel.endswith(".md") and audience_of(rel, registered) == "user":
+                try:
+                    text = (repo.root / rel).read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                findings.extend(check_user_doc(rel, text))
 
     for budget_file, base, code in (
         (SIZE_BUDGET_FILE, base_text, "D12"),

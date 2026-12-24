@@ -17,7 +17,7 @@ BT / GUI ──/shape/trigger, /shape/explore (action)──►        └─ /s
 
 ## 빠른 시작
 
-빌드는 [루트 README](../README.md#빠른-시작) 를 따른다. active 컨트롤러가 ToF 스냅샷을 내고 있어야 한다.
+빌드는 [루트 README](../README.md#빠른-시작) 를 따른다. active 컨트롤러가 ToF 스냅샷을 내고 있어야 한다 — `topics:` 에 `tof/snapshot` 을 선언한 컨트롤러다 (출하 설정에서는 `ur5e_p1a` · `ur5e_p1b` 의 `demo_joint` · `demo_task` · `demo_compliance`).
 
 ```bash
 ros2 launch shape_estimation shape_estimation.launch.py                      # 노드 + RViz2
@@ -83,7 +83,7 @@ TCP pose 는 토픽이 아니라 tf2 lookup(`base` → `tool0_actual`)으로 읽
 
 ### Logging (로깅)
 
-레벨 분류 · 로거 네이밍 공통 규칙은 [conventions.md](../agent_docs/conventions.md#logging) 를 따른다. 이 패키지 고유 규칙:
+이 패키지 고유 규칙:
 
 - ToF 콜백 안의 로그는 `DEBUG` 로 격리하고 `_THROTTLE` 을 쓴다. 기본 실행은 조용해야 한다. 주기 상수는 [shape_logging.hpp](include/shape_estimation/shape_logging.hpp) 의 `kThrottle*Ms` 만 쓴다.
 - 초기 누적 중의 "포인트 부족" 은 정상 상태이므로 `DEBUG` 다.
@@ -102,6 +102,7 @@ export RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message}"   # 로�
 - [docs/configuration.md](docs/configuration.md) — 전체 파라미터와 튜닝 프리셋
 - [docs/debugging.md](docs/debugging.md) — 문제 해결 · 진단 명령
 - 테스트 target: [CMakeLists.txt](CMakeLists.txt) 의 `BUILD_TESTING` 블록
+- [conventions.md](../agent_docs/conventions.md#logging) — 로깅 공통 규칙
 
 ## 의존성
 

@@ -594,8 +594,8 @@ class DemoWbcController final : public RTControllerInterface {
 
   // ── TSID task/constraint YAML factory ───────────────────────────────────
   //
-  // `tsid.tasks` / `tsid.constraints` through rtc_tsid's task_factory (WD-58;
-  // its header lists the types): what it reports is logged as ERROR and the
+  // `tsid.tasks` / `tsid.constraints` through rtc_tsid's task_factory (its
+  // header lists the types): what it reports is logged as ERROR and the
   // entry skipped. Called once in LoadConfig after TSIDController::Init().
   [[nodiscard]] rtc::tsid::TaskFactoryContext TsidFactoryContext();
   void LogFactoryMessages(const rtc::tsid::BuildReport& report);

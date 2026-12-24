@@ -31,7 +31,6 @@ namespace rtc::tsid {
 //   posture       PostureTask on the full tangent (base: velocity damping only)
 //   feet          one SE3Task per contact (world axes), ACTIVE ONLY WHILE ITS
 //                 CONTACT IS NOT — a stance foot is held by the contact rows
-//                 (WD-59)
 //   torso         SE3Task on spec.torso_frame (world axes, `mask` selects axes)
 //   force         ForceTask toward ControlReference::lambda_des
 //   com           CoMTask (optional key)

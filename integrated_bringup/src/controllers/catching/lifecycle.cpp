@@ -2242,7 +2242,7 @@ bool DemoCatchingController::SetupPlanner() {
         !ResolvePlannerArm(search_name, /*chain=*/true, search_arm)) {
       return false;
     }
-    // D9′: a term that reads joints a plan (the search's) leaves out
+    // A term that reads joints a plan (the search's) leaves out
     // needs those joints' rest weight, or nothing brings them back between
     // solves — the rule is rtc_controllers' (the offline batch applies it too).
     const bool mpc_segment = segment_mode_ == rtc::catching::CatchingSegmentMode::kMpc;

@@ -50,7 +50,7 @@ namespace rtc_urdf_bridge {
 /// 강제하는 well-posedness `dep ≤ m` 덕에 정의된다. 특이(조립형상 근접)는 LDLT 최소 pivot
 /// 을 σ_min(Jc_D) 대리로 사용해 `Status.singular` 로 flag 한다.
 ///
-/// ### free-flyer root (WD-38)
+/// ### free-flyer root
 /// @ref ClosedChainHandle 의 "free-flyer root" 절과 같은 계약이다 — root 는 held (독립 · 종속
 /// 아님, seed 값 그대로, G 의 root 행 0), 축약 동역학은 base 를 seed 자세에 고정한 값, 항등 경로와
 /// world 에 걸린 loop 는 생성에서 거부. Newton loop 는 integrate 마다 root 7 칸을 되돌려 base 를

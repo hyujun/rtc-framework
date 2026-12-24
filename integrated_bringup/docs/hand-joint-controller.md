@@ -57,7 +57,17 @@ A/B 비교는 `dynamics_feedforward.enabled` 로만 한다 — command type 을 
 
 ## 로그와 판정
 
-`joint_ff.csv` 의 열은 [controller-logs.md](controller-logs.md#csv-로그) (`mode` 열 = 0 tracking · 1 damping · 2 damping_feedforward). sim 의 hold 게이트는 `ros2 run rtc_tools analyze_hand_gravity_ff <session>` — `ff_enabled` 로 on/off 구간을 나눠 마지막 3 s 의 `|q_ref − q|` 를 관절급별 문턱에 대 본다 (그 창에 goal 이 움직이는 행 `traj_active = 1` 이 있으면 `g.at_rest` FAIL — goal 은 창 전에 보낸다) (문턱 · 관절 목록은 그 도구의 CLI 기본값, 근거는 [testing.md](../../docs/testing.md) 의 p2 행). 그림은 `plot_rtc_log joint_ff.csv`.
+`joint_ff.csv` 의 열은 [controller-logs.md](controller-logs.md#csv-로그) (`mode` 열 = 0 tracking · 1 damping · 2 damping_feedforward). sim 의 hold 게이트는 `ros2 run rtc_tools analyze_hand_gravity_ff <session>` — `ff_enabled` 로 on/off 구간을 나눠 마지막 3 s 의 `|q_ref − q|` 를 관절급별 문턱에 대 본다 (그 창에 goal 이 움직이는 행 `traj_active = 1` 이 있으면 `g.at_rest` FAIL — goal 은 창 전에 보낸다) (문턱 · 관절 목록은 그 도구의 CLI 기본값). 그림은 `plot_rtc_log joint_ff.csv`.
+
+### sim 확인 절차
+
+컨트롤러나 손 모델을 고친 뒤 `sim_p2` 에서 다음을 본다.
+
+1. `sim_p2` 기동 (왼손은 `side:=left`, 같은 절차 · 같은 기본 관절 목록 — 왼손의 `*_pip_link02_joint` 는 목록의 `|` 대안이 받는다) → mid 자세 `joint_goal` → `dynamics_feedforward.enabled` on/off/on 각 ≥ 10 s (**`mode: tracking` 에서만** — 판정 창의 비-tracking 행은 `g.mode` FAIL) → `analyze_hand_gravity_ff <session>` PASS (servo_kp 1: 큰 5 관절 off ≥ 10 mrad · on ≤ 1 mrad 이고 off 의 5 % 이하, pip 2 + 엄지 2 on ≤ 1 mrad, `index_mcp_rotate` 제외, `ring_mcp` 가 루프 판별)
+2. `transforms` 의 `*_virtual_axis_actual` 4 frame 이 나오고 `held_ticks` 가 0 이다
+3. `mode` 를 `damping` → `damping_feedforward` → `tracking` 으로 돌려 (GUI Hand Joint 패널 또는 `ros2 param set`) 손가락을 밀었을 때 damping 은 밀린 자리에 머물고 (τ_ff 0) damping_feedforward 는 τ_ff 가 tracking 과 같은 값이며 Send 가 막힘, `plot_rtc_log joint_ff.csv` 의 음영 · drift 가 그 구간과 일치
+4. `continuous_retarget` on/off 로 같은 wave sequence (`Next %` < 100) 를 돌려 `joint_ff.csv` 의 `q_ref_*` 차분에서 전환점 속도가 on 은 이어지고 off 는 0 으로 끊김
+5. 실기는 `robot_p2 sil_mode:=firmware` (왼손 `side:=left` → fake `hand_side` left) 에서 `/p2/<side>/joint_command.feedforward` 10 개 유한값
 
 ## 실기 (proto2, CAN FD)
 

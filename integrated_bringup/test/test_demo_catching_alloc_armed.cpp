@@ -818,7 +818,7 @@ INSTANTIATE_TEST_SUITE_P(SegmentPlanners, DemoCatchingAllocArmedSegmentTest,
                                                                                  : "Mpc";
                          });
 
-/// The second robot of the replacement-and-M2 gate (decision D7): the shipped
+/// The second robot of the replacement-and-M2 gate: the shipped
 /// iiwa7_leap profile on the sim axis, brought up as the CM brings it up
 /// (shipped_catching_bringup_fixture.hpp), with the planner off and the oracle
 /// plan on — the oracle writes the plan of a catch point at the hand's start

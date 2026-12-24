@@ -26,7 +26,7 @@ H2 이름은 고정이고 순서도 고정이다. 유형에 따라 쓰는 절만
 
 ## 목적지 표
 
-README 에서 덜어낸 내용이 갈 곳이다. 옮기기 전에 목적지에 **이미 있는지** 먼저 본다 — 있으면 README 쪽을 지우기만 한다 (헤더 · `.msg` 주석에 이미 있는 내용을 다시 쓰면 그 패키지와 downstream 이 다시 빌드된다).
+README 에서 덜어낸 내용이 갈 곳이다 (문서 배치는 이후 단계에서 바뀔 예정이다). 옮기기 전에 목적지에 **이미 있는지** 먼저 본다 — 있으면 README 쪽을 지우기만 한다 (헤더 · `.msg` 주석에 이미 있는 내용을 다시 쓰면 그 패키지와 downstream 이 다시 빌드된다).
 
 | README 에 있던 것 | 목적지 |
 |---|---|
@@ -179,11 +179,6 @@ my_robot/
 ```
 ````
 
-## 트리 쓰는 법
-
-- 디렉토리만 2단계까지, 한 줄 60자 이내다. 파일마다 붙던 설명은 그 파일의 헤더 상단 주석으로 옮긴다 — 트리는 파일이 추가 · 삭제될 때마다 어긋났다.
-- Stop hook 의 README 알림은 디렉토리가 생기거나 없어질 때 · 공개 헤더 · launch · config · `package.xml` 이 바뀔 때 뜬다. 파일 하나가 추가된 것만으로는 README 를 고칠 일이 없다.
-
 ## 다시 쓸 때 체크리스트
 
 - [ ] 첫 문단만 읽고 무엇인지 · 누가 쓰는지 안다
@@ -193,14 +188,3 @@ my_robot/
 - [ ] 생성 블록 (`<!-- BEGIN/END GENERATED -->`) 은 손대지 않았다 (`gen_thread_layout.py --check`)
 - [ ] 지운 단락은 목적지 diff 로 추적되거나, 중복 · 낡은 내용 · 이력이라서 지웠다
 - [ ] `readme_budget.yaml` 에 `strict` 를 달고 예산을 새 크기로 내렸다
-
-## 출처
-
-README 계약을 정할 때 참고한 외부 자료 (요약과 원문 인용은 이슈 #869 의 리서치 코멘트):
-
-- [GitHub Docs — About READMEs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes): 무엇 · 왜 · 시작법 · 도움 · 관리자. 긴 문서는 밖으로
-- [Google styleguide — READMEs](https://google.github.io/styleguide/docguide/READMEs.html): "a short summary of a directory's contents", 복사 가능한 사용 명령과 관련 문서 링크
-- [standard-readme](https://github.com/RichardLitt/standard-readme): 고정된 절 순서, 120자 미만 한 줄 설명, 100줄을 넘으면 목차
-- [Diátaxis — how-to guides](https://diataxis.fr/how-to-guides/): how-to 는 "action and only action", 설명 · 완전성을 위한 나열은 reference 로 링크
-- [agents.md](https://agents.md): 에이전트용 빌드 · 테스트 · 규약은 AGENTS.md 로 — "keeps READMEs concise and focused on human contributors"
-- ROS 2 모노레포 실례: [ros2_control](https://github.com/ros-controls/ros2_control) · [ros2_controllers](https://github.com/ros-controls/ros2_controllers) · [navigation2](https://github.com/ros-navigation/navigation2) · [moveit2](https://github.com/moveit/moveit2) — 루트는 몇 화면의 진입점, 패키지 README 는 수십~수백 단어 + docs 링크. 이들은 docs 사이트가 따로 있어서, 그것이 없는 이 저장소의 패키지 README 는 명령과 인터페이스 표를 직접 갖는다

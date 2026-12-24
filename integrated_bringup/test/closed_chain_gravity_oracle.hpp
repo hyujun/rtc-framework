@@ -4,7 +4,7 @@
 //
 // Independent of ClosedChainGravity on purpose: the projection is the non-RT
 // ClosedChainHandle (converged while-loop, SVD), and the root pose is not
-// substituted — the handle holds a free-flyer root at its SEED (WD-38), so the
+// substituted — the handle holds a free-flyer root at its SEED, so the
 // oracle is built with the root pose IN the seed and reads the energy of the
 // configuration it projected. Only the requested joints are perturbed (no
 // quaternion difference).

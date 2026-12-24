@@ -101,7 +101,7 @@ RT 호스트 설정의 절차와 근거는 [docs/rt-optimization.md](../docs/rt-
 |---------|------|------|
 | `setup_vcan.sh [IFACE]` | 개발 PC 의 가상 CAN FD (`vcan0`, MTU 72) — `rtc_communication` CAN 테스트와 proto2 SIL 이 요구. `rtc-vcan-<iface>.service` 가 재부팅 뒤 재생성 | 필수 |
 | `install_ixxat_socketcan.sh <build·install·status>` | IXXAT USB-to-CAN FD 드라이버 `ix_usb_can` 을 실행 커널 헤더로 빌드 · 설치 (DKMS 아님 — 커널을 바꾸면 다시). 소스는 `<rtc_ws>/deps/src/` | `install` 만 |
-| `run_hand_canfd_gate.sh [--sil] [--iface · --sides · --duration · --rate · --recv-timeout]` | 손 CAN FD 게이트 한 run: 버스 기록 · 노드 기동 · E-Stop 종료 · 손마다 판정 ([testing.md](../docs/testing.md)) | 불필요 |
+| `run_hand_canfd_gate.sh [--sil] [--iface · --sides · --duration · --rate · --recv-timeout]` | 손 CAN FD 게이트 한 run: 버스 기록 · 노드 기동 · E-Stop 종료 · 손마다 판정 ([런북](../udp_hand_driver/docs/canfd-hand-gate.md)) | 불필요 |
 | `setup_can_interface.sh [IFACE] [--bitrate · --dbitrate · --txqueuelen · --restart-ms]` | `can0` 를 1 M / 8 M BRS `fd on` 으로 올리고 `rtc-can-<iface>.service` + udev 로 재부팅 · 재연결마다 재적용, can-utils 설치. 기본값은 제안값이고 실기 측정이 고친다 | 필수 |
 
 **런타임 · 검증**
@@ -222,7 +222,7 @@ source setup_env.sh
 
 #### RT/MPC 코어 레이아웃 함수
 
-값의 SSoT 는 [config/thread_layout.yaml](config/thread_layout.yaml) 이고 tier 의존 헬퍼는 그 manifest 에서 [thread_layout_generated.sh](scripts/lib/thread_layout_generated.sh) 로 **생성**된다 (직접 고치면 `gen_thread_layout.py --check` 가 막는다). 모두 `$1` 로 물리 코어 수를 받아 이 머신에 없는 tier 도 출력할 수 있고, 반환값은 kernel logical CPU 가 아니라 **slot** 이다 (`slot_to_logical_cpu` 로 변환). launch profile 의 이력은 [architecture-rationale.md](../docs/reference/architecture-rationale.md).
+값의 SSoT 는 [config/thread_layout.yaml](config/thread_layout.yaml) 이고 tier 의존 헬퍼는 그 manifest 에서 [thread_layout_generated.sh](scripts/lib/thread_layout_generated.sh) 로 **생성**된다 (직접 고치면 `gen_thread_layout.py --check` 가 막는다). 모두 `$1` 로 물리 코어 수를 받아 이 머신에 없는 tier 도 출력할 수 있고, 반환값은 kernel logical CPU 가 아니라 **slot** 이다 (`slot_to_logical_cpu` 로 변환). launch profile 의 근거는 [architecture-rationale.md](../docs/reference/architecture-rationale.md).
 
 | 함수 | 설명 |
 |------|------|
@@ -275,7 +275,7 @@ CPU 레이아웃의 선언형 manifest ([config/thread_layout.yaml](config/threa
 
 - `build.sh` · `build_deps.sh` 는 빌드를 `MemoryMax` 가 걸린 systemd user scope 안에서 돌려, 한도를 넘으면 호스트가 아니라 **그 빌드만** 끝난다. 상한을 걸 수 없는 호스트는 이유를 알리고 상한 없이 빌드한다.
 - plain `colcon` 에는 상한이 없다: `systemd-run --user --scope -p MemoryMax=75% -p MemorySwapMax=8G colcon build …` (`MemorySwapMax` 의 % 는 swap 크기 대비라 크기로 적는다). 실제 값은 `build.sh` 의 `Parallelism:` · `Memory cap:` 줄, plain `colcon` 은 `echo $MAKEFLAGS` 로 본다.
-- 기본값의 근거 (실측 표 · job 당 4 GB · OOM 판정) 는 [build-rationale.md](../docs/reference/build-rationale.md).
+- 기본값의 근거 (job 당 4 GB · OOM 판정) 는 [build-rationale.md](../docs/reference/build-rationale.md).
 
 ### 빌드 시간 줄이기
 
@@ -292,7 +292,7 @@ CPU 레이아웃의 선언형 manifest ([config/thread_layout.yaml](config/threa
 
 ```
 repo_scripts/
-├── config/    레이아웃 manifest · 문서/README 예산
+├── config/    레이아웃 manifest · 문서 예산 · 독자
 ├── scripts/   실행 스크립트 (위 목록) · 검증기 · 생성기
 │   └── lib/   source 전용 라이브러리 · install.sh helper
 ├── test/      셸 단위 테스트 · fixture

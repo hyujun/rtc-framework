@@ -4,19 +4,19 @@
 //   locomotion_controller:
 //     model:
 //       body_group: "<device group>"   # the body's joints: tree model + joint_state_names
-//       base_frame: "universe"         # a floating model accepts only universe (WD-19)
+//       base_frame: "universe"         # a floating model accepts only universe
 //       torso_frame: "<frame>"         # the torso tracking task's frame — not an end-effector
 //       end_effectors:                 # the arm ends (hand mount when a hand is attached);
 //         - {name: "<n>", frame: "<f>"}  #   order = index, {left, right} by convention
 //       contacts:                      # order = rtc_mpc contact index
 //         - {name: "<n>", frame: "<f>", dim: 6}  # dim: 3 (point) | 6 (surface)
-//       hand_groups: ["<device group>"]  # held at the hold pose (WD-12); [] = no hand
+//       hand_groups: ["<device group>"]  # held at the hold pose; [] = no hand
 //       imu:
 //         sites: ["<label>"]           # the body group's IMU sites, in its backend's
 //                                      #   imu_state.site_names order (1 to 2)
 //         primary_site: "<label>"      # one of sites
 //
-// The three frame roles are separate on purpose (WD-35): contacts carry the load
+// The three frame roles are separate on purpose: contacts carry the load
 // (feet now, a braced hand later), end_effectors are what manipulation moves, the
 // torso frame is what the posture task tracks.
 //
@@ -101,7 +101,7 @@ struct HumanoidModelConfig {
 /// @brief Pass 1, model-derived: check `cfg` against the system model.
 /// @throws std::invalid_argument when a contact / end-effector / torso / base frame
 ///         is not in `model`, when `model` has a free-flyer root and the base frame
-///         is not universe (WD-19), or when a contact frame is the base frame.
+///         is not universe, or when a contact frame is the base frame.
 void ValidateAgainstModel(const HumanoidModelConfig& cfg, const pinocchio::Model& model,
                           const std::string& context);
 

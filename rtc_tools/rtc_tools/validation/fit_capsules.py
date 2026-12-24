@@ -704,6 +704,8 @@ def cmd_reach(args: argparse.Namespace) -> int:
 
 
 def _coal_hull(coal, verts: np.ndarray):
+    # The hull comes from scipy: the coal python binding is built without qhull, so its
+    # own convex-hull builder is not available.
     from scipy.spatial import ConvexHull
 
     hull = ConvexHull(verts)

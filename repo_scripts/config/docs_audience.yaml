@@ -1,0 +1,18 @@
+# Audience of a document that its path does not decide -- validate_docs.py.
+#
+# A document's reader is decided by where it lives (AGENTS.md, the audience
+# table): README.md, docs/*.md and <pkg>/docs/*.md are for the user;
+# AGENTS.md, CLAUDE.md, agent_docs/, .claude/ and .github/ are for agents;
+# docs/reference/ is design rationale. A file under a user path that is not a
+# user document is listed here, as one of:
+#
+#   design   reasoning and derivation -- not binding
+#   spec     a contract specification -- binding only where the constitution
+#            links a section of it
+#
+# A mixed document is split, not classified. Keep the "path: value" shape, one
+# per line: the validator reads this file by regex, without PyYAML.
+
+rtc_controllers/docs/compliance-conventions.md: spec
+rtc_tools/docs/catching-analysis-rules.md: spec
+shape_estimation/docs/algorithms.md: design

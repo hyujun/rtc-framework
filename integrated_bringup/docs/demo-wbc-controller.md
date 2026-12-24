@@ -2,7 +2,7 @@
 
 UR5e + 10-DoF 손을 단일 16-DoF 모델로 묶은 whole-body controller 다. 6-단계 FSM 이 phase 마다 task 가중치와 contact 활성화를 자동으로 바꾼다. config_key 는 `demo_wbc_controller`, YAML 은 `ur5e_p1a` · `ur5e_p1b` · `iiwa7_leap` 이 싣는다 (`config/<robot>/controllers/demo_wbc_controller.yaml`).
 
-이 문서는 제어 구조 요약과 bringup 관점 (YAML 위치 · launch 사용법 · 런타임 게인) 을 다룬다. 컨트롤러 계약은 [agent_docs/controllers.md](../../agent_docs/controllers.md), Kinematic / Dynamic 분리의 근거는 [controllers-rationale.md](../../docs/reference/controllers-rationale.md#demowbccontroller-의-kinematic--dynamic-분리) 에 있다. 공통 파라미터와 팔 끝 · 손끝 배선은 [demo-shared-params.md](demo-shared-params.md) 를 본다.
+이 문서는 제어 구조 요약과 bringup 관점 (YAML 위치 · launch 사용법 · 런타임 게인) 을 다룬다. Kinematic / Dynamic 분리의 근거는 [controllers-rationale.md](../../docs/reference/controllers-rationale.md#demowbccontroller-의-kinematic--dynamic-분리) 에 있다. 공통 파라미터와 팔 끝 · 손끝 배선은 [demo-shared-params.md](demo-shared-params.md) 를 본다.
 
 ## 제어 구조
 
@@ -129,3 +129,7 @@ ros2 service call /demo_wbc_controller/grasp_command \
 ## 로그
 
 `device_wbc_log` · `wbc_diag_log` 등 이 컨트롤러가 쓰는 CSV 는 [controller-logs.md](controller-logs.md) 를 본다.
+
+## 더 읽기
+
+- [agent_docs/controllers.md](../../agent_docs/controllers.md) — 컨트롤러 계약

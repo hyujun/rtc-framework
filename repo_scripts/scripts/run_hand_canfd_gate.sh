@@ -31,8 +31,8 @@
 # The bus is recorded with candump when it is installed (can-utils, the rig)
 # and otherwise with `python3 -m rtc_tools.analysis.candump_log` (same -L
 # format; the development PC). Do not run it beside `colcon test`: the vcan0
-# cases of test_canfd_hand_comm share the node ids (docs/testing.md). The
-# procedure and the thresholds are docs/testing.md "G-5".
+# cases of test_canfd_hand_comm share the node ids. The procedure and the
+# thresholds are udp_hand_driver/docs/canfd-hand-gate.md.
 set -u
 
 SIL=0
@@ -170,7 +170,7 @@ fi
 sleep 1
 
 # SIGINT this run's process group only — the launch and the nodes it spawned
-# (set -m gave it its own group; docs/testing.md) — not every udp_hand_node on
+# (set -m gave it its own group; agent_docs/procedures/verification.md) — not every udp_hand_node on
 # the machine.
 kill -INT -- "-$LAUNCH" 2>/dev/null
 wait "$LAUNCH" 2>/dev/null

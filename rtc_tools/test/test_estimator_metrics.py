@@ -556,7 +556,7 @@ def test_a_run_without_the_gyro_columns_has_no_bias_numbers():
     assert m["gyro_bias_z_truth"] is None and m["gyro_bias_z_dev_max_truth"] is None
 
 
-# ── resets after the start, slip cycling (WD-359) ──────────────────────────
+# ── resets after the start, slip cycling ──────────────────────────
 
 # A grid of 1/512 s: the window (0.5 s = 256 rows) and the span (1 s = 512 rows) are exact.
 SLIP_DT = 1.0 / 512

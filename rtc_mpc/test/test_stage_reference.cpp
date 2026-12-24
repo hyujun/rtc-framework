@@ -303,7 +303,7 @@ TEST(StageReferenceBuilder, NodeTimesModesAndTheRegisteredBaseKnots) {
     ASSERT_LE(std::fabs(norm - 1.0), 4.5e-16);
     const double dot = st.q[5] * std::sin(0.5 * psi) + st.q[6] * std::cos(0.5 * psi);
     ASSERT_GE(std::fabs(dot), 1.0 - 1e-15);
-    // WD-63: the commanded velocity seen from the node's own yaw.
+    // The commanded velocity seen from the node's own yaw.
     const double c = std::cos(kPsi0 - psi), s = std::sin(kPsi0 - psi);
     ASSERT_NEAR(st.v[0], c * 0.5 - s * 0.1, kTol);
     ASSERT_NEAR(st.v[1], s * 0.5 + c * 0.1, kTol);

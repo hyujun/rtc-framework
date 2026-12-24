@@ -3,7 +3,7 @@
 
 One batch holds, per command script, runs on the truth base (``estimator.source:
 truth``, the control) and on the estimate (``inekf``, the candidate), and
-standing runs of both (WE-F06, WD-356 ~ 362). Each run directory is a
+standing runs of both. Each run directory is a
 ``run_arms.py`` output with the estimator replay of its session beside it
 (``replay.csv`` and its sidecar — the driver runs ``estimator_replay`` on every
 run). The spec (YAML) names the runs:
@@ -27,7 +27,7 @@ run_arms named the truth source carry none: ``null``.
 Only runs valid by walk_eval (standing: recorder · switch · overlay ·
 provenance) count, and each must have its replay.
 
-Open loop (WD-360) — on the truth runs' replays (``estimator_metrics``)
+Open loop — on the truth runs' replays (``estimator_metrics``)
     The rules are fixed here; the numbers they give on the registered baseline are
     :data:`REGISTERED` and :data:`ANEES_WALK_BASELINE` (``--derive`` computes
     them; a registered judge reports whether they equal this batch's — true on
@@ -62,7 +62,7 @@ Closed loop (c) — the walk script, truth against inekf
     speed window per arm, else undecidable), the permutation ones over
     :data:`N_PERM` relabellings at :data:`SEED`. A rejection fails. Every inekf
     run: no reset after the start before the cut, no source fault, no slip
-    cycle (the online estimate's), online = replay (within WD-305's bounds over
+    cycle (the online estimate's), online = replay (within ``estimator_metrics.ONLINE_*`` over
     rows that cover the scored ones — a discrete divergence after the cut, from
     the 9-digit log, does not count), and where it has a speed
     window ``|v_ratio_est − v_ratio_truth|`` ≤ :data:`V_RATIO_AGREE` and
@@ -116,10 +116,10 @@ REPLAY = "replay.csv"
 ARMS = ("truth", "inekf")
 CLOSED_LOOP_SCRIPT = "walk"
 
-# ── open loop: the rules (WD-360) ─────────────────────────────────────────
+# ── open loop: the rules ─────────────────────────────────────────
 SCALE = 1.5
 STEP = 1e-3
-ABS_CAP = 0.05  # WD-307: tilt · yaw [rad], velocity rms [m/s], drift per step [m]
+ABS_CAP = 0.05  # tilt · yaw [rad], velocity rms [m/s], drift per step [m]
 BIAS_Z_DEV_MAX = 3e-3  # [rad/s] G5
 RECALL_FAR_MIN = 0.90  # G6
 PRECISION_FAR_MIN = 0.99  # G7
@@ -149,7 +149,7 @@ REGISTERED: dict | None = None  # {key: value} over THRESHOLD_KEYS ([m/s] · [ra
 ANEES_WALK_BASELINE: float | None = None
 ANEES_WALK_BASELINE_TOL = 5e-4  # its rounding
 
-# ── closed loop (WD-358) ──────────────────────────────────────────────────
+# ── closed loop ──────────────────────────────────────────────────
 ALPHA = 0.05
 TESTS = 3
 N_PERM = 10_000

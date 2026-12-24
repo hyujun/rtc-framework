@@ -6,7 +6,7 @@
 
 YAML 로 정의한 다중 JointState 소스를 구독해 하나의 `JointState` 로 병합하고, `robot_state_publisher` 가 이를 TF 로 전개해 RViz2 에 띄운다. URDF 조인트를 자동 분류 (active / passive_mimic / passive_closed_chain / fixed) 하고 mimic 조인트 위치를 계산하며, 필수 조인트 커버리지를 주기적으로 검증한다. 선택 기능으로 핑거팁 센서 마커 (`sensor_viz`), TCP 마커 (`tcp_viz`), 수동 조작 GUI (`joint_gui_node`), loop-closed 핸드 시각화가 있다.
 
-이 패키지는 robot-agnostic (ARCH-1) 이라 기본 YAML 은 로봇 값을 갖지 않는다. URDF · 소스 토픽 · 센서 토픽 · 핑거팁 이름 · TCP 소스는 `integrated_bringup` 의 로봇별 `digital_twin.yaml` 이 `config_file:=` 로 얹는다.
+이 패키지는 robot-agnostic 이라 기본 YAML 은 로봇 값을 갖지 않는다. URDF · 소스 토픽 · 센서 토픽 · 핑거팁 이름 · TCP 소스는 `integrated_bringup` 의 로봇별 `digital_twin.yaml` 이 `config_file:=` 로 얹는다.
 
 ```
 rtc_controller_manager                digital_twin_node             robot_state_publisher
@@ -133,7 +133,7 @@ ros2 launch rtc_digital_twin digital_twin.launch.py \
 
 ### Loop-closed 핸드 시각화 (opt-in)
 
-linkage 핑거 같은 loop-closed 핸드는 spanning-tree URDF 와 `<stem>.closure.yaml` 짝으로 표현한다. `closure_path` 를 주면 `digital_twin_node` 는 actuated 조인트만 `/digital_twin/actuated_joint_states` 로 내보내고, `closure_state_publisher` 가 closure 구속을 풀어 loop-consistent full q 를 `/digital_twin/joint_states` 로 낸다. 결합은 토픽뿐이며 build-time 의존이 없다 (ARCH-2).
+linkage 핑거 같은 loop-closed 핸드는 spanning-tree URDF 와 `<stem>.closure.yaml` 짝으로 표현한다. `closure_path` 를 주면 `digital_twin_node` 는 actuated 조인트만 `/digital_twin/actuated_joint_states` 로 내보내고, `closure_state_publisher` 가 closure 구속을 풀어 loop-consistent full q 를 `/digital_twin/joint_states` 로 낸다. 결합은 토픽뿐이며 build-time 의존이 없다.
 
 ## 문제 해결
 

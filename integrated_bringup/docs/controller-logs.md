@@ -1,7 +1,6 @@
 # 컨트롤러 토픽과 CSV 로그
 
-데모 컨트롤러의 외부 토픽을 누가 소유하는지, 컨트롤러가 세션 디렉토리에 남기는 CSV 가 무엇인지를 정리한 문서다. 컬럼의 정확한 뜻 · 단위 · enum 은 `include/integrated_bringup/logging/*_log_pod.hpp` 의 필드 주석이 SSoT 다. 로그 레벨과 THROTTLE 규칙은 [agent_docs/conventions.md](../../agent_docs/conventions.md#logging) 를 본다.
-
+데모 컨트롤러의 외부 토픽을 누가 소유하는지, 컨트롤러가 세션 디렉토리에 남기는 CSV 가 무엇인지를 정리한 문서다. 컬럼의 정확한 뜻 · 단위 · enum 은 `include/integrated_bringup/logging/*_log_pod.hpp` 의 필드 주석이 SSoT 다.
 ## 토픽 소유권
 
 non-RT 외부 통신 토픽은 **컨트롤러가 소유**한다. 아래 경로의 예는 `demo_wbc_controller` 가 active 일 때다.
@@ -62,3 +61,7 @@ non-RT 외부 통신 토픽은 **컨트롤러가 소유**한다. 아래 경로�
 - 손 driver 는 별도 프로세스다: `udp_hand_node_<profile>.yaml` 의 `enable_timing_log: false` 가 `timing/hand_timing_log.csv` 를 끈다 ([udp_hand_driver README](../../udp_hand_driver/README.md)).
 
 Proto2 처럼 손 driver 가 있는 robot launch 에서 고주기 CSV 를 모두 끄려면 위 첫째와 셋째, 두 줄이다. `robot_p2.launch.py` 는 그 둘을 `enable_logging:=false` 인자 하나로 끈다 — 파일을 고치지 않으므로 현장 PC 의 `git pull` 과 부딪히지 않는다. 인자를 비우면 (기본) 각 YAML 의 값을 그대로 쓴다. 꺼도 남는 것: launch 가 만드는 세션 폴더와 그 retention (`max_log_sessions`), driver 가 10 s 마다 덮어쓰는 `device/hand_stats*.json`, ROS 로그 (`~/.ros/log`).
+
+## 더 읽기
+
+- [agent_docs/conventions.md](../../agent_docs/conventions.md#logging) — 로그 레벨과 THROTTLE 규칙

@@ -4,13 +4,13 @@
 
 ## Sensor Matrix
 
-- 변경한 위치의 행을 [Sensor Matrix](../docs/testing.md#sensor-matrix) 에서 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다 ([AGENTS.md](../AGENTS.md) §5). 패키지나 테스트 구성을 바꾸면 그 행을 같은 변경에서 갱신한다 (PROC-1).
+- 변경한 위치의 행을 [Sensor Matrix](sensor-matrix.md) 에서 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다 ([AGENTS.md](../AGENTS.md) §5). 패키지나 테스트 구성을 바꾸면 그 행을 같은 변경에서 갱신한다 (PROC-1).
 - 테스트는 기본으로 빌드되지 않는다 — `./build.sh --tests [-p <pkg>]` 가 먼저다. 테스트 없이 빌드한 패키지는 실패가 아니라 "0 tests" 를 보고한다.
 - `rtc_base` / `rtc_msgs` 변경은 전체 downstream 이다 (PROC-3).
 - **skip 은 통과가 아니라 미검증이다.** 정책 파일 · optional dep · HW 가 있어야 도는 테스트가 skip 됐으면 그 사실을 보고한다.
-- `robot_descriptions/` 의 MJCF / URDF 를 고쳤으면 `rtc_tools` 의 `test_real_model_pairs.py` 가 실제 게이트다. 로컬 colcon 은 pytest 를 시스템 python 으로 돌려 이를 skip 하므로 `.venv` python 으로 직접 돌린다. 모델 하나의 내용 계약을 다른 패키지의 gtest 가 박았으면 (sensor matrix 의 `robot_descriptions/` 행) 그것도 돌린다.
+- `robot_descriptions/` 의 MJCF / URDF 를 고쳤으면 `rtc_tools` 의 `test_real_model_pairs.py` 가 실제 게이트다 — colcon 은 이를 skip 하므로 (§테스트 격리) `.venv` python 으로 직접 돌린다. 모델 하나의 내용 계약을 다른 패키지의 gtest 가 박았으면 (sensor matrix 의 `robot_descriptions/` 행) 그것도 돌린다.
 - launch 를 고쳤으면 평가 센서 (`test_launch_description_evaluates`) 를 돌린다 — import 스모크로는 `OpaqueFunction` 본문이 실행되지 않는다.
-- 컨트롤러·프로필·backend 를 추가했으면 per-X 공유 스위트가 그 이름을 아는지 확인한다 (AP-PROC-7).
+- 컨트롤러·프로필·backend 를 추가했으면 per-X 공유 스위트가 그 이름을 아는지 확인한다 (AP-PROC-7). 형제와의 등가성 테스트는 신규가 형제의 사본인 동안만 성립하므로 갈라지는 시점을 테스트 안에 적는다.
 
 ## 테스트 작성 정책 — 계약만 고정한다
 
@@ -29,7 +29,7 @@
 
 1. 타입 · `static_assert` · concept (예: `SeqLock<T>` 의 `trivially_copyable`)
 2. 인터페이스 경계의 런타임 계약 — configure 거부 (AP-PROC-9), `[[nodiscard]]` status, 발행 직전 유한성 게이트 (NUM-7)
-3. sanitizer 빌드 (ASan · UBSan, lock-free primitive 는 TSan) — CI 가 아니라 로컬 별도 build base (§Coverage · sanitizer 빌드)
+3. sanitizer 빌드 (ASan · UBSan, lock-free primitive 는 TSan) — 로컬 별도 build base (§Coverage · sanitizer 빌드)
 4. 테스트
 
 ### 테스트로 고정하는 것
@@ -54,6 +54,11 @@
 - 계약인지 확신이 없으면 고정하지 말고 묻는다.
 - 위 1~5 의 테스트를 변경을 통과시키려고 약화하거나 지우지 않는다 (PROC-6).
 
+### 알고리즘은 sim 이 닫고 실기는 물리량만 묻는다
+
+- 알고리즘 · 배선 · 부호 · 게이트 논리의 검증이 sim 에서 끝났으면 실기로 다시 확인하지 않는다. 실기 항목은 *그 하드웨어의 물리량* 을 묻는 것만 남긴다 — acceptance criteria 를 만나면 "알고리즘인가 물리량인가" 로 먼저 쪼갠다.
+- "sim 이 닫았다" 는 **출하 config 로 같은 코드 경로를 태웠고, 오라클이 sim 모델과 독립** 일 때만 말한다.
+
 ## 테스트 설계
 
 - **바인딩 테스트는 법칙을 재검증하지 않고 배선을 검증한다** — 코어 법칙은 그것을 소유한 패키지가 검증하고, 바인딩은 입력에서 출력까지의 배선 (부호 · 축 · 순서 · 전달) 에 정확한 oracle 을 붙인다.
@@ -76,7 +81,7 @@
 - **관측 채널이 fallback 에 가려진다** — assert 하는 값이 다른 경로로도 같은 값을 낸다. 관측을 fallback 이 건드리지 않는 채널로 옮긴다.
 - **게이트가 닫힌 쪽에서 수치적으로 inert 하다** — 곱셈으로 꺼지는 게인·플래그 (`k = 0`, `α = 0`) 는 게이트를 지워도 같은 출력을 낸다. 출력이 아니라 게이트 자체를 드러내는 진단 플래그로 pin 하고, 양성 케이스를 함께 둔다.
 
-원복 절차:
+원복 절차 (mutation 스크립트를 쓰기 **전에** [Mutation 루프](procedures/verification.md#mutation-루프) 를 연다 — 무변형 대조 1회와 첫 mutant 의 red 를 본 뒤에 루프를 믿는다):
 
 - 원복은 **파일 단위 restore** 로 되돌린다 — `git checkout -- .` 은 미커밋 작업까지 날린다. 검증 대상 파일 자체가 미커밋이면 명시적 백업 사본에서 복구한다.
 - mtime 을 보존하는 복사 (`cp -p`, `shutil.copy2`) 로 복구하지 않는다 — make 가 재컴파일을 건너뛰어 원복된 바이너리가 남는다. 복구 뒤 반드시 `touch <파일>` 하고 재빌드하며, 빌드가 실제로 돌았는지 소요 시간으로 확인한다.
@@ -121,33 +126,41 @@ RT tick 이 heap 을 안 만진다는 주장을 재는 sensor 는 셋이고, 선
 
 ## Test 측정
 
-테스트 카운트·suite 목록은 박제하지 않는다 (AP-DOC-1) — 직접 측정한다. 비교 가능한 수치를 낼 때:
+테스트 카운트·suite 목록은 박제하지 않는다 (AP-DOC-1) — 직접 측정한다. 명령은 [절차](procedures/modification.md#빌드테스트) 가 갖고, 여기에는 **무엇을 믿지 않는가** 만 둔다.
 
-- 재측정 전에 `build/<pkg>/test_results` 의 누적 XML 을 지운다 — `colcon test-result` 는 남아 있는 XML 을 전부 합산하고, `colcon test` 가 돌지 않았어도 이전 결과로 답한다. 같은 출력에 `colcon test` 의 `Summary: … packages finished` 줄이 있을 때만 그 총계를 쓴다.
-- `colcon test` 의 종료 코드는 테스트 실패를 말하지 않는다 — 종료 코드로 판정하려면 `--return-code-on-test-failure` 를 붙인다.
-- `colcon test-result` 에는 `--packages-select` 가 없다. 패키지 하나는 `--test-result-base build/<pkg>` 로 본다.
-- 회귀 비교는 **같은 범위 · 같은 단위** 로 한다 — `build/<pkg>` 와 `build/<pkg>/test_results` 는 총계가 다르고, 총계에는 gtest case · ctest entry · lint entry 가 섞여 있다. 옛 수치와 안 맞으면 stale 로 단정하기 전에 범위부터 맞춘다.
-- `--test-result-base` 를 기본값이 아닌 곳으로 옮기지 않는다 (gtest XML 경로는 configure 시점에 박혀 따라오지 않는다) — cwd 는 `cd <rtc_ws> &&` 로 고정한다.
+- 판정은 "실패 0건" 이 아니라 **이번 호출이 만든 산출물** 로 한다 — 읽기 전에 지우고, 없으면 실패다. `colcon test-result` 는 남아 있는 XML 을 전부 합산하고 `colcon test` 가 돌지 않았어도 이전 결과로 답한다.
+- **`colcon test` 의 종료 코드는 테스트 실패를 말하지 않는다** — 종료 코드로 판정하려면 `--return-code-on-test-failure` 를 붙인다.
 - **timeout · crash 는 gtest XML 에 `<failure>` 로 남지 않는다.** 판정은 `colcon test-result` 의 요약 (errors 포함) 이나 `build/<pkg>/Testing/*/Test.xml` 로 하고, gtest XML grep 을 유일한 센서로 쓰지 않는다.
-- flake 는 재현하기 전에 `build/<pkg>/Testing/Temporary/` 의 `LastTest_*.log` 부터 연다.
-- 한 gtest 바이너리가 ctest 에 여러 번 등록될 수 있다 — ctest 밖에서 돌릴 때는 `ctest -N` 으로 등록을 확인하고 `GTEST_FILTER` 를 등록대로 준다.
-- 판정은 "실패 0건" 이 아니라 **이번 호출이 만든 산출물** 로 한다 — 읽기 전에 지우고, 없으면 실패다. 막는 경로: [계측 함정](../docs/reference/testing-rationale.md#계측-함정).
-- 범위 없는 ws root `colcon build` 는 형제 저장소의 configure 실패로 이 저장소 패키지를 `Aborted` 시키고, 뒤이은 `colcon test` 는 직전 바이너리로 green 을 낸다 — 전체 검증은 `--base-paths src/rtc-framework` 로 하고 `aborted` 줄부터 본다.
+- 쓰는 중인 결과 XML 은 false RED 를 낸다 — mtime 이 실행 종료 뒤인지 확인한 뒤 읽고, flake 로 넘기기 전에 그 테스트만 다시 돌린다.
+- **반복 실행 (`GTEST_REPEAT=N`) 의 XML 은 마지막 반복만 남는다** — N 회의 판정은 그 실행의 stdout 로그에서 `FAILED` 수와 반복 횟수를 센다.
+- 회귀 비교는 **같은 범위 · 같은 단위** 로 한다 (총계에는 gtest case · ctest entry · lint entry 가 섞여 있다). 옛 수치와 안 맞으면 stale 로 단정하기 전에 범위부터 맞춘다.
+- 범위 없는 ws root `colcon build` 는 형제 저장소의 configure 실패로 이 저장소 패키지를 `Aborted` 시키고, 뒤이은 `colcon test` 는 직전 바이너리로 green 을 낸다 — `aborted` 줄부터 본다.
 - `setup_env.sh` 를 source 하지 않은 셸에서 자작 게이트가 낸 빈 출력은 green 이 아니다.
-- 쓰는 중인 결과 XML 은 false RED (`1 test, 1 error` · `missing_result`) 를 낸다 — mtime 이 실행 종료 뒤인지와 루트의 `tests` 속성을 확인한 뒤 읽고, flake 로 넘기기 전에 그 테스트만 다시 돌린다.
-- 신규 테스트 개수는 총계 차이가 아니라 `grep -c '^TEST(' <파일>` 또는 per-target XML 의 `tests="N"` 으로 교차검증한다.
+- **다른 PC 에서만 나는 thread 순서 실패** 는 회귀로 단정하기 전에 한 코어에 묶은 반복 (`taskset -c N` + `GTEST_REPEAT`) 으로 재현한다 — 다코어에서는 먼저 뛰어야 할 thread 가 거의 항상 이긴다. 고친 뒤 같은 명령의 전수 통과가 판정이다.
 
 ### Coverage · sanitizer 빌드
 
 - coverage · sanitizer 빌드는 scratchpad 절대경로의 별도 `--build-base` / `--install-base` 로 내보내 정규 트리를 오염시키지 않는다 (호출은 여전히 ws root — AGENTS.md §9.1).
+- ASan 아래에서 `ScopedAllocGate` TU 는 `ASAN_OPTIONS=alloc_dealloc_mismatch=0` 으로 돌리고, `malloc_gate.hpp` TU 는 ASan 으로 돌리지 않는다 (둘 다 allocator 를 바꾼다).
 - Debug-only assert 가 coverage 빌드에서만 표면화한 실패는 회귀가 아니다 — 판정은 Release 재실행으로 한다.
+- **TSan 으로 race 를 판정할 때는 `-O0` 로 빌드하고, race 를 보고해야 하는 대조 빌드를 함께 둔다** — 최적화가 인라인한 `memcpy` 는 계측되지 않아 실제 race 가 0 으로 나온다. GCC TSan 은 `std::atomic_thread_fence` 를 모델링하지 않으므로 TSan-clean 은 fence 기반 순서의 증거가 아니다.
 
-### 테스트 격리
+## 테스트 격리
 
 - **노드를 만드는 테스트는 전용 `ROS_DOMAIN_ID` 로 격리한다** — 배정 단위는 패키지 하나에 도메인 하나이고 값은 literal 이다. 번호를 손으로 고르지 않는다 — 배정과 충돌 검사는 `validate_test_domains.py --list` 가 소스에서 파생한다.
 - **패키지 안 병렬** (`colcon.pkg` 의 `ctest-args: ["-j", n]`) 을 켠 패키지는 `ROS_DOMAIN_ID` 를 주장하는 테스트 전부를 `RESOURCE_LOCK ros_domain_<n>` 에 올리고 (게이트가 차단), 측정한 wall-clock 을 단언하는 테스트는 `RUN_SERIAL TRUE` 로 혼자 돌린다 (게이트 밖 — 추가하는 사람이 판정). 기록용 duration 은 단독 실행 값을 인용한다. participant 를 여는 python 패키지는 xdist worker 를 요청할 수 없다.
-- **컨트롤러를 configure 하는 테스트는 세션 디렉토리도 격리한다** (`RTC_SESSION_DIR`) — 격리하지 않으면 테스트 행이 워크스페이스의 실제 `logging_data/` 세션에 섞인다.
-- `.venv` 격리는 AGENTS.md §9.2. `colcon test` 의 pytest 는 시스템 python 이라 false-green 이 둘 있다. ① `.venv` 전용 패키지에 의존하는 테스트가 **조용히 skip** 된다 — CI green 으로 로컬 skip 을 덮지 않고, 자작 게이트는 "안 돌았음" 을 통과와 구분한다. ② 같은 라이브러리의 **버전이 다르면** colcon 이 green 인 코드가 런타임에서 깨진다 — 런타임의 동작을 켜는 스위치가 있으면 `test/conftest.py` 가 켠다 (`rtc_tools/test/conftest.py`).
+- **컨트롤러를 configure 하는 테스트는 세션 디렉토리도 격리한다** (`RTC_SESSION_DIR`) — 격리하지 않으면 테스트 행이 워크스페이스의 실제 `logging_data/` 세션에 섞인다. 세션을 쓰는 테스트가 있는 패키지는 CMakeLists 의 test 블록 끝에서 `rtc_base_isolate_test_sessions()` 를 부르고, 테스트 하나가 빈 세션을 따로 가져야 하면 `setenv` 대신 `ScopedSessionDir` 를 쓴다.
+- `.venv` 격리는 AGENTS.md §9.2. `colcon test` 의 pytest 는 시스템 python 이라 false-green 이 둘 있다. ① `.venv` 전용 패키지에 의존하는 테스트가 **조용히 skip** 된다 — skip 을 통과로 읽지 않고, 자작 게이트는 "안 돌았음" 을 통과와 구분한다. ② 같은 라이브러리의 **버전이 다르면** colcon 이 green 인 코드가 런타임에서 깨진다 — 런타임의 동작을 켜는 스위치가 있으면 `test/conftest.py` 가 켠다 (`rtc_tools/test/conftest.py`).
+
+## sim 평가 · 사전 등록
+
+arm (설정 · 빌드) 을 sim 으로 비교해 결정을 내릴 때의 판정 규칙이다.
+
+- **게이트 · 문턱 · 선택 규칙은 재기 전에 적는다.** 문턱은 solver 허용오차와 run 간 변동 (대조군끼리의 차이) 보다 커야 하고, 후보가 모두 떨어지면 규칙을 고치지 않고 그 사실을 보고한다.
+- **유효성은 결과에 의존하지 않는다** — run 의 유효성 검사는 하니스 · host 가 조건을 지켰는지만 본다. 넘어진 run 이 유효성에서 빠지면 생존 판정이 낙관 쪽으로 치우친다. 판정 전에 무효 run 목록을 arm 별 결과와 대 보고, 구간 지표의 빈 구간은 NaN 이 아니라 정의된 값으로 낸다.
+- **probe 는 test fixture 가 아니라 출하 YAML 로 구성한다** — gait · reference · command 를 출하 config 에서 읽고, 상태 · 접촉 · 참조가 기구학적으로 일관해야 한다. fixture 로 잰 값은 참고다.
+- **폐루프 arm 비교는 동치 margin 으로 판정한다** — lock-step 한 셀은 한 궤적이므로 seed 수가 표본 수다.
+- sim batch 가 도는 동안 같은 host 에서 무거운 계산을 돌리지 않는다 (MPC 시간 측정이 오염된다).
 
 ## 런타임 판독
 
@@ -163,7 +176,11 @@ RT tick 이 heap 을 안 만진다는 주장을 재는 sensor 는 셋이고, 선
 
 timing CSV 는 per-tick 총 시간만 기록한다. thread × core 타임라인이나 callback 별 시간이 필요하면 LTTng trace 를 캡처한다 — 절차는 [docs/tracing.md](../docs/tracing.md).
 
-- 주기 스레드는 tick 전체 (raw `clock_nanosleep` 또는 `jthread` 의 한 iteration) 를 덮는 **L1 root span 1개** 와 phase 별 **L2 span** (read / compute / publish / write) 으로 계측한다. L3 이상은 비용·분기가 큰 경로의 의도된 [예외](../docs/reference/tracing-rationale.md#2-layer-span-계약) 다 — 새 계측점은 먼저 L2 인지, 예외에 드는 L3 인지 판정한다.
+- 주기 스레드는 tick 전체 (raw `clock_nanosleep` 또는 `jthread` 의 한 iteration) 를 덮는 **L1 root span 1개** 와 phase 별 **L2 span** (read / compute / publish / write) 으로 계측한다. L3 이상은 비용·분기가 큰 경로의 의도된 예외이고 아래 넷뿐이다 — 새 계측점은 먼저 L2 인지, 이 예외에 드는 L3 인지 판정한다.
+  - WBC: `ComputeControl` 아래 CLIK/TSID QP sub-step, `UpdatePhase` grasp FSM
+  - MPC: `mpc_solve` 아래 `mpc_handler_solve`, `mpc_mode_swap`
+  - MuJoCo: `sim_step` 아래 `sim_substep` → `mj_step`, one-shot `HandleReset`
+  - backend RT I/O: `CM::ReadDeviceState` / `CM::WriteCommand` 아래 per-backend `ReadState` / `WriteCommand`
 - executor 콜백은 ros2_tracing 의 `callback_start/end` 가 이미 L1 이다 — 본문에는 이름 붙은 L2 span 만 더한다.
 - 주기성은 L1 root span 의 **begin-to-begin 간격** 으로 판정한다 (duration 이 아니다). 같은 세션의 CSV 를 보조 근거로 병기하고, tick period 가 어긋나면 계측 경계나 event loss 부터 의심한다.
 - `sim_step` 의 duration 을 physics 시간으로 단독 해석하지 않는다 — command 대기 (`sim_wait_command`) 와 throttle 이 섞여 있고, `sim_wait_command` 가 길면 느린 쪽은 controller 의 RT tick 이다.

@@ -6,7 +6,7 @@
 
 `librtc_controller_interface.so` 를 제공한다. Controller Manager (CM) 는 이 인터페이스만 보고 컨트롤러를 구동하고, 컨트롤러는 정적 초기화 시점에 `RTC_REGISTER_CONTROLLER` 로 레지스트리에 스스로 등록한다.
 
-구현하는 쪽은 제어 *알고리즘* 이 아니라 **바인딩**이다 — integration 패키지가 소유하며 프레임워크 계약을 알고리즘에 이어 붙이는 클래스다. `rtc_controllers` 의 제어 법칙은 이 인터페이스를 몰라야 한다 (3계층 배치: [design-principles.md](../agent_docs/design-principles.md) §`rtc_controllers` Controllers Are Pure Control Algorithms). 이 패키지는 그중 base 계층으로, 모든 바인딩이 필요로 하는 글루 (target mailbox · device 한계값 · 판독가능성 게이트 · E-STOP scaffolding) 를 갖는다.
+구현하는 쪽은 제어 *알고리즘* 이 아니라 **바인딩**이다 — integration 패키지가 소유하며 프레임워크 계약을 알고리즘에 이어 붙이는 클래스다. `rtc_controllers` 의 제어 법칙은 이 인터페이스를 몰라야 한다. 이 패키지는 그중 base 계층으로, 모든 바인딩이 필요로 하는 글루 (target mailbox · device 한계값 · 판독가능성 게이트 · E-STOP scaffolding) 를 갖는다.
 
 소비자: [rtc_controller_manager](../rtc_controller_manager/README.md) (구동) · [integrated_bringup](../integrated_bringup/README.md) (바인딩 소유).
 
@@ -63,7 +63,7 @@ topics:
 
 | 메서드 | 설명 |
 |---|---|
-| `Compute(state)` | RT tick 의 제어 연산. 첫 호출에서 컨트롤러가 target slot 을 현재 device state 로 직접 seed 한다 (base 에 hold-init 훅은 없다 — RT-4) |
+| `Compute(state)` | RT tick 의 제어 연산. 첫 호출에서 컨트롤러가 target slot 을 현재 device state 로 직접 seed 한다 (base 에 hold-init 훅은 없다) |
 | `SetDeviceTarget(idx, target)` | 목표 설정. off-RT 콜백에서 불리므로 mailbox (`PushPendingTarget`) 로 marshal 한 뒤 `Compute()` 에서 drain 한다 |
 | `Name()` | 사람이 읽는 컨트롤러 이름 |
 
@@ -144,7 +144,7 @@ off-RT ingress → RT drain marshal 은 이 패키지 소유다. 큐는 depth 4 
 | `GetCommandType()` | `kPosition` | `kPosition` 또는 `kTorque` |
 | `PublishNonRtSnapshot(snap)` | no-op | controller-owned non-RT 토픽 발행 훅. CM publish 스레드가 호출 |
 
-`ResetFault()` 와 `ClearEstop()` 은 의도적으로 분리돼 있다 (E-8) — 전자는 컨트롤러 자신의 latch, 후자는 CM global E-STOP 이고 어느 쪽도 다른 쪽을 풀지 않는다. `TriggerEstop()` / `ClearEstop()` override 는 `IsGlobalEstopped()` 를 되읽지 말고 자기 atomic 에 store 한다. CM 이 두 방향 모두 global latch 가 `true` 인 동안 전파하므로 되읽으면 trigger 와 clear 를 구분할 수 없다.
+`ResetFault()` 와 `ClearEstop()` 은 의도적으로 분리돼 있다 — 전자는 컨트롤러 자신의 latch, 후자는 CM global E-STOP 이고 어느 쪽도 다른 쪽을 풀지 않는다. `TriggerEstop()` / `ClearEstop()` override 는 `IsGlobalEstopped()` 를 되읽지 말고 자기 atomic 에 store 한다. CM 이 두 방향 모두 global latch 가 `true` 인 동안 전파하므로 되읽으면 trigger 와 clear 를 구분할 수 없다.
 
 ### Lifecycle 훅 (ros2_control 정렬, 기본 구현 제공)
 
@@ -162,12 +162,11 @@ off-RT ingress → RT drain marshal 은 이 패키지 소유다. 큐는 depth 4 
 
 `GetConfigState()` 는 `kUnconfigured` → `PreConfigure` 성공 `kPreConfigured` → `on_configure` 성공 `kConfigured` 로 간다. 어느 단계든 실패하면 `kFailed` 이고 이후 `on_configure()` 는 계속 `FAILURE` 다 — 되돌리는 길은 `on_cleanup()` 뿐이다.
 
-**3-pass bring-up 계약**: CM 은 (1) `PreConfigure(node, yaml)` → (2) 모든 컨트롤러의 `topic_config_` 로 `active_groups_` 를 빌드하고 `LoadDeviceNameConfigs()` + 컨트롤러별 `SetDeviceNameConfigs(...)` (→ `OnDeviceConfigsSet`) → (3) `on_configure(state, node, yaml)` 순서로 호출한다. 그래서 `on_configure` 의 `RegisterLog` 가 device-name 정보를 capture 할 때 `OnDeviceConfigsSet` 은 이미 실행돼 있다. configure-time 검증을 어느 pass 에 둘지는 [invariants.md](../agent_docs/invariants.md) AP-PROC-9 가 정한다.
-
+**3-pass bring-up 계약**: CM 은 (1) `PreConfigure(node, yaml)` → (2) 모든 컨트롤러의 `topic_config_` 로 `active_groups_` 를 빌드하고 `LoadDeviceNameConfigs()` + 컨트롤러별 `SetDeviceNameConfigs(...)` (→ `OnDeviceConfigsSet`) → (3) `on_configure(state, node, yaml)` 순서로 호출한다. 그래서 `on_configure` 의 `RegisterLog` 가 device-name 정보를 capture 할 때 `OnDeviceConfigsSet` 은 이미 실행돼 있다.
 **Override 규약**:
 - 훅을 override 하면 base 를 **반드시 호출하고 그 반환값을 따른다**. `on_configure` 는 base 를 먼저 부른 뒤 `node_->create_subscription(...)` / `create_publisher(...)` 로 확장하고, `on_activate` 는 출하 바인딩의 관례대로 자기 reset 뒤 `return RTControllerInterface::on_activate(prev)` 로 끝낸다 (그 증분을 첫 tick 이 본다). `PreConfigure` 는 override 하지 않는다.
 - RT 경로 (`Compute`, `SetDeviceTarget` 등) 에서는 **절대 `node_` 에 접근하지 않는다**. ROS2 API 는 non-RT 훅에서만 쓰고 RT 는 사전 할당된 SeqLock/SPSC 버퍼로 값을 읽는다.
-- 실패 경로 로그는 `rclcpp::get_logger("rtc_controller_interface")` + 메시지 본문 `[<controller_name>]` prefix ([conventions.md](../agent_docs/conventions.md) Logging).
+- 실패 경로 로그는 `rclcpp::get_logger("rtc_controller_interface")` + 메시지 본문 `[<controller_name>]` prefix.
 
 ### 접근자와 주입
 
@@ -211,9 +210,9 @@ RTC_REGISTER_CONTROLLER(config_key, config_subdir, config_package, FactoryExpr)
 | `config_package` | 문자열 리터럴 | `"integrated_bringup"` |
 | `FactoryExpr` | 표현식. `urdf` (`const std::string&`) 가 람다 인자로 제공된다 | `std::make_unique<DemoJointController>(urdf)` |
 
-매크로는 익명 namespace 의 `static` 초기화 람다로 `ControllerRegistry::Instance().Register({...})` 를 부른다 (`main()` 이전). 등록 대상은 항상 downstream 의 클래스다 — `config_package` 에 `rtc_*` 패키지를 넣으면 ARCH-1 위반이다.
+매크로는 익명 namespace 의 `static` 초기화 람다로 `ControllerRegistry::Instance().Register({...})` 를 부른다 (`main()` 이전). 등록 대상은 항상 downstream 의 클래스다 — `config_package` 에 `rtc_*` 패키지를 넣으면 robot-agnostic 규칙 위반이다.
 
-설정 파일 경로는 `<config_package>/config/<config_subdir><config_key>.yaml` 이다. 예: `integrated_bringup/config/<robot>/controllers/demo_joint_controller.yaml`. production YAML 은 robot-specific bringup 패키지가 소유하고 (ARCH-1), `rtc_controllers/examples/controllers/` 의 같은 이름 파일은 `<robot>` placeholder 를 쓰는 참고용이라 직접 로드되지 않는다 ([controllers.md](../agent_docs/controllers.md)).
+설정 파일 경로는 `<config_package>/config/<config_subdir><config_key>.yaml` 이다. 예: `integrated_bringup/config/<robot>/controllers/demo_joint_controller.yaml`. production YAML 은 robot-specific bringup 패키지가 소유하고, `rtc_controllers/examples/controllers/` 의 같은 이름 파일은 `<robot>` placeholder 를 쓰는 참고용이라 직접 로드되지 않는다.
 
 등록 TU 를 담은 정적 라이브러리는 외부 참조가 없으면 링커가 제거하므로 실행 파일에 `--whole-archive` 로 건다 (`integrated_bringup/CMakeLists.txt` 의 `integrated_rt_controller` 참고).
 
@@ -316,9 +315,10 @@ rtc_controller_interface/
 - F5 게이트 계약: [compliance-conventions.md](../rtc_controllers/docs/compliance-conventions.md) §3.7
 - actuator-boundary 정책 · `list_controllers` 진단 필드: [rtc_controller_manager/README.md](../rtc_controller_manager/README.md)
 - 바인딩 3계층 배치: [design-principles.md](../agent_docs/design-principles.md) · 규범: [invariants.md](../agent_docs/invariants.md)
-- 바인딩 추가 절차: [modification-guide.md](../agent_docs/modification-guide.md) · [docs/modification-procedures.md](../docs/modification-procedures.md)
+- 바인딩 추가 절차: [modification-guide.md](../agent_docs/modification-guide.md) · [절차](../agent_docs/procedures/modification.md)
+- [controllers.md](../agent_docs/controllers.md) · [conventions.md](../agent_docs/conventions.md) — 컨트롤러 계약 · 로깅·lint
 - target 계약 · 카운터 도입 이력: issue #206 · #196 · #779
 
 ## 의존성
 
-[package.xml](package.xml) — `rtc_base` · `rtc_msgs` · `rtc_urdf_bridge` · `pinocchio` · `rclcpp` · `rclcpp_lifecycle` · `yaml-cpp`. 테스트는 개별 lint 만 쓴다 (`ament_lint_common` · `ament_uncrustify` 는 워크스페이스 정책으로 금지 — [conventions.md](../agent_docs/conventions.md)). MIT License.
+[package.xml](package.xml) — `rtc_base` · `rtc_msgs` · `rtc_urdf_bridge` · `pinocchio` · `rclcpp` · `rclcpp_lifecycle` · `yaml-cpp`. 테스트는 개별 lint 만 쓴다 (`ament_lint_common` · `ament_uncrustify` 는 워크스페이스 정책으로 금지). MIT License.

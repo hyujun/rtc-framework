@@ -1,6 +1,6 @@
 # Tracing — ros2_tracing (LTTng UST + kernel sched_switch)
 
-CSV timing log 는 tick 의 총 시간만 알려 준다. 어느 thread 가 어느 core 에서 언제 돌았는지, 어떤 callback 이 시간을 쓰는지가 궁금하면 LTTng trace 를 캡처해 Perfetto 로 본다. 이 문서는 사용법만 다룬다. 규범은 [testing-debug.md](../agent_docs/testing-debug.md) §Tracing, 설계 근거는 [tracing-rationale.md](reference/tracing-rationale.md), sensor matrix 는 [testing.md](testing.md) 에 있다.
+CSV timing log 는 tick 의 총 시간만 알려 준다. 어느 thread 가 어느 core 에서 언제 돌았는지, 어떤 callback 이 시간을 쓰는지가 궁금하면 LTTng trace 를 캡처해 Perfetto 로 본다. 이 문서는 사용법만 다룬다. 설계 근거는 [tracing-rationale.md](reference/tracing-rationale.md), 테스트 명령은 [testing.md](testing.md) 에 있다.
 
 ## 언제 쓰나
 
@@ -84,7 +84,7 @@ colcon build --cmake-args -DRTC_ENABLE_TRACING=ON   # 직접 빌드할 때 (colc
 | `viewer` (같은 노드) | `viewer_frame` | `viewer_sync` · `viewer_render` · `viewer_swap` |
 | CommLoop · `failure_detector` (`udp_hand_node`) | `hand_comm_tick` (손마다 하나 — 두 손이면 tick 당 둘; `req_mode broadcast` 면 대신 손마다 `hand_bc_prepare` · 한 번 `hand_bc_req` · 손마다 `hand_bc_receive` · 손마다 `hand_bc_finish`) · `hand_detector_tick` | `hand_cycle_txn` (bulk 의 한 cycle 트랜잭션; CAN FD 는 그 안의 `hand_cycle_window`; broadcast 는 `hand_cmd_send` · `hand_set_window`) · `hand_read_*` · `hand_write_echo` · `hand_detector_check` |
 
-executor 콜백 본문에도 L2 span 이 있다. 새 계측점은 함수 첫 줄에 `RTC_TRACE_SCOPE("Name");` 한 줄이면 된다 (RAII 라 early-return 에도 닫힘). span 계층과 cadence 판정의 규칙은 [testing-debug.md](../agent_docs/testing-debug.md#tracing), 그 근거와 계측 제외 대상은 [tracing-rationale.md](reference/tracing-rationale.md).
+executor 콜백 본문에도 L2 span 이 있다. 새 계측점은 함수 첫 줄에 `RTC_TRACE_SCOPE("Name");` 한 줄이면 된다 (RAII 라 early-return 에도 닫힘). span 계층·cadence 판정의 근거와 계측 제외 대상은 [tracing-rationale.md](reference/tracing-rationale.md).
 
 `enable_tracing:=false` 로 실행하면 span 이 컴파일돼 있어도 기록되지 않는다.
 
@@ -249,3 +249,7 @@ babeltrace2 logging_data/<session>/tracing/<lttng_session>/ | head -50
 babeltrace2 logging_data/<session>/tracing/<lttng_session>/ \
     | python3 -m rtc_tools.conversion.ctf_to_chrome_trace --stdin --output trace.json
 ```
+
+## 더 읽기
+
+- [testing-debug.md](../agent_docs/testing-debug.md#tracing) — tracing 규범, span 계층과 cadence 판정 규칙
