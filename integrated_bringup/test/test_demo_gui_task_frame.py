@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import types
 
 import pytest
 
@@ -170,10 +171,48 @@ def test_switch_controller_does_not_seed_the_task_panel():
     # The joint panel is unaffected — it has no frame ambiguity.
     assert "_set_joint_target_entries" in source
 
-    refresh = inspect.getsource(DemoControllerGUI._refresh_current_display)
-    assert "_set_task_target_entries" in refresh
-    assert "_task_frame.seeded()" in refresh
-    assert "mark_seeded()" in refresh
+
+def _seed_once(gui, task_live):
+    from integrated_bringup.demo_gui.app import DemoControllerGUI
+
+    DemoControllerGUI._seed_task_target_once(gui, task_live)
+
+
+def _unseeded_gui(selected="demo_task_controller"):
+    seeded = []
+    frame = types.SimpleNamespace(
+        seeded=lambda: bool(seeded), mark_seeded=lambda: seeded.append(True)
+    )
+    gui = types.SimpleNamespace(
+        selected_ctrl=types.SimpleNamespace(get=lambda: selected),
+        _task_frame=frame,
+        _task_space_ready=lambda idx: True,
+        _task_pose_in_goal_frame=lambda: [0.1, 0.2, 0.3, 0.0, 0.0, 0.5],
+        seeds=[],
+        _update_target_inputs_state=lambda idx: None,
+    )
+    gui._set_task_target_entries = gui.seeds.append
+    return gui
+
+
+def test_the_refresh_seeds_the_task_panel_once_from_the_live_pose():
+    gui = _unseeded_gui()
+    _seed_once(gui, task_live=True)
+    _seed_once(gui, task_live=True)
+    assert gui.seeds == [[0.1, 0.2, 0.3, 0.0, 0.0, 0.5]]
+
+
+@pytest.mark.parametrize(
+    ("selected", "task_live"),
+    [("demo_task_controller", False), ("", True)],
+    ids=["no-live-pose", "no-controller"],
+)
+def test_the_refresh_waits_for_a_live_pose_and_a_controller(selected, task_live):
+    """Without either there is nothing honest to seed, and the one seed is still owed."""
+    gui = _unseeded_gui(selected)
+    _seed_once(gui, task_live=task_live)
+    assert gui.seeds == []
+    assert not gui._task_frame.seeded()
 
 
 def test_every_task_goal_egress_passes_the_frame_gate():
