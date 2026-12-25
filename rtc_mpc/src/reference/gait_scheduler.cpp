@@ -535,6 +535,13 @@ bool GaitScheduler::RequestStep(double t, std::uint32_t contact, double lead_s,
   return true;
 }
 
+void GaitScheduler::DropStep() noexcept {
+  if (step_) {
+    step_ = false;
+    ++epoch_;
+  }
+}
+
 bool GaitScheduler::PendingStep(StepInfo& out) const noexcept {
   if (!step_) {
     return false;

@@ -204,6 +204,11 @@ class MPCSolutionManager {
   ///        (`MPCStateSnapshot::step_inhibit`). Same thread as WriteState.
   void SetStepInhibit(bool inhibit) noexcept { step_inhibit_ = inhibit; }
 
+  /// @brief The robot's stand starts anew: from the next @ref WriteState on, a
+  ///        step the phase manager put into the stand before is dropped
+  ///        (`MPCStateSnapshot::stand_epoch`). Same thread as WriteState.
+  void RestartStand() noexcept { ++stand_epoch_; }
+
   /// @brief Model generation the RT side runs. Stamped into every state
   ///        snapshot, carried back in the plan, and **enforced** in
   ///        @ref ComputeReference: a plan whose epoch differs from the
@@ -487,6 +492,7 @@ class MPCSolutionManager {
   double schedule_delay_s_{0.0};     // RT thread only (SetScheduleDelay / WriteState)
   double support_extension_s_{0.0};  // RT thread only (SetSupportExtension / WriteState)
   bool step_inhibit_{false};         // RT thread only (SetStepInhibit / WriteState)
+  uint32_t stand_epoch_{0};          // RT thread only (RestartStand / WriteState)
   std::atomic<uint32_t> model_epoch_{0};
   std::atomic<uint32_t> state_epoch_{0};
   uint64_t plan_counter_{0};  // MPC thread only (PublishSolution)

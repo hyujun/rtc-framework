@@ -121,12 +121,14 @@ TEST_F(MpcSolutionManagerTest, WriteStateStampsSequenceEpochMaskAndValid) {
   mgr_.SetContactMask(0b11u);
   mgr_.SetSupportExtension(0.04);
   mgr_.SetStepInhibit(true);
+  mgr_.RestartStand();
   mgr_.WriteState(q_curr_, v_curr_, 200);
   const MPCStateSnapshot second = mgr_.ReadState();
   EXPECT_EQ(second.sequence, 2u) << "sequence increments per store";
   EXPECT_EQ(second.contact_mask, 0b11u);
   EXPECT_EQ(second.support_extension_s, 0.04);
   EXPECT_TRUE(second.step_inhibit);
+  EXPECT_EQ(second.stand_epoch, first.stand_epoch + 1);
   EXPECT_EQ(second.model_epoch, 3u);
 }
 

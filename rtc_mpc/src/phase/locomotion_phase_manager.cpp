@@ -336,6 +336,7 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     stand_ready_node_ = 0;
     stand_outside_node_ = 0;
     stand_outside_ = false;
+    stand_epoch_ = 0;
     stand_reset_.store(false, std::memory_order_release);
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
@@ -525,6 +526,15 @@ void LocomotionPhaseManager::AdjustStandStep(const MPCStateSnapshot& state, doub
                                              std::int64_t m) noexcept {
   stand_dcm_ = ReferenceTrace::kNoValue;
   const bool reset = stand_reset_.exchange(false, std::memory_order_acq_rel);
+  if (state.stand_epoch != stand_epoch_) {
+    // The request flag above can go to a solve on a state from before the
+    // restart; the epoch comes with the first state after it.
+    stand_epoch_ = state.stand_epoch;
+    scheduler_.DropStep();
+    stand_steps_ = 0;
+    stand_outside_ = false;
+    stand_ready_node_ = m;
+  }
   if (reset) {
     stand_ready_node_ = m;
   }

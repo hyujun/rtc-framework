@@ -59,7 +59,11 @@
 ///     from the DCM (the first on a tie). The excursion is over — the count
 ///     starts anew — once the DCM is inside by `rearm_margin`, or the gait is
 ///     no longer standing; a `RequestReset` also ends the cooldown. Where the
-///     touch-down goes is the builder's foothold;
+///     touch-down goes is the builder's foothold. `step_inhibit` keeps a new
+///     step out and lets one under way run on; a snapshot with another
+///     `stand_epoch` than the last ends the step (`GaitScheduler::DropStep`),
+///     the excursion and the cooldown — after an RT-side restart no step of
+///     the stand before is left, whichever solve took the reset's flag;
 ///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -393,6 +397,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::int64_t stand_ready_node_{0};            ///< the cooldown ends at this grid index
   std::int64_t stand_outside_node_{0};          ///< where the excursion under way began
   bool stand_outside_{false};                   ///< an excursion is under way
+  std::uint32_t stand_epoch_{0};                ///< the last state's
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};

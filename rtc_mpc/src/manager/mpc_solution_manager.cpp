@@ -270,6 +270,7 @@ void MPCSolutionManager::WriteState(const Eigen::Ref<const Eigen::VectorXd>& q,
   snap.schedule_delay_s = schedule_delay_s_;
   snap.support_extension_s = support_extension_s_;
   snap.step_inhibit = step_inhibit_;
+  snap.stand_epoch = stand_epoch_;
   snap.valid = true;
   state_lock_.Store(snap);
 }

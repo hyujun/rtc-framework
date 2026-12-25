@@ -1268,6 +1268,42 @@ TEST_F(StandStepTest, ADcmOutsideTheRegionStepsOncePerExcursion) {
   }
 }
 
+// A step under way outlives the inhibit (it was right when it was asked for),
+// and ends with the stand it belongs to: a state with another stand epoch drops
+// it, before its lift-off and in the air alike. The reset flag alone does not do
+// it: a solve on a state from before the restart can take the flag, and the next
+// one, on such a state too, ask for a step again.
+TEST_F(StandStepTest, AStepRunsOnUnderTheInhibitAndEndsWithItsStand) {
+  const rtc::mpc::MPCStateSnapshot pushed = Pushed(1.0);
+  for (const std::int64_t end : {3, 8}) {  // lead 5 nodes: before the lift-off, in the air
+    SCOPED_TRACE("restart at index " + std::to_string(end));
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(m.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+    Stand({&m});
+    m.RequestReset();
+    ASSERT_NE(TickAt(m, pushed, 1).horizon, nullptr);  // an old state takes the flag
+    ASSERT_FALSE(m.scheduler().step_pending());
+    ASSERT_NE(TickAt(m, pushed, 2).horizon, nullptr);  // and the next one steps
+    ASSERT_TRUE(m.scheduler().step_pending());
+    rtc::mpc::MPCStateSnapshot held = pushed;
+    held.step_inhibit = true;
+    for (std::int64_t index = 3; index < end; ++index) {
+      ASSERT_NE(TickAt(m, held, index).horizon, nullptr);
+      EXPECT_TRUE(m.scheduler().step_pending()) << "the inhibit alone, index " << index;
+    }
+    rtc::mpc::MPCStateSnapshot anew = held;
+    ++anew.stand_epoch;
+    ASSERT_NE(TickAt(m, anew, end).horizon, nullptr);
+    EXPECT_FALSE(m.scheduler().step_pending());
+    EXPECT_EQ(m.scheduler().schedule().n_events, 0U) << "both contacts on throughout";
+    EXPECT_EQ(m.scheduler().schedule().mode[0], 0b11U);
+    EXPECT_EQ(Trace(m).stand_step, -2);
+    anew.step_inhibit = false;
+    ASSERT_NE(TickAt(m, anew, end + 1).horizon, nullptr);
+    EXPECT_EQ(Trace(m).stand_step, 1) << "free to step again: neither counted nor cooling down";
+  }
+}
+
 // What keeps a DCM outside the region from stepping: the snapshot's inhibit
 // (the horizon is the manager's without the rule), a gait with a stride or a
 // pending switch, and a reset — which also drops the step under way.

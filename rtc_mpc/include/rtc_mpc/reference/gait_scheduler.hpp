@@ -74,7 +74,7 @@
 /// Advance are skipped (a `RequestGait` stays latched and commits at the first
 /// Advance at or after the touch-down), @ref StretchSupport changes nothing,
 /// and @ref ShiftClock moves the touch-down, and the lift-off while it is still
-/// to come. A reset drops it. The gait phase does not see it.
+/// to come. A reset or @ref DropStep drops it. The gait phase does not see it.
 ///
 /// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
 /// running and pending gaits' anchors and periods, for @ref GaitPhase at any
@@ -205,6 +205,11 @@ class GaitScheduler {
   /// @return whether the step was taken on.
   [[nodiscard]] bool RequestStep(double t, std::uint32_t contact, double lead_s,
                                  double swing_s) noexcept;
+
+  /// @brief Owner thread: the step under way is over, lifted or not — its
+  ///        contact is on again from the next Advance (epoch +1). Nothing
+  ///        changes when there is none.
+  void DropStep() noexcept;
 
   /// @brief The step under way (@ref RequestStep).
   struct StepInfo {

@@ -816,7 +816,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// with every contact closed, no level start running and the commanded
   /// height still (`stand_settled_ticks_`). A walk, a lost plan and every
   /// restart of the stream (activation, fault reset, either E-STOP edge) start
-  /// it over.
+  /// it over; the last two also drop a step the MPC has already put into the
+  /// stand (MPCSolutionManager::RestartStand), a moving height does not.
   void TrackStandSettled() noexcept;
   /// The MPC may not put a step into standing (`stand_step`): the stand is
   /// younger than @ref kStandStepSettleS. Sent with every state

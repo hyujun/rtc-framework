@@ -777,6 +777,47 @@ TEST_F(LocomotionMpcTest, AStepOutOfStandingIsAllowedOnlyAfterASettledStand) {
   expect_starts_over("a fault reset");
 }
 
+// A step the MPC has put into standing belongs to that stand: every restart of
+// the stream and a plan lost off a still double support tell it that the stand
+// is another one, so that the step does not lift a foot after it. Ticks of the
+// same stand do not.
+TEST_F(LocomotionMpcTest, AnEstopAFaultResetAndALostPlanEndTheStandAStepBelongsTo) {
+  BringUpWithStub();
+  ReachStand();
+  const auto stand = [this] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).stand_epoch;
+  };
+  auto before = stand();
+  const auto expect_another = [&](const char* after) {
+    ReachStand();
+    EXPECT_NE(stand(), before) << after;
+    before = stand();
+  };
+  TickFor(80);  // two grid ticks
+  EXPECT_EQ(stand(), before) << "the same stand";
+
+  ctrl_->TriggerEstop();
+  TickFor(3);
+  ctrl_->ClearEstop();
+  last_out_ = Tick();
+  expect_another("an E-STOP");
+
+  stub_->fail = true;  // the held plan ages out: re-latched, no fault
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kIdle; })) << SourceName();
+  ASSERT_FALSE(ctrl_->HasLatchedFault());
+  stub_->fail = false;
+  expect_another("a lost plan");
+
+  state_.devices[kBody].base_twist[0] = 0.3;
+  stub_->fail = true;
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); })) << SourceName();
+  state_.devices[kBody].base_twist[0] = 0.0;
+  stub_->fail = false;
+  ctrl_->ResetFault();
+  last_out_ = Tick();
+  expect_another("a fault reset");
+}
+
 TEST_F(LocomotionMpcTest, TheStandStepSectionReachesThePhaseManager) {
   YAML::Node cfg = MpcConfig();
   cfg["stand_step"]["enabled"] = true;

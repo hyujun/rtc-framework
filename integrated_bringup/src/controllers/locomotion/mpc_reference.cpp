@@ -574,6 +574,7 @@ void LocomotionController::RestartMpcStream() noexcept {
     phase_->RequestReset();
   }
   mpc_manager_.SetStateEpoch(++mpc_state_epoch_);
+  mpc_manager_.RestartStand();
   // The grid restarts with the stream's first latched tick; a solve still
   // running answers its request (the manager refuses its plan by epoch) — the
   // lock-step's next grid tick waits for it before it triggers, a free run's
@@ -1041,6 +1042,7 @@ void LocomotionController::LosePlan(const ControllerState& state) noexcept {
   // swing foot cannot wait for the robot to settle.
   if (GuardPose(/*stance=*/true) == 0) {
     ref_source_ = ReferenceSource::kIdle;
+    mpc_manager_.RestartStand();
     ApplyContactMask(all_contacts_mask_);
     reference_latched_ = false;
     LatchReference(state);
