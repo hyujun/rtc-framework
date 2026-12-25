@@ -16,8 +16,8 @@
 /// consumers get per-node modes, not this window.
 ///
 /// Identity: `schedule_id` changes exactly when any other field changes (equal
-/// id ⇒ every field equal, unused slots 0); `epoch` counts the gait commits and
-/// resets behind it — a different axis from `MPCSolution::plan_id` and
+/// id ⇒ every field equal, unused slots 0); `epoch` counts the gait commits,
+/// resets and one-off steps behind it — a different axis from `MPCSolution::plan_id` and
 /// `model_epoch`.
 ///
 /// Every helper here is noexcept and heap-free except @ref ToContactPlan
@@ -54,7 +54,7 @@ struct ContactSchedule {
   std::array<double, kMaxScheduleEvents> event_time{};  ///< strictly increasing, in (t0, t_end)
   std::array<std::uint32_t, kMaxScheduleEvents + 1> mode{};  ///< `n_events + 1` used
   std::uint64_t schedule_id{0};  ///< 0 = never built; +1 per content change
-  std::uint64_t epoch{0};        ///< +1 per gait commit / reset
+  std::uint64_t epoch{0};        ///< +1 per gait commit / reset / step
   std::uint32_t n_contacts{0};
   std::uint32_t n_events{0};
 };

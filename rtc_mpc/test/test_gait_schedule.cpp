@@ -9,6 +9,7 @@
 //   wrap       [0, 0.3, 0.6, 0.9]           {0b011, 0b110, 0b011} (last == first)
 //   hop        [0, 0.25, 0.5]               {0b001, 0b010} (no full support)
 //   stance     [0, 0.5]                     {0b111}
+//   hop_a      [0, 0.5]                     {0b001} (one mode, one contact)
 // Every refusal sits next to an accepted twin.
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
@@ -66,6 +67,7 @@ const std::map<std::string, GaitDef>& Library() {
         "[0.0, 0.3, 0.6, 0.9]"}},
       {"hop", {"[[contact_a], [contact_b]]", "[0.0, 0.25, 0.5]"}},
       {"stance", {"[[contact_a, contact_b, contact_c]]", "[0.0, 0.5]"}},
+      {"hop_a", {"[[contact_a]]", "[0.0, 0.5]"}},
   };
   return lib;
 }
@@ -1282,6 +1284,207 @@ TEST(GaitScheduler, ASwitchFollowsTheShortenedTilingAndAResetDropsTheCut) {
     ASSERT_EQ(fresh.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
     EXPECT_EQ(s.schedule().n_events, fresh.schedule().n_events);
     EXPECT_EQ(s.schedule().mode[0], fresh.schedule().mode[0]);
+  }
+}
+
+// A step put into standing (RequestStep): bit 1 of [A, B, C] lifts at 0.3 and
+// lands at 0.7 of a scheduler standing since 0.
+TEST(GaitScheduler, AStepPutsOneSwingIntoStandingAndNothingElse) {
+  GaitScheduler s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+  s.SetPolicyEnabled(false);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  const ContactSchedule standing = s.schedule();
+  ASSERT_EQ(standing.n_events, 0U);
+  EXPECT_FALSE(s.step_pending());
+
+  ASSERT_TRUE(s.RequestStep(0.1, 1, 0.2, 0.4));
+  EXPECT_TRUE(s.step_pending());
+  GaitScheduler::StepInfo info;
+  ASSERT_TRUE(s.PendingStep(info));
+  EXPECT_EQ(info.contact, 1U);
+  EXPECT_DOUBLE_EQ(info.lift_off, 0.1 + 0.2);
+  EXPECT_DOUBLE_EQ(info.touch_down, 0.1 + 0.2 + 0.4);
+
+  ASSERT_EQ(s.Advance(0.1, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  {
+    const ContactSchedule& w = s.schedule();
+    EXPECT_EQ(w.epoch, standing.epoch + 1);
+    ASSERT_EQ(w.n_events, 2U);
+    EXPECT_EQ(w.mode[0], 0b111U);
+    EXPECT_DOUBLE_EQ(w.event_time[0], info.lift_off);
+    EXPECT_EQ(w.mode[1], 0b101U);
+    EXPECT_DOUBLE_EQ(w.event_time[1], info.touch_down);
+    EXPECT_EQ(w.mode[2], 0b111U);
+    double lo = 0.0;
+    bool clamped = true;
+    EXPECT_FALSE(s.SwingStart(1, 0.1, lo, clamped)) << "not lifted yet";
+  }
+  // In the swing: the window starts with the contact off, and the lift-off
+  // it no longer shows is the one SwingStart gives.
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  {
+    const ContactSchedule& w = s.schedule();
+    ASSERT_EQ(w.n_events, 1U);
+    EXPECT_EQ(w.mode[0], 0b101U);
+    EXPECT_DOUBLE_EQ(w.event_time[0], info.touch_down);
+    EXPECT_EQ(w.mode[1], 0b111U);
+    double lo = 0.0;
+    bool clamped = true;
+    ASSERT_TRUE(s.SwingStart(1, 0.5, lo, clamped));
+    EXPECT_DOUBLE_EQ(lo, info.lift_off);
+    EXPECT_FALSE(clamped);
+    EXPECT_FALSE(s.SwingStart(0, 0.5, lo, clamped)) << "the other contacts stand";
+  }
+  // At the touch-down the step is over and the window is standing's again.
+  ASSERT_EQ(s.Advance(info.touch_down, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  EXPECT_FALSE(s.step_pending());
+  EXPECT_FALSE(s.PendingStep(info));
+  EXPECT_EQ(s.schedule().n_events, 0U);
+  EXPECT_EQ(s.schedule().mode[0], 0b111U);
+  EXPECT_EQ(s.schedule().epoch, standing.epoch + 1);
+}
+
+TEST(GaitScheduler, RequestStepRefusesNextToAnAcceptedTwin) {
+  const auto standing = [](GaitScheduler& s) {
+    ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+    s.SetPolicyEnabled(false);
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  };
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  {
+    GaitScheduler s;
+    ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+    EXPECT_FALSE(s.RequestStep(1.0, 1, 0.2, 0.4)) << "nothing anchored";
+  }
+
+  struct Bad {
+    double t, lead, swing;
+    std::uint32_t contact;
+  };
+
+  for (const Bad& b : {Bad{nan, 0.2, 0.4, 1}, Bad{1.0, nan, 0.4, 1}, Bad{1.0, 0.2, inf, 1},
+                       Bad{1.0, -0.01, 0.4, 1}, Bad{1.0, 0.2, 0.0, 1}, Bad{0.9, 0.2, 0.4, 1},
+                       Bad{1.0, 0.2, 0.4, 3}}) {
+    GaitScheduler s;
+    standing(s);
+    const ContactSchedule before = s.schedule();
+    EXPECT_FALSE(s.RequestStep(b.t, b.contact, b.lead, b.swing));
+    EXPECT_FALSE(s.step_pending());
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.schedule().schedule_id, before.schedule_id);
+  }
+  {
+    GaitScheduler s;  // the twin: a zero lead lifts at once
+    standing(s);
+    EXPECT_TRUE(s.RequestStep(1.0, 1, 0.0, 0.4));
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_EQ(s.schedule().mode[0], 0b101U);
+    EXPECT_FALSE(s.RequestStep(1.0, 0, 0.2, 0.4)) << "a step is under way";
+  }
+  {
+    GaitScheduler s;  // a switch is pending
+    standing(s);
+    s.RequestGait(1);
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.switch_pending());
+    EXPECT_FALSE(s.RequestStep(1.0, 1, 0.2, 0.4));
+  }
+  {
+    GaitScheduler s;  // a gait request waits for the next Advance
+    standing(s);
+    s.RequestGait(1);
+    EXPECT_FALSE(s.RequestStep(1.0, 1, 0.2, 0.4));
+  }
+  {
+    GaitScheduler s;  // the running gait has a stride
+    standing(s);
+    s.RequestGait(1);
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(3.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.current_gait(), 1U);
+    EXPECT_FALSE(s.RequestStep(3.0, 1, 0.2, 0.4));
+  }
+  {
+    GaitScheduler s;  // the contact is not in the standing mode, or is all of it
+    ASSERT_EQ(s.Init(Table({"hop_a"}, 0.0), kHorizon), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_FALSE(s.RequestStep(1.0, 1, 0.2, 0.4));
+    EXPECT_FALSE(s.RequestStep(1.0, 0, 0.2, 0.4));
+  }
+}
+
+TEST(GaitScheduler, AStepHoldsTheGaitCommitUntilItsTouchDown) {
+  GaitScheduler s;
+  const GaitTable table = Table({"stance", "walk"}, 0.0);
+  ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_TRUE(s.RequestStep(0.0, 1, 0.1, 0.4));
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  const std::uint64_t epoch = s.schedule().epoch;
+  // Neither a request nor the policy (a command far over the threshold, the
+  // dwell long over) commits while the step is under way.
+  ASSERT_EQ(s.Advance(0.3, Cmd(1.0), Meas(1.0)), GaitSchedulerError::kNoError);
+  EXPECT_FALSE(s.switch_pending());
+  EXPECT_EQ(s.current_gait(), 0U);
+  s.RequestGait(1);
+  ASSERT_EQ(s.Advance(0.4, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  EXPECT_FALSE(s.switch_pending());
+  EXPECT_EQ(s.current_gait(), 0U);
+  EXPECT_EQ(s.schedule().epoch, epoch);
+  ASSERT_EQ(s.schedule().n_events, 1U);
+  EXPECT_DOUBLE_EQ(s.schedule().event_time[0], 0.5);
+  // The first Advance at the touch-down takes the latched request (zero lead,
+  // one mode: it switches at once).
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  EXPECT_FALSE(s.step_pending());
+  EXPECT_EQ(s.current_gait(), 1U);
+  EXPECT_EQ(s.schedule().epoch, epoch + 1);
+}
+
+TEST(GaitScheduler, AResetDropsTheStepAndShiftClockMovesWhatIsStillToCome) {
+  {
+    GaitScheduler s;
+    ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.RequestStep(0.0, 1, 0.1, 0.4));
+    ASSERT_EQ(s.Advance(0.2, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.schedule().mode[0], 0b101U);
+    s.RequestReset();
+    ASSERT_EQ(s.Advance(0.2, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_FALSE(s.step_pending());
+    EXPECT_EQ(s.schedule().n_events, 0U);
+    EXPECT_EQ(s.schedule().mode[0], 0b111U);
+  }
+  {
+    GaitScheduler s;  // before the lift-off: both move
+    ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.RequestStep(0.0, 1, 0.1, 0.4));
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    s.ShiftClock(0.05);
+    GaitScheduler::StepInfo info;
+    ASSERT_TRUE(s.PendingStep(info));
+    EXPECT_DOUBLE_EQ(info.lift_off, 0.1 + 0.05);
+    EXPECT_DOUBLE_EQ(info.touch_down, 0.1 + 0.4 + 0.05);
+  }
+  {
+    GaitScheduler s;  // in the swing: the touch-down alone
+    ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_TRUE(s.RequestStep(0.0, 1, 0.1, 0.4));
+    ASSERT_EQ(s.Advance(0.3, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    s.ShiftClock(0.05);
+    GaitScheduler::StepInfo info;
+    ASSERT_TRUE(s.PendingStep(info));
+    EXPECT_DOUBLE_EQ(info.lift_off, 0.1);
+    EXPECT_DOUBLE_EQ(info.touch_down, 0.1 + 0.4 + 0.05);
+    ASSERT_EQ(s.Advance(0.52, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_TRUE(s.step_pending()) << "the touch-down came later";
+    EXPECT_EQ(s.StretchSupport(0.52, 0.1), 0.0) << "nothing is stretched under a step";
+    ASSERT_EQ(s.Advance(0.55, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    EXPECT_FALSE(s.step_pending());
   }
 }
 

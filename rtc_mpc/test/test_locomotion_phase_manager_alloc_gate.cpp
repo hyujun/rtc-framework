@@ -178,5 +178,53 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateWithStepTimingAllocatesNothing) {
   EXPECT_GT(m.stretched_nodes(), 0) << "next to stretched supports";
 }
 
+// The stand step rule enabled, standing and pushed forward and back so it
+// steps: the measure and the scheduler's step allocate nothing.
+TEST_F(LocomotionPhaseManagerAllocGate, UpdateWithStandStepAllocatesNothing) {
+  YAML::Node cfg = tu::ShippedLocomotionYaml();
+  cfg["stand_step"] = YAML::Load(
+      "{enabled: true, support_front: 0.2, support_back: 0.2, rearm_margin: 0.05, "
+      "arrival_delay: 0.07, lead_nodes: 5, swing_nodes: 8, cooldown_nodes: 4, max_steps: 1}");
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(m.Load(cfg), LocomotionPhaseError::kNoError);
+  PhaseManagerBase& base = m;
+  MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  const Eigen::VectorXd q = stand_;
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  const Eigen::VectorXd sensor;
+  const pinocchio::SE3 tcp = pinocchio::SE3::Identity();
+  FilteredCommand cmd = tu::RegisteredCommand();
+  cmd.v_x = 0.0;
+  cmd.v_y = 0.0;
+  cmd.omega_z = 0.0;
+  cmd.base_height = 0.7925;
+  m.SetCommand(cmd);
+  m.SetPolicyEnabled(false);
+
+  int ok = 0;
+  std::size_t malloc_count = 0;
+  AllocCounter::Arm();
+  {
+    const rtc::testing::ScopedMallocGate gate;
+    for (int k = 0; k < 600; ++k) {
+      if (k == 500) {
+        m.RequestReset();
+      }
+      snap.sequence = static_cast<std::uint64_t>(k);
+      // 40 ticks still, 20 pushed forward, 40 still, 20 pushed back.
+      const int phase = k % 120;
+      snap.v[0] = phase >= 40 && phase < 60 ? 1.0 : (phase >= 100 ? -1.0 : 0.0);
+      snap.step_inhibit = k >= 300 && k < 360;
+      ok += base.Update(snap, q, v, sensor, tcp, 10.0 + 0.035 * k).horizon != nullptr;
+    }
+    malloc_count = gate.count();
+  }
+  AllocCounter::Disarm();
+  EXPECT_EQ(malloc_count, 0U);
+  EXPECT_EQ(AllocCounter::AllocCount(), 0);
+  EXPECT_EQ(ok, 600);
+  EXPECT_GT(m.stand_steps(), 0) << "steps were put into standing";
+}
+
 }  // namespace
 }  // namespace rtc::mpc

@@ -184,6 +184,7 @@ GaitSchedulerError GaitScheduler::Init(const GaitTable& table, double horizon_s)
   schedule_.epoch = epoch_;
   current_ = target_ = 0;
   pending_ = anchored_ = entry_taken_ = entry_landing_ = false;
+  step_ = false;
   ForgetStretch();
   last_t_ = 0.0;
   requested_gait_.store(-1, std::memory_order_release);
@@ -281,6 +282,12 @@ void GaitScheduler::ShiftClock(double delay_s) noexcept {
   }
   pause_end_ += delay_s;
   ShiftTiling(delay_s);
+  if (step_) {
+    if (step_lift_ > last_t_ + kEventSnap) {
+      step_lift_ += delay_s;  // still to come
+    }
+    step_land_ += delay_s;
+  }
 }
 
 double GaitScheduler::BeforeSwitch() const noexcept {
@@ -334,7 +341,8 @@ bool GaitScheduler::LandingUnder(double x, double& landing) const noexcept {
 }
 
 double GaitScheduler::StretchSupport(double t, double total_s) noexcept {
-  if (!anchored_ || !std::isfinite(t) || !std::isfinite(total_s) || total_s <= 0.0 || t < last_t_) {
+  if (!anchored_ || !std::isfinite(t) || !std::isfinite(total_s) || total_s <= 0.0 || t < last_t_ ||
+      step_) {
     return 0.0;
   }
   FoldCutIfPassed(t);
@@ -503,6 +511,43 @@ double GaitScheduler::ShortenNextSwing(double t, double cut_s, double lead_s,
   return cut;
 }
 
+bool GaitScheduler::RequestStep(double t, std::uint32_t contact, double lead_s,
+                                double swing_s) noexcept {
+  if (!anchored_ || !std::isfinite(t) || !std::isfinite(lead_s) || !std::isfinite(swing_s) ||
+      lead_s < 0.0 || !(swing_s > kEventSnap) || t < last_t_ || contact >= table_.n_contacts) {
+    return false;
+  }
+  FoldCutIfPassed(t);
+  CompleteIfDue(t);
+  if (step_ || pending_ || requested_gait_.load(std::memory_order_acquire) >= 0) {
+    return false;
+  }
+  const GaitTemplate& g = table_.gaits[current_];
+  const std::uint32_t bit = 1U << contact;
+  if (!SingleMode(g) || (g.mode[0] & bit) == 0 || (g.mode[0] & ~bit) == 0) {
+    return false;
+  }
+  step_ = true;
+  step_bit_ = bit;
+  step_lift_ = t + lead_s;
+  step_land_ = step_lift_ + swing_s;
+  ++epoch_;
+  return true;
+}
+
+bool GaitScheduler::PendingStep(StepInfo& out) const noexcept {
+  if (!step_) {
+    return false;
+  }
+  out.contact = 0;
+  while ((step_bit_ >> out.contact) != 1U) {
+    ++out.contact;
+  }
+  out.lift_off = step_lift_;
+  out.touch_down = step_land_;
+  return true;
+}
+
 void GaitScheduler::CompleteIfDue(double t) noexcept {
   if (pending_ && t_switch_ <= GaitTime(t)) {
     const EntryStart taken{entry_taken_, taken_phase_, taken_start_, cut_, cut_tile_, cut_phase_};
@@ -577,9 +622,14 @@ bool GaitScheduler::SwingStart(std::size_t contact, double t, double& t_lo,
   if (!anchored_ || !std::isfinite(t) || contact >= table_.n_contacts) {
     return false;
   }
+  const std::uint32_t bit = 1U << contact;
+  if (step_ && bit == step_bit_ && step_lift_ <= t + kEventSnap) {
+    t_lo = step_lift_;
+    clamped = false;
+    return true;
+  }
   t = GaitTime(t);
   const GaitTemplate& g = table_.gaits[current_];
-  const std::uint32_t bit = 1U << contact;
   if ((GaitModeAt(g, anchor_, t, entry) & bit) != 0) {
     return false;
   }
@@ -654,6 +704,20 @@ bool GaitScheduler::Build(double t, ContactSchedule& out) const noexcept {
       out.event_time[i] = WallTime(out.event_time[i]);
     }
   }
+  // The step under way: the gait has one mode and no switch is pending, so
+  // the window above is that mode with no event.
+  if (step_ && out.n_events == 0) {
+    const std::uint32_t all = out.mode[0];
+    const std::uint32_t swing = all & ~step_bit_;
+    if (step_lift_ <= t + kEventSnap) {
+      out.mode[0] = swing;
+    } else if (step_lift_ < out.t_end) {
+      w.Push(step_lift_, swing);
+    }
+    if (step_land_ < out.t_end) {
+      w.Push(step_land_, all);
+    }
+  }
   return !w.overflow;
 }
 
@@ -679,13 +743,20 @@ GaitSchedulerError GaitScheduler::Advance(double t, const FilteredCommand& cmd,
     ForgetStretch();
     last_commit_ = t;
     ++epoch_;
+    step_ = false;
     anchored_ = true;
+  }
+  if (step_ && step_land_ <= t + kEventSnap) {
+    step_ = false;  // landed
   }
   FoldCutIfPassed(t);
   CompleteIfDue(t);
 
-  const std::int64_t req = requested_gait_.exchange(-1, std::memory_order_acq_rel);
-  if (req >= 0) {
+  // A step under way holds every commit: a request stays latched.
+  const std::int64_t req = step_ ? -1 : requested_gait_.exchange(-1, std::memory_order_acq_rel);
+  if (step_) {
+    // nothing commits
+  } else if (req >= 0) {
     if (req < static_cast<std::int64_t>(table_.n_gaits)) {
       Commit(static_cast<std::uint32_t>(req), t);
     }

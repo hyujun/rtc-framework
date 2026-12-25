@@ -50,6 +50,22 @@ struct ReferenceTrace {
   /// shortened swing still to land, nothing left to take).
   int step_cut_nodes{-1};
   int step_cut_total{0};  ///< nodes taken off swings since the manager's Load
+  // The phase manager's stand step (its file comment), not the builder's:
+  /// The predicted DCM ahead of the contacts' mean origin on their forward
+  /// axis [m]; NaN when the rule is off, the gait is not standing, or the
+  /// state cannot be read.
+  double stand_step_dcm{kNoValue};
+  /// What this tick did: 1 a step was requested, 2 one is under way, 0 inside
+  /// the region, −1 off, −2 outside and inhibited (the snapshot's
+  /// `step_inhibit`), −3 no value (a state it cannot read), −4 outside and the
+  /// scheduler refused, −5 outside with the steps of this excursion used up
+  /// or within the cooldown, −6 not standing (a gait with a stride, or a
+  /// pending switch).
+  int stand_step{-1};
+  /// Whole nodes from the tick that first saw the DCM outside the region (of
+  /// the excursion under way) to this one; −1 when it is inside.
+  int stand_step_outside_nodes{-1};
+  int stand_step_total{0};  ///< steps requested since the manager's Load
 };
 
 static_assert(std::is_trivially_copyable_v<ReferenceTrace>,

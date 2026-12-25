@@ -1251,6 +1251,91 @@ TEST_P(KinodynamicReceding, OneBudgetReachesAPublishablePlanFromColdWithinTheReg
   }
 }
 
+// ── A step put into the standing horizon ────────────────────────────────────
+
+// Standing on the shipped online budget and period, the base pushed (its
+// forward velocity stepped by dv) and two periods later a step put into the
+// horizon (the phase manager's stand step: lift-off 5 nodes ahead, a 13 node
+// swing): each of the three solves after it leaves the consumed segment under
+// the shipped publish tolerance, so the plan that carries the lift-off is
+// published. The state is the previous plan's node at the period.
+//
+// The rule's region is 1 mm long — no DCM of this run is inside it (asserted
+// tick by tick) — so the snapshot's inhibit alone decides the tick the step
+// is requested on.
+TEST_P(KinodynamicReceding, AStepPutIntoTheStandingHorizonStaysPublishable) {
+  if (std::string_view(GetParam()) != "semi_implicit_euler") {
+    GTEST_SKIP() << "the shipped integrator only";
+  }
+  constexpr int kPush = 6;
+  constexpr int kInsert = 8;
+  constexpr int kLead = 5;
+  constexpr int kSwing = 13;
+  constexpr int kPeriod = tu::kShippedPeriodNodes;
+  const double dt = tu::kKinoDt;
+  const auto period_ns = static_cast<std::uint64_t>(std::llround(kPeriod * dt * 1e9));
+  const MPCSolverConfig solver = SingleBudget();
+  YAML::Node yaml = tu::ShippedLocomotionYaml();
+  yaml["stand_step"] = YAML::Load(
+      "{enabled: true, support_front: 0.0, support_back: 1.0e-3, rearm_margin: 4.0e-4, "
+      "arrival_delay: 0.0, lead_nodes: 5, swing_nodes: 13, cooldown_nodes: 0, max_steps: 1}");
+
+  for (const double dv : {0.0, 0.26, -0.26}) {
+    SCOPED_TRACE(::testing::Message() << "dv " << dv);
+    rtc::mpc::LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(m.Load(yaml), rtc::mpc::LocomotionPhaseError::kNoError);
+    rtc::mpc::FilteredCommand cmd = tu::RegisteredCommand();
+    cmd.v_x = 0.0;
+    cmd.v_y = 0.0;
+    cmd.omega_z = 0.0;
+    cmd.base_height = 0.7925;
+    m.SetCommand(cmd);
+    m.SetPolicyEnabled(false);
+    MPCStateSnapshot snap = tu::SnapshotAt(model_, shipped_);
+    snap.step_inhibit = true;
+    ASSERT_NE(GridTick(m, snap, 16.0).horizon, nullptr);
+    std::int64_t index = 0;
+    for (int i = 0; i < 30; ++i) {
+      ASSERT_NE(GridTick(m, snap, m.grid().Time(++index)).horizon, nullptr);
+    }
+    PhaseContext ctx = GridTick(m, snap, m.grid().Time(index) + 0.4 * dt);
+    KinodynamicOCP ocp(cfg_, KinodynamicOCP::StageKinematics::kShared);
+    Core core;
+    ASSERT_EQ(core.Init(solver, handler_, {}, ctx, ocp), rtc::mpc::MPCInitError::kNoError);
+    auto out = std::make_unique<MPCSolution>();
+    for (int n = 0; n < kInsert + 3; ++n) {
+      if (n > 0) {
+        snap = NodeAt(*out, kPeriod, static_cast<std::uint64_t>(n));
+        if (n == kPush) {
+          snap.v[0] += dv;
+        }
+        snap.step_inhibit = n != kInsert;
+        index += kPeriod;
+        ctx = GridTick(m, snap, m.grid().Time(index) + 0.4 * dt);
+      }
+      ASSERT_NE(ctx.horizon, nullptr) << "tick " << n;
+      rtc::mpc::ReferenceTrace trace;
+      ASSERT_TRUE(m.LastReferenceTrace(trace));
+      if (n < kInsert) {
+        ASSERT_EQ(trace.stand_step, -2) << "tick " << n << ": outside the region, held";
+      } else if (n == kInsert) {
+        ASSERT_EQ(trace.stand_step, 1) << "the step is requested on this tick";
+        const auto lift = static_cast<std::size_t>(kLead);
+        ASSERT_EQ(ctx.horizon->stages[lift - 1].mode, 0b11U);
+        ASSERT_NE(ctx.horizon->stages[lift].mode, 0b11U);
+        ASSERT_NE(ctx.horizon->stages[lift + kSwing - 1].mode, 0b11U);
+        ASSERT_EQ(ctx.horizon->stages[lift + kSwing].mode, 0b11U);
+      }
+      ASSERT_EQ(core.Solve(ctx, snap, ocp, *out), MPCSolveError::kNoError) << "tick " << n;
+      if (n >= kInsert) {
+        EXPECT_LE(rtc::mpc::HandlerMPCThread::ConsumedPrimInf(*out, period_ns),
+                  tu::kShippedPublishPrimTol)
+            << "solve " << n - kInsert << " after the step";
+      }
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Integrators, KinodynamicReceding,
                          ::testing::Values("semi_implicit_euler", "rk2"));
 
