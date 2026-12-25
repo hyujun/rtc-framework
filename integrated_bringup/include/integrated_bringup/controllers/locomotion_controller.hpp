@@ -812,6 +812,16 @@ class LocomotionController final : public rtc::RTControllerInterface {
   [[nodiscard]] std::uint64_t MpcOverruns() const noexcept;
   // On the RT thread, in tick order.
   void WriteMpcState() noexcept;
+  /// After FollowPlan: how long the robot has stood on a full-support plan
+  /// with every contact closed, no level start running and the commanded
+  /// height still (`stand_settled_ticks_`). A walk, a lost plan and every
+  /// restart of the stream (activation, fault reset, either E-STOP edge) start
+  /// it over.
+  void TrackStandSettled() noexcept;
+  /// The MPC may not put a step into standing (`stand_step`): the stand is
+  /// younger than @ref kStandStepSettleS. Sent with every state
+  /// (MPCStateSnapshot::step_inhibit).
+  [[nodiscard]] bool StandStepInhibited() const noexcept;
   void FollowPlan(const rtc::ControllerState& state) noexcept;
   /// Lock-step (header): wait for a due solve, follow, trigger on the grid.
   void LockstepTick(const rtc::ControllerState& state) noexcept;
@@ -1086,6 +1096,9 @@ class LocomotionController final : public rtc::RTControllerInterface {
       ReferenceSource::kIdle};  ///< idle / stand / walk; the latch reads as fault
   std::uint64_t mpc_t_ns_{0};   ///< this tick on the MPC's clock (iteration · dt)
   std::uint32_t mpc_state_epoch_{0};
+  static constexpr double kStandStepSettleS = 0.5;  ///< [s] (StandStepInhibited)
+  std::int32_t stand_settled_ticks_{0};             ///< TrackStandSettled
+  double stand_height_seen_{0.0};                   ///< [m] the last tick's commanded height
   std::uint32_t contact_mask_{0};
   /// The plan's mask of the last tick (all = no plan): the estimator's prior
   /// under `source: residual` (header).

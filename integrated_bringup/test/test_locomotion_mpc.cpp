@@ -733,6 +733,63 @@ TEST_F(LocomotionMpcTest, EitherEstopEdgeRestartsTheStreamAndNoStandWhileStopped
   ReachStand();
 }
 
+// ── The step out of standing: when the MPC is told it may (stand_step) ───────
+
+TEST_F(LocomotionMpcTest, AStepOutOfStandingIsAllowedOnlyAfterASettledStand) {
+  BringUpWithStub();
+  const auto inhibited = [this] {
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).step_inhibit;
+  };
+  // The 0.5 s of the contract, in ticks; the state goes out on the MPC grid.
+  const int settle =
+      static_cast<int>(std::ceil(0.5 / LocomotionControllerTestAccess::TickS(*ctrl_)));
+  constexpr int kGrid = 40;
+  const auto expect_starts_over = [&](const char* after) {
+    ReachStand();
+    TickFor(settle - kGrid);
+    EXPECT_TRUE(inhibited()) << after << ": the stand is younger than 0.5 s";
+    TickFor(2 * kGrid);
+    EXPECT_FALSE(inhibited()) << after << ": the stand has settled";
+  };
+  expect_starts_over("activation");
+
+  ctrl_->TriggerEstop();
+  TickFor(settle + kGrid);
+  EXPECT_TRUE(LocomotionControllerTestAccess::StepInhibited(*ctrl_)) << "while stopped";
+  ctrl_->ClearEstop();
+  last_out_ = Tick();
+  expect_starts_over("E-STOP release");
+
+  stub_->mask = 0b01U;
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kWalk; })) << SourceName();
+  EXPECT_TRUE(LocomotionControllerTestAccess::StepInhibited(*ctrl_)) << "a foot in the air";
+  stub_->mask = 0b11U;
+  expect_starts_over("a walk");
+
+  state_.devices[kBody].base_twist[0] = 0.3;
+  stub_->fail = true;
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->HasLatchedFault(); }));
+  state_.devices[kBody].base_twist[0] = 0.0;
+  stub_->fail = false;
+  ctrl_->ResetFault();
+  last_out_ = Tick();
+  EXPECT_TRUE(LocomotionControllerTestAccess::StepInhibited(*ctrl_)) << "a fault reset";
+  expect_starts_over("a fault reset");
+}
+
+TEST_F(LocomotionMpcTest, TheStandStepSectionReachesThePhaseManager) {
+  YAML::Node cfg = MpcConfig();
+  cfg["stand_step"]["enabled"] = true;
+  cfg["stand_step"]["support_front"] = 0.0625;
+  Configure(cfg, rclcpp::NodeOptions{}, "test_locomotion_mpc");
+  EXPECT_TRUE(LocomotionControllerTestAccess::StandStep(*ctrl_).enabled);
+  EXPECT_EQ(LocomotionControllerTestAccess::StandStep(*ctrl_).support_front, 0.0625);
+  YAML::Node without = MpcConfig();
+  without.remove("stand_step");
+  Configure(without, rclcpp::NodeOptions{}, "test_locomotion_mpc");
+  EXPECT_FALSE(LocomotionControllerTestAccess::StandStep(*ctrl_).enabled);
+}
+
 TEST_F(LocomotionMpcTest, AReactivationSamplesNoPlanOfTheLastSession) {
   BringUpWithStub();
   ReachStand();
@@ -1676,6 +1733,21 @@ class LocomotionJoyCommandTest : public LocomotionCommandTest {
 
   rclcpp::Publisher<sensor_msgs::msg::Joy>::SharedPtr joy_pub_;
 };
+
+TEST_F(LocomotionJoyCommandTest, AMovingHeightCommandKeepsTheStandFromStepping) {
+  YAML::Node cfg = JoyMpcConfig();
+  cfg["velocity_command"]["joy"]["height_rate"] = "righty";
+  BringUpSpinning(cfg);
+  const auto allowed = [this] { return !LocomotionControllerTestAccess::StepInhibited(*ctrl_); };
+  auto joy = Joy(0.0F, 1);
+  ASSERT_TRUE(SpinUntil(allowed, 5s, &joy)) << "a settled stand";
+  const double before = ctrl_->LastCommand().base_height;
+  joy.axes[3] = -1.0F;  // righty: down
+  EXPECT_TRUE(SpinUntil([&] { return !allowed(); }, 1s, &joy));
+  EXPECT_LT(ctrl_->LastCommand().base_height, before);
+  joy.axes[3] = 0.0F;
+  EXPECT_TRUE(SpinUntil(allowed, 5s, &joy)) << "the height holds again";
+}
 
 // The Joy callback's sample: every message — a zero one too (released,
 // too short, a NaN axis) — refreshes the receive time on the steady clock and

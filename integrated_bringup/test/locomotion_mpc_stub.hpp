@@ -47,6 +47,12 @@ struct LocomotionControllerTestAccess {
     return c.mpc_manager_.ReadState();
   }
 
+  static bool StepInhibited(const LocomotionController& c) { return c.StandStepInhibited(); }
+
+  static const rtc::mpc::StandStepConfig& StandStep(const LocomotionController& c) {
+    return c.phase_->stand_step();
+  }
+
   /// The control tick [s].
   static double TickS(const LocomotionController& c) {
     return static_cast<double>(c.tick_dt_ns_) * 1e-9;

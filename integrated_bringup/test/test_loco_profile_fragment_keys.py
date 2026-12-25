@@ -53,6 +53,8 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "needs contact_observation.late, which b7_loco keeps off (#1300)",
         "step_timing": "optional (absent = off); the rule needs every gait event on the "
         "MPC node grid and was measured on g1_loco only (#1322)",
+        "stand_step": "optional (absent = off); the support region and the step's timing "
+        "were measured on g1_loco only (#1325)",
     },
     "b7_loco": {},
 }
