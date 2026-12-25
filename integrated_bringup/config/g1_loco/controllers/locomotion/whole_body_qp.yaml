@@ -142,10 +142,14 @@ locomotion_controller:
         # unit fell in 56 sim runs (lock-step, inekf + residual), and flat
         # (side steps apart), sloped and rough walking stayed inside the margins
         # registered before the runs (#1325 8071281031).
-        # The cost is in the 0.2 m/s side step (speed over command, 4 start
-        # phases each): left 0.657 → 0.626, right 0.671 → 0.736. Sim only. With
-        # no spring here, contact_observation.settle_s (runtime.yaml) has no
-        # roll / pitch pull left to hold off.
+        # The cost: a 0.2 m/s side step is 3 – 4 % slower both ways where the two
+        # step alike (4 start phases each). Over the whole walk the speed ratio
+        # went 0.657 → 0.626 left but 0.671 → 0.736 right; the right's rise is
+        # no gain of this value: a trailing foot's load seen 12 ticks late, not
+        # 9, crossed late_grace_s, and the longer support it asks for changed
+        # the step pattern. Sim only. With no spring here,
+        # contact_observation.settle_s (runtime.yaml) has no roll / pitch pull
+        # left to hold off.
         baumgarte: {kp: [0, 0, 100, 0, 0, 0], kd: [20, 20, 20, 20, 20, 20]}
         inactive_lambda: zero
         # 1 = that axis's row becomes the cost tasks.contact_soft; all 0 = hard
