@@ -1412,7 +1412,9 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "ref_sat_joints,ref_sat_dq_max,"
       "support_extend_ticks,"
       "mpc_ref_heading_err,"
-      "mpc_step_dcm_out,mpc_step_cut,mpc_step_cut_total";
+      "mpc_step_dcm_out,mpc_step_cut,mpc_step_cut_total,"
+      "mpc_stand_dcm,mpc_stand_step,mpc_stand_outside_nodes,mpc_stand_step_total,"
+      "stand_step_inhibit";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1427,7 +1429,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,nan"                          // the joint saturation: off
       ",-1"                              // the stretched plan: off
       ",nan"                             // the heading hold: off
-      ",nan,-1,0";                       // the step timing: off
+      ",nan,-1,0"                        // the step timing: off
+      ",nan,-1,-1,0,-1";                 // the step out of standing: off
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
