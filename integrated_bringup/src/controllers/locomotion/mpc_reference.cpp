@@ -553,13 +553,18 @@ void LocomotionController::TrackStandSettled() noexcept {
   const double height = command_log_.Current().base_height;
   const bool level_running = measured_.estimator.level_state ==
                              static_cast<std::uint8_t>(rtc::estimation::LevelStartState::kArmed);
+  // The commanded height is the integral of a filtered rate: its last bits go on
+  // changing for seconds after it has come to rest. A NaN counts as moving.
+  const bool height_still = std::abs(height - stand_height_) <= kStandHeightStillM;
+  if (!height_still) {
+    stand_height_ = height;
+  }
   if (ref_source_ != ReferenceSource::kStand || contact_mask_ != all_contacts_mask_ ||
-      level_running || height != stand_height_seen_) {
+      level_running || !height_still) {
     stand_settled_ticks_ = 0;
   } else if (stand_settled_ticks_ < std::numeric_limits<std::int32_t>::max()) {
     ++stand_settled_ticks_;
   }
-  stand_height_seen_ = height;
 }
 
 bool LocomotionController::StandStepInhibited() const noexcept {
@@ -1042,7 +1047,11 @@ void LocomotionController::LosePlan(const ControllerState& state) noexcept {
   // swing foot cannot wait for the robot to settle.
   if (GuardPose(/*stance=*/true) == 0) {
     ref_source_ = ReferenceSource::kIdle;
-    mpc_manager_.RestartStand();
+    if (phase_ != nullptr && phase_->stand_step().enabled) {
+      // A solve under way started from the stand that is lost: its plan can
+      // still lift the foot of a step the next solve drops.
+      mpc_manager_.RestartStand();
+    }
     ApplyContactMask(all_contacts_mask_);
     reference_latched_ = false;
     LatchReference(state);

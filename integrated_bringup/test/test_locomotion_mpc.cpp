@@ -1790,7 +1790,19 @@ TEST_F(LocomotionJoyCommandTest, AMovingHeightCommandKeepsTheStandFromStepping) 
   EXPECT_TRUE(SpinUntil([&] { return !allowed(); }, 1s, &joy));
   EXPECT_LT(ctrl_->LastCommand().base_height, before);
   joy.axes[3] = 0.0F;
-  EXPECT_TRUE(SpinUntil(allowed, 5s, &joy)) << "the height holds again";
+  // The filter's tail moves the height by less than a tenth of a millimetre
+  // from about 0.25 s after the release on, by its last bits for 2 s: at rest
+  // is the former. The 0.5 s of the settle follow.
+  const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
+  int ticks = 0;
+  EXPECT_TRUE(SpinUntil(
+      [&] {
+        ++ticks;
+        return allowed();
+      },
+      5s, &joy))
+      << "the height holds again";
+  EXPECT_LT(ticks * tick_s, 1.3);
 }
 
 // The Joy callback's sample: every message — a zero one too (released,

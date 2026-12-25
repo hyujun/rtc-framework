@@ -551,6 +551,36 @@ TEST_F(MpcSolutionManagerTest, PlanFromAnotherStateEpochIsNotInstalled) {
   EXPECT_EQ(mgr_.StateEpochRejections(), 1u);
 }
 
+// RestartStand: a plan solved from a state written before it can hold a step of
+// the stand that is over. It is neither kept nor installed, whenever it is
+// published; the first state after it brings plans back in, and the state
+// stream (the solver's warm start) goes on.
+TEST_F(MpcSolutionManagerTest, ARestartedStandRefusesThePlansSolvedFromBeforeIt) {
+  mgr_.Init(MakeConfig(true, 1000), kNq, kNv, kNc);
+  const auto sample = [this](uint64_t now) {
+    return mgr_.ComputeReference(q_curr_, v_curr_, now, q_ref_, v_ref_, a_ff_, lambda_ref_, u_fb_,
+                                 meta_);
+  };
+  mgr_.WriteState(q_curr_, v_curr_, 1);
+  MPCSolution old_plan = MakeSolution();
+  old_plan.observation_sequence = mgr_.ReadState().sequence;
+  mgr_.PublishSolution(old_plan);
+  ASSERT_TRUE(sample(1));
+
+  mgr_.RestartStand();
+  EXPECT_FALSE(sample(2)) << "the active plan is dropped";
+  mgr_.PublishSolution(old_plan);  // the solve that was under way
+  EXPECT_FALSE(sample(3)) << "and one from the same state is not installed";
+  EXPECT_EQ(mgr_.StateEpochRejections(), 2u);
+
+  mgr_.WriteState(q_curr_, v_curr_, 4);
+  EXPECT_EQ(mgr_.ReadState().state_epoch, 0u);
+  MPCSolution next = MakeSolution();
+  next.observation_sequence = mgr_.ReadState().sequence;
+  mgr_.PublishSolution(next);
+  EXPECT_TRUE(sample(5));
+}
+
 // The plan being sampled is dropped at the first sample after a bump, with
 // no newer plan arriving — the gate does not wait for one.
 TEST_F(MpcSolutionManagerTest, AStateEpochBumpEvictsTheActivePlan) {
