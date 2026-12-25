@@ -77,8 +77,9 @@ locomotion_controller:
   # with the DCM predicted past the support ahead of or behind the midpoint of
   # the feet, one foot steps — when and which foot is this rule's, where it lands
   # the MPC's. The controller allows it only after 0.5 s of settled standing
-  # (StandStepInhibited). Off: the sim evaluation comes first (#1325). Optional
-  # section (absent = off).
+  # (StandStepInhibited). On since the lock-step sim evaluation (#1325; the
+  # control PC's solve timing is not measured yet). Carrying an object: turn it
+  # off (sim_overlays/stand_step_off.yaml, #1327). Optional section (absent = off).
   #   support_front/back  above what a push the ankles recover from reads; below
   #                       the pushes they do not (sim, pelvis pushes of 0.1 s)
   #   rearm_margin        a new excursion starts once the DCM was this far inside
@@ -88,7 +89,7 @@ locomotion_controller:
   #   cooldown_nodes 10   0.35 s from the touch-down to the next request
   #   max_steps 1         per excursion
   stand_step:
-    enabled: false
+    enabled: true
     support_front: 0.075         # [m]
     support_back: 0.075          # [m]
     rearm_margin: 0.025          # [m]
