@@ -44,6 +44,7 @@
 /// re-enable, a plan whose observation predates the first @ref WriteState
 /// after it is refused (counted with the state-epoch rejections: another
 /// state stream) — whether it was published before or after the re-enable.
+/// @ref RestartStand refuses and evicts by the same rule, from its call on.
 ///
 /// Delivery delay (@ref SetDeliveryDelayNs; 0, the default, is the path
 /// above unchanged): a newly published plan is held back until the consumer's
@@ -198,6 +199,23 @@ class MPCSolutionManager {
   ///        @ref WriteState (`MPCStateSnapshot::support_extension_s`). Same
   ///        thread as WriteState.
   void SetSupportExtension(double extension_s) noexcept { support_extension_s_ = extension_s; }
+
+  /// @brief Whether the phase manager is told not to start a step of its own,
+  ///        stamped into the next @ref WriteState
+  ///        (`MPCStateSnapshot::step_inhibit`). Same thread as WriteState.
+  void SetStepInhibit(bool inhibit) noexcept { step_inhibit_ = inhibit; }
+
+  /// @brief The robot's stand starts anew: from the next @ref WriteState on, a
+  ///        step the phase manager put into the stand before is dropped
+  ///        (`MPCStateSnapshot::stand_epoch`), and a plan computed from a
+  ///        state written before this call — it can still hold that step — is
+  ///        neither installed nor kept (counted with the state-epoch
+  ///        rejections). The state stream goes on: the solver keeps its warm
+  ///        start. Same thread as WriteState and ComputeReference.
+  void RestartStand() noexcept {
+    ++stand_epoch_;
+    first_sequence_of_stand_ = state_sequence_ + 1;
+  }
 
   /// @brief Model generation the RT side runs. Stamped into every state
   ///        snapshot, carried back in the plan, and **enforced** in
@@ -477,10 +495,13 @@ class MPCSolutionManager {
 
   WbLayout layout_{};
 
-  uint64_t state_sequence_{0};       // RT thread only (WriteState)
-  uint32_t contact_mask_{0};         // RT thread only (SetContactMask / WriteState)
-  double schedule_delay_s_{0.0};     // RT thread only (SetScheduleDelay / WriteState)
-  double support_extension_s_{0.0};  // RT thread only (SetSupportExtension / WriteState)
+  uint64_t state_sequence_{0};           // RT thread only (WriteState)
+  uint32_t contact_mask_{0};             // RT thread only (SetContactMask / WriteState)
+  double schedule_delay_s_{0.0};         // RT thread only (SetScheduleDelay / WriteState)
+  double support_extension_s_{0.0};      // RT thread only (SetSupportExtension / WriteState)
+  bool step_inhibit_{false};             // RT thread only (SetStepInhibit / WriteState)
+  uint32_t stand_epoch_{0};              // RT thread only (RestartStand / WriteState)
+  uint64_t first_sequence_of_stand_{0};  // RT thread only: plans observed before it are refused
   std::atomic<uint32_t> model_epoch_{0};
   std::atomic<uint32_t> state_epoch_{0};
   uint64_t plan_counter_{0};  // MPC thread only (PublishSolution)

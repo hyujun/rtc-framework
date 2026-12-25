@@ -221,7 +221,11 @@ constexpr void MarkSolved(MPCSolution& sol, bool converged) noexcept {
 /// clock runs it that much later (LocomotionPhaseManager). `support_extension_s`
 /// is how much longer than planned the full support after the touch-down under
 /// way, or the next one, is to be (the RT side measured or expects a late
-/// touch-down; 0 = as planned): the touch-down keeps its time.
+/// touch-down; 0 = as planned): the touch-down keeps its time. `step_inhibit`
+/// tells a phase manager that may put a step of its own into standing
+/// (LocomotionPhaseManager, `stand_step`) not to start one now; one already
+/// started runs on. `stand_epoch` counts the stands the RT side started anew: a
+/// state with another one than the last ends such a step, lifted or not.
 struct MPCStateSnapshot {
   std::array<double, kMaxNq> q{};
   std::array<double, kMaxNv> v{};
@@ -235,7 +239,9 @@ struct MPCStateSnapshot {
   double support_extension_s{0.0};  ///< [s] (above)
   int nq{0};
   int nv{0};
-  bool valid{false};  ///< false until the RT side has stored a state
+  bool valid{false};         ///< false until the RT side has stored a state
+  bool step_inhibit{false};  ///< (above)
+  uint32_t stand_epoch{0};   ///< (above)
 };
 
 static_assert(std::is_trivially_copyable_v<MPCStateSnapshot>,

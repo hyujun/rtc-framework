@@ -4,6 +4,7 @@
 ///        equal byte for byte to the scheduler and builder driven directly
 ///        with the same inputs, accepted by the kinodynamic OCP), the ticks
 ///        that give no horizon, the command slot written from another thread,
+///        the step timing and stand step rules,
 ///        the forwarded requests, the measured planar velocity, and the node
 ///        grid the tick time is quantised to (node times from the grid index,
 ///        a node's time and mode the same on every tick that holds it, and a
@@ -1038,6 +1039,332 @@ TEST_F(StepTimingTest, InFullSupportTheRuleOnlyRecords) {
   EXPECT_GT(Trace(m).step_dcm_outward, 0.02);
   EXPECT_EQ(m.cut_nodes(), 0);
   EXPECT_EQ(m.scheduler().pending_cut(), 0.0);
+}
+
+// ── Stand step (the header's step 3d) ────────────────────────────────────────
+
+constexpr const char* kStandStepOn =
+    "{enabled: true, support_front: 0.2, support_back: 0.2, rearm_margin: 0.05, "
+    "arrival_delay: 0.07, lead_nodes: 5, swing_nodes: 8, cooldown_nodes: 4, max_steps: 1}";
+
+YAML::Node WithStandStep(const char* section) {
+  YAML::Node n = tu::ShippedLocomotionYaml();
+  n["stand_step"] = YAML::Load(section);
+  return n;
+}
+
+TEST_F(LocomotionPhaseManagerTest, StandStepIsOptionalAndRefusedNextToAnAcceptedTwin) {
+  EXPECT_EQ(LoadWith(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+  const auto with = [](const char* key, const char* value) {
+    YAML::Node n = WithStandStep(kStandStepOn);
+    n["stand_step"][key] = YAML::Load(value);
+    return n;
+  };
+  EXPECT_EQ(LoadWith(with("enabled", "false")), LocomotionPhaseError::kNoError);
+  EXPECT_EQ(LoadWith(with("support_back", "0.0")), LocomotionPhaseError::kNoError);
+  EXPECT_EQ(LoadWith(with("cooldown_nodes", "0")), LocomotionPhaseError::kNoError);
+  EXPECT_EQ(LoadWith(with("max_steps", "8")), LocomotionPhaseError::kNoError);
+  for (const auto& [key, value] : std::vector<std::pair<const char*, const char*>>{
+           {"support_front", "-0.01"},
+           {"support_back", ".nan"},
+           {"rearm_margin", "0.0"},
+           {"rearm_margin", "0.2"},  // twice it is the region's whole length
+           {"arrival_delay", "-0.01"},
+           {"arrival_delay", "1.5"},
+           {"lead_nodes", "0"},
+           {"swing_nodes", "0"},
+           {"swing_nodes", "1.5"},
+           {"cooldown_nodes", "-1"},
+           {"max_steps", "0"},
+           {"max_steps", "9"},
+           {"enabled", "1.0"},
+           {"spare", "1"}}) {
+    EXPECT_EQ(LoadWith(with(key, value)), LocomotionPhaseError::kInvalidStandStep)
+        << key << ": " << value;
+  }
+  for (const char* key :
+       {"enabled", "support_front", "support_back", "rearm_margin", "arrival_delay", "lead_nodes",
+        "swing_nodes", "cooldown_nodes", "max_steps"}) {
+    YAML::Node n = WithStandStep(kStandStepOn);
+    n["stand_step"].remove(key);
+    EXPECT_EQ(LoadWith(n), LocomotionPhaseError::kInvalidStandStep) << key;
+  }
+}
+
+class StandStepTest : public LocomotionPhaseManagerTest {
+ protected:
+  static constexpr std::uint32_t kFull = 0b11U;
+  static constexpr double kT0 = 5.0;
+
+  /// Managers standing in step (the policy off, a still command), the grid
+  /// anchored at kT0 (index 0).
+  void Stand(const std::vector<LocomotionPhaseManager*>& all) const {
+    FilteredCommand still = WalkCommand();
+    still.v_x = 0.0;
+    const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    for (LocomotionPhaseManager* p : all) {
+      p->SetCommand(still);
+      p->SetPolicyEnabled(false);
+      ASSERT_NE(Tick(*p, snap, kT0).horizon, nullptr);
+    }
+  }
+
+  [[nodiscard]] PhaseContext TickAt(LocomotionPhaseManager& m,
+                                    const rtc::mpc::MPCStateSnapshot& snap,
+                                    std::int64_t index) const {
+    return Tick(m, snap, m.grid().Time(index));
+  }
+
+  /// The standing snapshot with the base moving at (`v_x`, `v_y`); the base is
+  /// level and faces world x.
+  [[nodiscard]] rtc::mpc::MPCStateSnapshot Pushed(double v_x, double v_y = 0.0) const {
+    rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+    snap.v[0] = v_x;
+    snap.v[1] = v_y;
+    return snap;
+  }
+
+  /// The measure from the state: at the standing pose the soles are level and
+  /// face world x, so the forward axis is world x and the lateral one world y.
+  struct Measure {
+    double forward;             ///< the DCM ahead of the soles' mean origin [m]
+    std::uint32_t far_contact;  ///< the contact farther sideways from the DCM
+  };
+
+  [[nodiscard]] Measure MeasureOf(const rtc::mpc::MPCStateSnapshot& snap) const {
+    pinocchio::Data data(model_);
+    const Eigen::Map<const Eigen::VectorXd> q(snap.q.data(), model_.nq);
+    const Eigen::Map<const Eigen::VectorXd> v(snap.v.data(), model_.nv);
+    pinocchio::centerOfMass(model_, data, q, v, false);
+    std::array<Eigen::Vector3d, 2> sole;
+    for (std::size_t c = 0; c < 2; ++c) {
+      const auto fid = static_cast<pinocchio::FrameIndex>(handler_.contact_frames()[c].frame_id);
+      sole[c] = pinocchio::updateFramePlacement(model_, data, fid).translation();
+    }
+    const Eigen::Vector3d origin = 0.5 * (sole[0] + sole[1]);
+    const Eigen::Vector3d d = data.com[0] - origin;
+    const double omega = std::sqrt(9.81 / d.z());
+    const double carry = std::exp(omega * 0.07) / omega;
+    const double y = d.y() + data.vcom[0].y() * carry;
+    Measure out{};
+    out.forward = d.x() + data.vcom[0].x() * carry;
+    out.far_contact = std::abs(y - sole[0].y()) >= std::abs(y - sole[1].y()) ? 0U : 1U;
+    return out;
+  }
+
+  [[nodiscard]] static rtc::mpc::ReferenceTrace Trace(const LocomotionPhaseManager& m) {
+    rtc::mpc::ReferenceTrace trace;
+    EXPECT_TRUE(m.LastReferenceTrace(trace));
+    return trace;
+  }
+};
+
+// Off — the section absent or `enabled: false` — is the manager without it
+// whatever the state; enabled, so is a DCM that stays inside the region. The
+// twin: the push that the off managers ignore changes the enabled one's horizon.
+TEST_F(StandStepTest, OffAndInsideGiveTheSameHorizonByteForByte) {
+  LocomotionPhaseManager absent(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager off(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager on(handler_, tu::ShippedContactNames());
+  YAML::Node off_yaml = WithStandStep(kStandStepOn);
+  off_yaml["stand_step"]["enabled"] = false;
+  ASSERT_EQ(absent.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(off.Load(off_yaml), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(on.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+  Stand({&absent, &off, &on});
+  const std::size_t size = sizeof(rtc::mpc::HorizonReference);
+  const rtc::mpc::MPCStateSnapshot still = tu::SnapshotAt(model_, stand_);
+  ASSERT_LT(std::abs(MeasureOf(still).forward), 0.15) << "standing is inside the region";
+  for (std::int64_t index = 1; index < 40; ++index) {
+    const PhaseContext a = TickAt(absent, still, index);
+    const PhaseContext b = TickAt(off, still, index);
+    const PhaseContext c = TickAt(on, still, index);
+    ASSERT_NE(a.horizon, nullptr);
+    ASSERT_NE(b.horizon, nullptr);
+    ASSERT_NE(c.horizon, nullptr);
+    ASSERT_EQ(std::memcmp(a.horizon, b.horizon, size), 0) << "index " << index;
+    ASSERT_EQ(std::memcmp(a.horizon, c.horizon, size), 0) << "index " << index;
+    EXPECT_EQ(Trace(absent).stand_step, -1);
+    EXPECT_EQ(Trace(off).stand_step, -1);
+    EXPECT_TRUE(std::isnan(Trace(off).stand_step_dcm));
+    EXPECT_EQ(Trace(on).stand_step, 0);
+    EXPECT_EQ(Trace(on).stand_step_outside_nodes, -1);
+  }
+  const rtc::mpc::MPCStateSnapshot pushed = Pushed(1.0);
+  ASSERT_GT(MeasureOf(pushed).forward, 0.2);
+  const PhaseContext a = TickAt(absent, pushed, 40);
+  const PhaseContext b = TickAt(off, pushed, 40);
+  const PhaseContext c = TickAt(on, pushed, 40);
+  ASSERT_NE(a.horizon, nullptr);
+  ASSERT_NE(b.horizon, nullptr);
+  ASSERT_NE(c.horizon, nullptr);
+  EXPECT_EQ(std::memcmp(a.horizon, b.horizon, size), 0);
+  EXPECT_NE(std::memcmp(a.horizon, c.horizon, size), 0);
+  EXPECT_EQ(off.stand_steps(), 0);
+  EXPECT_EQ(on.stand_steps(), 1);
+}
+
+// The DCM past the region's front (or rear) edge puts one step of the contact
+// farther sideways from it into standing — `lead_nodes` of full support, then
+// `swing_nodes` with that contact off — once per excursion, and again only
+// after the DCM was back inside and the cooldown is over.
+TEST_F(StandStepTest, ADcmOutsideTheRegionStepsOncePerExcursion) {
+  for (const double v_x : {1.0, -1.0}) {
+    for (const double v_y : {0.3, -0.3}) {
+      SCOPED_TRACE(::testing::Message() << "v_x " << v_x << ", v_y " << v_y);
+      LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+      ASSERT_EQ(m.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+      Stand({&m});
+      const rtc::mpc::MPCStateSnapshot still = tu::SnapshotAt(model_, stand_);
+      const rtc::mpc::MPCStateSnapshot pushed = Pushed(v_x, v_y);
+      const Measure want = MeasureOf(pushed);
+      ASSERT_GT(std::abs(want.forward), 0.2);
+      ASSERT_EQ(want.forward > 0.0, v_x > 0.0);
+
+      ASSERT_NE(TickAt(m, still, 1).horizon, nullptr);
+      EXPECT_EQ(Trace(m).stand_step, 0);
+      EXPECT_NEAR(Trace(m).stand_step_dcm, MeasureOf(still).forward, 1e-9);
+
+      ASSERT_NE(TickAt(m, pushed, 2).horizon, nullptr);
+      {
+        const rtc::mpc::ReferenceTrace trace = Trace(m);
+        EXPECT_EQ(trace.stand_step, 1);
+        EXPECT_EQ(trace.stand_step_total, 1);
+        EXPECT_EQ(trace.stand_step_outside_nodes, 0);
+        EXPECT_NEAR(trace.stand_step_dcm, want.forward, 1e-9);
+        rtc::mpc::GaitScheduler::StepInfo step;
+        ASSERT_TRUE(m.scheduler().PendingStep(step));
+        EXPECT_EQ(step.contact, want.far_contact);
+        const rtc::mpc::HorizonReference& ref = m.builder().active();
+        const std::uint32_t swing = kFull & ~(1U << want.far_contact);
+        ASSERT_GT(ref.n_stages, 13U);
+        for (std::uint32_t k = 0; k < ref.n_stages; ++k) {
+          EXPECT_EQ(ref.stages[k].mode, k >= 5 && k < 13 ? swing : kFull) << "node " << k;
+        }
+      }
+      // Under way: no second step, through the tick of its touch-down (index 15).
+      for (std::int64_t index = 3; index <= 15; ++index) {
+        ASSERT_NE(TickAt(m, pushed, index).horizon, nullptr);
+        EXPECT_EQ(Trace(m).stand_step, 2) << "index " << index;
+        EXPECT_EQ(Trace(m).stand_step_outside_nodes, index - 2);
+      }
+      EXPECT_FALSE(m.scheduler().step_pending());
+      // Still outside: this excursion's one step is used up.
+      ASSERT_NE(TickAt(m, pushed, 16).horizon, nullptr);
+      EXPECT_EQ(Trace(m).stand_step, -5);
+      // Back inside, then outside again within the cooldown (it ends at index
+      // 2 + 5 + 8 + 4 = 19), then after it.
+      ASSERT_NE(TickAt(m, still, 17).horizon, nullptr);
+      EXPECT_EQ(Trace(m).stand_step, 0);
+      EXPECT_EQ(Trace(m).stand_step_outside_nodes, -1);
+      ASSERT_NE(TickAt(m, pushed, 18).horizon, nullptr);
+      EXPECT_EQ(Trace(m).stand_step, -5);
+      EXPECT_EQ(m.stand_steps(), 1);
+      ASSERT_NE(TickAt(m, pushed, 19).horizon, nullptr);
+      EXPECT_EQ(Trace(m).stand_step, 1);
+      EXPECT_EQ(Trace(m).stand_step_outside_nodes, 1);
+      EXPECT_EQ(m.stand_steps(), 2);
+    }
+  }
+}
+
+// A step under way outlives the inhibit (it was right when it was asked for),
+// and ends with the stand it belongs to: a state with another stand epoch drops
+// it, before its lift-off and in the air alike. The reset flag alone does not do
+// it: a solve on a state from before the restart can take the flag, and the next
+// one, on such a state too, ask for a step again.
+TEST_F(StandStepTest, AStepRunsOnUnderTheInhibitAndEndsWithItsStand) {
+  const rtc::mpc::MPCStateSnapshot pushed = Pushed(1.0);
+  for (const std::int64_t end : {3, 8}) {  // lead 5 nodes: before the lift-off, in the air
+    SCOPED_TRACE("restart at index " + std::to_string(end));
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(m.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+    Stand({&m});
+    m.RequestReset();
+    ASSERT_NE(TickAt(m, pushed, 1).horizon, nullptr);  // an old state takes the flag
+    ASSERT_FALSE(m.scheduler().step_pending());
+    ASSERT_NE(TickAt(m, pushed, 2).horizon, nullptr);  // and the next one steps
+    ASSERT_TRUE(m.scheduler().step_pending());
+    rtc::mpc::MPCStateSnapshot held = pushed;
+    held.step_inhibit = true;
+    for (std::int64_t index = 3; index < end; ++index) {
+      ASSERT_NE(TickAt(m, held, index).horizon, nullptr);
+      EXPECT_TRUE(m.scheduler().step_pending()) << "the inhibit alone, index " << index;
+    }
+    rtc::mpc::MPCStateSnapshot anew = held;
+    ++anew.stand_epoch;
+    ASSERT_NE(TickAt(m, anew, end).horizon, nullptr);
+    EXPECT_FALSE(m.scheduler().step_pending());
+    EXPECT_EQ(m.scheduler().schedule().n_events, 0U) << "both contacts on throughout";
+    EXPECT_EQ(m.scheduler().schedule().mode[0], 0b11U);
+    EXPECT_EQ(Trace(m).stand_step, -2);
+    anew.step_inhibit = false;
+    ASSERT_NE(TickAt(m, anew, end + 1).horizon, nullptr);
+    EXPECT_EQ(Trace(m).stand_step, 1) << "free to step again: neither counted nor cooling down";
+  }
+}
+
+// What keeps a DCM outside the region from stepping: the snapshot's inhibit
+// (the horizon is the manager's without the rule), a gait with a stride or a
+// pending switch, and a reset — which also drops the step under way.
+TEST_F(StandStepTest, TheInhibitAGaitWithAStrideAndAResetKeepItFromStepping) {
+  const std::size_t size = sizeof(rtc::mpc::HorizonReference);
+  const rtc::mpc::MPCStateSnapshot pushed = Pushed(1.0);
+  {
+    LocomotionPhaseManager plain(handler_, tu::ShippedContactNames());
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(plain.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+    ASSERT_EQ(m.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+    Stand({&plain, &m});
+    rtc::mpc::MPCStateSnapshot held = pushed;
+    held.step_inhibit = true;
+    for (std::int64_t index = 1; index < 4; ++index) {
+      const PhaseContext a = TickAt(plain, held, index);
+      const PhaseContext b = TickAt(m, held, index);
+      ASSERT_NE(a.horizon, nullptr);
+      ASSERT_NE(b.horizon, nullptr);
+      EXPECT_EQ(std::memcmp(a.horizon, b.horizon, size), 0);
+      EXPECT_EQ(Trace(m).stand_step, -2);
+      EXPECT_EQ(Trace(m).stand_step_outside_nodes, index - 1);
+    }
+    EXPECT_EQ(m.stand_steps(), 0);
+    ASSERT_NE(TickAt(m, pushed, 4).horizon, nullptr);  // the twin
+    EXPECT_EQ(Trace(m).stand_step, 1);
+    EXPECT_EQ(Trace(m).stand_step_outside_nodes, 3);
+  }
+  {
+    LocomotionPhaseManager w(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(w.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+    Stand({&w});
+    w.RequestGait(2);
+    ASSERT_NE(TickAt(w, pushed, 1).horizon, nullptr);
+    EXPECT_EQ(Trace(w).stand_step, -4) << "a gait request waits: the scheduler refuses the step";
+    ASSERT_TRUE(w.scheduler().switch_pending());
+    for (std::int64_t index = 2; index < 80; ++index) {
+      ASSERT_NE(TickAt(w, pushed, index).horizon, nullptr);
+      EXPECT_EQ(Trace(w).stand_step, -6) << "index " << index;
+      EXPECT_TRUE(std::isnan(Trace(w).stand_step_dcm));
+    }
+    EXPECT_EQ(w.scheduler().current_gait(), 2U);
+    EXPECT_EQ(w.stand_steps(), 0);
+  }
+  {
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    ASSERT_EQ(m.Load(WithStandStep(kStandStepOn)), LocomotionPhaseError::kNoError);
+    Stand({&m});
+    ASSERT_NE(TickAt(m, pushed, 1).horizon, nullptr);
+    ASSERT_TRUE(m.scheduler().step_pending());
+    m.RequestReset();
+    ASSERT_NE(TickAt(m, pushed, 2).horizon, nullptr);
+    EXPECT_EQ(Trace(m).stand_step, -6);
+    EXPECT_FALSE(m.scheduler().step_pending());
+    const rtc::mpc::HorizonReference& ref = m.builder().active();
+    for (std::uint32_t k = 0; k < ref.n_stages; ++k) {
+      EXPECT_EQ(ref.stages[k].mode, kFull) << "node " << k;
+    }
+    ASSERT_NE(TickAt(m, pushed, 3).horizon, nullptr);
+    EXPECT_EQ(Trace(m).stand_step, 1) << "a new excursion, no cooldown left";
+  }
 }
 
 TEST(LocomotionPhaseManagerVelocity, TheSnapshotVelocityOnTheYawAlignedAxes) {

@@ -306,6 +306,9 @@ struct LocomotionDiagLogPod {
   /// `support_hold.stretch_plan`: how much longer the MPC is told the support
   /// is to be [ticks]; −1 = off.
   std::int32_t support_extend_ticks{-1};
+  /// `stand_step`: 1 = the MPC was kept from stepping out of standing this tick
+  /// (LocomotionController::StandStepInhibited), 0 = free to; −1 = off.
+  std::int32_t stand_step_inhibit{-1};
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -425,6 +428,8 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",support_extend_ticks";
   os << ",mpc_ref_heading_err";
   os << ",mpc_step_dcm_out,mpc_step_cut,mpc_step_cut_total";
+  os << ",mpc_stand_dcm,mpc_stand_step,mpc_stand_outside_nodes,mpc_stand_step_total,"
+        "stand_step_inhibit";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -572,6 +577,8 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << p.support_extend_ticks;
   os << ',' << rt.heading_error;
   os << ',' << rt.step_dcm_outward << ',' << rt.step_cut_nodes << ',' << rt.step_cut_total;
+  os << ',' << rt.stand_step_dcm << ',' << rt.stand_step << ',' << rt.stand_step_outside_nodes
+     << ',' << rt.stand_step_total << ',' << p.stand_step_inhibit;
 }
 
 }  // namespace integrated_bringup

@@ -163,6 +163,7 @@ void MPCSolutionManager::Init(const YAML::Node& cfg, const WbLayout& layout,
   seen_enable_generation_ = enable_generation_.load(std::memory_order_acquire);
   written_enable_generation_ = seen_enable_generation_;
   first_sequence_after_enable_ = 0;
+  first_sequence_of_stand_ = 0;
 }
 
 std::uint64_t MPCSolutionManager::PublishSolution(const MPCSolution& sol) noexcept {
@@ -269,6 +270,8 @@ void MPCSolutionManager::WriteState(const Eigen::Ref<const Eigen::VectorXd>& q,
   snap.contact_mask = contact_mask_;
   snap.schedule_delay_s = schedule_delay_s_;
   snap.support_extension_s = support_extension_s_;
+  snap.step_inhibit = step_inhibit_;
+  snap.stand_epoch = stand_epoch_;
   snap.valid = true;
   state_lock_.Store(snap);
 }
@@ -302,7 +305,8 @@ bool MPCSolutionManager::Tick(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
     if (fresh->model_epoch != model_epoch) {
       Bump(epoch_rejections_);
     } else if (fresh->state_epoch != state_epoch ||
-               fresh->observation_sequence < first_sequence_after_enable_) {
+               fresh->observation_sequence < first_sequence_after_enable_ ||
+               fresh->observation_sequence < first_sequence_of_stand_) {
       Bump(state_epoch_rejections_);
     } else if (fresh->nq != layout_.nq || fresh->nv != layout_.nv || fresh->ndx != layout_.ndx ||
                fresh->nu != layout_.nu || fresh->gain_nodes < 0 ||
@@ -535,7 +539,7 @@ void MPCSolutionManager::EvictIfExpired(uint64_t now_ns, uint32_t model_epoch,
     DropActivePlan();
     return;
   }
-  if (s->state_epoch != state_epoch) {
+  if (s->state_epoch != state_epoch || s->observation_sequence < first_sequence_of_stand_) {
     Bump(state_epoch_rejections_);
     DropActivePlan();
     return;

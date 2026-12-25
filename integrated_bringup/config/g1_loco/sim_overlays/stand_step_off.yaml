@@ -1,0 +1,12 @@
+# sim overlay — no step out of standing (g1_loco)
+#
+#   sim_overlay:=stand_step_off
+#
+# Turns off gait.yaml's `stand_step` for a run that carries an object: the rule
+# reads the centre of mass of the robot's own model, so a load in the hands is
+# not in it and the step can come wrongly or late (#1327).
+integrated_rt_controller:
+  ros__parameters:
+    locomotion_controller:
+      stand_step:
+        enabled: false
