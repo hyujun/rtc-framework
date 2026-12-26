@@ -169,8 +169,8 @@ integrated_rt_controller:
           contact_tracking:
             swing:
               position:
-              - 0.0
-              - 0.0
+              - 300.0
+              - 300.0
               - 1500.0
               orientation:
               - 5000.0

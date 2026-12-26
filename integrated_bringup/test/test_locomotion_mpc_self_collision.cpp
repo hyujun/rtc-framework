@@ -6,9 +6,9 @@
 // in contact and arm_leg / leg_leg are clear of their bands (each alone costs exactly zero);
 // arm_torso's delta reaches into the posture (#1312), so the shipped cost there is finite,
 // non-negative and pushes the pairs apart. With the hip rolls turned in, leg_leg alone costs and
-// pushes the legs apart. foot_foot is the barrier summed over the distances of the ball
-// centres, computed here from the model, and zero in full stance (#1332). Skips without the g1_loco
-// test model. No ROS node.
+// pushes the legs apart. foot_foot is the barrier on the distance of the two foot
+// capsules, computed here from the model, and zero in full stance (#1332, #1343). Skips without the
+// g1_loco test model. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
@@ -358,9 +358,32 @@ TEST_F(LocomotionMpcSelfCollision, LegLegCostsAndPushesApartWhereTheLegsCloseIn)
   EXPECT_GT(MinGroupDistance(sc, q_step, {"leg_leg"}), MinGroupDistance(sc, q, {"leg_leg"}));
 }
 
-// The shipped foot group against the sum it stands for: B(h) over each pair of ball centres,
-// h = |p_a - p_b| - r_a - r_b, placed by the model here, and its central differences.
-TEST_F(LocomotionMpcSelfCollision, TheFootGroupIsTheBarrierOnTheBallDistances) {
+// The distance between the segments [a0, a1] and [b0, b1]: its square is convex in the two
+// parameters, so the least is the free minimum where that is on both segments, else an end of one
+// against the other.
+double SegmentDistance(const Eigen::Vector3d& a0, const Eigen::Vector3d& a1,
+                       const Eigen::Vector3d& b0, const Eigen::Vector3d& b1) {
+  const auto to_segment = [](const Eigen::Vector3d& p, const Eigen::Vector3d& s0,
+                             const Eigen::Vector3d& s1) {
+    const Eigen::Vector3d d = s1 - s0;
+    const double t = std::clamp((p - s0).dot(d) / d.squaredNorm(), 0.0, 1.0);
+    return (p - s0 - t * d).norm();
+  };
+  double best = std::min({to_segment(a0, b0, b1), to_segment(a1, b0, b1), to_segment(b0, a0, a1),
+                          to_segment(b1, a0, a1)});
+  Eigen::Matrix<double, 3, 2> A;
+  A << (a1 - a0), (b0 - b1);
+  const Eigen::Vector2d st = A.colPivHouseholderQr().solve(b0 - a0);
+  if (st.minCoeff() >= 0.0 && st.maxCoeff() <= 1.0) {
+    best = std::min(best, (a0 + st[0] * (a1 - a0) - b0 - st[1] * (b1 - b0)).norm());
+  }
+  return best;
+}
+
+// The shipped foot group against what it stands for: B(h) on the two foot capsules,
+// h = the distance of their axes - r_a - r_b, placed by the model here, and its central
+// differences.
+TEST_F(LocomotionMpcSelfCollision, TheFootGroupIsTheBarrierOnTheCapsuleDistance) {
   const mpc::KinodynamicOCPConfig cfg =
       Load(WithGroups([](const std::string& name) { return name == "foot_foot"; }));
   const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
@@ -376,17 +399,17 @@ TEST_F(LocomotionMpcSelfCollision, TheFootGroupIsTheBarrierOnTheBallDistances) {
   ASSERT_NE(cost, nullptr);
   auto data = cost->createData();
 
-  // The pairs by name from the bound workspace; the placements from the model.
+  // The pair by name from the bound workspace; the placements from the model.
   rub::CapsuleWorkspace::BindOptions opt;
   opt.base_pairs = false;
   opt.pair_groups = {"foot_foot"};
   rub::CapsuleWorkspace ws;
   ASSERT_EQ(ws.Bind(sc.capsules, *model_, opt), rub::CapsuleBindStatus::kOk) << ws.BindError();
-  ASSERT_EQ(ws.NumSelfPairs(), 15U);
+  ASSERT_EQ(ws.NumSelfPairs(), 1U);
   pinocchio::Data pd(*model_);
-  const auto ball = [&](std::size_t capsule) -> Eigen::Vector3d {
+  const auto end = [&](std::size_t capsule, bool second) -> Eigen::Vector3d {
     const auto& c = sc.capsules->Spec().capsules[capsule];
-    return pd.oMf[model_->getFrameId(c.link)].act(c.p0);
+    return pd.oMf[model_->getFrameId(c.link)].act(second ? c.p1 : c.p0);
   };
   double h_min = 0.0;
   const auto expected = [&](const Eigen::VectorXd& q) {
@@ -396,8 +419,9 @@ TEST_F(LocomotionMpcSelfCollision, TheFootGroupIsTheBarrierOnTheBallDistances) {
     for (std::size_t i = 0; i < ws.NumSelfPairs(); ++i) {
       const rub::CapsulePairInfo& p = ws.Pair(i);
       const auto& shapes = sc.capsules->Spec().capsules;
-      const double h = (ball(p.capsule_a) - ball(p.capsule_b)).norm() - shapes[p.capsule_a].radius -
-                       shapes[p.capsule_b].radius - feet->margin;
+      const double h = SegmentDistance(end(p.capsule_a, false), end(p.capsule_a, true),
+                                       end(p.capsule_b, false), end(p.capsule_b, true)) -
+                       shapes[p.capsule_a].radius - shapes[p.capsule_b].radius - feet->margin;
       h_min = std::min(h_min, h);
       v += feet->barrier.Value(h);
     }

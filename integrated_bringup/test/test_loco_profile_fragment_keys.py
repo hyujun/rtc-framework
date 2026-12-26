@@ -161,14 +161,56 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
         assert entry["name"] in body, entry
 
 
-@pytest.mark.parametrize("profile", PROFILES)
-def test_the_foot_and_knee_groups_are_mirrored_balls(profile):
+def _self_collision(profile: str) -> tuple[dict, dict]:
+    """The profile's self_collision section and the capsule spec it names."""
+    section = _load(profile)[1]["mpc"]["kinodynamic"]["constraints"]["self_collision"]
+    with open(os.path.join(SHARE, "config", section["capsules_file"])) as stream:
+        return section, yaml.safe_load(stream)["collision_capsules"]
+
+
+def _assert_released_and_mirrored(section: dict, spec: dict, groups: list[str]) -> None:
+    shapes = {c["name"]: c for c in spec["capsules"]}
+    for group in groups:
+        assert section["groups"][group]["enabled"] is True, group
+        assert section["groups"][group]["activation"] == "contact_released", group
+        for name in {n for pair in spec["pair_groups"][group] for n in pair}:
+            shape = shapes[name]
+            stem, side = name.rsplit("_", 1)
+            assert shape["link"].startswith({"l": "left_", "r": "right_"}[side]), name
+            other = shapes[stem + {"l": "_r", "r": "_l"}[side]]
+            for end in ("p0", "p1"):
+                x, y, z = shape[end]
+                assert other[end] == [x, -y, z], name
+            assert other["radius"] == shape["radius"], name
+
+
+def test_g1_feet_are_one_mirrored_capsule_each():
+    section, spec = _self_collision("g1_loco")
+    assert spec["pair_groups"]["foot_foot"] == [["foot_l", "foot_r"]]
+    _assert_released_and_mirrored(section, spec, ["foot_foot"])
+    # the knees are the leg_leg group's, which holds each foot off the other shank too
+    assert "knee_knee" not in section["groups"]
+    legs = set(map(frozenset, spec["pair_groups"]["leg_leg"]))
+    assert {frozenset(("foot_l", "shank_r")), frozenset(("foot_r", "shank_l"))} <= legs
+
+
+def test_g1_landing_targets_hold_the_feet_apart():
+    # The foot capsules only stop a contact, so the landing target must space the feet, and the
+    # swing foot must follow it: either key alone leaves the side step's feet touching (#1343).
+    tree = _load("g1_loco")[1]
+    _, spec = _self_collision("g1_loco")
+    radius = next(c["radius"] for c in spec["capsules"] if c["name"] == "foot_l")
+    foothold = tree["reference"]["foothold"]
+    assert foothold["enabled"] is True
+    assert foothold["min_lateral_spacing"] > 2.0 * radius
+    swing = tree["mpc"]["kinodynamic"]["contact_tracking"]["swing"]["position"]
+    assert min(swing[:2]) > 0.0
+
+
+def test_b7_foot_and_knee_groups_are_mirrored_balls():
     # No test has b7_loco's model, so its spec is checked here: every shape a ball (p0 == p1), the
     # right side the left one's mirror image, and exactly the pairs that hold the feet apart.
-    _, tree = _load(profile)
-    section = tree["mpc"]["kinodynamic"]["constraints"]["self_collision"]
-    with open(os.path.join(SHARE, "config", section["capsules_file"])) as stream:
-        spec = yaml.safe_load(stream)["collision_capsules"]
+    section, spec = _self_collision("b7_loco")
     shapes = {c["name"]: c for c in spec["capsules"]}
     sole = ("foot_front", "foot_mid", "foot_back")
     expected = {frozenset((f"{a}_l", f"{b}_r")) for a in sole for b in sole}
@@ -176,24 +218,13 @@ def test_the_foot_and_knee_groups_are_mirrored_balls(profile):
     pairs = spec["pair_groups"]["foot_foot"]
     assert len(pairs) == len(expected)
     assert set(map(frozenset, pairs)) == expected
-    groups = ["foot_foot"]
-    # The knees are the leg_leg group's where there is one; a spec without it needs the ball pair.
-    assert ("knee_knee" in section["groups"]) is ("leg_leg" not in section["groups"])
-    if "knee_knee" in section["groups"]:
-        assert spec["pair_groups"]["knee_knee"] == [["knee_l", "knee_r"]]
-        groups.append("knee_knee")
-    for group in groups:
-        assert section["groups"][group]["enabled"] is True, group
-        assert section["groups"][group]["activation"] == "contact_released", group
-        for name in {n for pair in spec["pair_groups"][group] for n in pair}:
-            shape = shapes[name]
-            assert shape["p0"] == shape["p1"], name
-            stem, side = name.rsplit("_", 1)
-            assert shape["link"].startswith({"l": "left_", "r": "right_"}[side]), name
-            other = shapes[stem + {"l": "_r", "r": "_l"}[side]]
-            x, y, z = shape["p0"]
-            assert other["p0"] == [x, -y, z], name
-            assert other["radius"] == shape["radius"], name
+    # a spec without a leg_leg group needs the knees' ball pair
+    assert "leg_leg" not in section["groups"]
+    assert spec["pair_groups"]["knee_knee"] == [["knee_l", "knee_r"]]
+    groups = ["foot_foot", "knee_knee"]
+    _assert_released_and_mirrored(section, spec, groups)
+    for name in {n for g in groups for pair in spec["pair_groups"][g] for n in pair}:
+        assert shapes[name]["p0"] == shapes[name]["p1"], name
     front, mid, back = (shapes[f"{a}_l"]["p0"][0] for a in sole)
     assert back < mid < front
 
