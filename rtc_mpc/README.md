@@ -37,7 +37,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `ocp/` | `ocp_handler_base.hpp` | 추상 OCP builder (`Build` / `UpdateReferences`) · `control_model()` (joint torque / kinodynamic wrench — handler 가 이 값으로 base 를 거부 · `u` 를 pack) · `cold_seed()` |
 | `ocp/` | `contact_{kinematics,tracking_residual}.hpp` | 접촉 frame 기구학 · 추종 residual (가속도는 stage ODE, phase 별 가중치) |
 | `ocp/` | `contact_constraints.hpp` · `barrier_costs.hpp` | mode 무관 고정 행 마찰 · CoP · joint limit · 구 쌍 충돌 barrier |
-| `ocp/` | `capsule_barrier_cost.hpp` | capsule 쌍 묶음 자기충돌 barrier (묶음별 μ · δ · margin) — 선택 키 `constraints.self_collision` |
+| `ocp/` | `capsule_barrier_cost.hpp` | capsule 쌍 묶음 자기충돌 barrier (묶음별 μ · δ · margin · 활성 조건) — 선택 키 `constraints.self_collision` |
 | `ocp/` | `kinodynamic_ocp{,_config}.hpp` | kinodynamic OCP · `mpc.kinodynamic:` 로더 (`horizon` 의 mode · 참조를 할당 없이, cold seed 는 노드 `u_ref`) |
 | `ocp/` | `cost_factory.hpp` | stage 별 `aligator::CostStack` 생성 (weight-gated, no-throw) |
 | `ocp/` | `contact_light_ocp.hpp` | `OCPHandlerBase` 구현, dispatch key `"contact_light"` |

@@ -624,7 +624,8 @@ TEST_F(KinodynamicOCPTest, AnAbsentSelfCollisionSectionIsOff) {
   EXPECT_EQ(sc.capsules, nullptr);
   EXPECT_TRUE(sc.groups.empty());
   EXPECT_TRUE(sc.capsules_file.empty());
-  EXPECT_TRUE(sc.EnabledGroups().empty());
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kAlways).empty());
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kContactReleased).empty());
   EXPECT_EQ(sc.Describe(), "self_collision: off");
 }
 
@@ -648,7 +649,10 @@ TEST_F(KinodynamicOCPTest, LoadsTheSelfCollisionSectionAsWritten) {
   EXPECT_FALSE(sc.groups[1].enabled);
   EXPECT_EQ(sc.groups[1].barrier.delta, 0.02);
   EXPECT_EQ(sc.groups[1].margin, 0.015);
-  const auto enabled = sc.EnabledGroups();
+  // No activation key: every node.
+  EXPECT_EQ(sc.groups[0].activation, rtc::mpc::CapsuleBarrierActivation::kAlways);
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kContactReleased).empty());
+  const auto enabled = sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kAlways);
   ASSERT_EQ(enabled.size(), 1U);
   EXPECT_EQ(enabled[0].name, "arm_torso");
   // The enabled group only, with the spec's pair count.
@@ -704,6 +708,11 @@ TEST_F(KinodynamicOCPTest, TheSelfCollisionSectionRefusesWhatItCannotUse) {
   EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Node(-0.001))), Err::kNegativeWeight);
   EXPECT_EQ(Load(with("arm_torso", "mu", YAML::Load(".nan"))), Err::kNonFinite);
   EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Load(".inf"))), Err::kNonFinite);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("always"))), Err::kNoError);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("contact_released"))), Err::kNoError);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("sometimes"))),
+            Err::kUnknownActivation);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Load("[always]"))), Err::kWrongType);
   // The path: absolute, readable.
   EXPECT_EQ(Load(top("capsules_file", YAML::Node("g1/collision_capsules.yaml"))),
             Err::kRelativeCapsulesPath);
@@ -815,6 +824,48 @@ TEST_F(KinodynamicOCPTest, SelfCollisionAddsTheCapsuleBarrierOnlyWhenAGroupIsEna
     EXPECT_EQ(sc->groups()[0].name, "arm_leg");
     EXPECT_EQ(sc->groups()[0].barrier.delta, 0.02);
     EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmLegPairs)) << "stage " << k;
+  }
+}
+
+// Groups of two activations: one cost each, with its own groups, key and
+// activation, both bound to the stage's ODE at weight dt. A disabled group
+// adds nothing to either.
+TEST_F(KinodynamicOCPTest, EachActivationGetsItsOwnCapsuleBarrier) {
+  using Activation = rtc::mpc::CapsuleBarrierActivation;
+  const std::string always(KinodynamicOCP::kSelfCollisionCostKey);
+  const std::string released(KinodynamicOCP::kSelfCollisionReleasedCostKey);
+  for (const bool torso_on : {true, false}) {
+    YAML::Node sec = tu::SelfCollisionSection(torso_on, true);
+    sec["groups"]["arm_torso"]["activation"] = "always";
+    sec["groups"]["arm_leg"]["activation"] = "contact_released";
+    KinodynamicOCPConfig cfg;
+    ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(sec), handler_, cfg), Err::kNoError);
+    const std::string line = cfg.constraints.self_collision.Describe();
+    EXPECT_NE(line.find("margin 0.015 m, contact_released"), std::string::npos) << line;
+    KinodynamicOCP ocp(cfg);
+    ASSERT_EQ(ocp.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+    for (std::size_t k = 0; k < ocp.problem().stages_.size(); ++k) {
+      auto& stage = *ocp.problem().stages_[k];
+      auto* stack = stage.getCost<CostStack>();
+      ASSERT_NE(stack, nullptr);
+      EXPECT_EQ(stack->size(), torso_on ? 7U : 6U) << "stage " << k;
+      const auto* r = stack->getComponent<CapsuleBarrierCost>(released);
+      ASSERT_NE(r, nullptr) << "stage " << k;
+      EXPECT_EQ(r->activation(), Activation::kContactReleased);
+      EXPECT_EQ(r->bound_ode(), KinodynamicDynamics::OdeOf(stage)) << "stage " << k;
+      ASSERT_EQ(r->groups().size(), 1U);
+      EXPECT_EQ(r->groups()[0].name, "arm_leg");
+      EXPECT_EQ(stack->components_.at(released).second, tu::kKinoDt);
+      ASSERT_EQ(stack->components_.count(always), torso_on ? 1U : 0U);
+      if (torso_on) {
+        const auto* a = stack->getComponent<CapsuleBarrierCost>(always);
+        ASSERT_NE(a, nullptr) << "stage " << k;
+        EXPECT_EQ(a->activation(), Activation::kAlways);
+        EXPECT_EQ(a->bound_ode(), KinodynamicDynamics::OdeOf(stage)) << "stage " << k;
+        ASSERT_EQ(a->groups().size(), 1U);
+        EXPECT_EQ(a->groups()[0].name, "arm_torso");
+      }
+    }
   }
 }
 

@@ -57,14 +57,17 @@
 ///       pairs:               # frames of the model; offsets in the frame [m]
 ///         - {frame_a: <frame>, offset_a: [x, y, z], radius_a: r,
 ///            frame_b: <frame>, offset_b: [x, y, z], radius_b: r}
-///     self_collision:        # OPTIONAL — absent: off. Capsule-pair barrier on
-///                            # every node (CapsuleBarrierCost, kAlways)
+///     self_collision:        # OPTIONAL — absent: off. Capsule-pair barrier
+///                            # (CapsuleBarrierCost, one per activation in use)
 ///       capsules_file: /abs/path/capsules.yaml  # absolute (the integration layer
 ///                            # resolves it); a rtc_urdf_bridge CapsuleModel spec
 ///       groups:              # spec `pair_groups` names; a group not listed is off
 ///         <group>: {enabled: true, mu: 1500.0, delta: 0.01, margin: 0.0}
 ///                            # mu > 0, delta > 0 [m], margin ≥ 0 [m] (optional,
-///                            # default 0): the barrier acts on d − margin
+///                            # default 0): the barrier acts on d − margin.
+///                            # activation (optional, default always): `always`
+///                            # — every node; `contact_released` — only a node
+///                            # with a contact out of stance, as `collision`
 /// ```
 ///
 /// Joints are named (ARCH-1): every joint of the model after its free-flyer
@@ -131,6 +134,7 @@ enum class KinodynamicOCPConfigError {
   kCapsuleSpecUnreadable,  ///< the capsule spec file is missing, unparsable or invalid
   kUnknownPairGroup,       ///< a `self_collision` group the spec's `pair_groups` lacks
   kCapsuleBindFailed,      ///< a `self_collision` group does not bind on the model
+  kUnknownActivation,      ///< a `self_collision` group's `activation` is not one of the two
 };
 
 /// @brief One group of `constraints.self_collision.groups`.
@@ -139,6 +143,7 @@ struct SelfCollisionGroupConfig {
   bool enabled{false};
   PolynomialBarrier barrier{};  ///< μ > 0, δ > 0 [m]
   double margin{0.0};           ///< s ≥ 0 [m]
+  CapsuleBarrierActivation activation{CapsuleBarrierActivation::kAlways};
 };
 
 /// @brief `constraints.self_collision` (absent: `any_enabled` false, no spec).
@@ -146,13 +151,16 @@ struct SelfCollisionConfig {
   std::string capsules_file{};                                      ///< absolute, as read
   std::shared_ptr<const rtc_urdf_bridge::CapsuleModel> capsules{};  ///< the spec read from it
   std::vector<SelfCollisionGroupConfig> groups{};                   ///< as listed, enabled or not
-  bool any_enabled{false};  ///< a group is enabled: the OCP adds the cost
+  bool any_enabled{false};  ///< a group is enabled: the OCP adds a cost
 
-  /// @return the enabled groups as the cost takes them (listed order). Allocates.
-  [[nodiscard]] std::vector<CapsuleBarrierGroup> EnabledGroups() const;
+  /// @return the enabled groups of @p activation as the cost takes them
+  ///         (listed order; empty: the OCP adds no cost for it). Allocates.
+  [[nodiscard]] std::vector<CapsuleBarrierGroup> EnabledGroups(
+      CapsuleBarrierActivation activation) const;
 
   /// @return one line saying what the section does: `self_collision: on`
-  ///         then each enabled group's pair count, μ, δ and margin, or
+  ///         then each enabled group's pair count, μ, δ and margin (and
+  ///         `contact_released` for a group of that activation), or
   ///         `self_collision: off`. A consumer's evidence that a config
   ///         reached it. Allocates.
   [[nodiscard]] std::string Describe() const;

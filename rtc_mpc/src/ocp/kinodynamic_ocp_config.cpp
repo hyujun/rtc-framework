@@ -339,6 +339,25 @@ using Error = KinodynamicOCPConfigError;
   return Error::kNoError;
 }
 
+/// A group's `activation` name (optional: absent keeps @p out).
+[[nodiscard]] Error ReadActivation(const YAML::Node& group, CapsuleBarrierActivation& out) {
+  const YAML::Node n = Child(group, "activation");
+  if (!Present(n)) {
+    return Error::kNoError;
+  }
+  if (!n.IsScalar()) {
+    return Error::kWrongType;
+  }
+  if (n.Scalar() == "always") {
+    out = CapsuleBarrierActivation::kAlways;
+  } else if (n.Scalar() == "contact_released") {
+    out = CapsuleBarrierActivation::kContactReleased;
+  } else {
+    return Error::kUnknownActivation;
+  }
+  return Error::kNoError;
+}
+
 /// `constraints.self_collision` (present): the values first, then the spec
 /// file, then the group names against it, then every listed group's bind on
 /// the model.
@@ -373,7 +392,7 @@ using Error = KinodynamicOCPConfigError;
       return Error::kWrongType;
     }
     const YAML::Node g = kv.second;
-    e = CheckSection(g, {"enabled", "mu", "delta", "margin"});
+    e = CheckSection(g, {"enabled", "mu", "delta", "margin", "activation"});
     if (e != Error::kNoError) {
       return e;
     }
@@ -389,6 +408,9 @@ using Error = KinodynamicOCPConfigError;
     }
     if (e == Error::kNoError && Present(Child(g, "margin"))) {
       e = ReadValue(g, "margin", false, gc.margin);
+    }
+    if (e == Error::kNoError) {
+      e = ReadActivation(g, gc.activation);
     }
     if (e != Error::kNoError) {
       return e;
@@ -610,10 +632,11 @@ using Error = KinodynamicOCPConfigError;
 
 }  // namespace
 
-std::vector<CapsuleBarrierGroup> SelfCollisionConfig::EnabledGroups() const {
+std::vector<CapsuleBarrierGroup> SelfCollisionConfig::EnabledGroups(
+    CapsuleBarrierActivation activation) const {
   std::vector<CapsuleBarrierGroup> out;
   for (const SelfCollisionGroupConfig& g : groups) {
-    if (g.enabled) {
+    if (g.enabled && g.activation == activation) {
       out.push_back(CapsuleBarrierGroup{g.name, g.barrier, g.margin});
     }
   }
@@ -635,6 +658,9 @@ std::string SelfCollisionConfig::Describe() const {
     std::snprintf(buf, sizeof(buf), " | %s: %zu pairs, mu %.6g, delta %.6g m, margin %.6g m",
                   g.name.c_str(), pairs, g.barrier.mu, g.barrier.delta, g.margin);
     line += buf;
+    if (g.activation == CapsuleBarrierActivation::kContactReleased) {
+      line += ", contact_released";
+    }
   }
   return line;
 }

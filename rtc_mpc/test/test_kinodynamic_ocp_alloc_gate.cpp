@@ -252,12 +252,17 @@ TEST_F(KinodynamicOCPAllocGate, ASharedKinematicsStageAllocatesOnlyWhatItsDynami
 // The self-collision barrier on (both groups, a band wide enough to be active
 // at the stand): a running stage's evaluate, first- and second-order
 // derivatives allocate exactly what the same stage without the section does
-// (C++ and C), at a stance node and at a node with a swing contact tracked.
+// (C++ and C), at a stance node and at a node with a swing contact tracked. A
+// third group set to `contact_released` puts the second barrier in the stack.
 TEST_F(KinodynamicOCPAllocGate, TheSelfCollisionBarrierAddsNoAllocationToAStage) {
   YAML::Node node = tu::G1KinodynamicNode();
   YAML::Node sec = tu::SelfCollisionSection(true, true);
   sec["groups"]["arm_torso"]["delta"] = 0.2;
   sec["groups"]["arm_leg"]["delta"] = 0.2;
+  sec["groups"]["knees"]["enabled"] = true;
+  sec["groups"]["knees"]["mu"] = 1500.0;
+  sec["groups"]["knees"]["delta"] = 0.5;
+  sec["groups"]["knees"]["activation"] = "contact_released";
   node["constraints"]["self_collision"] = sec;
   rtc::mpc::KinodynamicOCPConfig sc_cfg;
   ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(node, handler_, sc_cfg),
@@ -285,6 +290,16 @@ TEST_F(KinodynamicOCPAllocGate, TheSelfCollisionBarrierAddsNoAllocationToAStage)
     const auto sc_data = sc->createData();
     sc->evaluate(x, u, *sc_data);
     ASSERT_GT(sc_data->value_, 0.0) << "stage " << k;
+    const auto* released = stack->getComponent<rtc::mpc::CapsuleBarrierCost>(
+        std::string(KinodynamicOCP::kSelfCollisionReleasedCostKey));
+    ASSERT_NE(released, nullptr);
+    const auto released_data = released->createData();
+    released->evaluate(x, u, *released_data);
+    if (k == 0) {  // full stance
+      EXPECT_EQ(released_data->value_, 0.0);
+    } else {
+      EXPECT_GT(released_data->value_, 0.0);
+    }
     const auto db = sb.createData();
     const auto dw = sw.createData();
     const auto run = [&x, &u](auto& stage, auto& data) {
