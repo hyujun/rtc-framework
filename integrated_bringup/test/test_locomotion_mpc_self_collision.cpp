@@ -1,13 +1,13 @@
 // locomotion_controller.mpc.kinodynamic.constraints.self_collision (g1_loco): the shipped section,
 // through the controller's path helper, on the walking MPC's model (loco::BuildBodyModel, hands
 // locked). Every listed group binds with exactly the spec's pair count; the arm and leg groups ship
-// on (#1312, #1329), foot_foot and knee_knee off (#1332), and the OCP then carries the
+// on (#1312, #1329), foot_foot on and knee_knee off (#1332), and the OCP then carries the
 // "self_collision" cost on every stage, none with all groups off. At reference.q_default no pair is
 // in contact and arm_leg / leg_leg are clear of their bands (each alone costs exactly zero);
 // arm_torso's delta reaches into the posture (#1312), so the shipped cost there is finite,
 // non-negative and pushes the pairs apart. With the hip rolls turned in, leg_leg alone costs and
-// pushes the legs apart. foot_foot + knee_knee on with `collision` off is the same cost as the
-// shipped `collision`, alone and in the whole stage, in every contact mode
+// pushes the legs apart. foot_foot + knee_knee on with `collision` off is the same cost as
+// `collision` on with both off, alone and in the whole stage, in every contact mode
 // (#1332). Skips without the g1_loco test model. No ROS
 // node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
@@ -187,11 +187,11 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedGroupsAreOnAndTheReferencePostureIs
   ASSERT_NE(sc.capsules, nullptr);
   EXPECT_TRUE(sc.any_enabled);
   for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
-    // The foot and knee groups are the sphere pairs of `collision`, which ships on (#1332).
-    const bool sphere_pairs = g.name == "foot_foot" || g.name == "knee_knee";
-    EXPECT_EQ(g.enabled, !sphere_pairs) << g.name;
-    EXPECT_EQ(g.activation, sphere_pairs ? mpc::CapsuleBarrierActivation::kContactReleased
-                                         : mpc::CapsuleBarrierActivation::kAlways)
+    // knee_knee ships off: leg_leg covers the knees (#1332).
+    EXPECT_EQ(g.enabled, g.name != "knee_knee") << g.name;
+    const bool balls = g.name == "foot_foot" || g.name == "knee_knee";
+    EXPECT_EQ(g.activation, balls ? mpc::CapsuleBarrierActivation::kContactReleased
+                                  : mpc::CapsuleBarrierActivation::kAlways)
         << g.name;
   }
   const Eigen::VectorXd q = WalkingReference();
@@ -368,14 +368,16 @@ double Excess(const A& a, const B& b, double rel, double floor) {
 }
 
 TEST_F(LocomotionMpcSelfCollision, TheFootAndKneeGroupsAreTheSameCostAsTheSpherePairs) {
-  const mpc::KinodynamicOCPConfig spheres_cfg = Load(mpc_node_);
-  ASSERT_TRUE(spheres_cfg.constraints.collision_enabled);
-  YAML::Node moved = YAML::Clone(mpc_node_);
-  YAML::Node constraints = moved["kinodynamic"]["constraints"];
-  constraints["collision"]["enabled"] = false;
-  constraints["self_collision"]["groups"]["foot_foot"]["enabled"] = true;
-  constraints["self_collision"]["groups"]["knee_knee"]["enabled"] = true;
-  const mpc::KinodynamicOCPConfig capsules_cfg = Load(moved);
+  const auto with = [this](bool spheres) {
+    YAML::Node n = YAML::Clone(mpc_node_);
+    YAML::Node constraints = n["kinodynamic"]["constraints"];
+    constraints["collision"]["enabled"] = spheres;
+    constraints["self_collision"]["groups"]["foot_foot"]["enabled"] = !spheres;
+    constraints["self_collision"]["groups"]["knee_knee"]["enabled"] = !spheres;
+    return n;
+  };
+  const mpc::KinodynamicOCPConfig spheres_cfg = Load(with(true));
+  const mpc::KinodynamicOCPConfig capsules_cfg = Load(with(false));
   const auto spheres = BuildOcp(spheres_cfg, handler_);
   const auto capsules = BuildOcp(capsules_cfg, handler_);
   ASSERT_NE(spheres, nullptr);

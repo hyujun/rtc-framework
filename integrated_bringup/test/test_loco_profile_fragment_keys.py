@@ -164,7 +164,7 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_foot_and_knee_groups_are_the_sphere_pairs(profile):
     # foot_foot + knee_knee are `collision` as zero-length capsules (#1332): the same balls, the
-    # same barrier, and only one of the two on. No test has b7_loco's model, so its files are
+    # same barrier, and `collision` off. No test has b7_loco's model, so its files are
     # compared here (a URDF link frame is its parent joint's).
     _, tree = _load(profile)
     constraints = tree["mpc"]["kinodynamic"]["constraints"]
@@ -190,7 +190,11 @@ def test_the_foot_and_knee_groups_are_the_sphere_pairs(profile):
             0.0,
             "contact_released",
         ), name
-        assert group["enabled"] is not collision["enabled"], name
+        # g1_loco's knees are its leg_leg group's; b7_loco has no such group.
+        assert group["enabled"] is (name == "foot_foot" or "leg_leg" not in section["groups"]), (
+            name
+        )
+    assert collision["enabled"] is False
     spheres = [
         frozenset((p[f"frame_{s}"], tuple(p[f"offset_{s}"]), p[f"radius_{s}"]) for s in "ab")
         for p in collision["pairs"]
