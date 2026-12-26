@@ -192,8 +192,12 @@
 # against the trunk and the base body; arm_leg an arm against the same-side
 # hip and thigh; leg_leg a shank against the other leg's thigh, and the two
 # shanks.
-# Unlike the foot / knee pairs it is evaluated on every node, in every contact
-# mode (standing included). Per enabled group the cost is the barrier
+# These three are evaluated on every node, in every contact mode (standing
+# included). foot_foot (15 pairs) and knee_knee (1) are the 16 sphere pairs of
+# `collision` as zero-length capsules, with its mu, delta and activation
+# (`contact_released`: only a node with a contact out of stance): the same
+# cost as `collision` (#1332). They ship off while `collision` is on — turn on
+# one or the other, both would count every pair twice. Per enabled group the cost is the barrier
 # B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
 # over the group's pairs and multiplied by dt (a running cost, no terminal
 # cost); it is zero while every pair keeps d >= margin + delta. A group listed
@@ -507,3 +511,7 @@ locomotion_controller:
             arm_torso: {enabled: true, mu: 1500.0, delta: 0.02, margin: 0.0}
             arm_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
             leg_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
+            foot_foot:
+              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
+            knee_knee:
+              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}

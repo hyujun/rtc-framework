@@ -159,6 +159,44 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
 
 
 @pytest.mark.parametrize("profile", PROFILES)
+def test_the_foot_and_knee_groups_are_the_sphere_pairs(profile):
+    # foot_foot + knee_knee are `collision` as zero-length capsules (#1332): the same balls, the
+    # same barrier, and only one of the two on. No test has b7_loco's model, so its files are
+    # compared here (a URDF link frame is its parent joint's).
+    _, tree = _load(profile)
+    constraints = tree["mpc"]["kinodynamic"]["constraints"]
+    collision, section = constraints["collision"], constraints["self_collision"]
+    with open(os.path.join(SHARE, "config", section["capsules_file"])) as stream:
+        spec = yaml.safe_load(stream)["collision_capsules"]
+    shapes = {c["name"]: c for c in spec["capsules"]}
+
+    def ball(name):
+        shape = shapes[name]
+        assert shape["p0"] == shape["p1"], name
+        assert shape["link"].endswith("_link"), name
+        joint = shape["link"].removesuffix("_link") + "_joint"
+        return joint, tuple(shape["p0"]), shape["radius"]
+
+    capsules = []
+    for name in ("foot_foot", "knee_knee"):
+        capsules += [frozenset(map(ball, pair)) for pair in spec["pair_groups"][name]]
+        group = section["groups"][name]
+        assert (group["mu"], group["delta"], group["margin"], group["activation"]) == (
+            collision["mu"],
+            collision["delta"],
+            0.0,
+            "contact_released",
+        ), name
+        assert group["enabled"] is not collision["enabled"], name
+    spheres = [
+        frozenset((p[f"frame_{s}"], tuple(p[f"offset_{s}"]), p[f"radius_{s}"]) for s in "ab")
+        for p in collision["pairs"]
+    ]
+    assert len(capsules) == len(spheres)
+    assert set(capsules) == set(spheres)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
 def test_the_contact_rectangle_is_inside_the_qp_patch_and_holds_the_origin(profile):
     # A CoP rectangle outside the QP's patch plans what the QP cannot do; the OCP refuses one
     # that does not hold the contact frame's origin.

@@ -1,0 +1,43 @@
+# b7_loco — collision capsules (#1332)
+#
+# The capsule spec b7_loco's walking MPC reads by path
+# (controllers/locomotion/mpc.yaml `self_collision.capsules_file`). It is NOT an
+# `include:` fragment. Schema: rtc_urdf_bridge/collision/capsule_model.hpp.
+#
+# Foot and knee balls only: capsules of zero length (p0 == p1), the sphere pairs
+# of the same file's `constraints.collision` with the same centres and radii —
+# three points along the sole (front, mid, back), the ankle, and the knee, 0.047 m
+# inward of the knee joint. They do not bound the links' meshes.
+collision_capsules:
+  capsules:
+    - {name: foot_front_l, link: left_ankle_roll_link, p0: [0.087, 0.0, -0.035], p1: [0.087, 0.0, -0.035], radius: 0.05}
+    - {name: foot_mid_l, link: left_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
+    - {name: foot_back_l, link: left_ankle_roll_link, p0: [-0.016, 0.0, -0.035], p1: [-0.016, 0.0, -0.035], radius: 0.05}
+    - {name: ankle_l, link: left_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
+    - {name: knee_l, link: left_knee_link, p0: [0.0, -0.047, 0.0], p1: [0.0, -0.047, 0.0], radius: 0.075}
+    - {name: foot_front_r, link: right_ankle_roll_link, p0: [0.087, 0.0, -0.035], p1: [0.087, 0.0, -0.035], radius: 0.05}
+    - {name: foot_mid_r, link: right_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
+    - {name: foot_back_r, link: right_ankle_roll_link, p0: [-0.016, 0.0, -0.035], p1: [-0.016, 0.0, -0.035], radius: 0.05}
+    - {name: ankle_r, link: right_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
+    - {name: knee_r, link: right_knee_link, p0: [0.0, 0.047, 0.0], p1: [0.0, 0.047, 0.0], radius: 0.075}
+  # foot_foot: a foot's three sole points against the other foot's three and its
+  # ankle (no ankle – ankle pair); knee_knee: knee against knee.
+  pair_groups:
+    foot_foot:
+      - [foot_front_l, foot_front_r]
+      - [foot_front_l, foot_back_r]
+      - [foot_back_l, foot_front_r]
+      - [foot_back_l, foot_back_r]
+      - [foot_mid_l, foot_front_r]
+      - [foot_mid_l, foot_back_r]
+      - [foot_front_l, foot_mid_r]
+      - [foot_back_l, foot_mid_r]
+      - [foot_mid_l, foot_mid_r]
+      - [foot_mid_l, ankle_r]
+      - [foot_front_l, ankle_r]
+      - [foot_back_l, ankle_r]
+      - [foot_mid_r, ankle_l]
+      - [foot_front_r, ankle_l]
+      - [foot_back_r, ankle_l]
+    knee_knee:
+      - [knee_l, knee_r]

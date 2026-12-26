@@ -27,6 +27,9 @@
 #     sole's centre and the two points 0.6 of its half length along it, at the
 #     g1_loco height and radius; the knee spheres sit 0.047 m inward of the knee
 #     joint frames, on the legs' centre lines.
+#   - constraints.self_collision: this robot's own capsule spec
+#     (b7_loco/collision_capsules.yaml), which has the foot and knee groups
+#     only; both off, as on g1_loco.
 # The solver budget (six iterations, one AL iteration, a 0.070 s period) is
 # g1_loco's and was chosen for that model's size on a development PC; this
 # model is larger (26 body joints) and the budget is not checked for it.
@@ -289,3 +292,10 @@ locomotion_controller:
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
           - {frame_a: right_ankle_roll_joint, offset_a: [-0.016, 0.0, -0.035], radius_a: 0.05,
              frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
+        self_collision:
+          capsules_file: "b7_loco/collision_capsules.yaml"   # under the share config dir
+          groups:
+            foot_foot:
+              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
+            knee_knee:
+              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
