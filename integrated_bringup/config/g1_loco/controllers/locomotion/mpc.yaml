@@ -253,7 +253,12 @@
 # closest 0.037 m); plan holds, rejects and solve failures stayed at the off
 # rate and no walk was lost to the group. Not evaluated: commands that bring
 # the feet closer than the side step does (the two shanks' barrier starts
-# where their axes are 0.155 m apart).
+# where their axes are 0.148 m apart).
+# The figures above are at a shank radius of 0.0574. At the shipped 0.054
+# (#1332), paired over the right side step, a 60 N push into a stop and 75 N
+# side pushes to either side (sim lock-step, 2026-12-26, gates registered
+# before it): no walk was lost, the closest approach of the legs' hulls stayed
+# within 0.0005 m and the speed within 0.004 of the command ratio.
 # The two shanks are the one pair whose axes stay near parallel, where the
 # closest points can jump along the shanks and the distance gradient with
 # them (capsule_barrier_cost.hpp). The shapes are fitted mirrored, so the axes
