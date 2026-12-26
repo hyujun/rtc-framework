@@ -147,10 +147,6 @@ OCPBuildError KinodynamicOCP::Build(const PhaseContext& ctx, const RobotModelHan
                  ContactConeBarrierCost(space, cone, cc.friction_barrier, cc.cop_barrier), cfg_.dt);
     cost.addCost(std::string(kJointLimitCostKey),
                  JointLimitBarrierCost(space, nu, model.model(), cc.joint_limits), cfg_.dt);
-    if (cc.collision_enabled) {
-      cost.addCost(std::string(kCollisionCostKey),
-                   CollisionBarrierCost(space, *ode, cc.collision_pairs, cc.collision), cfg_.dt);
-    }
     // One capsule barrier per activation with an enabled group. No enabled
     // group: nothing is added, the stack is the one without the section.
     const SelfCollisionConfig& sc = cc.self_collision;
@@ -204,12 +200,6 @@ OCPBuildError KinodynamicOCP::Build(const PhaseContext& ctx, const RobotModelHan
       if (h.state == nullptr || h.input == nullptr || h.tracking == nullptr ||
           !h.tracking->Bind(h.ode) || h.cone == nullptr || !h.cone->Bind(h.ode)) {
         throw std::logic_error("stage layout");
-      }
-      if (cc.collision_enabled) {
-        h.collision = stack->getComponent<CollisionBarrierCost>(std::string(kCollisionCostKey));
-        if (h.collision == nullptr || !h.collision->Bind(h.ode)) {
-          throw std::logic_error("collision layout");
-        }
       }
       const auto bind_capsules = [&](std::string_view key) {
         auto* capsules = stack->getComponent<CapsuleBarrierCost>(std::string(key));

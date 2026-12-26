@@ -1,9 +1,8 @@
 /// @file test_contact_constraints_alloc_gate.cpp
 /// @brief Heap allocations of the contact constraints and the barrier costs
 ///        on the public G1: the wrench cone residual, its barrier cost (every
-///        mode), the joint-limit and the sphere-pair barriers (active)
-///        and the capsule-pair barrier (both activations, active and
-///        inactive) allocate nothing at all.
+///        mode), the joint-limit barrier (active) and the capsule-pair barrier (both activations,
+///        active and inactive) allocate nothing at all.
 ///
 /// Both counters are armed: the operator-new counter (C++ allocations) and
 /// the C-level malloc gate (any library). malloc_gate.hpp may be included in
@@ -49,7 +48,6 @@ namespace {
 namespace tu = rtc::mpc::test_utils;
 using rtc::mpc::CapsuleBarrierActivation;
 using rtc::mpc::CapsuleBarrierCost;
-using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
 using rtc::mpc::ContactRectangle;
 using rtc::mpc::ContactWrenchConeResidual;
@@ -58,7 +56,6 @@ using rtc::mpc::JointLimitBarrierCost;
 using rtc::mpc::KinodynamicDynamics;
 using rtc::mpc::PolynomialBarrier;
 using rtc::mpc::RelaxedLogBarrier;
-using rtc::mpc::SpherePair;
 using tu::AllocCounter;
 using Ode = KinodynamicDynamics::Ode;
 
@@ -146,7 +143,7 @@ TEST_F(ContactConstraintsAllocGate, ConstraintEvaluationAllocatesNothing) {
   }
 }
 
-TEST_F(ContactConstraintsAllocGate, BarrierCostsAllocateNothing) {
+TEST_F(ContactConstraintsAllocGate, JointLimitBarrierAllocatesNothing) {
   const auto& space = *dyn_.space();
   std::mt19937 rng(7U);
   const tu::KinoSample s = oracle_->Draw(rng, 0b01);
@@ -172,44 +169,8 @@ TEST_F(ContactConstraintsAllocGate, BarrierCostsAllocateNothing) {
   });
   EXPECT_EQ(cj.first, 0);
   EXPECT_EQ(cj.second, 0U);
-
-  // Sphere pairs in a swing mode, radii that put each pair in the band.
-  const Ode ode = dyn_.MakeOde(0b01).value();
-  pinocchio::Data pd(model_);
-  pinocchio::framesForwardKinematics(model_, pd, s.x.head(model_.nq));
-  std::vector<SpherePair> pairs;
-  const std::vector<std::pair<const char*, const char*>> names{
-      {"left_sole", "right_sole"}, {"left_knee_link", "right_knee_link"}};
-  for (const auto& [a, b] : names) {
-    SpherePair p;
-    p.frame_a = model_.getFrameId(a);
-    p.frame_b = model_.getFrameId(b);
-    p.offset_a = Eigen::Vector3d(0.02, 0.0, 0.01);
-    p.offset_b = Eigen::Vector3d(-0.01, 0.02, 0.0);
-    const double dist =
-        (pd.oMf[p.frame_a].act(p.offset_a) - pd.oMf[p.frame_b].act(p.offset_b)).norm();
-    p.radius_a = std::max(0.0, 0.5 * (dist - 0.01));
-    p.radius_b = p.radius_a;
-    pairs.push_back(p);
-  }
-  CollisionBarrierCost cb(space, ode, pairs, PolynomialBarrier{1200.0, 0.04});
-  ASSERT_TRUE(cb.Bind(&ode));
-  auto dc = cb.createData();
-  cb.evaluate(s.x, s.u, *dc);
-  cb.computeGradients(s.x, s.u, *dc);
-  cb.computeHessians(s.x, s.u, *dc);
-  ASSERT_GT(dc->value_, 0.0);
-  ASSERT_FALSE(dc->Lxx_.isZero());
-  const auto cc = Count([&] {
-    cb.evaluate(s.x, s.u, *dc);
-    cb.computeGradients(s.x, s.u, *dc);
-    cb.computeHessians(s.x, s.u, *dc);
-  });
-  EXPECT_EQ(cc.first, 0);
-  EXPECT_EQ(cc.second, 0U);
-  std::printf(
-      "barriers per call: joint limit new %lld malloc %zu; sphere pairs new %lld malloc %zu\n",
-      static_cast<long long>(cj.first), cj.second, static_cast<long long>(cc.first), cc.second);
+  std::printf("joint limit barrier per call: new %lld malloc %zu\n",
+              static_cast<long long>(cj.first), cj.second);
 }
 
 // The wrench cone barrier in every mode (both contacts' rows, one, none).

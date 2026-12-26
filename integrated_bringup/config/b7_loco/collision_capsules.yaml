@@ -4,8 +4,7 @@
 # (controllers/locomotion/mpc.yaml `self_collision.capsules_file`). It is NOT an
 # `include:` fragment. Schema: rtc_urdf_bridge/collision/capsule_model.hpp.
 #
-# Foot and knee balls only: capsules of zero length (p0 == p1), the sphere pairs
-# of the same file's `constraints.collision` with the same centres and radii —
+# Foot and knee balls only: capsules of zero length (p0 == p1),
 # three points along the sole (front, mid, back), the ankle, and the knee, 0.047 m
 # inward of the knee joint. They do not bound the links' meshes.
 collision_capsules:

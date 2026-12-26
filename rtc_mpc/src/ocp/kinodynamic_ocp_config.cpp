@@ -272,73 +272,6 @@ using Error = KinodynamicOCPConfigError;
   return ReadValue(map, "barrier_delta", true, out.delta);
 }
 
-[[nodiscard]] Error ReadFrame(const YAML::Node& pair, const char* key,
-                              const pinocchio::Model& model, pinocchio::FrameIndex& out) {
-  const YAML::Node v = Child(pair, key);
-  if (!Present(v)) {
-    return Error::kMissingKey;
-  }
-  if (!v.IsScalar()) {
-    return Error::kWrongType;
-  }
-  if (!model.existFrame(v.Scalar())) {
-    return Error::kUnknownFrame;
-  }
-  out = model.getFrameId(v.Scalar());
-  return Error::kNoError;
-}
-
-[[nodiscard]] Error ReadPairs(const YAML::Node& collision, const pinocchio::Model& model,
-                              std::vector<SpherePair>& out) {
-  const YAML::Node pairs = Child(collision, "pairs");
-  if (!Present(pairs)) {
-    return Error::kMissingKey;
-  }
-  if (!pairs.IsSequence()) {
-    return Error::kWrongType;
-  }
-  std::vector<SpherePair> read;
-  read.reserve(pairs.size());
-  for (const auto& p : pairs) {
-    if (!p.IsMap()) {
-      return Error::kNotAMap;
-    }
-    if (!HasOnlyKeys(p, {"frame_a", "offset_a", "radius_a", "frame_b", "offset_b", "radius_b"})) {
-      return Error::kUnknownKey;
-    }
-    SpherePair sp;
-    std::array<double, 3> oa{};
-    std::array<double, 3> ob{};
-    Error e = ReadFrame(p, "frame_a", model, sp.frame_a);
-    if (e == Error::kNoError) {
-      e = ReadFrame(p, "frame_b", model, sp.frame_b);
-    }
-    if (e != Error::kNoError) {
-      return e;
-    }
-    for (const auto& [key, arr] :
-         {std::pair<const char*, std::array<double, 3>*>{"offset_a", &oa},
-          std::pair<const char*, std::array<double, 3>*>{"offset_b", &ob}}) {
-      const FieldRead r = ReadArray(Child(p, key), *arr);
-      if (r != FieldRead::kOk) {
-        return ToError<Error>(r);
-      }
-    }
-    e = ReadValue(p, "radius_a", false, sp.radius_a);
-    if (e == Error::kNoError) {
-      e = ReadValue(p, "radius_b", false, sp.radius_b);
-    }
-    if (e != Error::kNoError) {
-      return e;
-    }
-    sp.offset_a = Eigen::Map<const Eigen::Vector3d>(oa.data());
-    sp.offset_b = Eigen::Map<const Eigen::Vector3d>(ob.data());
-    read.push_back(sp);
-  }
-  out = std::move(read);
-  return Error::kNoError;
-}
-
 /// A group's `activation` name (optional: absent keeps @p out).
 [[nodiscard]] Error ReadActivation(const YAML::Node& group, CapsuleBarrierActivation& out) {
   const YAML::Node n = Child(group, "activation");
@@ -444,8 +377,7 @@ using Error = KinodynamicOCPConfigError;
 [[nodiscard]] Error ReadConstraints(const YAML::Node& node, const RobotModelHandler& model,
                                     KinodynamicConstraintsConfig& out) {
   const YAML::Node map = Child(node, "constraints");
-  Error e = CheckSection(
-      map, {"friction", "contact_rectangle", "joint_limits", "collision", "self_collision"});
+  Error e = CheckSection(map, {"friction", "contact_rectangle", "joint_limits", "self_collision"});
   if (e != Error::kNoError) {
     return e;
   }
@@ -510,23 +442,6 @@ using Error = KinodynamicOCPConfigError;
     if (!(m.lowerPositionLimit[iq] < m.upperPositionLimit[iq])) {
       return Error::kInvalidJointLimit;
     }
-  }
-
-  const YAML::Node collision = Child(map, "collision");
-  e = CheckSection(collision, {"enabled", "mu", "delta", "pairs"});
-  if (e != Error::kNoError) {
-    return e;
-  }
-  const FieldRead r = ReadBool(Child(collision, "enabled"), c.collision_enabled);
-  if (r != FieldRead::kOk) {
-    return ToError<Error>(r);
-  }
-  e = ReadBarrier(collision, c.collision);
-  if (e == Error::kNoError) {
-    e = ReadPairs(collision, m, c.collision_pairs);
-  }
-  if (e != Error::kNoError) {
-    return e;
   }
 
   const YAML::Node self_collision = Child(map, "self_collision");

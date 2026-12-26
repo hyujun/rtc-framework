@@ -50,13 +50,6 @@
 ///       barrier_mu: 0.6      # relaxed log barrier on the margins [N·m]; > 0
 ///       barrier_delta: 0.03  # [N·m] > 0
 ///     joint_limits: {mu: 1200.0, delta: 0.1}   # barrier on the model's limits; δ > 0
-///     collision:             # sphere-pair barrier, active outside full stance
-///       enabled: false
-///       mu: 1500.0
-///       delta: 0.04          # > 0
-///       pairs:               # frames of the model; offsets in the frame [m]
-///         - {frame_a: <frame>, offset_a: [x, y, z], radius_a: r,
-///            frame_b: <frame>, offset_b: [x, y, z], radius_b: r}
 ///     self_collision:        # OPTIONAL — absent: off. Capsule-pair barrier
 ///                            # (CapsuleBarrierCost, one per activation in use)
 ///       capsules_file: /abs/path/capsules.yaml  # absolute (the integration layer
@@ -67,7 +60,8 @@
 ///                            # default 0): the barrier acts on d − margin.
 ///                            # activation (optional, default always): `always`
 ///                            # — every node; `contact_released` — only a node
-///                            # with a contact out of stance, as `collision`
+///                            # with a contact out of stance. A ball is a
+///                            # capsule of zero length (p0 == p1)
 /// ```
 ///
 /// Joints are named (ARCH-1): every joint of the model after its free-flyer
@@ -80,10 +74,8 @@
 /// (a zero regularisation has no cone derivative at the apex, a zero `δ`
 /// divides); the rest refuse negatives. The model's joint
 /// limits are checked too: a limited one-entry joint with `lower ≥ upper` is
-/// refused. Collision frames are model frame names; one the model lacks is
-/// refused, whether or not `enabled`. Likewise every `self_collision` group,
-/// enabled or not, must be in the spec and bind on the model (its capsules'
-/// links present, exactly the spec's pairs); the spec file is read at load.
+/// refused. Every `self_collision` group, enabled or not, must be in the spec and bind on the model
+/// (its capsules' links present, exactly the spec's pairs); the spec file is read at load.
 ///
 /// Configure time: the loader allocates and never throws.
 
@@ -120,7 +112,7 @@ enum class KinodynamicOCPConfigError {
   kMissingKey,             ///< a required key is absent or null
   kWrongType,              ///< a value of the wrong kind or length
   kNonFinite,              ///< a NaN or infinite number
-  kNegativeWeight,         ///< a weight, gain, barrier μ, radius or grip force (or
+  kNegativeWeight,         ///< a weight, gain, barrier μ or grip force (or
                            ///< `terminal_scaling`) below 0
   kInvalidHorizon,         ///< `horizon_nodes` outside `[1, kMaxHorizon]`
   kInvalidDt,              ///< `dt` not positive
@@ -128,7 +120,6 @@ enum class KinodynamicOCPConfigError {
   kMissingJoint,           ///< a model joint with no entry in a joint map
   kNonPositive,            ///< a `constraints:` value that must be > 0 is not
   kInvalidRectangle,       ///< a contact rectangle that does not contain its origin
-  kUnknownFrame,           ///< a collision frame the model does not have
   kInvalidJointLimit,      ///< a limited one-entry model joint with lower ≥ upper
   kRelativeCapsulesPath,   ///< `self_collision.capsules_file` is not an absolute path
   kCapsuleSpecUnreadable,  ///< the capsule spec file is missing, unparsable or invalid
@@ -173,9 +164,6 @@ struct KinodynamicConstraintsConfig {
   ContactRectangle contact_rectangle{};
   RelaxedLogBarrier cop_barrier{};
   PolynomialBarrier joint_limits{};
-  bool collision_enabled{false};
-  PolynomialBarrier collision{};
-  std::vector<SpherePair> collision_pairs{};  ///< frames resolved in the model
   SelfCollisionConfig self_collision{};
 };
 

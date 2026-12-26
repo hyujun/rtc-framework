@@ -21,13 +21,11 @@
 ///   plus the soft terms, also `× dt`: the contact wrench cone barrier
 ///   (`ContactConeBarrierCost` — friction and centre of pressure of the
 ///   stance contacts, the reference formulation's relaxed log barrier), the
-///   joint position barrier (`JointLimitBarrierCost`), when
-///   `constraints.collision.enabled`, the sphere-pair barrier
-///   (`CollisionBarrierCost`) and, when a `constraints.self_collision`
-///   group is enabled, the capsule-pair barrier (`CapsuleBarrierCost`): one
-///   over the enabled groups of activation `always` (every node) and one over
-///   those of `contact_released` (a node with a contact out of stance), each
-///   only if it has a group;
+///   joint position barrier (`JointLimitBarrierCost`) and, when a
+///   `constraints.self_collision` group is enabled, the capsule-pair barrier
+///   (`CapsuleBarrierCost`): one over the enabled groups of activation `always` (every node) and
+///   one over those of `contact_released` (a node with a contact out of stance), each only if it
+///   has a group;
 /// - no constraint: the dynamics are the problem's only equality. Contacts
 ///   are held by the tracking cost, and friction and centre of pressure are
 ///   not hard rows either: as hard rows they stall a walking window (the
@@ -45,9 +43,8 @@
 /// one `StageReference` per node) and writes, per stage: the ODE's contact
 /// mode (`SetMode` on the stage's own copy), `x_ref = [q; v]`, `u_ref =
 /// [wrench; 0]`, the tracking residual's targets, phases, scales and plane
-/// normal (`SetFromStage`); the terminal node's `x_ref`. The cone, the
-/// collision barrier and the `contact_released` capsule barrier read the mode
-/// from the same ODE. A mode change is not a
+/// normal (`SetFromStage`); the terminal node's `x_ref`. The cone and
+/// the `contact_released` capsule barrier read the mode from the same ODE. A mode change is not a
 /// topology change: the row and column counts of every stage are the same
 /// for every mode, so nothing is rebuilt and nothing allocates.
 ///
@@ -166,14 +163,13 @@ class KinodynamicOCP final : public OCPHandlerBase {
  public:
   static constexpr std::string_view kType{"kinodynamic"};
 
-  /// Keys of the terms of every stage's `CostStack` (collision and
-  /// self-collision only when enabled).
+  /// Keys of the terms of every stage's `CostStack` (the
+  /// self-collision ones only with an enabled group).
   static constexpr std::string_view kStateCostKey{"state"};
   static constexpr std::string_view kInputCostKey{"input"};
   static constexpr std::string_view kContactTrackingCostKey{"contact_tracking"};
   static constexpr std::string_view kContactConeCostKey{"contact_cone"};
   static constexpr std::string_view kJointLimitCostKey{"joint_limits"};
-  static constexpr std::string_view kCollisionCostKey{"collision"};
   static constexpr std::string_view kSelfCollisionCostKey{"self_collision"};  ///< `always` groups
   static constexpr std::string_view kSelfCollisionReleasedCostKey{
       "self_collision_released"};  ///< `contact_released` groups
@@ -257,7 +253,6 @@ class KinodynamicOCP final : public OCPHandlerBase {
     QuadControlCost* input{nullptr};
     ContactTrackingResidual* tracking{nullptr};
     ContactConeBarrierCost* cone{nullptr};
-    CollisionBarrierCost* collision{nullptr};     ///< null when collision is disabled
     CapsuleBarrierCost* self_collision{nullptr};  ///< null without an enabled `always` group
     CapsuleBarrierCost* self_collision_released{
         nullptr};           ///< null without an enabled `contact_released` group

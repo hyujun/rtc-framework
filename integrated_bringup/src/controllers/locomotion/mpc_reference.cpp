@@ -148,19 +148,15 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("the MPC model handler refused the model (error " + std::to_string(static_cast<int>(err)) +
          ")");
   }
-  // The state of both self-collision barriers (the sphere pairs and the capsule
-  // groups), once per configure: the run's log is the evidence that an overlay
-  // reached the controller. The load is the
+  // The state of the self-collision barrier, once per configure: the run's log
+  // is the evidence that an overlay reached the controller. The load is the
   // factory's own, so a refusal here is the one activation would hit.
   {
     mpc::KinodynamicOCPConfig ocp_cfg;
     const auto err = mpc::LoadKinodynamicOCPConfig(kino, *mpc_model_, ocp_cfg);
     if (err == mpc::KinodynamicOCPConfigError::kNoError) {
-      const mpc::KinodynamicConstraintsConfig& cc = ocp_cfg.constraints;
-      RCLCPP_INFO(logger_, "[locomotion] collision: %s (%zu sphere pairs, mu %.6g, delta %.6g m)",
-                  cc.collision_enabled ? "on" : "off", cc.collision_pairs.size(), cc.collision.mu,
-                  cc.collision.delta);
-      RCLCPP_INFO(logger_, "[locomotion] %s", cc.self_collision.Describe().c_str());
+      RCLCPP_INFO(logger_, "[locomotion] %s",
+                  ocp_cfg.constraints.self_collision.Describe().c_str());
     } else {
       RCLCPP_WARN(logger_,
                   "[locomotion] kinodynamic.* was refused at configure (KinodynamicOCPConfigError "

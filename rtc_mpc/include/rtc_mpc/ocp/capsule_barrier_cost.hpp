@@ -33,7 +33,7 @@
 /// ## Activation
 ///
 /// `kAlways`: every node. `kContactReleased`: only while the bound ODE has a
-/// contact out of stance (read at `evaluate`, as `CollisionBarrierCost`);
+/// contact out of stance (read at `evaluate`);
 /// in full stance value, gradient and Hessian are zero.
 ///
 /// ## Order of the calls
