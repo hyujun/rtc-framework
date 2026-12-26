@@ -146,8 +146,8 @@ TEST_F(LocomotionMpcConfig, TheInstalledWeightsFitTheModelAndAreUsable) {
 }
 
 // Soft limits: barrier parameters finite and positive, friction cone and CoP rectangle
-// non-degenerate, and the collision spheres rebuilt from their definition (foot centre,
-// centre ± 0.6·x_max along the sole, ankle; knees) with this model's sole frame as foot centre.
+// non-degenerate, and the foot_foot balls rebuilt from their definition (foot centre,
+// centre ± 0.6·x_max along the sole, ankle) with this model's sole frame as foot centre.
 TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   rtc::mpc::KinodynamicOCPConfig cfg;
   ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(root_["mpc"]["kinodynamic"], handler_, cfg),
@@ -173,10 +173,6 @@ TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   EXPECT_TRUE(positive(c.cop_barrier.delta));
   EXPECT_TRUE(positive(c.joint_limits.mu));
   EXPECT_TRUE(positive(c.joint_limits.delta));
-  if (c.collision_enabled) {
-    EXPECT_TRUE(positive(c.collision.mu));
-    EXPECT_TRUE(positive(c.collision.delta));
-  }
 
   // The sole frames sit in their ankle-roll joint frames, unrotated.
   std::array<Eigen::Vector3d, 2> centre;
@@ -195,64 +191,35 @@ TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   EXPECT_LE(c.contact_rectangle.x_max, kSoleHalfLengthM) << "the CoP bound lies inside the sole";
   EXPECT_GE(c.contact_rectangle.x_min, -kSoleHalfLengthM);
 
-  struct Point {
-    std::size_t side;
-    char what;  // c centre, 1 / 2 the sole's front / back point, a ankle, k knee
-  };
-
-  const auto where = [&](const Point& p, std::string& frame, Eigen::Vector3d& offset, double& r) {
-    const std::string s(side[p.side]);
-    frame = s + (p.what == 'k' ? "_knee_joint" : "_ankle_roll_joint");
-    r = p.what == 'k' ? 0.075 : 0.05;
-    offset = Eigen::Vector3d::Zero();
-    if (p.what == 'c' || p.what == '1' || p.what == '2') {
-      offset = centre[p.side];
-    }
+  const rtc::mpc::SelfCollisionConfig& sc = c.self_collision;
+  ASSERT_NE(sc.capsules, nullptr);
+  ASSERT_TRUE(sc.capsules->FindPairGroup("foot_foot").has_value());
+  const auto& shapes = sc.capsules->Spec().capsules;
+  for (std::size_t s = 0; s < 2; ++s) {
     // 0.6 of the sole's half length, not of the CoP rectangle (a bound inside the sole).
-    if (p.what == '1') {
-      offset.x() += 0.6 * kSoleHalfLengthM;
+    const Eigen::Vector3d along(0.6 * kSoleHalfLengthM, 0.0, 0.0);
+    const std::array<std::pair<const char*, Eigen::Vector3d>, 4> balls = {{
+        {"foot_front_", centre[s] + along},
+        {"foot_mid_", centre[s]},
+        {"foot_back_", centre[s] - along},
+        {"ankle_", Eigen::Vector3d::Zero()},
+    }};
+    for (const auto& [stem, want] : balls) {
+      const std::string name = std::string(stem) + side[s][0];
+      const auto it = std::find_if(shapes.begin(), shapes.end(),
+                                   [&name](const auto& shape) { return shape.name == name; });
+      ASSERT_NE(it, shapes.end()) << name;
+      // The link's frame is its parent joint's, where `centre` was read.
+      const std::string joint = std::string(side[s]) + "_ankle_roll_joint";
+      const std::string link = std::string(side[s]) + "_ankle_roll_link";
+      EXPECT_EQ(it->link, link) << name;
+      const pinocchio::Frame& fl = model_.frames[model_.getFrameId(link)];
+      const pinocchio::Frame& fj = model_.frames[model_.getFrameId(joint)];
+      EXPECT_TRUE(fj.placement.actInv(fl.placement).isIdentity(1e-12)) << name;
+      EXPECT_LE((it->p0 - want).cwiseAbs().maxCoeff(), 1e-12) << name;
+      EXPECT_EQ(it->p0, it->p1) << name << ": a ball";
+      EXPECT_EQ(it->radius, 0.05) << name;
     }
-    if (p.what == '2') {
-      offset.x() -= 0.6 * kSoleHalfLengthM;
-    }
-  };
-  const std::size_t L = 0;
-  const std::size_t R = 1;
-  const std::array<std::pair<Point, Point>, 16> expect = {{
-      {{L, '1'}, {R, '1'}},
-      {{L, '1'}, {R, '2'}},
-      {{L, '2'}, {R, '1'}},
-      {{L, '2'}, {R, '2'}},
-      {{L, 'c'}, {R, '1'}},
-      {{L, 'c'}, {R, '2'}},
-      {{R, 'c'}, {L, '1'}},
-      {{R, 'c'}, {L, '2'}},
-      {{L, 'c'}, {R, 'c'}},
-      {{L, 'k'}, {R, 'k'}},
-      {{L, 'c'}, {R, 'a'}},
-      {{L, '1'}, {R, 'a'}},
-      {{L, '2'}, {R, 'a'}},
-      {{R, 'c'}, {L, 'a'}},
-      {{R, '1'}, {L, 'a'}},
-      {{R, '2'}, {L, 'a'}},
-  }};
-  ASSERT_EQ(c.collision_pairs.size(), expect.size());
-  for (std::size_t i = 0; i < expect.size(); ++i) {
-    const rtc::mpc::SpherePair& got = c.collision_pairs[i];
-    std::string fa;
-    std::string fb;
-    Eigen::Vector3d oa;
-    Eigen::Vector3d ob;
-    double ra = 0.0;
-    double rb = 0.0;
-    where(expect[i].first, fa, oa, ra);
-    where(expect[i].second, fb, ob, rb);
-    EXPECT_EQ(got.frame_a, model_.getFrameId(fa)) << "pair " << i;
-    EXPECT_EQ(got.frame_b, model_.getFrameId(fb)) << "pair " << i;
-    EXPECT_LE((got.offset_a - oa).cwiseAbs().maxCoeff(), 1e-12) << "pair " << i;
-    EXPECT_LE((got.offset_b - ob).cwiseAbs().maxCoeff(), 1e-12) << "pair " << i;
-    EXPECT_EQ(got.radius_a, ra) << "pair " << i;
-    EXPECT_EQ(got.radius_b, rb) << "pair " << i;
   }
 }
 

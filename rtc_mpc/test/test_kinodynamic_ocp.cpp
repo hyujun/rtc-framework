@@ -73,7 +73,6 @@ namespace {
 
 namespace tu = rtc::mpc::test_utils;
 using rtc::mpc::CapsuleBarrierCost;
-using rtc::mpc::CollisionBarrierCost;
 using rtc::mpc::ContactConeBarrierCost;
 using rtc::mpc::ContactTrackingResidual;
 using rtc::mpc::ContactWrenchConeResidual;
@@ -361,29 +360,14 @@ const std::vector<std::pair<const char*, std::vector<const char*>>>& ConstraintS
       {"friction", {"mu", "grip_force", "regularization", "barrier_mu", "barrier_delta"}},
       {"contact_rectangle", {"x_min", "x_max", "y_min", "y_max", "barrier_mu", "barrier_delta"}},
       {"joint_limits", {"mu", "delta"}},
-      {"collision", {"enabled", "mu", "delta", "pairs"}},
   };
   return kSections;
-}
-
-/// The keys of one collision pair.
-const std::vector<const char*>& PairKeys() {
-  static const std::vector<const char*> kKeys = {"frame_a", "offset_a", "radius_a",
-                                                 "frame_b", "offset_b", "radius_b"};
-  return kKeys;
 }
 
 /// The fixture node with `constraints.<section>.<key>` set to @p v.
 YAML::Node WithConstraint(const char* section, const char* key, const YAML::Node& v) {
   YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
   n["constraints"][section][key] = v;
-  return n;
-}
-
-/// The fixture node with `constraints.collision.pairs[pair].<key>` set to @p v.
-YAML::Node WithPairValue(std::size_t pair, const char* key, const YAML::Node& v) {
-  YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
-  n["constraints"]["collision"]["pairs"][pair][key] = v;
   return n;
 }
 
@@ -401,28 +385,19 @@ TEST_F(KinodynamicOCPTest, EveryConstraintsKeyIsRequired) {
           << section << "." << k << ": null";
     }
   }
-  const std::size_t n_pairs = tu::G1KinodynamicNode()["constraints"]["collision"]["pairs"].size();
-  ASSERT_EQ(n_pairs, 16U);
-  for (const std::size_t pair : {std::size_t{0}, n_pairs - 1}) {
-    for (const char* k : PairKeys()) {
-      YAML::Node n = YAML::Clone(tu::G1KinodynamicNode());
-      n["constraints"]["collision"]["pairs"][pair].remove(k);
-      EXPECT_EQ(Load(n), Err::kMissingKey) << "pair " << pair << "." << k;
-    }
-  }
 }
 
 TEST_F(KinodynamicOCPTest, AnUnknownConstraintsKeyIsRefusedAtEveryLevel) {
   YAML::Node top = YAML::Clone(tu::G1KinodynamicNode());
   top["constraints"]["typo"] = 1.0;
   EXPECT_EQ(Load(top), Err::kUnknownKey) << "constraints";
+  // The sphere-pair barrier the capsule groups replaced: refused, not ignored.
+  YAML::Node old = YAML::Clone(tu::G1KinodynamicNode());
+  old["constraints"]["collision"] = YAML::Load("{enabled: false, mu: 1.0, delta: 1.0, pairs: []}");
+  EXPECT_EQ(Load(old), Err::kUnknownKey) << "constraints.collision";
   for (const auto& section : ConstraintSections()) {
     EXPECT_EQ(Load(WithConstraint(section.first, "typo", YAML::Node(1.0))), Err::kUnknownKey)
         << section.first;
-  }
-  for (const std::size_t pair : {std::size_t{0}, std::size_t{7}, std::size_t{15}}) {
-    EXPECT_EQ(Load(WithPairValue(pair, "typo", YAML::Node(1.0))), Err::kUnknownKey)
-        << "pair " << pair;
   }
 }
 
@@ -430,20 +405,9 @@ TEST_F(KinodynamicOCPTest, ANonFiniteConstraintsValueIsRefused) {
   for (const char* bad : {".nan", ".inf", "-.inf"}) {
     for (const auto& [section, keys] : ConstraintSections()) {
       for (const char* k : keys) {
-        const std::string key(k);
-        if (key == "enabled" || key == "pairs") {
-          continue;
-        }
         EXPECT_EQ(Load(WithConstraint(section, k, YAML::Load(bad))), Err::kNonFinite)
             << section << "." << k << " = " << bad;
       }
-    }
-    for (const char* k : {"radius_a", "radius_b"}) {
-      EXPECT_EQ(Load(WithPairValue(3, k, YAML::Load(bad))), Err::kNonFinite) << k << " " << bad;
-    }
-    const std::string seq = std::string("[0.0, ") + bad + ", 0.0]";
-    for (const char* k : {"offset_a", "offset_b"}) {
-      EXPECT_EQ(Load(WithPairValue(3, k, YAML::Load(seq))), Err::kNonFinite) << k << " " << bad;
     }
   }
 }
@@ -455,7 +419,7 @@ TEST_F(KinodynamicOCPTest, ConstraintsValuesHaveTheirSigns) {
       {"friction", "regularization"},      {"friction", "mu"},
       {"friction", "barrier_mu"},          {"friction", "barrier_delta"},
       {"contact_rectangle", "barrier_mu"}, {"contact_rectangle", "barrier_delta"},
-      {"joint_limits", "delta"},           {"collision", "delta"},
+      {"joint_limits", "delta"},
   };
   for (const auto& [section, key] : positive) {
     EXPECT_EQ(Load(WithConstraint(section, key, YAML::Node(0.0))), Err::kNonPositive)
@@ -466,17 +430,12 @@ TEST_F(KinodynamicOCPTest, ConstraintsValuesHaveTheirSigns) {
   const std::vector<std::pair<const char*, const char*>> non_negative = {
       {"friction", "grip_force"},
       {"joint_limits", "mu"},
-      {"collision", "mu"},
   };
   for (const auto& [section, key] : non_negative) {
     EXPECT_EQ(Load(WithConstraint(section, key, YAML::Node(-1e-9))), Err::kNegativeWeight)
         << section << "." << key << " < 0";
     EXPECT_EQ(Load(WithConstraint(section, key, YAML::Node(0.0))), Err::kNoError)
         << section << "." << key << " = 0";
-  }
-  for (const char* k : {"radius_a", "radius_b"}) {
-    EXPECT_EQ(Load(WithPairValue(5, k, YAML::Node(-0.01))), Err::kNegativeWeight) << k;
-    EXPECT_EQ(Load(WithPairValue(5, k, YAML::Node(0.0))), Err::kNoError) << k;
   }
 }
 
@@ -490,20 +449,6 @@ TEST_F(KinodynamicOCPTest, ARectangleNotContainingItsOriginIsRefused) {
     EXPECT_EQ(Load(WithConstraint("contact_rectangle", k, YAML::Node(0.0))), Err::kInvalidRectangle)
         << k;
   }
-}
-
-TEST_F(KinodynamicOCPTest, AnUnknownCollisionFrameIsRefusedEvenWhenDisabled) {
-  for (const bool enabled : {false, true}) {
-    for (const char* k : {"frame_a", "frame_b"}) {
-      YAML::Node n = WithPairValue(9, k, YAML::Node("no_such_frame"));
-      n["constraints"]["collision"]["enabled"] = enabled;
-      EXPECT_EQ(Load(n), Err::kUnknownFrame) << k << " enabled " << enabled;
-    }
-  }
-  EXPECT_EQ(Load(WithPairValue(0, "frame_a", YAML::Load("[left_knee_joint]"))), Err::kWrongType);
-  EXPECT_EQ(Load(WithPairValue(0, "offset_b", YAML::Load("[0.0, 0.0]"))), Err::kWrongType);
-  EXPECT_EQ(Load(WithConstraint("collision", "enabled", YAML::Node("maybe"))), Err::kWrongType);
-  EXPECT_EQ(Load(WithConstraint("collision", "pairs", YAML::Load("{a: 1}"))), Err::kWrongType);
 }
 
 // A model whose limited one-entry joint has lower ≥ upper.
@@ -534,7 +479,7 @@ TEST_F(KinodynamicOCPTest, TheLoaderLeavesItsInputUnchanged) {
   EXPECT_EQ(a.contact_tracking.swing, b.contact_tracking.swing);
   EXPECT_EQ(a.contact_tracking.stance, b.contact_tracking.stance);
   EXPECT_EQ(a.constraints.friction.mu, b.constraints.friction.mu);
-  EXPECT_EQ(a.constraints.collision_pairs.size(), b.constraints.collision_pairs.size());
+  EXPECT_EQ(a.constraints.joint_limits.delta, b.constraints.joint_limits.delta);
 }
 
 // The six blocks of each phase land on rows 3b … 3b + 2 of the phase's
@@ -576,37 +521,6 @@ TEST_F(KinodynamicOCPTest, LoadsTheConstraintsAsWritten) {
   EXPECT_EQ(c.cop_barrier.delta, 0.03);
   EXPECT_EQ(c.joint_limits.mu, 1200.0);
   EXPECT_EQ(c.joint_limits.delta, 0.1);
-  EXPECT_FALSE(c.collision_enabled);
-  EXPECT_EQ(c.collision.mu, 1500.0);
-  EXPECT_EQ(c.collision.delta, 0.04);
-  const YAML::Node pairs = tu::G1KinodynamicNode()["constraints"]["collision"]["pairs"];
-  ASSERT_EQ(c.collision_pairs.size(), 16U);
-  ASSERT_EQ(pairs.size(), 16U);
-  for (std::size_t i = 0; i < c.collision_pairs.size(); ++i) {
-    const rtc::mpc::SpherePair& p = c.collision_pairs[i];
-    const YAML::Node y = pairs[i];
-    const std::string fa = y["frame_a"].as<std::string>();
-    const std::string fb = y["frame_b"].as<std::string>();
-    ASSERT_TRUE(model_.existFrame(fa)) << fa;
-    ASSERT_TRUE(model_.existFrame(fb)) << fb;
-    EXPECT_EQ(p.frame_a, model_.getFrameId(fa)) << "pair " << i;
-    EXPECT_EQ(p.frame_b, model_.getFrameId(fb)) << "pair " << i;
-    EXPECT_EQ(model_.frames[p.frame_a].name, fa) << "pair " << i;
-    EXPECT_EQ(model_.frames[p.frame_b].name, fb) << "pair " << i;
-    EXPECT_EQ(p.radius_a, y["radius_a"].as<double>()) << "pair " << i;
-    EXPECT_EQ(p.radius_b, y["radius_b"].as<double>()) << "pair " << i;
-    for (int j = 0; j < 3; ++j) {
-      EXPECT_EQ(p.offset_a[j], y["offset_a"][j].as<double>()) << "pair " << i << " a" << j;
-      EXPECT_EQ(p.offset_b[j], y["offset_b"][j].as<double>()) << "pair " << i << " b" << j;
-    }
-  }
-  // Enabled loads the same pairs.
-  YAML::Node on = YAML::Clone(tu::G1KinodynamicNode());
-  on["constraints"]["collision"]["enabled"] = true;
-  KinodynamicOCPConfig cfg_on;
-  ASSERT_EQ(LoadKinodynamicOCPConfig(on, handler_, cfg_on), Err::kNoError);
-  EXPECT_TRUE(cfg_on.constraints.collision_enabled);
-  EXPECT_EQ(cfg_on.constraints.collision_pairs.size(), 16U);
 }
 
 // ── constraints.self_collision ──────────────────────────────────────────────
@@ -624,7 +538,8 @@ TEST_F(KinodynamicOCPTest, AnAbsentSelfCollisionSectionIsOff) {
   EXPECT_EQ(sc.capsules, nullptr);
   EXPECT_TRUE(sc.groups.empty());
   EXPECT_TRUE(sc.capsules_file.empty());
-  EXPECT_TRUE(sc.EnabledGroups().empty());
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kAlways).empty());
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kContactReleased).empty());
   EXPECT_EQ(sc.Describe(), "self_collision: off");
 }
 
@@ -648,7 +563,10 @@ TEST_F(KinodynamicOCPTest, LoadsTheSelfCollisionSectionAsWritten) {
   EXPECT_FALSE(sc.groups[1].enabled);
   EXPECT_EQ(sc.groups[1].barrier.delta, 0.02);
   EXPECT_EQ(sc.groups[1].margin, 0.015);
-  const auto enabled = sc.EnabledGroups();
+  // No activation key: every node.
+  EXPECT_EQ(sc.groups[0].activation, rtc::mpc::CapsuleBarrierActivation::kAlways);
+  EXPECT_TRUE(sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kContactReleased).empty());
+  const auto enabled = sc.EnabledGroups(rtc::mpc::CapsuleBarrierActivation::kAlways);
   ASSERT_EQ(enabled.size(), 1U);
   EXPECT_EQ(enabled[0].name, "arm_torso");
   // The enabled group only, with the spec's pair count.
@@ -704,6 +622,11 @@ TEST_F(KinodynamicOCPTest, TheSelfCollisionSectionRefusesWhatItCannotUse) {
   EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Node(-0.001))), Err::kNegativeWeight);
   EXPECT_EQ(Load(with("arm_torso", "mu", YAML::Load(".nan"))), Err::kNonFinite);
   EXPECT_EQ(Load(with("arm_torso", "margin", YAML::Load(".inf"))), Err::kNonFinite);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("always"))), Err::kNoError);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("contact_released"))), Err::kNoError);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Node("sometimes"))),
+            Err::kUnknownActivation);
+  EXPECT_EQ(Load(with("arm_torso", "activation", YAML::Load("[always]"))), Err::kWrongType);
   // The path: absolute, readable.
   EXPECT_EQ(Load(top("capsules_file", YAML::Node("g1/collision_capsules.yaml"))),
             Err::kRelativeCapsulesPath);
@@ -815,6 +738,48 @@ TEST_F(KinodynamicOCPTest, SelfCollisionAddsTheCapsuleBarrierOnlyWhenAGroupIsEna
     EXPECT_EQ(sc->groups()[0].name, "arm_leg");
     EXPECT_EQ(sc->groups()[0].barrier.delta, 0.02);
     EXPECT_EQ(sc->n_pairs(), static_cast<int>(tu::kArmLegPairs)) << "stage " << k;
+  }
+}
+
+// Groups of two activations: one cost each, with its own groups, key and
+// activation, both bound to the stage's ODE at weight dt. A disabled group
+// adds nothing to either.
+TEST_F(KinodynamicOCPTest, EachActivationGetsItsOwnCapsuleBarrier) {
+  using Activation = rtc::mpc::CapsuleBarrierActivation;
+  const std::string always(KinodynamicOCP::kSelfCollisionCostKey);
+  const std::string released(KinodynamicOCP::kSelfCollisionReleasedCostKey);
+  for (const bool torso_on : {true, false}) {
+    YAML::Node sec = tu::SelfCollisionSection(torso_on, true);
+    sec["groups"]["arm_torso"]["activation"] = "always";
+    sec["groups"]["arm_leg"]["activation"] = "contact_released";
+    KinodynamicOCPConfig cfg;
+    ASSERT_EQ(LoadKinodynamicOCPConfig(WithSelfCollision(sec), handler_, cfg), Err::kNoError);
+    const std::string line = cfg.constraints.self_collision.Describe();
+    EXPECT_NE(line.find("margin 0.015 m, contact_released"), std::string::npos) << line;
+    KinodynamicOCP ocp(cfg);
+    ASSERT_EQ(ocp.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+    for (std::size_t k = 0; k < ocp.problem().stages_.size(); ++k) {
+      auto& stage = *ocp.problem().stages_[k];
+      auto* stack = stage.getCost<CostStack>();
+      ASSERT_NE(stack, nullptr);
+      EXPECT_EQ(stack->size(), torso_on ? 7U : 6U) << "stage " << k;
+      const auto* r = stack->getComponent<CapsuleBarrierCost>(released);
+      ASSERT_NE(r, nullptr) << "stage " << k;
+      EXPECT_EQ(r->activation(), Activation::kContactReleased);
+      EXPECT_EQ(r->bound_ode(), KinodynamicDynamics::OdeOf(stage)) << "stage " << k;
+      ASSERT_EQ(r->groups().size(), 1U);
+      EXPECT_EQ(r->groups()[0].name, "arm_leg");
+      EXPECT_EQ(stack->components_.at(released).second, tu::kKinoDt);
+      ASSERT_EQ(stack->components_.count(always), torso_on ? 1U : 0U);
+      if (torso_on) {
+        const auto* a = stack->getComponent<CapsuleBarrierCost>(always);
+        ASSERT_NE(a, nullptr) << "stage " << k;
+        EXPECT_EQ(a->activation(), Activation::kAlways);
+        EXPECT_EQ(a->bound_ode(), KinodynamicDynamics::OdeOf(stage)) << "stage " << k;
+        ASSERT_EQ(a->groups().size(), 1U);
+        EXPECT_EQ(a->groups()[0].name, "arm_torso");
+      }
+    }
   }
 }
 
@@ -1204,80 +1169,64 @@ std::unique_ptr<HorizonReference> EveryModeHorizon(const rtc::mpc::RobotModelHan
 
 // Every stage, in every mode: no constraint; the tracking residual with the
 // config's weights, bound to the stage's own ODE, its contacts in the phase
-// the mode names; the wrench cone, the joint-limit barrier (and the collision
-// barrier when enabled) in the cost stack at weight dt; nothing terminal.
+// the mode names; the wrench cone and the joint-limit barrier in the cost stack at weight dt;
+// nothing terminal.
 TEST_F(KinodynamicOCPTest, EveryStageHasNoConstraintAndCarriesTheSoftLimits) {
   const int n_limited = JointLimitBarrierCost::CountLimitedJoints(model_);
   EXPECT_EQ(n_limited, 23);
 
-  for (const bool collision : {false, true}) {
-    YAML::Node node = YAML::Clone(tu::G1KinodynamicNode());
-    node["constraints"]["collision"]["enabled"] = collision;
-    KinodynamicOCPConfig cfg;
-    ASSERT_EQ(LoadKinodynamicOCPConfig(node, handler_, cfg), Err::kNoError);
-    KinodynamicOCP ocp(cfg);
-    ASSERT_EQ(ocp.Build(Context(), handler_, {}), OCPBuildError::kNoError);
-    auto& p = ocp.problem();
-    EXPECT_EQ(p.term_cstrs_.size(), 0U) << "a terminal constraint";
-    const std::uint32_t n_modes = 1U << static_cast<unsigned>(handler_.n_contacts());
-    for (std::uint32_t shift = 0; shift < n_modes; ++shift) {
-      const auto h = EveryModeHorizon(handler_, stand_, shift);
-      ASSERT_EQ(ocp.UpdateReferences(Context(h.get())), OCPBuildError::kNoError);
-      for (std::size_t k = 0; k < p.stages_.size(); ++k) {
-        const std::string what = "collision " + std::to_string(collision) + " shift " +
-                                 std::to_string(shift) + " stage " + std::to_string(k);
-        auto& stage = *p.stages_[k];
-        const auto* ode = KinodynamicDynamics::OdeOf(stage);
-        ASSERT_NE(ode, nullptr) << what;
-        const std::uint32_t mode = h->stages[k].mode;
-        for (int c = 0; c < handler_.n_contacts(); ++c) {
-          EXPECT_EQ(ode->contact_states_[static_cast<std::size_t>(c)], ((mode >> c) & 1U) != 0U)
-              << what;
-        }
-        EXPECT_EQ(stage.numConstraints(), 0U) << what;
-        EXPECT_EQ(stage.nc(), 0) << what;
-
-        auto* stack = stage.getCost<CostStack>();
-        ASSERT_NE(stack, nullptr) << what;
-        const auto* track = stack->getComponent<QuadResidualCost>(
-            std::string(KinodynamicOCP::kContactTrackingCostKey));
-        ASSERT_NE(track, nullptr) << what;
-        const auto* residual = track->getResidual<ContactTrackingResidual>();
-        ASSERT_NE(residual, nullptr) << what;
-        EXPECT_EQ(residual->bound_ode(), ode) << what;
-        EXPECT_EQ(residual->weights().swing, cfg.contact_tracking.swing) << what;
-        EXPECT_EQ(residual->weights().stance, cfg.contact_tracking.stance) << what;
-        EXPECT_EQ(track->weights_, Eigen::MatrixXd::Identity(residual->nr, residual->nr)) << what;
-        for (int c = 0; c < handler_.n_contacts(); ++c) {
-          EXPECT_EQ(residual->stance(c), ((mode >> c) & 1U) != 0U) << what << " contact " << c;
-        }
-        const std::string cone_key(KinodynamicOCP::kContactConeCostKey);
-        const auto* cone = stack->getComponent<ContactConeBarrierCost>(cone_key);
-        ASSERT_NE(cone, nullptr) << what;
-        EXPECT_EQ(cone->bound_ode(), ode) << what;
-        EXPECT_EQ(cone->residual().friction().mu, cfg.constraints.friction.mu) << what;
-        EXPECT_EQ(cone->friction_barrier().mu, cfg.constraints.friction_barrier.mu) << what;
-        EXPECT_EQ(cone->friction_barrier().delta, cfg.constraints.friction_barrier.delta) << what;
-        EXPECT_EQ(cone->cop_barrier().mu, cfg.constraints.cop_barrier.mu) << what;
-        EXPECT_EQ(cone->cop_barrier().delta, cfg.constraints.cop_barrier.delta) << what;
-        EXPECT_EQ(stack->components_.at(cone_key).second, tu::kKinoDt) << what;
-        const std::string jl_key(KinodynamicOCP::kJointLimitCostKey);
-        const std::string col_key(KinodynamicOCP::kCollisionCostKey);
-        const auto* jl = stack->getComponent<JointLimitBarrierCost>(jl_key);
-        ASSERT_NE(jl, nullptr) << what;
-        EXPECT_EQ(jl->n_joints(), n_limited) << what;
-        EXPECT_EQ(stack->components_.at(jl_key).second, tu::kKinoDt) << what;
-        const bool has_collision = stack->components_.find(col_key) != stack->components_.end();
-        EXPECT_EQ(has_collision, collision) << what;
-        EXPECT_EQ(stack->size(), collision ? 6U : 5U) << what;
-        if (has_collision) {
-          const auto* col = stack->getComponent<CollisionBarrierCost>(col_key);
-          ASSERT_NE(col, nullptr) << what;
-          EXPECT_EQ(col->n_pairs(), 16) << what;
-          EXPECT_EQ(col->bound_ode(), ode) << what;
-          EXPECT_EQ(stack->components_.at(col_key).second, tu::kKinoDt) << what;
-        }
+  const KinodynamicOCPConfig& cfg = cfg_;
+  KinodynamicOCP ocp(cfg);
+  ASSERT_EQ(ocp.Build(Context(), handler_, {}), OCPBuildError::kNoError);
+  auto& p = ocp.problem();
+  EXPECT_EQ(p.term_cstrs_.size(), 0U) << "a terminal constraint";
+  const std::uint32_t n_modes = 1U << static_cast<unsigned>(handler_.n_contacts());
+  for (std::uint32_t shift = 0; shift < n_modes; ++shift) {
+    const auto h = EveryModeHorizon(handler_, stand_, shift);
+    ASSERT_EQ(ocp.UpdateReferences(Context(h.get())), OCPBuildError::kNoError);
+    for (std::size_t k = 0; k < p.stages_.size(); ++k) {
+      const std::string what = "shift " + std::to_string(shift) + " stage " + std::to_string(k);
+      auto& stage = *p.stages_[k];
+      const auto* ode = KinodynamicDynamics::OdeOf(stage);
+      ASSERT_NE(ode, nullptr) << what;
+      const std::uint32_t mode = h->stages[k].mode;
+      for (int c = 0; c < handler_.n_contacts(); ++c) {
+        EXPECT_EQ(ode->contact_states_[static_cast<std::size_t>(c)], ((mode >> c) & 1U) != 0U)
+            << what;
       }
+      EXPECT_EQ(stage.numConstraints(), 0U) << what;
+      EXPECT_EQ(stage.nc(), 0) << what;
+
+      auto* stack = stage.getCost<CostStack>();
+      ASSERT_NE(stack, nullptr) << what;
+      const auto* track = stack->getComponent<QuadResidualCost>(
+          std::string(KinodynamicOCP::kContactTrackingCostKey));
+      ASSERT_NE(track, nullptr) << what;
+      const auto* residual = track->getResidual<ContactTrackingResidual>();
+      ASSERT_NE(residual, nullptr) << what;
+      EXPECT_EQ(residual->bound_ode(), ode) << what;
+      EXPECT_EQ(residual->weights().swing, cfg.contact_tracking.swing) << what;
+      EXPECT_EQ(residual->weights().stance, cfg.contact_tracking.stance) << what;
+      EXPECT_EQ(track->weights_, Eigen::MatrixXd::Identity(residual->nr, residual->nr)) << what;
+      for (int c = 0; c < handler_.n_contacts(); ++c) {
+        EXPECT_EQ(residual->stance(c), ((mode >> c) & 1U) != 0U) << what << " contact " << c;
+      }
+      const std::string cone_key(KinodynamicOCP::kContactConeCostKey);
+      const auto* cone = stack->getComponent<ContactConeBarrierCost>(cone_key);
+      ASSERT_NE(cone, nullptr) << what;
+      EXPECT_EQ(cone->bound_ode(), ode) << what;
+      EXPECT_EQ(cone->residual().friction().mu, cfg.constraints.friction.mu) << what;
+      EXPECT_EQ(cone->friction_barrier().mu, cfg.constraints.friction_barrier.mu) << what;
+      EXPECT_EQ(cone->friction_barrier().delta, cfg.constraints.friction_barrier.delta) << what;
+      EXPECT_EQ(cone->cop_barrier().mu, cfg.constraints.cop_barrier.mu) << what;
+      EXPECT_EQ(cone->cop_barrier().delta, cfg.constraints.cop_barrier.delta) << what;
+      EXPECT_EQ(stack->components_.at(cone_key).second, tu::kKinoDt) << what;
+      const std::string jl_key(KinodynamicOCP::kJointLimitCostKey);
+      const auto* jl = stack->getComponent<JointLimitBarrierCost>(jl_key);
+      ASSERT_NE(jl, nullptr) << what;
+      EXPECT_EQ(jl->n_joints(), n_limited) << what;
+      EXPECT_EQ(stack->components_.at(jl_key).second, tu::kKinoDt) << what;
+      EXPECT_EQ(stack->size(), 5U) << what;
     }
   }
 }

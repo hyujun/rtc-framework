@@ -172,34 +172,42 @@
 # faster under the estimator, every other walk as before (sim lock-step,
 # #1266). As hard rows
 # those two stall a walking window: the solver drops the rear foot's normal
-# force of a double-support node to zero. The joint-limit and foot / knee
-# collision barriers are the reference's (its code's piecewise-polynomial
-# form; mu from its task). Collision delta is 0.06 (the reference's 0.04):
+# force of a double-support node to zero. The joint-limit and foot barriers
+# are the reference's (its code's piecewise-polynomial form; mu from its
+# task). The feet's delta (foot_foot, below) is 0.06 (the reference's 0.04):
 # nothing else in either layer holds the feet apart, and a planned pair
 # settles about 0.015 – 0.02 m inside delta, so the barrier's reach sets the
 # planned touchdown spacing — at 0.04 straight walking stepped 0.10 m apart
 # (standing 0.24) and the touchdowns just after a yaw-rate step came close to
 # crossing; 0.06 steps about 0.13 apart. 0.08 widened more but, with the
 # hip_yaw weight, drifted backwards in stepping in place past its gate (sim
-# walk evaluation, 2026-11-28). The 16 sphere pairs are its foot centre, the
-# two points ±0.054 (0.6 of its half length) along the sole and the ankle (r 0.05), and the knees
-# (r 0.075), in the ankle-roll / knee joint frames; collision ships on (W8-F05).
+# walk evaluation, 2026-11-28; W8-F05).
 #
-# self_collision: the capsule-pair barrier (the arms #1312, the legs #1329), a
-# second collision term beside the sphere pairs above. capsules_file is the
-# capsule spec under the share config dir (the controller resolves it; rtc_mpc
-# takes it absolute); its `pair_groups` name the pairs. arm_torso is an arm
-# against the trunk and the base body; arm_leg an arm against the same-side
-# hip and thigh; leg_leg a shank against the other leg's thigh, and the two
-# shanks.
-# Unlike the foot / knee pairs it is evaluated on every node, in every contact
-# mode (standing included). Per enabled group the cost is the barrier
-# B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
-# over the group's pairs and multiplied by dt (a running cost, no terminal
-# cost); it is zero while every pair keeps d >= margin + delta. A group listed
-# but disabled adds nothing — the OCP is the one without the section — yet is
-# still checked against the spec at load. The controller logs the groups
-# that are on, with their pair counts, once at configure.
+# self_collision: the capsule-pair barrier (the arms #1312, the legs #1329, the
+# feet #1332). capsules_file is the capsule spec under the share config dir
+# (the controller resolves it; rtc_mpc takes it absolute); its `pair_groups`
+# name the pairs. arm_torso is an arm against the trunk and the base body;
+# arm_leg an arm against the same-side hip and thigh; leg_leg a shank against
+# the other leg's thigh, and the two shanks.
+# These three are evaluated on every node, in every contact mode (standing
+# included). foot_foot is the reference's foot pairs, 15 of balls (capsules of
+# zero length, r 0.05): the foot centre and the two points ±0.054 (0.6 of the
+# sole's half length) along the sole against the other foot's three and its
+# ankle. Its activation is `contact_released`: only a node with a contact out
+# of stance, since the feet land inside the band. The reference's knee pair
+# (balls of r 0.075) is left out: leg_leg covers the knees, and that pair
+# mostly pushed the legs apart. Without it (sim lock-step, 2026-12-26, #1332)
+# straight walking lands 9 – 10 mm narrower (past the 5 mm gate registered for
+# it; accepted by decision), the feet stay as far apart as before (closest
+# 0.056 m, on the links) and the shanks come to 0.074 m (from 0.087). Under a
+# 0.1 s side push of 60 and 75 N to either side no walk was lost and the legs
+# stayed 0.021 m or more apart (0.032 with it). Per enabled group the cost is
+# the barrier B(h; mu, delta) on h = d - margin, d the signed capsule distance,
+# summed over the group's pairs and multiplied by dt (a running cost, no
+# terminal cost); it is zero while every pair keeps d >= margin + delta. A
+# group listed but disabled adds nothing — the OCP is the one without the
+# section — yet is still checked against the spec at load. The controller logs
+# the groups that are on, with their pair counts, once at configure.
 # Both ship on, arm_torso delta 0.02 and arm_leg 0.04, with the arms'
 # joint_accelerations at 1e-3 (20 × the reference structure's 5e-5). Against
 # the section off, paired over 16 cells (eight slope · step cells, flat, the
@@ -217,20 +225,20 @@
 # there for seconds; at 0.02 it converges. With 0.02 the walking reference
 # posture (reference.yaml q_default) is inside arm_torso's band, so the cost
 # is not zero there: it holds the upper arms slightly out while standing.
-# leg_leg (#1329): the sphere pairs above know the knees only as two balls at
-# the joints, and nothing told the plan that a swing shank cannot pass through
-# the stance thigh. delta 0.04 is outside the flat walk: on the shipped walk,
-# the turn in place and the slow walk the three pairs stay 0.062 m apart or
-# more on these shapes (0.078 on the links' hulls; sim lock-step, 2026-12-24),
-# so the group costs nothing there. Against the group off, paired over 28
-# cells in one batch (eight flat walks, eight pushes the walk recovers from,
-# twelve it falls to; sim walk evaluation, lock-step, 2026-12-24, gates
-# registered before it on #1329): the flat walks kept their tracking (within
-# 0.004 of the command ratio), per-foot landing spacing (within 5 mm) and
-# solve failures, plan holds and rejects (none); only the right side step came
-# inside the band (2 % of its ticks, closest 0.036 m). No push was lost to it,
-# and the one recovered push whose shank touched the other thigh with it off
-# stopped 0.005 m short with it on.
+# leg_leg (#1329): with the knees known only as two balls at the joints,
+# nothing told the plan that a swing shank cannot pass through the stance
+# thigh. delta 0.04 is outside the flat walk: on the shipped walk, the turn in
+# place and the slow walk the three pairs stay 0.062 m apart or more on these
+# shapes (0.078 on the links' hulls; sim lock-step, 2026-12-24), so the group
+# costs nothing there. Against the group off, paired over 28 cells in one batch
+# (eight flat walks, eight pushes the walk recovers from, twelve it falls to;
+# sim walk evaluation, lock-step, 2026-12-24, gates registered before it on
+# #1329): the flat walks kept their tracking (within 0.004 of the command
+# ratio), per-foot landing spacing (within 5 mm) and solve failures, plan holds
+# and rejects (none); only the right side step came inside the band (2 % of its
+# ticks, closest 0.036 m). No push was lost to it, and the one recovered push
+# whose shank touched the other thigh with it off stopped 0.005 m short with it
+# on.
 # What it does not do: in the twelve pushes the walk falls to, the shank –
 # thigh overlap stayed (3 – 7 mm on the links, in every cell, as with it off)
 # and the fall came at the same time. The plans of the first four solves after
@@ -464,46 +472,11 @@ locomotion_controller:
           barrier_mu: 0.06           # [N·m]; the reference's is 0.6 (the comment above)
           barrier_delta: 0.03        # [N·m]
         joint_limits: {mu: 1200.0, delta: 0.1}
-        collision:
-          enabled: true
-          mu: 1500.0
-          delta: 0.06                # [m] (the reference's 0.04; see the header)
-          pairs:
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.089, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.089, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.089, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [-0.019, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.089, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [-0.019, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.089, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [-0.019, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: right_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: left_ankle_roll_joint, offset_b: [0.089, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: right_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: left_ankle_roll_joint, offset_b: [-0.019, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.035, 0.0, -0.035], radius_b: 0.05}
-          - {frame_a: left_knee_joint, offset_a: [0.0, 0.0, 0.0], radius_a: 0.075,
-             frame_b: right_knee_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.075}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [0.089, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
-          - {frame_a: left_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
-             frame_b: right_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
-          - {frame_a: right_ankle_roll_joint, offset_a: [0.035, 0.0, -0.035], radius_a: 0.05,
-             frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
-          - {frame_a: right_ankle_roll_joint, offset_a: [0.089, 0.0, -0.035], radius_a: 0.05,
-             frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
-          - {frame_a: right_ankle_roll_joint, offset_a: [-0.019, 0.0, -0.035], radius_a: 0.05,
-             frame_b: left_ankle_roll_joint, offset_b: [0.0, 0.0, 0.0], radius_b: 0.05}
         self_collision:
           capsules_file: "g1_p1b/collision_capsules.yaml"   # under the share config dir
           groups:
             arm_torso: {enabled: true, mu: 1500.0, delta: 0.02, margin: 0.0}
             arm_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
             leg_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
+            foot_foot:
+              {enabled: true, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}

@@ -47,8 +47,11 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "set with constraints.contact.soft_axes (g1_loco only, #1300)",
         "whole_body_qp.constraints.joint_limit.viability_acceleration": "optional (absent = "
         "the one-tick joint box); evaluated on g1_loco only (#1300)",
-        "mpc.kinodynamic.constraints.self_collision": "the walking MPC's capsule-pair "
-        "barrier reads g1's capsule spec; b7 has no capsule spec yet (#1312)",
+        "mpc.kinodynamic.constraints.self_collision.groups.arm_torso": "b7's capsule spec "
+        "has the foot and knee groups only; no arm shapes are fitted for it (#1312)",
+        "mpc.kinodynamic.constraints.self_collision.groups.arm_leg": "as arm_torso (#1312)",
+        "mpc.kinodynamic.constraints.self_collision.groups.leg_leg": "b7's capsule spec has "
+        "no thigh or shank shapes (#1329)",
         "contact_observation.support_hold": "optional (absent = off); the support hold "
         "needs contact_observation.late, which b7_loco keeps off (#1300)",
         "step_timing": "optional (absent = off); the rule needs every gait event on the "
@@ -56,7 +59,10 @@ ONLY_IN: dict[str, dict[str, str]] = {
         "stand_step": "optional (absent = off); the support region and the step's timing "
         "were measured on g1_loco only (#1325)",
     },
-    "b7_loco": {},
+    "b7_loco": {
+        "mpc.kinodynamic.constraints.self_collision.groups.knee_knee": "the knees are leg_leg's on "
+        "g1_loco; b7's spec has no such group (#1332)",
+    },
 }
 
 
@@ -153,9 +159,43 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
     # the joints the plan may move by name exist in the body
     for entry in tree["reference"]["arm_swing"]["joints"]:
         assert entry["name"] in body, entry
-    for pair in tree["mpc"]["kinodynamic"]["constraints"]["collision"]["pairs"]:
-        for frame in (pair["frame_a"], pair["frame_b"]):
-            assert frame in body, pair
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_foot_and_knee_groups_are_mirrored_balls(profile):
+    # No test has b7_loco's model, so its spec is checked here: every shape a ball (p0 == p1), the
+    # right side the left one's mirror image, and exactly the pairs that hold the feet apart.
+    _, tree = _load(profile)
+    section = tree["mpc"]["kinodynamic"]["constraints"]["self_collision"]
+    with open(os.path.join(SHARE, "config", section["capsules_file"])) as stream:
+        spec = yaml.safe_load(stream)["collision_capsules"]
+    shapes = {c["name"]: c for c in spec["capsules"]}
+    sole = ("foot_front", "foot_mid", "foot_back")
+    expected = {frozenset((f"{a}_l", f"{b}_r")) for a in sole for b in sole}
+    expected |= {frozenset((f"{a}_{s}", f"ankle_{o}")) for a in sole for s, o in ("lr", "rl")}
+    pairs = spec["pair_groups"]["foot_foot"]
+    assert len(pairs) == len(expected)
+    assert set(map(frozenset, pairs)) == expected
+    groups = ["foot_foot"]
+    # The knees are the leg_leg group's where there is one; a spec without it needs the ball pair.
+    assert ("knee_knee" in section["groups"]) is ("leg_leg" not in section["groups"])
+    if "knee_knee" in section["groups"]:
+        assert spec["pair_groups"]["knee_knee"] == [["knee_l", "knee_r"]]
+        groups.append("knee_knee")
+    for group in groups:
+        assert section["groups"][group]["enabled"] is True, group
+        assert section["groups"][group]["activation"] == "contact_released", group
+        for name in {n for pair in spec["pair_groups"][group] for n in pair}:
+            shape = shapes[name]
+            assert shape["p0"] == shape["p1"], name
+            stem, side = name.rsplit("_", 1)
+            assert shape["link"].startswith({"l": "left_", "r": "right_"}[side]), name
+            other = shapes[stem + {"l": "_r", "r": "_l"}[side]]
+            x, y, z = shape["p0"]
+            assert other["p0"] == [x, -y, z], name
+            assert other["radius"] == shape["radius"], name
+    front, mid, back = (shapes[f"{a}_l"]["p0"][0] for a in sole)
+    assert back < mid < front
 
 
 @pytest.mark.parametrize("profile", PROFILES)

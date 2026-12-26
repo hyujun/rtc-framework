@@ -80,6 +80,17 @@ collision_capsules:
     - {name: shank_l, link: left_knee_link, p0: [0.0018, 0.0159, -0.2558], p1: [0.0102, 0.0045, -0.0138], radius: 0.0574}
     - {name: thigh_in_r, link: right_hip_yaw_link, p0: [-0.0256, 0.0008, -0.0937], p1: [-0.0765, 0.0067, -0.1722], radius: 0.0548}
     - {name: shank_r, link: right_knee_link, p0: [0.0018, -0.0159, -0.2558], p1: [0.0102, -0.0045, -0.0138], radius: 0.0574}
+    # Foot balls (#1332), read only through the `foot_foot` group: capsules of
+    # zero length (p0 == p1), three points along the sole (front, mid, back)
+    # and the ankle. They do not bound the meshes.
+    - {name: foot_front_l, link: left_ankle_roll_link, p0: [0.089, 0.0, -0.035], p1: [0.089, 0.0, -0.035], radius: 0.05}
+    - {name: foot_mid_l, link: left_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
+    - {name: foot_back_l, link: left_ankle_roll_link, p0: [-0.019, 0.0, -0.035], p1: [-0.019, 0.0, -0.035], radius: 0.05}
+    - {name: ankle_l, link: left_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
+    - {name: foot_front_r, link: right_ankle_roll_link, p0: [0.089, 0.0, -0.035], p1: [0.089, 0.0, -0.035], radius: 0.05}
+    - {name: foot_mid_r, link: right_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
+    - {name: foot_back_r, link: right_ankle_roll_link, p0: [-0.019, 0.0, -0.035], p1: [-0.019, 0.0, -0.035], radius: 0.05}
+    - {name: ankle_r, link: right_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
   pairs:
     # P_A — arm against arm
     - [l_upper, r_upper]
@@ -134,6 +145,9 @@ collision_capsules:
   # thigh. leg_leg (#1329): a shank against the other leg's thigh, and the two
   # shanks; it binds only on a model whose legs move (on the fixed-base
   # manipulation model both links of each pair are fixed to the base).
+  # foot_foot (#1332): a foot's three sole points against the other foot's three
+  # and its ankle (no ankle – ankle pair); it too binds only on a model whose
+  # legs move.
   pair_groups:
     arm_torso:
       - [upper_l, trunk_l]
@@ -163,3 +177,19 @@ collision_capsules:
       - [shank_l, thigh_in_r]
       - [shank_r, thigh_in_l]
       - [shank_l, shank_r]
+    foot_foot:
+      - [foot_front_l, foot_front_r]
+      - [foot_front_l, foot_back_r]
+      - [foot_back_l, foot_front_r]
+      - [foot_back_l, foot_back_r]
+      - [foot_mid_l, foot_front_r]
+      - [foot_mid_l, foot_back_r]
+      - [foot_front_l, foot_mid_r]
+      - [foot_back_l, foot_mid_r]
+      - [foot_mid_l, foot_mid_r]
+      - [foot_mid_l, ankle_r]
+      - [foot_front_l, ankle_r]
+      - [foot_back_l, ankle_r]
+      - [foot_mid_r, ankle_l]
+      - [foot_front_r, ankle_l]
+      - [foot_back_r, ankle_l]

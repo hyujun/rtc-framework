@@ -1,16 +1,20 @@
 // locomotion_controller.mpc.kinodynamic.constraints.self_collision (g1_loco): the shipped section,
 // through the controller's path helper, on the walking MPC's model (loco::BuildBodyModel, hands
-// locked). Every listed group binds with exactly the spec's pair count; every group ships on
-// (#1312, #1329) and the OCP then carries the "self_collision" cost on every stage, none with all
-// groups off. At reference.q_default no pair is in contact and arm_leg / leg_leg are clear of their
-// bands (each alone costs exactly zero); arm_torso's delta reaches into the posture (#1312), so the
-// shipped cost there is finite, non-negative and pushes the pairs apart. With the hip rolls turned
-// in, leg_leg alone costs and pushes the legs apart. Skips without the g1_loco test model. No ROS
-// node.
+// locked). Every listed group binds with exactly the spec's pair count; the arm, leg and foot
+// groups ship on (#1312, #1329, #1332), and the OCP then carries the
+// "self_collision" cost on every stage, none with all groups off. At reference.q_default no pair is
+// in contact and arm_leg / leg_leg are clear of their bands (each alone costs exactly zero);
+// arm_torso's delta reaches into the posture (#1312), so the shipped cost there is finite,
+// non-negative and pushes the pairs apart. With the hip rolls turned in, leg_leg alone costs and
+// pushes the legs apart. foot_foot is the barrier summed over the distances of the ball
+// centres, computed here from the model, and zero in full stance (#1332). Skips without the g1_loco
+// test model. No ROS node.
 #include "integrated_bringup/controllers/locomotion/humanoid_model_config.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_controller_manager/controller_config_loader.hpp"
+#include "rtc_mpc/dynamics/kinodynamic_dynamics.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/ocp/barrier_costs.hpp"
 #include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
@@ -24,6 +28,7 @@
 #pragma GCC diagnostic ignored "-Wsign-conversion"
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include <Eigen/Core>
+#include <aligator/core/stage-data.hpp>
 #include <aligator/core/stage-model.hpp>
 #include <aligator/modelling/costs/sum-of-costs.hpp>
 #include <pinocchio/algorithm/joint-configuration.hpp>
@@ -37,10 +42,14 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -156,7 +165,7 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedSectionResolvesItsSpecPathAndBindsE
   const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
   ASSERT_NE(sc.capsules, nullptr);
   EXPECT_EQ(sc.capsules_file.front(), '/');
-  ASSERT_EQ(sc.groups.size(), 3U);  // arm_torso, arm_leg, leg_leg
+  ASSERT_EQ(sc.groups.size(), 4U);  // arm_torso, arm_leg, leg_leg, foot_foot
   for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
     const auto index = sc.capsules->FindPairGroup(g.name);
     ASSERT_TRUE(index.has_value()) << g.name;
@@ -177,7 +186,11 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedGroupsAreOnAndTheReferencePostureIs
   ASSERT_NE(sc.capsules, nullptr);
   EXPECT_TRUE(sc.any_enabled);
   for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
-    EXPECT_TRUE(g.enabled) << g.name << ": every group ships on (#1312, #1329)";
+    EXPECT_TRUE(g.enabled) << g.name;
+    // The feet land inside their band: acting in full stance would push the planted feet apart.
+    EXPECT_EQ(g.activation, g.name == "foot_foot" ? mpc::CapsuleBarrierActivation::kContactReleased
+                                                  : mpc::CapsuleBarrierActivation::kAlways)
+        << g.name;
   }
   const Eigen::VectorXd q = WalkingReference();
   rub::CapsuleWorkspace::BindOptions opt;
@@ -255,7 +268,9 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
 
   // At the reference posture: finite, non-negative, and a short step down the gradient moves the
   // closest pair apart (pushes, not pulls); inside arm_torso's band, so the gradient is non-zero.
-  const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision.groups.size());
+  const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision
+                                            .EnabledGroups(mpc::CapsuleBarrierActivation::kAlways)
+                                            .size());
   ASSERT_NE(d, nullptr);
   EXPECT_TRUE(std::isfinite(d->value_));
   EXPECT_GE(d->value_, 0.0);
@@ -341,6 +356,106 @@ TEST_F(LocomotionMpcSelfCollision, LegLegCostsAndPushesApartWhereTheLegsCloseIn)
   ASSERT_GT(g_q.norm(), 0.0);
   const Eigen::VectorXd q_step = pinocchio::integrate(*model_, q, (-1e-3 / g_q.norm()) * g_q);
   EXPECT_GT(MinGroupDistance(sc, q_step, {"leg_leg"}), MinGroupDistance(sc, q, {"leg_leg"}));
+}
+
+// The shipped foot group against the sum it stands for: B(h) over each pair of ball centres,
+// h = |p_a - p_b| - r_a - r_b, placed by the model here, and its central differences.
+TEST_F(LocomotionMpcSelfCollision, TheFootGroupIsTheBarrierOnTheBallDistances) {
+  const mpc::KinodynamicOCPConfig cfg =
+      Load(WithGroups([](const std::string& name) { return name == "foot_foot"; }));
+  const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
+  const auto feet = std::find_if(sc.groups.begin(), sc.groups.end(),
+                                 [](const auto& g) { return g.name == "foot_foot"; });
+  ASSERT_NE(feet, sc.groups.end());
+  const auto ocp = BuildOcp(cfg, handler_);
+  ASSERT_NE(ocp, nullptr);
+  auto& stage = *ocp->problem().stages_.front();
+  const auto* cost =
+      stage.getCost<aligator::CostStackTpl<double>>()->getComponent<mpc::CapsuleBarrierCost>(
+          std::string(mpc::KinodynamicOCP::kSelfCollisionReleasedCostKey));
+  ASSERT_NE(cost, nullptr);
+  auto data = cost->createData();
+
+  // The pairs by name from the bound workspace; the placements from the model.
+  rub::CapsuleWorkspace::BindOptions opt;
+  opt.base_pairs = false;
+  opt.pair_groups = {"foot_foot"};
+  rub::CapsuleWorkspace ws;
+  ASSERT_EQ(ws.Bind(sc.capsules, *model_, opt), rub::CapsuleBindStatus::kOk) << ws.BindError();
+  ASSERT_EQ(ws.NumSelfPairs(), 15U);
+  pinocchio::Data pd(*model_);
+  const auto ball = [&](std::size_t capsule) -> Eigen::Vector3d {
+    const auto& c = sc.capsules->Spec().capsules[capsule];
+    return pd.oMf[model_->getFrameId(c.link)].act(c.p0);
+  };
+  double h_min = 0.0;
+  const auto expected = [&](const Eigen::VectorXd& q) {
+    pinocchio::framesForwardKinematics(*model_, pd, q);
+    double v = 0.0;
+    h_min = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < ws.NumSelfPairs(); ++i) {
+      const rub::CapsulePairInfo& p = ws.Pair(i);
+      const auto& shapes = sc.capsules->Spec().capsules;
+      const double h = (ball(p.capsule_a) - ball(p.capsule_b)).norm() - shapes[p.capsule_a].radius -
+                       shapes[p.capsule_b].radius - feet->margin;
+      h_min = std::min(h_min, h);
+      v += feet->barrier.Value(h);
+    }
+    return v;
+  };
+
+  mpc::KinodynamicDynamics dyn;
+  ASSERT_EQ(dyn.Init(handler_), mpc::KinodynamicError::kNoError);
+  const Eigen::VectorXd u = Eigen::VectorXd::Zero(handler_.nu());
+  const auto left = model_->idx_qs[model_->getJointId("left_hip_roll_joint")];
+  const auto right = model_->idx_qs[model_->getJointId("right_hip_roll_joint")];
+  std::mt19937 rng(1332);  // NOLINT(*-magic-numbers) — a fixed draw
+  std::normal_distribution<double> normal;
+  std::uniform_real_distribution<double> inward(0.0, 0.25);
+  int in_band = 0;
+  int overlapping = 0;
+  for (int n = 0; n < 300; ++n) {
+    // Near, wide and far around the walking reference, the hips rolled in to bring the feet close.
+    const double sigma = std::array<double, 3>{0.05, 0.15, 0.4}[static_cast<std::size_t>(n % 3)];
+    Eigen::VectorXd dq(model_->nv);
+    for (Eigen::Index i = 0; i < model_->nv; ++i) {
+      dq[i] = sigma * normal(rng);
+    }
+    Eigen::VectorXd q = pinocchio::integrate(*model_, WalkingReference(), dq);
+    const double roll = inward(rng);
+    q[left] -= roll;
+    q[right] += roll;
+    Eigen::VectorXd x = Eigen::VectorXd::Zero(model_->nq + model_->nv);
+    x.head(model_->nq) = q;
+    const double want = expected(q);
+    in_band += h_min < feet->barrier.delta ? 1 : 0;
+    overlapping += h_min < 0.0 ? 1 : 0;
+    for (std::uint32_t mode = 0; mode < dyn.n_modes(); ++mode) {
+      ASSERT_TRUE(dyn.SetMode(*mpc::KinodynamicDynamics::OdeOf(stage), mode));
+      cost->evaluate(x, u, *data);
+      cost->computeGradients(x, u, *data);
+      if (mode == dyn.n_modes() - 1U) {  // full stance
+        ASSERT_EQ(data->value_, 0.0);
+        ASSERT_EQ(data->grad_.cwiseAbs().maxCoeff(), 0.0);
+        continue;
+      }
+      ASSERT_NEAR(data->value_, want, 1e-12 + 1e-9 * want) << "posture " << n << " mode " << mode;
+    }
+    // One direction per posture: the change of the sum along the unit tangent of the draw.
+    ASSERT_TRUE(dyn.SetMode(*mpc::KinodynamicDynamics::OdeOf(stage), 0));
+    cost->evaluate(x, u, *data);
+    cost->computeGradients(x, u, *data);
+    const Eigen::VectorXd dir = dq.normalized();
+    constexpr double kStep = 1e-6;
+    const double fd = (expected(pinocchio::integrate(*model_, q, kStep * dir)) -
+                       expected(pinocchio::integrate(*model_, q, -kStep * dir))) /
+                      (2.0 * kStep);
+    const double slope = data->grad_.head(model_->nv).dot(dir);
+    ASSERT_NEAR(slope, fd, 1e-6 + 1e-5 * std::abs(fd)) << "posture " << n;
+  }
+  // The comparison saw the barrier act, inside its band and in overlap.
+  EXPECT_GE(in_band, 60);
+  EXPECT_GE(overlapping, 20);
 }
 
 }  // namespace

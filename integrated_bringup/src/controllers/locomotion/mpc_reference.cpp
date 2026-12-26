@@ -148,8 +148,8 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("the MPC model handler refused the model (error " + std::to_string(static_cast<int>(err)) +
          ")");
   }
-  // The self-collision barrier's state, once per configure: the run's log is
-  // the evidence that an overlay reached the controller. The load is the
+  // The state of the self-collision barrier, once per configure: the run's log
+  // is the evidence that an overlay reached the controller. The load is the
   // factory's own, so a refusal here is the one activation would hit.
   {
     mpc::KinodynamicOCPConfig ocp_cfg;
