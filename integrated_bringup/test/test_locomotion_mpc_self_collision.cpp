@@ -166,7 +166,7 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedSectionResolvesItsSpecPathAndBindsE
   const mpc::SelfCollisionConfig& sc = cfg.constraints.self_collision;
   ASSERT_NE(sc.capsules, nullptr);
   EXPECT_EQ(sc.capsules_file.front(), '/');
-  ASSERT_EQ(sc.groups.size(), 3U);  // arm_torso, arm_leg, leg_leg
+  ASSERT_EQ(sc.groups.size(), 5U);  // arm_torso, arm_leg, leg_leg, foot_foot, knee_knee
   for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
     const auto index = sc.capsules->FindPairGroup(g.name);
     ASSERT_TRUE(index.has_value()) << g.name;
@@ -187,7 +187,12 @@ TEST_F(LocomotionMpcSelfCollision, TheShippedGroupsAreOnAndTheReferencePostureIs
   ASSERT_NE(sc.capsules, nullptr);
   EXPECT_TRUE(sc.any_enabled);
   for (const mpc::SelfCollisionGroupConfig& g : sc.groups) {
-    EXPECT_TRUE(g.enabled) << g.name << ": every group ships on (#1312, #1329)";
+    // The foot and knee groups are the sphere pairs of `collision`, which ships on (#1332).
+    const bool sphere_pairs = g.name == "foot_foot" || g.name == "knee_knee";
+    EXPECT_EQ(g.enabled, !sphere_pairs) << g.name;
+    EXPECT_EQ(g.activation, sphere_pairs ? mpc::CapsuleBarrierActivation::kContactReleased
+                                         : mpc::CapsuleBarrierActivation::kAlways)
+        << g.name;
   }
   const Eigen::VectorXd q = WalkingReference();
   rub::CapsuleWorkspace::BindOptions opt;
@@ -265,7 +270,9 @@ TEST_F(LocomotionMpcSelfCollision, TheCostIsInEveryStageWhenShippedAndInNoneWith
 
   // At the reference posture: finite, non-negative, and a short step down the gradient moves the
   // closest pair apart (pushes, not pulls); inside arm_torso's band, so the gradient is non-zero.
-  const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision.groups.size());
+  const auto d = at_reference(*shipped, shipped_cfg.constraints.self_collision
+                                            .EnabledGroups(mpc::CapsuleBarrierActivation::kAlways)
+                                            .size());
   ASSERT_NE(d, nullptr);
   EXPECT_TRUE(std::isfinite(d->value_));
   EXPECT_GE(d->value_, 0.0);
