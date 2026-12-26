@@ -92,6 +92,9 @@ reference:
       - {name: joint_b, sign: -1}
   foothold:
     enabled: false               # true: swing x · y · yaw planned to a landing target
+    min_lateral_spacing: 0.0     # [m] >= 0 — a landing target is kept at least this far to the
+                                 # side of the other, standing foot; 0 = off; two contacts only,
+                                 # at most their spacing at q_default
   heading_hold:                  # pull the yaw reference toward the walk's target heading
     gain: 0.0                    # [1/s] >= 0 and gain·horizon < 1; 0 = off
     rate_max: 0.25               # [rad/s] > 0 — the most it adds to the yaw rate

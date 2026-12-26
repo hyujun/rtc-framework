@@ -1175,7 +1175,7 @@ arm_swing:
   joints:
     - {name: joint_a, sign: 1}
     - {name: joint_b, sign: -1}
-foothold: {enabled: false}
+foothold: {enabled: false, min_lateral_spacing: 0.0}
 stand_anchor: {enabled: false, still_below: [1.0e-3, 1.0e-3]}
 heading_hold: {gain: 0.0, rate_max: 0.25, leash: 0.3}
 )";

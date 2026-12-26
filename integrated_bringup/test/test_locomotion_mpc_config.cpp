@@ -146,8 +146,8 @@ TEST_F(LocomotionMpcConfig, TheInstalledWeightsFitTheModelAndAreUsable) {
 }
 
 // Soft limits: barrier parameters finite and positive, friction cone and CoP rectangle
-// non-degenerate, and the foot_foot balls rebuilt from their definition (foot centre,
-// centre ± 0.6·x_max along the sole, ankle) with this model's sole frame as foot centre.
+// non-degenerate, and one capsule per foot, mirrored, along the sole and around it, placed with
+// this model's sole frame as foot centre.
 TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   rtc::mpc::KinodynamicOCPConfig cfg;
   ASSERT_EQ(rtc::mpc::LoadKinodynamicOCPConfig(root_["mpc"]["kinodynamic"], handler_, cfg),
@@ -195,32 +195,47 @@ TEST_F(LocomotionMpcConfig, TheInstalledConstraintsAreUsableAndFitTheModel) {
   ASSERT_NE(sc.capsules, nullptr);
   ASSERT_TRUE(sc.capsules->FindPairGroup("foot_foot").has_value());
   const auto& shapes = sc.capsules->Spec().capsules;
+  const auto foot = [&shapes](char which) {
+    const std::string name = std::string("foot_") + which;
+    return std::find_if(shapes.begin(), shapes.end(),
+                        [&name](const auto& shape) { return shape.name == name; });
+  };
   for (std::size_t s = 0; s < 2; ++s) {
-    // 0.6 of the sole's half length, not of the CoP rectangle (a bound inside the sole).
-    const Eigen::Vector3d along(0.6 * kSoleHalfLengthM, 0.0, 0.0);
-    const std::array<std::pair<const char*, Eigen::Vector3d>, 4> balls = {{
-        {"foot_front_", centre[s] + along},
-        {"foot_mid_", centre[s]},
-        {"foot_back_", centre[s] - along},
-        {"ankle_", Eigen::Vector3d::Zero()},
-    }};
-    for (const auto& [stem, want] : balls) {
-      const std::string name = std::string(stem) + side[s][0];
-      const auto it = std::find_if(shapes.begin(), shapes.end(),
-                                   [&name](const auto& shape) { return shape.name == name; });
-      ASSERT_NE(it, shapes.end()) << name;
-      // The link's frame is its parent joint's, where `centre` was read.
-      const std::string joint = std::string(side[s]) + "_ankle_roll_joint";
-      const std::string link = std::string(side[s]) + "_ankle_roll_link";
-      EXPECT_EQ(it->link, link) << name;
-      const pinocchio::Frame& fl = model_.frames[model_.getFrameId(link)];
-      const pinocchio::Frame& fj = model_.frames[model_.getFrameId(joint)];
-      EXPECT_TRUE(fj.placement.actInv(fl.placement).isIdentity(1e-12)) << name;
-      EXPECT_LE((it->p0 - want).cwiseAbs().maxCoeff(), 1e-12) << name;
-      EXPECT_EQ(it->p0, it->p1) << name << ": a ball";
-      EXPECT_EQ(it->radius, 0.05) << name;
+    SCOPED_TRACE(side[s]);
+    const auto it = foot(side[s][0]);
+    ASSERT_NE(it, shapes.end());
+    // The link's frame is its parent joint's, where `centre` was read.
+    const std::string joint = std::string(side[s]) + "_ankle_roll_joint";
+    const std::string link = std::string(side[s]) + "_ankle_roll_link";
+    EXPECT_EQ(it->link, link);
+    const pinocchio::Frame& fl = model_.frames[model_.getFrameId(link)];
+    const pinocchio::Frame& fj = model_.frames[model_.getFrameId(joint)];
+    EXPECT_TRUE(fj.placement.actInv(fl.placement).isIdentity(1e-12));
+    // Along the sole: the axis is x, over the sole's centre line.
+    EXPECT_LT(it->p0.x(), it->p1.x());
+    EXPECT_EQ(it->p0.tail<2>(), it->p1.tail<2>());
+    EXPECT_NEAR(it->p0.y(), centre[s].y(), 1e-12);
+    // Around it: the sole's two ends and the corners of the area the plan loads are inside.
+    const auto outside = [&it](const Eigen::Vector3d& p) {
+      const Eigen::Vector3d d = it->p1 - it->p0;
+      const double t = std::clamp((p - it->p0).dot(d) / d.squaredNorm(), 0.0, 1.0);
+      return (p - it->p0 - t * d).norm() - it->radius;
+    };
+    for (const double x : {-kSoleHalfLengthM, kSoleHalfLengthM}) {
+      EXPECT_LE(outside(centre[s] + Eigen::Vector3d(x, 0.0, 0.0)), 0.0) << "sole end " << x;
+    }
+    for (const double x : {c.contact_rectangle.x_min, c.contact_rectangle.x_max}) {
+      for (const double y : {c.contact_rectangle.y_min, c.contact_rectangle.y_max}) {
+        EXPECT_LE(outside(centre[s] + Eigen::Vector3d(x, y, 0.0)), 0.0) << x << ", " << y;
+      }
     }
   }
+  const auto left = foot('l');
+  const auto right = foot('r');
+  const Eigen::Vector3d mirror(1.0, -1.0, 1.0);
+  EXPECT_EQ(right->p0, left->p0.cwiseProduct(mirror));
+  EXPECT_EQ(right->p1, left->p1.cwiseProduct(mirror));
+  EXPECT_EQ(right->radius, left->radius);
 }
 
 /// Whether two YAML trees carry the same values (numbers as doubles, other scalars as text,

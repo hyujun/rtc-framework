@@ -78,7 +78,8 @@ locomotion_controller:
         - {name: right_shoulder_pitch_joint, sign: 1}
         - {name: right_elbow_joint, sign: 1}
     foothold:
-      enabled: false             # landing-target reference off, as g1_loco ships it
+      enabled: false             # landing-target reference off
+      min_lateral_spacing: 0.0   # [m] off
     heading_hold:
       gain: 0.0                  # off: not evaluated on this profile
       rate_max: 0.25             # [rad/s] the most it adds to the yaw rate

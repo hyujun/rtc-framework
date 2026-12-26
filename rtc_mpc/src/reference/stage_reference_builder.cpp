@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace rtc::mpc {
@@ -260,11 +261,16 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
     if (!foothold.IsMap()) {
       return ReferenceError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(foothold, {"enabled"})) {
+    if (!internal::HasOnlyKeys(foothold, {"enabled", "min_lateral_spacing"})) {
       return ReferenceError::kUnknownKey;
     }
     if (const FieldRead r =
             internal::ReadBool(internal::Child(foothold, "enabled"), c.foothold_enabled);
+        r != FieldRead::kOk) {
+      return internal::ToError<ReferenceError>(r);
+    }
+    if (const FieldRead r = internal::ReadScalar(internal::Child(foothold, "min_lateral_spacing"),
+                                                 c.foothold_min_lateral_spacing);
         r != FieldRead::kOk) {
       return internal::ToError<ReferenceError>(r);
     }
@@ -321,7 +327,8 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
 ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
   if (!std::isfinite(c.intermediate_fraction) || !std::isfinite(c.arm_swing_gain) ||
       !std::isfinite(c.arm_swing_phase_offset) || !std::isfinite(c.heading_hold_gain) ||
-      !std::isfinite(c.heading_hold_rate_max) || !std::isfinite(c.heading_hold_leash)) {
+      !std::isfinite(c.heading_hold_rate_max) || !std::isfinite(c.heading_hold_leash) ||
+      !std::isfinite(c.foothold_min_lateral_spacing)) {
     return ReferenceError::kNonFinite;
   }
   if (!(c.intermediate_fraction > 0.0 && c.intermediate_fraction < 1.0)) {
@@ -330,6 +337,9 @@ ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
   if (!(c.heading_hold_gain >= 0.0) || !(c.heading_hold_rate_max > 0.0) ||
       !(c.heading_hold_leash > 0.0 && c.heading_hold_leash < kMaxHeadingLeash)) {
     return ReferenceError::kInvalidHeadingHold;
+  }
+  if (!(c.foothold_min_lateral_spacing >= 0.0)) {
+    return ReferenceError::kInvalidFootholdSpacing;
   }
   for (const ArmSwingJoint& j : c.arm_swing_joints) {
     if (j.sign != 1.0 && j.sign != -1.0) {
@@ -435,6 +445,13 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
       nominal[c] = Nominal{oMf.translation()[0], oMf.translation()[1], Yaw(oMf.rotation())};
     }
   }
+  // The landings' least lateral spacing: which side of the other contact a contact
+  // belongs on is read off the nominal stance, which must itself be that wide.
+  if (cfg.foothold_enabled && cfg.foothold_min_lateral_spacing > 0.0 &&
+      (handler.n_contacts() != 2 ||
+       !(std::fabs(nominal[0].y - nominal[1].y) >= cfg.foothold_min_lateral_spacing))) {
+    return ReferenceError::kInvalidFootholdSpacing;
+  }
   // The stand anchor's forward offset: the base ahead of the contacts' midpoint at q_default.
   double anchor_forward = 0.0;
   for (std::size_t c = 0; c < static_cast<std::size_t>(handler.n_contacts()); ++c) {
@@ -452,6 +469,7 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   n_carried_.fill(0);  // a re-Init continues no curve
   lift_known_.fill(false);
   foothold_ = cfg.foothold_enabled;
+  min_lateral_spacing_ = cfg.foothold_min_lateral_spacing;
   stand_anchor_ = cfg.stand_anchor_enabled;
   still_linear_ = cfg.stand_anchor_still_below[0];
   still_yaw_ = cfg.stand_anchor_still_below[1];
@@ -800,91 +818,131 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   }
   const BaseKnots knots{a0x, a0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2, f, H, vcx, vcy, wr};
 
-  // Foothold (file comment): every stretch the z plan above covers, in time
-  // order, each lifting off where the one before landed.
+  // Foothold (file comment): every stretch the z plan above covers, in the
+  // order of their touch-downs over all contacts, each lifting off where the
+  // contact's one before landed: a landing reads where the other contact stands
+  // then (min_lateral_spacing), which that one's earlier landings set.
   std::array<std::size_t, kMaxContacts> n_footholds{};
-  for (std::size_t c = 0; foothold_ && c < n_contacts; ++c) {
-    double cx = foot[c].x;
-    double cy = foot[c].y;
-    double cpsi = foot[c].psi;
-    for (std::size_t i = 0; i < n_swings[c]; ++i) {
-      const SwingInterval& iv = intervals[c][i];
-      if (iv.lift_off > t_last) {
-        break;  // as the z plan: not sampled
+
+  struct Standing {
+    double x, y, psi;  // the last landing planned, else the measured contact
+    double landed_at;  // that landing's touch-down, -inf for the measured one
+    std::size_t next;  // the first stretch not planned to a landing
+    bool done;         // no stretch left to plan
+  };
+
+  std::array<Standing, kMaxContacts> at{};
+  for (std::size_t c = 0; c < n_contacts; ++c) {
+    at[c] = {foot[c].x, foot[c].y, foot[c].psi, -std::numeric_limits<double>::infinity(), 0, false};
+  }
+  while (foothold_) {
+    std::size_t c = n_contacts;
+    for (std::size_t j = 0; j < n_contacts; ++j) {
+      // A stretch past t_last is not sampled (as the z plan), nor any after it.
+      at[j].done =
+          at[j].done || at[j].next >= n_swings[j] || intervals[j][at[j].next].lift_off > t_last;
+      if (!at[j].done && (c == n_contacts || intervals[j][at[j].next].touch_down <
+                                                 intervals[c][at[c].next].touch_down)) {
+        c = j;
       }
-      Foothold& fh = footholds_[c][i];
-      n_footholds[c] = i + 1;
-      fh.curve = false;
-      fh.landing = false;
-      fh.first = i == 0;
-      fh.land_x = cx;
-      fh.land_y = cy;
-      fh.land_psi = cpsi;
-      if (iv.open_end) {
-        continue;  // no touch-down in the window: hold the lift-off pose
-      }
-      const double t_td = iv.touch_down;
-      const double t_st = i + 1 < n_swings[c] ? intervals[c][i + 1].lift_off - t_td
-                                              : TableStance(scheduler, c, t_td);
-      double bx = 0.0, by = 0.0, bpsi = 0.0;
-      knots.AtExtended(t_td - schedule.t0, bx, by, bpsi);
-      const double cb = std::cos(bpsi);
-      const double sb = std::sin(bpsi);
-      const Nominal& nm = nominal_[c];
-      double lx = bx + cb * nm.x - sb * nm.y + 0.5 * t_st * vcx;
-      double ly = by + sb * nm.x + cb * nm.y + 0.5 * t_st * vcy;
-      double lpsi = bpsi + nm.psi + 0.5 * t_st * wz;
-      // The start (file comment): lift-off at rest, or a stretch under way at
-      // t0 where the last Build's curve is then, else the measured foot.
-      const bool under_way = iv.open_start;
-      const double ts = under_way ? schedule.t0 : iv.lift_off;
-      double sx = cx, sy = cy, spsi = cpsi;
-      double svx = 0.0, svy = 0.0, swz = 0.0;
-      const Foothold* prev = under_way ? CarriedStretch(c, t_td) : nullptr;
-      const bool continued =
-          prev != nullptr && prev->curve && prev->x.t0 <= ts && ts < prev->x.t0 + prev->x.dt;
-      if (continued) {
-        double unused = 0.0;
-        prev->x.Evaluate(ts, sx, svx, unused);
-        prev->y.Evaluate(ts, sy, svy, unused);
-        prev->psi.Evaluate(ts, spsi, swz, unused);
-      } else if (under_way) {
-        sx = foot[c].x;
-        sy = foot[c].y;
-        spsi = foot[c].psi;
-        svx = foot[c].vx;
-        svy = foot[c].vy;
-        swz = foot[c].wz;
-      }
-      const bool closing = under_way && t_td - ts <= kLandingHoldNodes * dt_ + kPhaseSnap;
-      if (closing && prev != nullptr) {
-        lx = prev->land_x;
-        ly = prev->land_y;
-        lpsi = prev->land_psi;
-      }
-      if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lpsi)) {
-        return ReferenceError::kNonFiniteInput;
-      }
-      lpsi = spsi + std::remainder(lpsi - spsi, 2.0 * std::numbers::pi);
-      fh.land_x = lx;
-      fh.land_y = ly;
-      fh.land_psi = lpsi;
-      fh.landing = true;
-      fh.touch_down = t_td;
-      if (t_td - ts > kMinSwingDuration && (continued || !closing)) {
-        const SwingError ex = BuildCubicSegment(ts, sx, svx, t_td, lx, 0.0, fh.x);
-        const SwingError ey = BuildCubicSegment(ts, sy, svy, t_td, ly, 0.0, fh.y);
-        const SwingError ep = BuildCubicSegment(ts, spsi, swz, t_td, lpsi, 0.0, fh.psi);
-        if (ex != SwingError::kNoError || ey != SwingError::kNoError ||
-            ep != SwingError::kNoError) {
-          return ReferenceError::kNonFiniteInput;  // a start velocity overflowed a curve
-        }
-        fh.curve = true;
-      }
-      cx = lx;
-      cy = ly;
-      cpsi = lpsi;
     }
+    if (c == n_contacts) {
+      break;
+    }
+    double& cx = at[c].x;
+    double& cy = at[c].y;
+    double& cpsi = at[c].psi;
+    const std::size_t i = at[c].next;
+    const SwingInterval& iv = intervals[c][i];
+    Foothold& fh = footholds_[c][i];
+    n_footholds[c] = i + 1;
+    fh.curve = false;
+    fh.landing = false;
+    fh.first = i == 0;
+    fh.land_x = cx;
+    fh.land_y = cy;
+    fh.land_psi = cpsi;
+    if (iv.open_end) {
+      at[c].done = true;
+      continue;  // no touch-down in the window: hold the lift-off pose
+    }
+    const double t_td = iv.touch_down;
+    const double t_st =
+        i + 1 < n_swings[c] ? intervals[c][i + 1].lift_off - t_td : TableStance(scheduler, c, t_td);
+    double bx = 0.0, by = 0.0, bpsi = 0.0;
+    knots.AtExtended(t_td - schedule.t0, bx, by, bpsi);
+    const double cb = std::cos(bpsi);
+    const double sb = std::sin(bpsi);
+    const Nominal& nm = nominal_[c];
+    double lx = bx + cb * nm.x - sb * nm.y + 0.5 * t_st * vcx;
+    double ly = by + sb * nm.x + cb * nm.y + 0.5 * t_st * vcy;
+    double lpsi = bpsi + nm.psi + 0.5 * t_st * wz;
+    // The least lateral spacing (file comment), against the other contact where
+    // it stands at t_td: landed before it (not with it) and not lifted off yet.
+    for (std::size_t j = 0; min_lateral_spacing_ > 0.0 && j < n_contacts; ++j) {
+      if (j == c || at[j].landed_at >= t_td - kEventSnap ||
+          (at[j].next < n_swings[j] && intervals[j][at[j].next].lift_off < t_td - kEventSnap)) {
+        continue;
+      }
+      const double side = nm.y > nominal_[j].y ? 1.0 : -1.0;
+      const double spacing = side * (cb * (ly - at[j].y) - sb * (lx - at[j].x));
+      if (spacing < min_lateral_spacing_) {
+        const double out = side * (min_lateral_spacing_ - spacing);
+        lx -= out * sb;
+        ly += out * cb;
+      }
+    }
+    // The start (file comment): lift-off at rest, or a stretch under way at
+    // t0 where the last Build's curve is then, else the measured foot.
+    const bool under_way = iv.open_start;
+    const double ts = under_way ? schedule.t0 : iv.lift_off;
+    double sx = cx, sy = cy, spsi = cpsi;
+    double svx = 0.0, svy = 0.0, swz = 0.0;
+    const Foothold* prev = under_way ? CarriedStretch(c, t_td) : nullptr;
+    const bool continued =
+        prev != nullptr && prev->curve && prev->x.t0 <= ts && ts < prev->x.t0 + prev->x.dt;
+    if (continued) {
+      double unused = 0.0;
+      prev->x.Evaluate(ts, sx, svx, unused);
+      prev->y.Evaluate(ts, sy, svy, unused);
+      prev->psi.Evaluate(ts, spsi, swz, unused);
+    } else if (under_way) {
+      sx = foot[c].x;
+      sy = foot[c].y;
+      spsi = foot[c].psi;
+      svx = foot[c].vx;
+      svy = foot[c].vy;
+      swz = foot[c].wz;
+    }
+    const bool closing = under_way && t_td - ts <= kLandingHoldNodes * dt_ + kPhaseSnap;
+    if (closing && prev != nullptr) {
+      lx = prev->land_x;
+      ly = prev->land_y;
+      lpsi = prev->land_psi;
+    }
+    if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lpsi)) {
+      return ReferenceError::kNonFiniteInput;
+    }
+    lpsi = spsi + std::remainder(lpsi - spsi, 2.0 * std::numbers::pi);
+    fh.land_x = lx;
+    fh.land_y = ly;
+    fh.land_psi = lpsi;
+    fh.landing = true;
+    fh.touch_down = t_td;
+    if (t_td - ts > kMinSwingDuration && (continued || !closing)) {
+      const SwingError ex = BuildCubicSegment(ts, sx, svx, t_td, lx, 0.0, fh.x);
+      const SwingError ey = BuildCubicSegment(ts, sy, svy, t_td, ly, 0.0, fh.y);
+      const SwingError ep = BuildCubicSegment(ts, spsi, swz, t_td, lpsi, 0.0, fh.psi);
+      if (ex != SwingError::kNoError || ey != SwingError::kNoError || ep != SwingError::kNoError) {
+        return ReferenceError::kNonFiniteInput;  // a start velocity overflowed a curve
+      }
+      fh.curve = true;
+    }
+    cx = lx;
+    cy = ly;
+    cpsi = lpsi;
+    at[c].landed_at = t_td;
+    at[c].next = i + 1;
   }
 
   GaitPhaseInfo phase{};
