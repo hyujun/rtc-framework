@@ -80,17 +80,11 @@ collision_capsules:
     - {name: shank_l, link: left_knee_link, p0: [0.0018, 0.0159, -0.2558], p1: [0.0102, 0.0045, -0.0138], radius: 0.054}
     - {name: thigh_in_r, link: right_hip_yaw_link, p0: [-0.0256, 0.0008, -0.0937], p1: [-0.0765, 0.0067, -0.1722], radius: 0.0548}
     - {name: shank_r, link: right_knee_link, p0: [0.0018, -0.0159, -0.2558], p1: [0.0102, -0.0045, -0.0138], radius: 0.054}
-    # Foot balls (#1332), read only through the `foot_foot` group: capsules of
-    # zero length (p0 == p1), three points along the sole (front, mid, back)
-    # and the ankle. They do not bound the meshes.
-    - {name: foot_front_l, link: left_ankle_roll_link, p0: [0.089, 0.0, -0.035], p1: [0.089, 0.0, -0.035], radius: 0.05}
-    - {name: foot_mid_l, link: left_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
-    - {name: foot_back_l, link: left_ankle_roll_link, p0: [-0.019, 0.0, -0.035], p1: [-0.019, 0.0, -0.035], radius: 0.05}
-    - {name: ankle_l, link: left_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
-    - {name: foot_front_r, link: right_ankle_roll_link, p0: [0.089, 0.0, -0.035], p1: [0.089, 0.0, -0.035], radius: 0.05}
-    - {name: foot_mid_r, link: right_ankle_roll_link, p0: [0.035, 0.0, -0.035], p1: [0.035, 0.0, -0.035], radius: 0.05}
-    - {name: foot_back_r, link: right_ankle_roll_link, p0: [-0.019, 0.0, -0.035], p1: [-0.019, 0.0, -0.035], radius: 0.05}
-    - {name: ankle_r, link: right_ankle_roll_link, p0: [0.0, 0.0, 0.0], p1: [0.0, 0.0, 0.0], radius: 0.05}
+    # Feet (#1332, #1343): one capsule along each foot, mirrored in y, read only
+    # through `foot_foot` and `leg_leg`. It follows the foot's mesh, which
+    # stands at most about 2 mm out of it.
+    - {name: foot_l, link: left_ankle_roll_link, p0: [-0.026, 0.0, -0.02], p1: [0.102, 0.0, -0.02], radius: 0.042}
+    - {name: foot_r, link: right_ankle_roll_link, p0: [-0.026, 0.0, -0.02], p1: [0.102, 0.0, -0.02], radius: 0.042}
   pairs:
     # P_A — arm against arm
     - [l_upper, r_upper]
@@ -142,11 +136,10 @@ collision_capsules:
   # (mpc.yaml `self_collision`), bound with the base pairs off
   # (BindOptions::base_pairs = false). arm_torso · arm_leg (#1312): the arm
   # against the trunk and the base body, and against the same-side hip and
-  # thigh. leg_leg (#1329): a shank against the other leg's thigh, and the two
-  # shanks; it binds only on a model whose legs move (on the fixed-base
+  # thigh. leg_leg (#1329): a shank against the other leg's thigh and foot, and
+  # the two shanks; it binds only on a model whose legs move (on the fixed-base
   # manipulation model both links of each pair are fixed to the base).
-  # foot_foot (#1332): a foot's three sole points against the other foot's three
-  # and its ankle (no ankle – ankle pair); it too binds only on a model whose
+  # foot_foot (#1332, #1343): the two feet; it too binds only on a model whose
   # legs move.
   pair_groups:
     arm_torso:
@@ -177,19 +170,7 @@ collision_capsules:
       - [shank_l, thigh_in_r]
       - [shank_r, thigh_in_l]
       - [shank_l, shank_r]
+      - [foot_l, shank_r]
+      - [foot_r, shank_l]
     foot_foot:
-      - [foot_front_l, foot_front_r]
-      - [foot_front_l, foot_back_r]
-      - [foot_back_l, foot_front_r]
-      - [foot_back_l, foot_back_r]
-      - [foot_mid_l, foot_front_r]
-      - [foot_mid_l, foot_back_r]
-      - [foot_front_l, foot_mid_r]
-      - [foot_back_l, foot_mid_r]
-      - [foot_mid_l, foot_mid_r]
-      - [foot_mid_l, ankle_r]
-      - [foot_front_l, ankle_r]
-      - [foot_back_l, ankle_r]
-      - [foot_mid_r, ankle_l]
-      - [foot_front_r, ankle_l]
-      - [foot_back_r, ankle_l]
+      - [foot_l, foot_r]

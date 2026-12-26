@@ -28,6 +28,11 @@
 # It ships with mpc.yaml's contact_tracking acceleration rows halved — at the
 # earlier weights it cost the walk 2.5 % of its forward tracking; the
 # numbers are in mpc.yaml.
+# Its min_lateral_spacing is on (#1343): the target follows the base, and a side
+# step's closing foot would be asked to land about 0.035 m from the other, nearer
+# than the feet touch (0.075 m). With mpc.yaml's swing position weight on,
+# the side step's feet came to 0.001 – 0.003 m of each other at 0 and to 0.017 m
+# at 0.13 (0.15 the same). The closing foot lands about 0.10 m away, short of the target.
 # The stand anchor is on (#1293): with the base xy reference restarting from
 # the measured base on every solve, the base crept forward over the feet after
 # a stop and the plan rose with it (8.7 mm median 29 s after a forward walk,
@@ -92,8 +97,8 @@ locomotion_controller:
         - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
-      min_lateral_spacing: 0.0   # [m] off: not evaluated (#1343); read only as far as
-                                 # mpc.yaml's swing position x · y weight (0) makes the foot follow
+      min_lateral_spacing: 0.13  # [m] the least a landing target is to the side of the other,
+                                 # standing foot (header)
     heading_hold:
       gain: 0.5                  # [1/s] the yaw reference's pull to the walk's heading (header)
       rate_max: 0.25             # [rad/s] the most it adds to the yaw rate
