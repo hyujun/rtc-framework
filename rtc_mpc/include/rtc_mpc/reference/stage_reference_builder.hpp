@@ -102,6 +102,22 @@
 /// lift-off pose (twist 0); one too short to fit a curve
 /// (`≤ kMinSwingDuration`) holds the landing target.
 ///
+/// **Least lateral spacing** (`foothold.min_lateral_spacing` `d`; 0, and the
+/// horizon is byte for byte the one above). The landing target follows the base,
+/// so nothing in it keeps the feet apart: a side step's closing foot, or a base
+/// swayed over the stance foot, puts it next to or across the other foot. With
+/// `d` on, a landing at `t_td` is measured against the other contact `j` where
+/// it stands then — its last landing target before `t_td`, else its measured
+/// position: `s = σ·e_l·(p_land − p_j)`, `e_l` the lateral axis of
+/// `ψ_ref(t_td)` and `σ = ±1` the side of `j` the contact is on at `q_default`.
+/// `s < d` moves the target out along `σ·e_l` to `s = d`; a wider one, the
+/// forward position and the yaw are unchanged. No limit against a contact in
+/// the air at `t_td` or touching down with this one, and a target already held
+/// near touch-down (above) is not moved. Two contacts only, `d` at most their
+/// lateral spacing at `q_default` (Init refuses the rest, with the foothold on).
+/// The limit is on the reference: the foot reaches it as far as its position
+/// weight makes it.
+///
 /// **Heading hold** (`heading_hold.gain` `K`; 0, and the horizon is byte for
 /// byte the one above). The yaw reference starts at the measured yaw every
 /// Build, so nothing turns a heading the robot was pushed off back. With the
@@ -150,6 +166,7 @@
 ///     - {name: <joint>, sign: 1}
 /// foothold:
 ///   enabled: false             # plan swing x · y · yaw to a landing target (file comment)
+///   min_lateral_spacing: 0.0   # [m] >= 0 — d (file comment); 0 = off
 /// heading_hold:
 ///   gain: 0.0                  # [1/s] >= 0 — K (file comment); 0 = off; K·H < 1
 ///   rate_max: 0.25             # [rad/s] > 0 — the most it adds to the yaw rate
@@ -229,8 +246,10 @@ enum class ReferenceError {
   kOffGrid,           ///< the grid's spacing is not the builder's, or the window does not
                       ///< start at the grid node (@ref NodeGrid)
   // loader (appended, so that the codes above keep their numbers)
-  kInvalidHeadingHold,  ///< `heading_hold.gain < 0`, `rate_max ≤ 0`, `leash ∉ (0,
-                        ///< kMaxHeadingLeash)`; Init: `gain·H ≥ 1`
+  kInvalidHeadingHold,      ///< `heading_hold.gain < 0`, `rate_max ≤ 0`, `leash ∉ (0,
+                            ///< kMaxHeadingLeash)`; Init: `gain·H ≥ 1`
+  kInvalidFootholdSpacing,  ///< `foothold.min_lateral_spacing < 0`; Init: on with other than two
+                            ///< contacts, or wider than they are apart at `q_default`
 };
 
 /// @brief A step between two Builds' `t0` beyond this [s] drops the heading
@@ -255,9 +274,10 @@ struct ReferenceConfig {
   double arm_swing_phase_offset{0.0};
   std::vector<ArmSwingJoint> arm_swing_joints;
   bool foothold_enabled{false};
-  double heading_hold_gain{0.0};       ///< [1/s] ≥ 0 (0 = off)
-  double heading_hold_rate_max{0.25};  ///< [rad/s] > 0
-  double heading_hold_leash{0.3};      ///< [rad] in (0, kMaxHeadingLeash)
+  double foothold_min_lateral_spacing{0.0};  ///< [m] ≥ 0 (0 = off)
+  double heading_hold_gain{0.0};             ///< [1/s] ≥ 0 (0 = off)
+  double heading_hold_rate_max{0.25};        ///< [rad/s] > 0
+  double heading_hold_leash{0.3};            ///< [rad] in (0, kMaxHeadingLeash)
   bool stand_anchor_enabled{false};
   std::array<double, 2> stand_anchor_still_below{1e-3, 1e-3};  ///< [m/s, rad/s]
 };
@@ -274,8 +294,8 @@ struct ReferenceConfig {
 /// @brief The value checks of the schema (fraction in (0, 1), finite gain and
 ///        offset, signs ±1, joints when enabled, still thresholds finite and
 ///        > 0, the heading hold's gain ≥ 0, rate limit > 0 and leash in
-///        (0, kMaxHeadingLeash)) — everything but names, limits and what
-///        needs the horizon.
+///        (0, kMaxHeadingLeash), the landings' least spacing ≥ 0) — everything but names, limits
+///        and what needs the horizon.
 [[nodiscard]] ReferenceError ValidateReferenceConfig(const ReferenceConfig& cfg) noexcept;
 
 /// @brief The builder (file comment). Not copyable: it owns its slots.
@@ -398,6 +418,7 @@ class StageReferenceBuilder {
   double phase_offset_{0.0};
   int n_nodes_{0};
   bool foothold_{false};
+  double min_lateral_spacing_{0.0};  ///< [m] foothold.min_lateral_spacing (0 = off)
   bool stand_anchor_{false};
   double still_linear_{0.0};      ///< [m/s] stand_anchor.still_below[0]
   double still_yaw_{0.0};         ///< [rad/s] stand_anchor.still_below[1]

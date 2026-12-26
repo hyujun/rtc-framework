@@ -92,6 +92,8 @@ locomotion_controller:
         - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
+      min_lateral_spacing: 0.0   # [m] off: not evaluated (#1343); read only as far as
+                                 # mpc.yaml's swing position x · y weight (0) makes the foot follow
     heading_hold:
       gain: 0.5                  # [1/s] the yaw reference's pull to the walk's heading (header)
       rate_max: 0.25             # [rad/s] the most it adds to the yaw rate

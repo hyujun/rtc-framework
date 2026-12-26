@@ -85,11 +85,12 @@ struct G1 {
     joints = tu::ActuatedJointNames(model);
   }
 
-  [[nodiscard]] ReferenceConfig Config(bool on,
-                                       std::array<double, 3> heading = {0.0, 0.25, 0.3}) const {
+  [[nodiscard]] ReferenceConfig Config(bool on, std::array<double, 3> heading = {0.0, 0.25, 0.3},
+                                       double min_spacing = 0.0) const {
     ReferenceConfig c;
     YAML::Node y = YAML::Load(tu::kShippedReferenceYaml);
     y["foothold"]["enabled"] = on;
+    y["foothold"]["min_lateral_spacing"] = min_spacing;
     y["heading_hold"]["gain"] = heading[0];
     y["heading_hold"]["rate_max"] = heading[1];
     y["heading_hold"]["leash"] = heading[2];
@@ -1285,6 +1286,201 @@ TEST(Foothold, ANonFiniteContactVelocityIsRefusedAndTheHorizonStays) {
   EXPECT_EQ(std::memcmp(&before, &on.active(), sizeof(HorizonReference)), 0);
   EXPECT_EQ(off.Build(s, huge, cmd), ReferenceError::kNoError);
   EXPECT_EQ(off.Build(s, nan, cmd), ReferenceError::kNonFiniteInput);
+}
+
+// ── Least lateral spacing ─────────────────────────────────────────────────────
+
+constexpr double kSpacing = 0.15;
+constexpr std::array<double, 3> kNoHold = {0.0, 0.25, 0.3};
+
+TEST(FootholdSpacing, TheKeyIsRequiredAndANegativeOrNonFiniteValueIsRefused) {
+  const YAML::Node base = YAML::Load(tu::kShippedReferenceYaml);
+  std::vector<std::string> joints;
+  for (const auto& kv : base["q_default"]) {
+    joints.push_back(kv.first.as<std::string>());
+  }
+  const auto load = [&](const char* value, double& read) {
+    YAML::Node n = YAML::Clone(base);
+    if (value == nullptr) {
+      n["foothold"].remove("min_lateral_spacing");
+    } else {
+      n["foothold"]["min_lateral_spacing"] = YAML::Load(value);
+    }
+    ReferenceConfig c;
+    c.foothold_min_lateral_spacing = -7.0;
+    const ReferenceError e = LoadReferenceConfig(n, joints, c);
+    read = c.foothold_min_lateral_spacing;
+    return e;
+  };
+  double read = 0.0;
+  EXPECT_EQ(load("0.15", read), ReferenceError::kNoError);
+  EXPECT_EQ(read, 0.15);
+  EXPECT_EQ(load(nullptr, read), ReferenceError::kMissingKey);
+  EXPECT_EQ(load("wide", read), ReferenceError::kWrongType);
+  EXPECT_EQ(load("-0.01", read), ReferenceError::kInvalidFootholdSpacing);
+  EXPECT_EQ(load(".nan", read), ReferenceError::kNonFinite);
+  EXPECT_EQ(load(".inf", read), ReferenceError::kNonFinite);
+  EXPECT_EQ(read, -7.0);  // untouched
+}
+
+// Wider than the feet are apart at q_default the limit would push every landing.
+TEST(FootholdSpacing, WiderThanTheDefaultStanceIsRefusedWithTheFootholdOn) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  const auto nominal = NominalOracle(g);
+  const double apart = std::abs(nominal[0].y - nominal[1].y);
+  const auto init = [&](bool on, double d) {
+    StageReferenceBuilder b;
+    return b.Init(g.handler, g.Config(on, kNoHold, d), tu::ShippedSwing(), FlatSurface(0.0),
+                  kShippedNodes, kShippedDt);
+  };
+  EXPECT_EQ(init(true, apart - 1e-3), ReferenceError::kNoError);
+  EXPECT_EQ(init(true, apart + 1e-3), ReferenceError::kInvalidFootholdSpacing);
+  EXPECT_EQ(init(false, apart + 1e-3), ReferenceError::kNoError);
+}
+
+// Every landing is the header's formula, moved out along the base's lateral axis
+// where it is nearer than kSpacing to the other foot as it stands then (its last
+// landing, else measured): the spacing is met, forward and yaw stay, a wider
+// landing is not moved. Side steps both ways, so each foot is the closing one.
+TEST(FootholdSpacing, ALandingKeepsTheSpacingFromTheStandingFoot) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  const auto nominal = NominalOracle(g);
+  std::array<int, 2> moved{};
+  int kept = 0;
+  for (const double vy : {0.3, -0.3}) {
+    for (const double lead : {0.0, 0.2, 0.47}) {
+      SCOPED_TRACE("vy " + std::to_string(vy) + " lead " + std::to_string(lead));
+      const double t0 = 400.0 + 0.0123;
+      GaitScheduler s;
+      ShippedWalkAt(s, t0, lead);
+      const MPCStateSnapshot snap = g.Measured(2.9, true);
+      const FilteredCommand cmd = Command(0.1, vy, 0.2);
+      StageReferenceBuilder b;
+      ASSERT_EQ(b.Init(g.handler, g.Config(true, kNoHold, kSpacing), tu::ShippedSwing(),
+                       FlatSurface(0.0), kShippedNodes, kShippedDt),
+                ReferenceError::kNoError);
+      ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+      const BaseOracle base(snap, cmd, (kShippedNodes - 1) * kShippedDt);
+      std::vector<Landing> landings =
+          Landings(s.schedule(), b.active().stages[kShippedNodes - 1].time);
+      ASSERT_GE(landings.size(), 2U);
+      std::sort(landings.begin(), landings.end(),
+                [](const Landing& p, const Landing& q) { return p.t_td < q.t_td; });
+      std::array<Planar, 2> standing = SolesAt(g, g.Q(snap));
+      for (const Landing& l : landings) {
+        Planar target = base.Landing(nominal[l.contact], l.t_td - t0, l.next_lift - l.t_td);
+        const Planar& other = standing[1 - l.contact];
+        const double psi = base.At(l.t_td - t0).psi;
+        const Eigen::Vector2d outward =
+            (l.contact == 0 ? 1.0 : -1.0) * Eigen::Vector2d(-std::sin(psi), std::cos(psi));
+        const double spacing = outward.dot(Eigen::Vector2d(target.x - other.x, target.y - other.y));
+        if (spacing < kSpacing) {
+          target.x += (kSpacing - spacing) * outward[0];
+          target.y += (kSpacing - spacing) * outward[1];
+          ++moved[l.contact];
+        } else {
+          ++kept;
+        }
+        EXPECT_GT(ExpectLandingHeld(b.active(), l, target), 0);
+        standing[l.contact] = target;
+      }
+    }
+  }
+  EXPECT_GT(moved[0], 0);
+  EXPECT_GT(moved[1], 0);
+  EXPECT_GT(kept, 0);
+}
+
+// Within 2·dt of touch-down the target is held: a stance foot measured somewhere
+// else by then does not move it.
+TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  const FilteredCommand cmd = Command(0.0, 0.3, 0.0);
+  const double t0 = 400.0 + 0.0123;
+  GaitScheduler s;
+  ShippedWalkAt(s, t0);
+  double t_td = std::numeric_limits<double>::infinity();  // the first with a Build 0.1 s before it
+  for (const Landing& l : Landings(s.schedule(), t0 + (kShippedNodes - 1) * kShippedDt)) {
+    if (l.t_td > t0 + 0.2) {
+      t_td = std::min(t_td, l.t_td);
+    }
+  }
+  ASSERT_TRUE(std::isfinite(t_td));
+  ASSERT_EQ(s.Advance(t_td - 0.1, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  const auto first = [&](double from) {
+    std::vector<Landing> l = Landings(s.schedule(), from + (kShippedNodes - 1) * kShippedDt);
+    return *std::min_element(l.begin(), l.end(),
+                             [](const Landing& p, const Landing& q) { return p.t_td < q.t_td; });
+  };
+  const auto target = [](const HorizonReference& h, const Landing& l) {
+    for (std::uint32_t k = 0; k < h.n_stages; ++k) {
+      if (h.stages[k].time + rtc::mpc::kEventSnap >= l.t_td) {
+        const double* p = &h.stages[k].contact_pose[7 * l.contact];
+        return Planar{p[0], p[1], PoseYaw(p)};
+      }
+    }
+    return Planar{0.0, 0.0, 0.0};
+  };
+  StageReferenceBuilder b;
+  ASSERT_EQ(b.Init(g.handler, g.Config(true, kNoHold, kSpacing), tu::ShippedSwing(),
+                   FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
+  MPCStateSnapshot snap = g.Measured(0.4, true);
+  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  const Landing before = first(t_td - 0.1);
+  ASSERT_NEAR(before.t_td, t_td, 1e-6);
+  const Planar held = target(b.active(), before);
+
+  snap.q[0] += 0.04;  // the whole robot, so the stance foot too
+  snap.q[1] -= 0.05;
+  ASSERT_EQ(s.Advance(t_td - 0.05, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  const Landing after = first(t_td - 0.05);
+  ASSERT_EQ(after.contact, before.contact);
+  const Planar still = target(b.active(), after);
+  EXPECT_NEAR(still.x, held.x, kTol);
+  EXPECT_NEAR(still.y, held.y, kTol);
+}
+
+TEST(FootholdSpacingAllocGate, ASideStepWithTheSpacingOnAllocatesNothing) {
+  if (UrdfMissing()) {
+    GTEST_SKIP() << "G1 URDF not installed";
+  }
+  const G1 g;
+  StageReferenceBuilder b;
+  ASSERT_EQ(b.Init(g.handler, g.Config(true, kNoHold, kSpacing), tu::ShippedSwing(),
+                   FlatSurface(0.0), kShippedNodes, kShippedDt),
+            ReferenceError::kNoError);
+  GaitScheduler s;
+  ShippedWalkAt(s, 1000.0);
+  const MPCStateSnapshot snap = g.Measured(0.4, true);
+  const FilteredCommand cmd = Command(0.0, 0.3, 0.0);
+  int errors = 0;
+  std::size_t malloc_count = 0;
+  AllocCounter::Arm();
+  {
+    const rtc::testing::ScopedMallocGate gate;
+    for (int k = 1; k <= 200; ++k) {
+      errors +=
+          s.Advance(1000.0 + kShippedDt * k, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError;
+      errors += b.Build(s, snap, cmd) != ReferenceError::kNoError;
+    }
+    malloc_count = gate.count();
+  }
+  const std::int64_t new_count = AllocCounter::AllocCount();
+  AllocCounter::Disarm();
+  EXPECT_EQ(errors, 0);
+  EXPECT_EQ(malloc_count, 0U);
+  EXPECT_EQ(new_count, 0);
 }
 
 // ── Allocation gate (MPC thread, SCHED_FIFO) ──────────────────────────────────
