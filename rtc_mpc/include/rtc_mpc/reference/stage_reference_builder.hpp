@@ -92,14 +92,12 @@
 /// same curve), and with no curve to continue it holds the target (twist 0) —
 /// over so short a stretch any other start or target asks a rate ·
 /// acceleration `∝ Δ/T` · `Δ/T²` of the node before a stance node. The curve
-/// is the reference's own, so a foot off it does not move it (the shipped
-/// position weight is 0). The yaw target is taken within π of the
-/// start. `contact_pose` x · y · yaw, `contact_twist` ẋ · ẏ · ω_z and
-/// `contact_acceleration` ẍ · ÿ · α_z come from those curves; z is the swing
-/// plan above. Stance nodes after a touch-down hold its landing target, a
-/// contact in stance before its first lift-off the measured pose. Fallbacks: a
-/// stretch whose touch-down is beyond the window (`open_end`) holds its
-/// lift-off pose (twist 0); one too short to fit a curve
+/// is the reference's own, so a foot off it does not move it. The yaw target is taken within π of
+/// the start. `contact_pose` x · y · yaw, `contact_twist` ẋ · ẏ · ω_z and `contact_acceleration` ẍ
+/// · ÿ · α_z come from those curves; z is the swing plan above. Stance nodes after a touch-down
+/// hold its landing target, a contact in stance before its first lift-off the measured pose.
+/// Fallbacks: a stretch whose touch-down is beyond the window (`open_end`) holds its lift-off pose
+/// (twist 0); one too short to fit a curve
 /// (`≤ kMinSwingDuration`) holds the landing target.
 ///
 /// **Least lateral spacing** (`foothold.min_lateral_spacing` `d`; 0, and the
