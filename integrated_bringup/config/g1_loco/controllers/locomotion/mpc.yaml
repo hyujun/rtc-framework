@@ -183,7 +183,8 @@
 # hip_yaw weight, drifted backwards in stepping in place past its gate (sim
 # walk evaluation, 2026-11-28). The 16 sphere pairs are its foot centre, the
 # two points ±0.054 (0.6 of its half length) along the sole and the ankle (r 0.05), and the knees
-# (r 0.075), in the ankle-roll / knee joint frames; collision ships on (W8-F05).
+# (r 0.075), in the ankle-roll / knee joint frames; collision ships off, its
+# foot pairs moved to self_collision's foot_foot (#1332, below).
 #
 # self_collision: the capsule-pair barrier (the arms #1312, the legs #1329), a
 # second collision term beside the sphere pairs above. capsules_file is the
@@ -196,8 +197,15 @@
 # included). foot_foot (15 pairs) and knee_knee (1) are the 16 sphere pairs of
 # `collision` as zero-length capsules, with its mu, delta and activation
 # (`contact_released`: only a node with a contact out of stance): the same
-# cost as `collision` (#1332). They ship off while `collision` is on — turn on
-# one or the other, both would count every pair twice. Per enabled group the cost is the barrier
+# cost as `collision` (#1332). foot_foot ships on in its place — turn on one or
+# the other, both would count every pair twice. knee_knee ships off: leg_leg
+# covers the knees, and the ball pair mostly pushed the legs apart. Without it
+# (sim lock-step, 2026-12-26, #1332) straight walking lands 9 – 10 mm narrower
+# (past the 5 mm gate registered for it; accepted by decision), the feet stay
+# as far apart as before (closest 0.056 m, on the links) and the shanks come to
+# 0.074 m (from 0.087). Under a 0.1 s side push of 60 and 75 N to either side
+# no walk was lost and the legs stayed 0.021 m or more apart (0.032 with it).
+# Per enabled group the cost is the barrier
 # B(h; mu, delta) on h = d - margin, d the signed capsule distance, summed
 # over the group's pairs and multiplied by dt (a running cost, no terminal
 # cost); it is zero while every pair keeps d >= margin + delta. A group listed
@@ -469,7 +477,7 @@ locomotion_controller:
           barrier_delta: 0.03        # [N·m]
         joint_limits: {mu: 1200.0, delta: 0.1}
         collision:
-          enabled: true
+          enabled: false
           mu: 1500.0
           delta: 0.06                # [m] (the reference's 0.04; see the header)
           pairs:
@@ -512,6 +520,6 @@ locomotion_controller:
             arm_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
             leg_leg: {enabled: true, mu: 1500.0, delta: 0.04, margin: 0.0}
             foot_foot:
-              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
+              {enabled: true, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
             knee_knee:
               {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}

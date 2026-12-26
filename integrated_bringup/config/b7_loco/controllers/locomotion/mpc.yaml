@@ -29,7 +29,9 @@
 #     joint frames, on the legs' centre lines.
 #   - constraints.self_collision: this robot's own capsule spec
 #     (b7_loco/collision_capsules.yaml), which has the foot and knee groups
-#     only; both off, as on g1_loco.
+#     only; both on, in place of constraints.collision (off): the same cost
+#     (#1332). knee_knee stays on here, unlike g1_loco: this spec has no
+#     shank or thigh capsule, so nothing else sees the knees.
 # The solver budget (six iterations, one AL iteration, a 0.070 s period) is
 # g1_loco's and was chosen for that model's size on a development PC; this
 # model is larger (26 body joints) and the budget is not checked for it.
@@ -256,7 +258,7 @@ locomotion_controller:
           barrier_delta: 0.03        # [N·m]
         joint_limits: {mu: 1200.0, delta: 0.1}
         collision:
-          enabled: true
+          enabled: false
           mu: 1500.0
           delta: 0.06                # [m] the g1_loco value
           pairs:
@@ -296,6 +298,6 @@ locomotion_controller:
           capsules_file: "b7_loco/collision_capsules.yaml"   # under the share config dir
           groups:
             foot_foot:
-              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
+              {enabled: true, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
             knee_knee:
-              {enabled: false, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
+              {enabled: true, mu: 1500.0, delta: 0.06, margin: 0.0, activation: contact_released}
