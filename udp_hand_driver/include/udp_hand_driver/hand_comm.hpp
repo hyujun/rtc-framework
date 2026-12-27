@@ -47,6 +47,11 @@
 // keeps the defaults and says so through SupportsBroadcastReq(); the node
 // refuses the mode for it, so the defaults never run on a tick.
 //
+// Servo reset. A link whose hand can switch all motor drivers off and on says
+// so through SupportsServoReset() and implements the three calls below it;
+// ServoResetMachine (hand_servo_reset.hpp) decides when they run. The others
+// keep the defaults and the controller refuses the request.
+//
 // The pre-existing UDP type names are kept (UdpHandCommStats, RequestKind);
 // they moved here unchanged so this header does not pull in the socket headers.
 
@@ -356,6 +361,11 @@ struct SharedRequest {
   HandReadOutcome::Clock::time_point deadline{};
 };
 
+/// The two servo commands of a servo reset.
+enum class ServoCommand : uint8_t { kOn = 0, kOff = 1 };
+
+inline constexpr std::size_t kNumServoCommands = 2;
+
 // ── Interface ────────────────────────────────────────────────────────────────
 
 class HandComm {
@@ -409,6 +419,10 @@ class HandComm {
   /// ReceiveSet) is implemented for this link's configuration. The node
   /// evaluates it once at configure and refuses `req_mode broadcast` on false.
   [[nodiscard]] virtual bool SupportsBroadcastReq() const noexcept { return false; }
+
+  /// Whether the servo commands (SendServoCommand and the replies) exist on
+  /// this link. UdpHandController::RequestServoReset() refuses on false.
+  [[nodiscard]] virtual bool SupportsServoReset() const noexcept { return false; }
 
   // ── RT (CommLoop thread, every tick) — noexcept, allocation-free ─────────
 
@@ -501,6 +515,23 @@ class HandComm {
     out.phase_end[static_cast<std::size_t>(ReadPhase::kMotor)] = req.t_sent;
     out.StampPhase(ReadPhase::kJoint);
   }
+
+  // ── Servo commands — gated by SupportsServoReset() ──────────────────────
+
+  /// Switch every motor driver of this hand on or off. Send only: the hand's
+  /// reply is picked up by the receives of the following cycles. False when
+  /// the send failed. Also called off the loop thread by the controller's stop
+  /// path, once the loop has been joined. Default: unsupported, nothing sent.
+  [[nodiscard]] virtual bool SendServoCommand(ServoCommand /*cmd*/) noexcept { return false; }
+
+  /// Take the latest reply to `cmd`, if one arrived since the last take or
+  /// clear: true with the hand's `result` (0 = done). Default: none.
+  [[nodiscard]] virtual bool TakeServoReply(ServoCommand /*cmd*/, uint8_t& /*result*/) noexcept {
+    return false;
+  }
+
+  /// Forget every reply not taken yet.
+  virtual void ClearServoReplies() noexcept {}
 
   /// Mutable working copy for the CommLoop's own per-cycle writes (total_cycles
   /// stamp). CommLoop thread only — published via PublishCommStats().

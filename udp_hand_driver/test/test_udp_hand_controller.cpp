@@ -1930,4 +1930,110 @@ TEST(HandControllerSharedLoop, SharedReqLoopOfFakeHandsCyclesBoth) {
   left->Stop();
 }
 
+// ── Servo reset ─────────────────────────────────────────────────────────────
+
+// Answers every servo command with result 0 in the next cycle.
+class ServoHandComm final : public ScriptedHandComm {
+ public:
+  std::atomic<int> off_sends{0};
+  std::atomic<int> on_sends{0};
+  std::atomic<bool> answer{true};
+
+  [[nodiscard]] bool SupportsServoReset() const noexcept override { return true; }
+
+  [[nodiscard]] bool SendServoCommand(ServoCommand cmd) noexcept override {
+    ++(cmd == ServoCommand::kOn ? on_sends : off_sends);
+    pending_[static_cast<std::size_t>(cmd)] = answer.load();
+    return true;
+  }
+
+  [[nodiscard]] bool TakeServoReply(ServoCommand cmd, uint8_t& result) noexcept override {
+    result = 0;
+    return std::exchange(pending_[static_cast<std::size_t>(cmd)], false);
+  }
+
+  void ClearServoReplies() noexcept override { pending_ = {}; }
+
+ private:
+  std::array<bool, kNumServoCommands> pending_{};
+};
+
+struct ServoRig {
+  std::unique_ptr<UdpHandController> ctrl;
+  ServoHandComm* comm{nullptr};
+};
+
+ServoRig MakeServoRig(ServoResetConfig cfg = {}) {
+  ServoRig rig;
+  rig.ctrl = std::make_unique<UdpHandController>(UdpHandControllerConfig{
+      .target_ip = "127.0.0.1",
+      .target_port = 1,
+      .recv_timeout_ms = 1.0,
+      .sensor_decimation = 1'000'000,  // the script has no sensor bytes to decode
+      .num_fingertips = 0,
+      .communication_mode = HandCommunicationMode::kBulk,
+      .servo_reset = cfg,
+  });
+  auto comm = std::make_unique<ServoHandComm>();
+  rig.comm = comm.get();
+  EXPECT_TRUE(rig.ctrl->SetHandComm(std::move(comm)));
+  return rig;
+}
+
+TEST(HandControllerServoReset, RefusedOffOnTheFakeModelAndWithoutLinkSupport) {
+  auto rig = MakeServoRig();
+  EXPECT_FALSE(rig.ctrl->RequestServoReset()) << "not running";
+
+  auto fake = MakeFakeHand();
+  ASSERT_TRUE(fake->Start());
+  EXPECT_FALSE(fake->RequestServoReset());
+  fake->Stop();
+
+  auto plain = MakeTxnRig();  // HandComm's defaults
+  ASSERT_TRUE(plain.ctrl->Start());
+  EXPECT_FALSE(plain.ctrl->RequestServoReset());
+  plain.ctrl->Stop();
+}
+
+TEST(HandControllerServoReset, RunsOnTheLoopOneAtATimeAndReports) {
+  auto rig = MakeServoRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  EXPECT_TRUE(rig.ctrl->ServoResetHoldsLink());
+  EXPECT_FALSE(rig.ctrl->RequestServoReset()) << "busy";
+  ASSERT_TRUE(PollUntil([&] { return !rig.ctrl->ServoResetBusy(); }, 3s));
+  EXPECT_EQ(rig.ctrl->LastServoReset().outcome, ServoResetOutcome::kDone);
+  EXPECT_EQ(rig.comm->off_sends, 1);
+  EXPECT_EQ(rig.comm->on_sends, 1);
+  EXPECT_TRUE(PollUntil([&] { return !rig.ctrl->ServoResetHoldsLink(); }, 1s));
+  EXPECT_TRUE(rig.ctrl->RequestServoReset()) << "a second one after the first";
+  rig.ctrl->Stop();
+}
+
+TEST(HandControllerServoReset, StopPathSendsOnOnlyWhenOwedAndNotUnderAnEstop) {
+  const auto no_estop = [] { return false; };
+  for (const bool estop : {false, true}) {
+    auto rig = MakeServoRig();
+    HandCommLoop loop;
+    ASSERT_TRUE(rig.ctrl->AttachLoop(&loop));
+    ASSERT_TRUE(rig.ctrl->Start());
+    loop.Start(SharedLoopConfig());
+    rig.comm->answer = false;
+    ASSERT_TRUE(rig.ctrl->RequestServoReset());
+    ASSERT_TRUE(PollUntil([&] { return rig.comm->off_sends.load() == 1; }, 2s));
+    loop.Join();
+    ASSERT_EQ(rig.comm->on_sends, 0);
+    EXPECT_EQ(rig.ctrl->RestoreServosAfterLoopJoin([estop] { return estop; }), !estop);
+    EXPECT_EQ(rig.comm->on_sends, estop ? 0 : 1 + ServoResetConfig{}.on_retries);
+    rig.ctrl->Stop();
+
+    // A new run owes nothing, and an unfinished request does not reach it.
+    ASSERT_TRUE(rig.ctrl->Start());
+    EXPECT_FALSE(rig.ctrl->ServoResetBusy());
+    EXPECT_FALSE(rig.ctrl->RestoreServosAfterLoopJoin(no_estop));
+    rig.ctrl->Stop();
+    (void)loop.Clear();
+  }
+}
+
 }  // namespace udp_hand_driver::test

@@ -48,6 +48,7 @@
 #include "udp_hand_driver/fingertip_ft_inferencer.hpp"
 #include "udp_hand_driver/hand_comm.hpp"
 #include "udp_hand_driver/hand_comm_loop.hpp"
+#include "udp_hand_driver/hand_servo_reset.hpp"
 #include "udp_hand_driver/protocol/sensor_protocol.hpp"
 #include "udp_hand_driver/udp_hand_comm.hpp"
 #include "udp_hand_driver/udp_hand_constants.hpp"
@@ -74,6 +75,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -182,6 +184,9 @@ struct UdpHandControllerConfig {
   double fake_lpf_time_constant_s{0.1};  ///< LPF time constant τ (s)
   double fake_effort_stiffness{1.0};     ///< effort kp: kp·(cmd−pos)
   double fake_effort_damping{0.1};       ///< effort kd: −kd·vel
+  /// Timing of RequestServoReset(). The caller validates it
+  /// (IsValidServoResetConfig).
+  ServoResetConfig servo_reset{};
 };
 
 class UdpHandController final : public HandCommLoopMember {
@@ -198,6 +203,7 @@ class UdpHandController final : public HandCommLoopMember {
         fake_lpf_tau_s_(cfg.fake_lpf_time_constant_s),
         fake_effort_stiffness_(cfg.fake_effort_stiffness),
         fake_effort_damping_(cfg.fake_effort_damping),
+        servo_reset_cfg_(cfg.servo_reset),
         fingertip_names_(cfg.fingertip_names.empty() ? kDefaultFingertipNames
                                                      : cfg.fingertip_names),
         communication_mode_(cfg.communication_mode),
@@ -400,6 +406,14 @@ class UdpHandController final : public HandCommLoopMember {
     sensor_seq_ = 0;  // CommLoop-thread-only; restart begins fresh at 0 so the
                       // detector's prev_sensor_seq_ (also 0) sees the first read.
     comm_->ResetCommStats();
+
+    // No servo reset, reply or owed ON of the previous run reaches this one.
+    servo_machine_.Configure(servo_reset_cfg_);
+    servo_machine_.Reset();
+    comm_->ClearServoReplies();
+    servo_request_.store(false, std::memory_order_relaxed);
+    servo_link_hold_.store(false, std::memory_order_relaxed);
+    servo_busy_.store(false, std::memory_order_release);
     return true;
   }
 
@@ -677,6 +691,76 @@ class UdpHandController final : public HandCommLoopMember {
         break;
     }
     return snap;
+  }
+
+  // ── Servo reset (ROS thread -> CommLoop handoff) ───────────────────────
+
+  /// Switch the hand's motor drivers off and on again (hand_servo_reset.hpp).
+  /// Returns at once; the comm thread runs it, and ServoResetBusy() turns false
+  /// when LastServoReset() holds its report. Position commands keep being
+  /// forwarded meanwhile. False — nothing started — while another reset runs,
+  /// when not running, on the fake model and on a link without servo commands.
+  /// One requesting thread.
+  ///
+  /// @note A run that ends (E-Stop, Stop()) leaves the reset unfinished: check
+  /// IsRunning() while waiting.
+  [[nodiscard]] bool RequestServoReset() noexcept {
+    if (!IsRunning() || use_fake_hand_ || !comm_->SupportsServoReset() || ServoResetBusy()) {
+      return false;
+    }
+    servo_busy_.store(true, std::memory_order_relaxed);
+    servo_link_hold_.store(true, std::memory_order_relaxed);
+    servo_request_.store(true, std::memory_order_release);
+    return true;
+  }
+
+  [[nodiscard]] bool ServoResetBusy() const noexcept {
+    return servo_busy_.load(std::memory_order_acquire);
+  }
+
+  /// Report of the last finished reset (valid once ServoResetBusy() is false).
+  [[nodiscard]] ServoResetReport LastServoReset() const noexcept {
+    return servo_report_seqlock_.Load();
+  }
+
+  /// True while missing telemetry is the reset's doing: from the request until
+  /// the reads are good again, or kServoLinkHold after the reset ended. The
+  /// failure detector skips its link check meanwhile; LinkDown() itself keeps
+  /// telling the truth.
+  [[nodiscard]] bool ServoResetHoldsLink() const noexcept {
+    return servo_link_hold_.load(std::memory_order_relaxed);
+  }
+
+  /// Stop path, after the comm loop has been joined and before Stop() closes
+  /// the link: when a reset left the servos off (OFF sent, no ON confirmed),
+  /// send ON — best effort, no reply can be awaited without the loop. Waits out
+  /// the rest of the off time, then sends on_retries + 1 times. `estop_latched`
+  /// is asked before every send; once it says true no ON is sent. Blocks up to
+  /// about the off time; non-RT. Returns whether an ON went out.
+  ///
+  /// @note Stop() alone does not do this: the owner knows the E-Stop state.
+  bool RestoreServosAfterLoopJoin(const std::function<bool()>& estop_latched) {
+    if (!servo_machine_.OnOwed()) {
+      return false;
+    }
+    constexpr std::chrono::milliseconds kSendGap{20};
+    std::this_thread::sleep_until(servo_machine_.off_sent_at() +
+                                  std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                      std::chrono::duration<double>(servo_reset_cfg_.off_wait_s)));
+    bool sent = false;
+    for (int i = 0; i <= servo_reset_cfg_.on_retries; ++i) {
+      if (i > 0) {
+        std::this_thread::sleep_for(kSendGap);
+      }
+      if (estop_latched()) {
+        break;
+      }
+      sent = comm_->SendServoCommand(ServoCommand::kOn) || sent;
+    }
+    if (sent) {
+      servo_machine_.ClearOnOwed();
+    }
+    return sent;
   }
 
   // ── State access ───────────────────────────────────────────────────────
@@ -1349,6 +1433,36 @@ class UdpHandController final : public HandCommLoopMember {
     // last_unexpected) and the total_cycles stamp above are now captured, so an
     // off-loop reader never sees a torn per_kind/aggregate pair. RT-safe memcpy.
     comm_->PublishCommStats();
+
+    StepServoReset();
+  }
+
+  // One step of a requested servo reset, after this cycle's reads and streaks
+  // are accounted. Its frame goes out behind the cycle's own; the reply comes
+  // in with a later cycle's receive.
+  void StepServoReset() noexcept {
+    if (servo_request_.load(std::memory_order_relaxed) &&
+        servo_request_.exchange(false, std::memory_order_acquire)) {
+      servo_link_hold_.store(true, std::memory_order_relaxed);  // over a release below
+      servo_machine_.Begin(*comm_);
+    }
+    const bool active = servo_machine_.Active();
+    if (!active && !servo_link_hold_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const bool reads_good = !LinkDown(1, 1);  // no read channel is mid-streak
+    if (active) {
+      const bool estop = estop_flag_ != nullptr && estop_flag_->load(std::memory_order_acquire);
+      servo_machine_.Step(now, reads_good, estop, *comm_);
+      if (!servo_machine_.Active()) {
+        servo_report_seqlock_.Store(servo_machine_.report());
+        servo_hold_until_ = now + kServoLinkHold;
+        servo_busy_.store(false, std::memory_order_release);
+      }
+    } else if (reads_good || now >= servo_hold_until_) {
+      servo_link_hold_.store(false, std::memory_order_relaxed);
+    }
   }
 
   // Fake-hand comm cycle (CommLoop thread only; use_fake_hand). Replaces the UDP
@@ -1655,6 +1769,7 @@ class UdpHandController final : public HandCommLoopMember {
   double fake_lpf_tau_s_;
   double fake_effort_stiffness_;
   double fake_effort_damping_;
+  ServoResetConfig servo_reset_cfg_;
   std::vector<std::string> fingertip_names_;
   HandCommunicationMode communication_mode_;
   bool sensor_init_ok_{false};
@@ -1816,6 +1931,16 @@ class UdpHandController final : public HandCommLoopMember {
   // UdpHandState::sensor_seq so the ~50 Hz detector can distinguish a genuine
   // firmware stall from a decimated byte-frozen republish it polled twice.
   uint32_t sensor_seq_{0};
+
+  // Servo reset. The machine belongs to the CommLoop thread while the loop runs
+  // and to the stop path once it is joined.
+  static constexpr std::chrono::milliseconds kServoLinkHold{100};
+  ServoResetMachine servo_machine_{};
+  std::chrono::steady_clock::time_point servo_hold_until_{};
+  std::atomic<bool> servo_request_{false};    // requester sets, CommLoop takes
+  std::atomic<bool> servo_busy_{false};       // requester sets, CommLoop clears
+  std::atomic<bool> servo_link_hold_{false};  // read by the failure detector
+  rtc::SeqLock<ServoResetReport> servo_report_seqlock_{};
 
   // Pending calibration request (ROS thread -> CommLoop handoff).
   // Written by RequestCalibration() (arbitrary thread), consumed by

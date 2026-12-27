@@ -104,6 +104,7 @@ TEST(HandCanFdId, CmdFrameIndexTable) {
   EXPECT_EQ(idx(CmdFrame::kGainCascadePosition), 8u);
   EXPECT_EQ(idx(CmdFrame::kGainCascadeSpeed), 9u);
   EXPECT_EQ(idx(CmdFrame::kGainSaveFlash), 10u);
+  EXPECT_EQ(idx(CmdFrame::kDriverControl), 11u);
 
   EXPECT_EQ(CmdId(kNodeRightHand, kCmdPositionIdx), 0x00004000u);
   EXPECT_EQ(CmdId(kNodeLeftHand, kCmdPositionIdx), 0x00008000u);

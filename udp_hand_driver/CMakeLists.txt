@@ -30,6 +30,7 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(rtc_base REQUIRED)
 find_package(rtc_communication REQUIRED)
 find_package(rtc_inference REQUIRED)
@@ -62,6 +63,7 @@ ament_target_dependencies(udp_hand_node
   lifecycle_msgs
   sensor_msgs
   std_msgs
+  std_srvs
   rtc_base
   rtc_communication
   rtc_inference
@@ -141,6 +143,11 @@ if(BUILD_TESTING)
   ament_add_gtest(test_hand_canfd_packets test/test_hand_canfd_packets.cpp)
   target_include_directories(test_hand_canfd_packets PRIVATE include)
   ament_target_dependencies(test_hand_canfd_packets rtc_base)
+
+  # Servo reset state machine — time and link injected, no vcan.
+  ament_add_gtest(test_hand_servo_reset test/test_hand_servo_reset.cpp)
+  target_include_directories(test_hand_servo_reset PRIVATE include)
+  ament_target_dependencies(test_hand_servo_reset rtc_base)
 
   ament_add_gtest(test_udp_hand_codec test/test_udp_hand_codec.cpp)
   target_include_directories(test_udp_hand_codec PRIVATE include)
@@ -222,7 +229,7 @@ if(BUILD_TESTING)
   # rtc_communication: the lifecycle TU includes canfd_hand_comm.hpp (proto2).
   ament_target_dependencies(test_udp_hand_node_lanes
     rtc_base rtc_communication rtc_inference rtc_msgs rclcpp rclcpp_lifecycle lifecycle_msgs
-    sensor_msgs std_msgs ament_index_cpp)
+    sensor_msgs std_msgs std_srvs ament_index_cpp)
 
   # Lifecycle behaviour in sil_mode=loopmodel: configure/activate bring up the
   # real CommLoop + NRT publish lane, so this binary talks DDS and gets a
@@ -249,7 +256,24 @@ if(BUILD_TESTING)
   target_link_libraries(test_udp_hand_node_lifecycle udp_hand_protocol)
   ament_target_dependencies(test_udp_hand_node_lifecycle
     rtc_base rtc_communication rtc_inference rtc_msgs rclcpp rclcpp_lifecycle lifecycle_msgs
-    sensor_msgs std_msgs ament_index_cpp)
+    sensor_msgs std_msgs std_srvs ament_index_cpp)
+
+  # The servo_reset service end to end against FakeHandFirmware on vcan0.
+  ament_add_gtest(test_udp_hand_node_servo_reset
+    test/test_udp_hand_node_servo_reset.cpp
+    src/udp_hand_node_lifecycle.cpp
+    src/udp_hand_node_publish.cpp
+    src/udp_hand_node_stats.cpp
+    ENV ROS_DOMAIN_ID=54)
+  target_include_directories(test_udp_hand_node_servo_reset PRIVATE include)
+  target_link_libraries(test_udp_hand_node_servo_reset udp_hand_protocol)
+  ament_target_dependencies(test_udp_hand_node_servo_reset
+    rtc_base rtc_communication rtc_inference rtc_msgs rclcpp rclcpp_lifecycle lifecycle_msgs
+    sensor_msgs std_msgs std_srvs ament_index_cpp)
+  rtc_communication_add_test_includes(test_udp_hand_node_servo_reset)
+  # Both put proto2 traffic on vcan0, and the comm test refuses to share it.
+  set_tests_properties(test_canfd_hand_comm test_udp_hand_node_servo_reset
+    PROPERTIES RESOURCE_LOCK vcan0)
 
   # ── Tier 3: FT inferencer stub tests ──────────────────────────────────────
   ament_add_gtest(test_fingertip_ft_inferencer test/test_fingertip_ft_inferencer.cpp)

@@ -79,6 +79,10 @@ class FakeHandFirmware {
     uint32_t seed = 42;                                   ///< std::mt19937 seed (base + noise)
     canfd::HandSide hand_side = canfd::HandSide::kRight;  ///< proto2 node (D51: right 1 · left 2)
     canfd::CmdAck cmd_ack = canfd::CmdAck::kEcho;  ///< proto2: echo CMD frames or not (#945 D65)
+    // proto2 servo command (CMD idx 11), what a real hand can do to a host:
+    int servo_silence_reqs = 0;     ///< REQs left unanswered after a servo-off
+    uint8_t servo_on_result = 0;    ///< `result` of a servo-on RESP (0 = done)
+    int servo_lost_on_replies = 0;  ///< first servo-on frames applied but not answered
   };
 
   /// One frame as the proto2 mirror emits it: the bare 29-bit identifier (the
@@ -99,6 +103,8 @@ class FakeHandFirmware {
     uint64_t other_target{0};      ///< target another hand (neither this node, host nor broadcast)
     uint64_t unknown_type{0};      ///< msg type other than CMD / REQ (RESP, or an undefined value)
     uint64_t bad_length{0};  ///< CMD position / feedforward frame whose payload is not 64 bytes
+    uint64_t servo_off{0};   ///< servo-off commands applied
+    uint64_t servo_on{0};    ///< servo-on commands applied (result 0)
     uint64_t cmd_ignored{0};  ///< any other CMD idx — velocity, target current, mode, … (D27 · D45)
   };
 
@@ -170,6 +176,8 @@ class FakeHandFirmware {
   // flags still set) or as a bare 29-bit id; `data` holds `len` bytes.
   //   CMD idx 0 position (64 B)    → target latched, model stepped once, 64 B echoed (D41)
   //   CMD idx 2 feedforward (64 B) → kept as last_feedforward(), 64 B echoed (D50)
+  //   CMD idx 11 servo on / off    → servos switched (off: the model stands still,
+  //                                  its target kept), 4 B RESP idx 11
   //   CMD any other idx            → counted, nothing else (D45)
   //   REQ (DLC 0, D47)    → RESP burst idx 0, 1, 2 — all three or none (D43);
   //                         a REQ with data is answered too, and counted
@@ -198,6 +206,10 @@ class FakeHandFirmware {
       case static_cast<uint8_t>(canfd::MsgType::kReq):
         if (len != 0)
           ++canfd_counters_.req_with_payload;
+        if (silent_reqs_left_ > 0) {
+          --silent_reqs_left_;
+          return 0;
+        }
         return BuildCanFdRespBurst(out, cap);
       default:
         ++canfd_counters_.unknown_type;
@@ -244,6 +256,9 @@ class FakeHandFirmware {
 
   /// CMD feedforward frames applied so far.
   [[nodiscard]] uint64_t feedforward_count() const noexcept { return feedforward_count_; }
+
+  /// Whether the motor drivers are on (proto2 servo command).
+  [[nodiscard]] bool servos_on() const noexcept { return servos_on_; }
 
   [[nodiscard]] CanFdCounters canfd_counters() const noexcept { return canfd_counters_; }
 
@@ -440,6 +455,8 @@ class FakeHandFirmware {
   // `cap` leaves no room for the echo.
   std::size_t HandleCanFdCmd(uint8_t idx, const uint8_t* data, std::size_t len, CanFdFrame* out,
                              std::size_t cap) {
+    if (idx == canfd::kDriverControlIdx)
+      return HandleServoCommand(data, len, out, cap);
     const bool is_position = idx == canfd::kCmdPositionIdx;
     if (!is_position && idx != canfd::kCmdFeedforwardIdx) {
       ++canfd_counters_.cmd_ignored;
@@ -453,7 +470,8 @@ class FakeHandFirmware {
     if (is_position) {
       for (std::size_t i = 0; i < kNumHandMotors; ++i)
         target_[i] = in.values[i];
-      StepModel();
+      if (servos_on_)
+        StepModel();
     } else {
       for (std::size_t i = 0; i < kNumHandMotors; ++i)
         last_feedforward_[i] = in.values[i];
@@ -464,6 +482,47 @@ class FakeHandFirmware {
     out[0].can_id = canfd::EchoId(node_, idx);
     out[0].len = canfd::kFrameLen;
     std::memcpy(out[0].data.data(), data, canfd::kFrameLen);
+    return 1;
+  }
+
+  // CMD idx 11. Only the two sub-commands the host sends are modelled; the rest
+  // count as ignored, like the CMD indices the mirror does not know.
+  std::size_t HandleServoCommand(const uint8_t* data, std::size_t len, CanFdFrame* out,
+                                 std::size_t cap) {
+    canfd::CmdDriverControl in{};
+    if (data == nullptr || len != sizeof(in)) {
+      ++canfd_counters_.bad_length;
+      return 0;
+    }
+    std::memcpy(&in, data, sizeof(in));
+    const bool on = in.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOn);
+    if (!on && in.sub_cmd != static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOff)) {
+      ++canfd_counters_.cmd_ignored;
+      return 0;
+    }
+    canfd::RespDriverControl reply{};
+    reply.sub_cmd = in.sub_cmd;
+    reply.motor_id = in.motor_id;
+    if (!on) {
+      ++canfd_counters_.servo_off;
+      servos_on_ = false;
+      silent_reqs_left_ = cfg_.servo_silence_reqs;
+    } else {
+      reply.result = cfg_.servo_on_result;
+      if (reply.result == canfd::kDriverResultOk) {
+        ++canfd_counters_.servo_on;
+        servos_on_ = true;
+      }
+      if (lost_on_replies_ < cfg_.servo_lost_on_replies) {
+        ++lost_on_replies_;
+        return 0;
+      }
+    }
+    if (cap < 1)
+      return 0;
+    out[0].can_id = canfd::RespId(node_, canfd::kDriverControlIdx);
+    out[0].len = sizeof(reply);
+    std::memcpy(out[0].data.data(), &reply, sizeof(reply));
     return 1;
   }
 
@@ -521,6 +580,10 @@ class FakeHandFirmware {
   std::array<float, kNumHandMotors> effort_{};
   std::array<float, kNumHandMotors> last_feedforward_{};  ///< CMD feedforward frame, kept only
   uint64_t feedforward_count_{0};
+  // proto2 servo command state.
+  bool servos_on_{true};
+  int silent_reqs_left_{0};
+  int lost_on_replies_{0};
   CanFdCounters canfd_counters_{};
 
   static constexpr std::size_t kBase1aSize =

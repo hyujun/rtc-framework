@@ -53,3 +53,8 @@
     sensor_base_max: 4000
     sensor_noise_stddev: 5.0
     seed: 42
+
+    # -- servo ON/OFF ("2" 전용) 의 장애 재현 --
+    servo_silence_reqs: 0             # [회] OFF 뒤 답하지 않을 REQ 수
+    servo_on_result: 0                # [0-255] ON 응답의 result (0 = 성공)
+    servo_lost_on_replies: 0          # [회] 버릴 ON 응답 수
