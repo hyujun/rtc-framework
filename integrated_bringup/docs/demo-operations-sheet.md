@@ -75,6 +75,7 @@
    ros2 run integrated_bringup demo_controller_sequence --robot p2 --mode loop --duration <운영 시간>        # 오른손
    ros2 run integrated_bringup demo_controller_sequence --robot p2_left --mode loop --duration <운영 시간>   # 왼손
    ```
+   servo fault 를 막으려면 끝에 `--servo-reset-every 1` 을 붙인다 (1 loop 마다 servo 를 껐다 켠다). 꺼진 동안 손에 힘이 없으니 손에 물체를 쥐여 두지 않는다.
 5. 계획 화면에서 두 줄을 본다.
    - `posture code xxxxxxxx — compare it with the code announced for this robot` → 위 표의 그 손 코드와 같은가
    - `calibration the running driver's = the recorded one`
@@ -96,6 +97,7 @@ CLI 는 `exit <번호>: <이유>` 한 줄을 남기고 끝난다. 그 이유를 
 |---|---|
 | `does not exist` · `source it` | **A.** ② 1번 빌드부터 다시, 두 창 모두 source |
 | `calibration` (보정이 다름) · controller manager 가 사라짐 · `link_status` · `joint_states` 끊김 · E-STOP | **B.** 손 전원 · CAN 케이블 · E-STOP 을 확인하고 bring-up 을 껐다 다시 띄운 뒤 CLI 를 다시 실행 (처음 step 부터 돈다) |
+| `servo reset` · `the servos may be OFF` | **B.** 와 같다 (손이 꺼져 있을 수 있다) |
 | 기다리다 시간 초과 (5 s 마다 빠진 항목을 출력) · 다른 손의 stack 이 보임 · 노드 중복 | **C.** 두 창에서 `echo $ROS_DOMAIN_ID` 가 같고, 다른 손 NUC 와는 다른지 확인 (⑤) |
 | posture 코드가 다름 · 정본 검사 (`refused`, side tag · 관절 수 · 위치 한계 · preset 참조) · 디스크 · 그 밖의 모든 것 | **D.** 그 줄을 그대로 PC A 담당자에게 보낸다 |
 

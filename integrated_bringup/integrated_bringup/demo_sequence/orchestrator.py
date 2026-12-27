@@ -10,6 +10,9 @@ Nothing is published before RUNNING. In RUNNING a step goes out as: speed set
 (async) → its answer → this tick's stack checks → publish. A speed set that is
 refused or unanswered ends the run without the goal (the GUI sends the goal
 anyway; an unattended run does not).
+
+With ``servo_reset_every`` N, step 1 is held back after every N-th loop while the
+hand driver resets the servos (``servo_reset``).
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from ..demo_gui.sequence import (
 from .files import RunInputs
 from .gates import DwellWatch, disk_verdict, worst_error
 from .readiness import READY, REFUSE, Observation, assess, driver_present, runtime_abort
+from .servo_reset import FAILED, HOLDING, MAY_BE_OFF, ServoResetStats, ServoResetWindow
 
 EXIT_DONE = 0
 EXIT_ABORT = 1
@@ -56,6 +60,12 @@ class Io(Protocol):
     def set_speed(self, speed: float) -> object | None: ...  # None: no parameter service
     def speed_result(self, handle: object) -> bool | None: ...
     def drop_speed(self, handle: object) -> None: ...
+
+    # The next three are called only with servo_reset_every > 0.
+    def start_servo_reset(self) -> object | None: ...  # None: no service
+    def servo_reset_result(self, handle: object) -> tuple[bool, str] | None: ...
+    def drop_servo_reset(self, handle: object) -> None: ...
+
     def publish(self, target_rad: Sequence[float]) -> None: ...
     def interrupts(self) -> int: ...
     def terminated(self) -> bool: ...
@@ -77,6 +87,7 @@ class RunConfig:
     hold_abort_after_s: float = 1.0
     assume_yes: bool = False
     heartbeat_s: float = 60.0
+    servo_reset_every: int = 0  # loops between servo resets; 0 = never
 
 
 @dataclass
@@ -156,6 +167,9 @@ class Orchestrator:
         self._prompted = False
         self._link_required = False
         self._pending: _Pending | None = None
+        self.resets = ServoResetStats(cfg.servo_reset_every)
+        self._window: ServoResetWindow | None = None
+        self._held: ResolvedStep | None = None  # step 1, until the window closes
         self._graceful = ""
         self._graceful_code = EXIT_DONE
         self._clock = _Clock()
@@ -185,7 +199,9 @@ class Orchestrator:
             self._finish(EXIT_INTERRUPTED, "stopped before the start — nothing was sent")
             return
         self._cm_seen = self._cm_seen or obs.cm_nodes > 0
-        verdict = assess(obs, self._cm_seen, self.cfg.inputs.calibration)
+        verdict = assess(
+            obs, self._cm_seen, self.cfg.inputs.calibration, self.cfg.servo_reset_every > 0
+        )
         if verdict.kind == REFUSE:
             self._finish(EXIT_NOT_READY, verdict.reason)
             return
@@ -245,6 +261,11 @@ class Orchestrator:
             + ("required" if obs.link_pubs > 0 else "not published (sim)"),
             f"  logs grow {self._rate / 1e3:.0f} kB/s, {self.io.free_bytes() / 1e9:.1f} GB free",
         ]
+        if (every := self.cfg.servo_reset_every) > 0:
+            lines.append(
+                f"  servo reset after every {every} loop(s): all servos off and on again — the "
+                "hand is limp meanwhile"
+            )
         if any(s.next_at_pct < 100 for s in inputs.steps) and not self._blends(obs):
             state = "false" if obs.retarget is False else "not declared"
             lines.append(
@@ -293,15 +314,22 @@ class Orchestrator:
 
     def _running(self, obs: Observation) -> None:
         now = self.io.now()
-        if self.io.terminated() or self.io.interrupts() >= 2:
+        # In a servo reset a second Ctrl-C waits for the driver's answer (bounded by
+        # the window's deadline), so that the run can say whether the servos are on.
+        awaited = self._window is not None and self._window.answered is None
+        if self.io.terminated() or (self.io.interrupts() >= 2 and not awaited):
             self._finish(EXIT_INTERRUPTED, "stopped at once by the operator")
             return
-        if self.io.interrupts() == 1:
+        if self.io.interrupts() >= 1:
             self._request_graceful("Ctrl-C: stopping at the end of this cycle (again = now)")
         if now >= self._clock.ends:
             self._request_graceful("the duration is over: stopping at the end of this cycle")
-        if reason := runtime_abort(obs, self._link_required):
+        resetting = self._window is not None
+        if reason := runtime_abort(obs, self._link_required, link_down_ok=resetting):
             self._finish(EXIT_ABORT, reason)
+            return
+        if resetting:
+            self._hold_for_servo_reset(obs, now)
             return
         if self._watch_dwell(obs, now):
             return
@@ -317,6 +345,9 @@ class Orchestrator:
                 # Why it stopped (duration, Ctrl-C, disk), not only where.
                 self._finish(self._graceful_code, f"{self._graceful} — {self.runner.result}")
             return
+        if step is not None and self._servo_reset_due():
+            self._begin_servo_reset(step, now)
+            return
         if step is not None:
             self._begin_send(step, obs, now)
         if now >= self._clock.heartbeat_at:
@@ -329,6 +360,61 @@ class Orchestrator:
             self._graceful, self._graceful_code = why, code
             self.runner.stop_at_cycle_end()
             self.io.say(why)
+
+    def _servo_reset_due(self) -> bool:
+        """At step 1, with a whole multiple of ``servo_reset_every`` loops done."""
+        every, runner = self.cfg.servo_reset_every, self.runner
+        return every > 0 and runner.index == 0 and runner.cycle > 0 and runner.cycle % every == 0
+
+    def _begin_servo_reset(self, step: ResolvedStep, now: float) -> None:
+        self.watch.settle(now)  # an open drift ends here, not after the reset
+        handle = self.io.start_servo_reset()
+        if handle is None:
+            self.resets.failure = "the hand driver's servo_reset service is gone"
+            self._finish(EXIT_ABORT, f"{self.resets.failure} — no servo reset was asked for")
+            return
+        inputs = self.cfg.inputs
+        self._held = step
+        self._window = ServoResetWindow(
+            handle,
+            now,
+            inputs.steps[-1].target_rad,
+            math.radians(inputs.tolerance_deg),
+            self.cfg.joint_names,
+            self._link_required,
+        )
+
+    def _hold_for_servo_reset(self, obs: Observation, now: float) -> None:
+        """Step 1 goes out only once the window closed; a stop asked for
+        meanwhile ends the run there instead."""
+        window, held = self._window, self._held
+        assert window is not None and held is not None
+        result = None
+        if window.answered is None:
+            result = self.io.servo_reset_result(window.handle)
+            if result is not None:
+                self.resets.add_answer(result[1])
+        state = window.feed(now, obs, result)
+        if state == HOLDING:
+            return
+        cycle = self.runner.cycle
+        if state == FAILED:
+            self.resets.failure = window.failure
+            self._finish(EXIT_ABORT, f"servo reset after cycle {cycle}: {window.failure}")
+            return
+        self.resets.done += 1
+        self._window = self._held = None
+        self.io.say(f"servo reset after cycle {cycle}: {window.message}")
+        if self.io.interrupts() >= 2:
+            self._finish(EXIT_INTERRUPTED, "stopped by the operator once the servos were back on")
+            return
+        if self._graceful:
+            self._finish(
+                self._graceful_code,
+                f"{self._graceful} — stopped after the servo reset of cycle {cycle}",
+            )
+            return
+        self._begin_send(held, obs, now)
 
     def _watch_dwell(self, obs: Observation, now: float) -> bool:
         if self.runner.state != DWELLING:
@@ -434,6 +520,12 @@ class Orchestrator:
         if self._pending is not None:
             self.io.drop_speed(self._pending.handle)
             self._pending = None
+        if (window := self._window) is not None:
+            self.io.drop_servo_reset(window.handle)
+            if window.answered is None and not window.failure:
+                self.resets.failure = f"outcome unknown — {MAY_BE_OFF}"
+                reason = f"{reason} (a servo reset was in progress: {self.resets.failure})"
+            self._window = self._held = None
         self.state = DONE
         if self._started_wall and not self._write_summary(final=True, code=code, reason=reason):
             code, reason = EXIT_SUMMARY, f"{reason} (the final summary could not be written)"
@@ -471,6 +563,7 @@ class Orchestrator:
                 }
                 for i, s in enumerate(self.stats)
             ],
+            **({"servo_reset": self.resets.summary()} if self.resets.every > 0 else {}),
             "drifts": len(self.watch.records),
             "drift_records": [vars(r) for r in self.watch.records[-50:]],
             "exit_code": code,

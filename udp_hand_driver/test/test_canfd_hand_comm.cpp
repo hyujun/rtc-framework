@@ -1748,4 +1748,94 @@ TEST_F(CanFdHandCommVcan, Bc956_PreFeedIsBoundedByTheDrainCap) {
   EXPECT_EQ(s.stale_drained, static_cast<uint64_t>(kExtra)) << "the pre-feed read past its cap";
 }
 
+// ── Servo command (CMD idx 11) ──────────────────────────────────────────────
+
+canfd_frame ServoReplyFrame(uint8_t node, uint8_t result, DriverSubCmd sub_cmd) {
+  canfd_frame f{};
+  f.can_id = RespId(node, kDriverControlIdx) | CAN_EFF_FLAG;
+  f.len = sizeof(RespDriverControl);
+  f.flags = CANFD_BRS;
+  f.data[0] = result;
+  f.data[1] = static_cast<uint8_t>(sub_cmd);
+  return f;
+}
+
+// The frame as it reaches the bus: this hand's own id (never the broadcast
+// one), 4 bytes, sub-command first.
+TEST_F(CanFdHandCommVcan, Servo_CommandIsUnicastFourBytes) {
+  for (const HandSide side : {HandSide::kRight, HandSide::kLeft}) {
+    auto comm = OpenComm(CommConfig(side));
+    EXPECT_TRUE(comm->SupportsServoReset());
+    rtc::CanFdTransport sniffer(InjectorConfig());
+    ASSERT_TRUE(sniffer.Open());
+    for (const auto& [cmd, code] :
+         {std::pair{ServoCommand::kOff, 2}, std::pair{ServoCommand::kOn, 1}}) {
+      ASSERT_TRUE(comm->SendServoCommand(cmd));
+      canfd_frame rx{};
+      const timespec wait{0, 200'000'000};
+      ASSERT_GT(sniffer.RecvFrameWithTimeout(rx, wait), 0);
+      EXPECT_EQ(rx.can_id & kExtIdMask, side == HandSide::kRight ? 0x400Bu : 0x800Bu);
+      ASSERT_EQ(rx.len, 4u);
+      EXPECT_EQ(rx.data[0], code);
+      EXPECT_EQ(rx.data[1], 0u);
+    }
+  }
+}
+
+// The reply may come inside a receive window or sit in the queue until the
+// next drain; both keep it, neither counts it, and the RESP set around it is
+// untouched.
+TEST_F(CanFdHandCommVcan, Servo_ReplyIsKeptByTheWindowAndByTheDrain) {
+  auto peer = StartPeer(HandSide::kRight, FakePeer::Mode::kNormal, 0ms, CmdAck::kNone);
+  auto cfg = CommConfig();
+  cfg.cmd_ack = CmdAck::kNone;
+  auto comm = OpenComm(cfg);
+  rtc::CanFdTransport injector(InjectorConfig());
+  ASSERT_TRUE(injector.Open());
+  HandReadBuffers bufs{};
+  HandReadOutcome out{};
+  uint8_t result = 0xEE;
+
+  // Queued before the window opens: the window takes it ahead of the set.
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd::kAllServosOff)));
+  comm->ReadCycle(SensorPlan(false), bufs, out);
+  EXPECT_TRUE(out.joint_ok);
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOn, result));
+  ASSERT_TRUE(comm->TakeServoReply(ServoCommand::kOff, result));
+  EXPECT_EQ(result, 0u);
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOff, result)) << "taken once";
+
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 2, DriverSubCmd::kAllServosOn)));
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(comm->DrainStale(), 0);
+  ASSERT_TRUE(comm->TakeServoReply(ServoCommand::kOn, result));
+  EXPECT_EQ(result, 2u);
+
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd::kAllServosOn)));
+  std::this_thread::sleep_for(20ms);
+  (void)comm->DrainStale();
+  comm->ClearServoReplies();
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOn, result));
+
+  comm->PublishCommStats();
+  EXPECT_EQ(comm->comm_stats().cmd_mismatch, 0u);
+  EXPECT_EQ(comm->comm_stats().stale_drained, 0u);
+}
+
+TEST_F(CanFdHandCommVcan, Servo_ShortForeignOrUnknownReplyIsNotAReply) {
+  auto comm = OpenComm();
+  rtc::CanFdTransport injector(InjectorConfig());
+  ASSERT_TRUE(injector.Open());
+  canfd_frame cut = ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd::kAllServosOn);
+  cut.len = 2;
+  ASSERT_TRUE(injector.SendFrame(cut));
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeLeftHand, 0, DriverSubCmd::kAllServosOn)));
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd{5})));
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(comm->DrainStale(), 2);  // the left hand's never passes the filter
+  uint8_t result = 0;
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOn, result));
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOff, result));
+}
+
 }  // namespace udp_hand_driver::test

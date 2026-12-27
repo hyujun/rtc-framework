@@ -1025,3 +1025,209 @@ def test_the_plan_shows_the_switch_point_only_where_it_is_set():
     lines = _plan_text(io).splitlines()
     assert "next at  50 %" in next(x for x in lines if " 1. close" in x)
     assert "next at" not in next(x for x in lines if " 2. open" in x)
+
+
+# ── Servo reset between loops (--servo-reset-every) ──────────────────────────
+
+RESET_OK = (
+    True,
+    "outcome=done off=replied off_result=0 on=replied on_result=0 on_sends=1 max_gap_ms=130.5",
+)
+
+
+class ResetIo(FakeIo):
+    """FakeIo with the driver's servo_reset service; ``reply`` None = no answer yet."""
+
+    def __init__(self, reply=RESET_OK) -> None:
+        super().__init__(replace(GOOD, servo_reset_ready=True))
+        self.reply = reply
+        self.reset_up = True
+        self.resets_at: list[int] = []  # goals published when each reset was asked for
+        self.resets_dropped = 0
+
+    def start_servo_reset(self):
+        if not self.reset_up:
+            return None
+        self.resets_at.append(len(self.published))
+        return len(self.resets_at)
+
+    def servo_reset_result(self, handle):
+        return self.reply
+
+    def drop_servo_reset(self, handle):
+        self.resets_dropped += 1
+
+
+def _until_reset(io: ResetIo, every: int = 1) -> Orchestrator:
+    """A run whose first servo reset was just asked for."""
+    orch = _running(io, servo_reset_every=every)
+    while not io.resets_at and orch.outcome is None:
+        _ticks(orch, io, 0.02)
+    assert io.resets_at, orch.outcome
+    return orch
+
+
+def test_the_servos_are_reset_after_every_n_loops_and_the_run_goes_on():
+    io = ResetIo()
+    orch = _running(io, servo_reset_every=2, duration_s=60.0)
+    out = _ticks(orch, io, 200.0)
+    assert out.code == 0
+    # Two goals a loop: asked for after loops 2, 4, … and not after the last one.
+    expected = [2 * c for c in range(2, orch.runner.cycle, 2)]
+    assert len(expected) >= 2 and io.resets_at == expected
+    assert io.published == [s.target_rad for s in STEPS] * orch.runner.cycle
+    assert out.summary["servo_reset"] == {
+        "every": 2,
+        "done": len(expected),
+        "on_resends": 0,
+        "off_unconfirmed": 0,
+        "max_gap_ms": 130.5,
+        "failure": "",
+    }
+
+
+def test_without_the_option_no_servo_reset_is_asked_for_or_reported():
+    io = ResetIo()
+    out = _ticks(_running(io, duration_s=60.0), io, 200.0)
+    assert out.code == 0 and io.resets_at == [] and "servo_reset" not in out.summary
+
+
+def test_step_1_waits_for_the_answer_the_link_a_new_sample_and_the_pose():
+    io = ResetIo(reply=None)
+    orch = _until_reset(io)
+    sent, sets = len(io.published), len(io.speed_sets)
+    good = io.obs
+
+    def held(**change):
+        io.obs = replace(good, **change)
+        _ticks(orch, io, 0.3, follow=False)
+        assert orch.outcome is None, orch.outcome
+        assert (len(io.published), len(io.speed_sets)) == (sent, sets), change
+
+    held(link=False)
+    io.reply = RESET_OK
+    held(link=False)
+    held(joint_age=0.9)
+    held(positions=(0.5, 0.0))
+    io.obs = good
+    _ticks(orch, io, 0.1, follow=False)
+    assert io.published[sent:] == [STEPS[0].target_rad]
+
+
+def test_a_lost_reply_and_resends_are_counted():
+    io = ResetIo((True, "outcome=done off=unconfirmed on=replied on_sends=3 max_gap_ms=bad"))
+    orch = _until_reset(io)
+    _ticks(orch, io, 0.2)
+    stats = orch.summary()["servo_reset"]
+    assert (stats["done"], stats["on_resends"], stats["off_unconfirmed"]) == (1, 2, 1)
+    assert stats["max_gap_ms"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "reply,change,needle",
+    [
+        ((False, "outcome=on_no_reply on_sends=3"), {}, "outcome=on_no_reply"),
+        (None, {}, "did not answer"),
+        (RESET_OK, {"link": False}, "link is still down"),
+        (RESET_OK, {"positions": (0.5, 0.0)}, "j0 is still"),
+    ],
+)
+def test_a_reset_that_does_not_bring_the_hand_back_ends_the_run(reply, change, needle):
+    io = ResetIo(None)
+    orch = _until_reset(io)
+    sent = len(io.published)
+    io.reply, io.obs = reply, replace(io.obs, **change)
+    out = _ticks(orch, io, 5.0, follow=False)
+    assert out.code == 1 and needle in out.reason
+    assert needle in out.summary["servo_reset"]["failure"]
+    assert len(io.published) == sent and io.resets_dropped == 1
+
+
+@pytest.mark.parametrize(
+    "change,needle",
+    [
+        ({"estop": True}, "E-STOP"),
+        ({"link_pubs": 0}, "link"),
+        ({"joint_age": 1.5}, "joint_states"),
+    ],
+)
+def test_only_the_link_value_is_excused_during_a_reset(change, needle):
+    io = ResetIo(None)
+    orch = _until_reset(io)
+    io.obs = replace(io.obs, **change)
+    out = _ticks(orch, io, 0.1, follow=False)
+    assert out.code == 1 and needle in out.reason
+    assert "servos may be OFF" in out.reason
+
+
+def test_a_service_gone_at_the_reset_ends_the_run():
+    io = ResetIo()
+    io.reset_up = False
+    out = _ticks(_running(io, servo_reset_every=1), io, 60.0)
+    assert out.code == 1 and "service is gone" in out.reason
+    assert len(io.published) == len(STEPS)
+
+
+def test_ctrl_c_during_a_reset_finishes_it_and_sends_no_step():
+    io = ResetIo(None)
+    orch = _until_reset(io)
+    sent = len(io.published)
+    io._interrupts = 1
+    assert _ticks(orch, io, 0.5) is None
+    io.reply = RESET_OK
+    out = _ticks(orch, io, 0.5)
+    assert out.code == 0 and "Ctrl-C" in out.reason and "servo reset" in out.reason
+    assert len(io.published) == sent and out.summary["servo_reset"]["done"] == 1
+
+
+def test_a_second_ctrl_c_during_a_reset_waits_for_the_answer_only():
+    io = ResetIo(None)
+    orch = _until_reset(io)
+    io._interrupts = 2
+    assert _ticks(orch, io, 0.5) is None
+    io.reply = RESET_OK
+    out = _ticks(orch, io, 0.5)
+    assert out.code == 130 and "OFF" not in out.reason
+
+    io = ResetIo(None)  # never answered: the wait is bounded
+    orch = _until_reset(io)
+    io._interrupts = 2
+    out = _ticks(orch, io, 5.0)
+    assert out.code == 1 and "servos may be OFF" in out.reason
+
+
+def test_sigterm_during_a_reset_stops_at_once_and_says_the_outcome_is_unknown():
+    io = ResetIo(None)
+    orch = _until_reset(io)
+    io._terminated = True
+    out = _ticks(orch, io, 0.1)
+    assert out.code == 130 and "outcome unknown" in out.reason
+
+
+def test_the_reset_service_is_waited_for_only_when_it_is_used():
+    assert assess(GOOD, cm_seen=True).kind == READY
+    verdict = assess(GOOD, cm_seen=True, servo_reset=True)
+    assert verdict.kind == WAIT and "servo_reset" in verdict.reason
+    ready = replace(GOOD, servo_reset_ready=True)
+    assert assess(ready, cm_seen=True, servo_reset=True).kind == READY
+
+
+def test_a_negative_reset_interval_exits_2(capsys):
+    assert cli.main([*LOOP_1H_YES, "--servo-reset-every", "-1"]) == 2
+    assert "--servo-reset-every" in capsys.readouterr().err
+
+
+def test_a_last_step_that_hands_over_early_cannot_be_reset_at(tmp_path, capsys, monkeypatch):
+    seq = _seq({"preset": "close"}, {"next_at_pct": 40})
+    _point_cli_at(monkeypatch, _ship(tmp_path, sequence=seq), tmp_path)
+    assert cli.main([*LOOP_1H_YES, "--servo-reset-every", "1"]) == 2
+    assert "last step" in capsys.readouterr().err
+
+
+def test_reset_services_match_the_shipped_driver_yaml():
+    from integrated_bringup.demo_sequence.ros_io import SERVO_RESET_SERVICES
+
+    assert set(SERVO_RESET_SERVICES) == set(cli.ROBOTS)
+    for robot, service in SERVO_RESET_SERVICES.items():
+        doc = yaml.safe_load((CONFIG_DIR / robot / "udp_hand_node_p2.yaml").read_text())
+        assert doc["/**"]["ros__parameters"]["servo_reset_service"] == service

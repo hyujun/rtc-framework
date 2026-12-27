@@ -483,4 +483,54 @@ TEST(FakeHandFirmwareCanFd, UdpBuildResponse_StillAnswersProto1) {
   ExpectNoDrops(fw.canfd_counters());
 }
 
+// ── Servo command (CMD idx 11) ──────────────────────────────────────────────
+
+std::size_t SendServo(FakeHandFirmware& fw, uint8_t sub_cmd, Frames& out) {
+  const CmdDriverControl cmd{sub_cmd, 0, {}};
+  std::array<uint8_t, sizeof(cmd)> bytes{};
+  std::memcpy(bytes.data(), &cmd, sizeof(cmd));
+  return fw.BuildCanFdResponse(CmdId(kNodeRightHand, kDriverControlIdx), bytes.data(), bytes.size(),
+                               out.data(), out.size());
+}
+
+TEST(FakeHandFirmwareCanFd, ServoOffFreezesTheModelAndOnResumesTheKeptTarget) {
+  FakeHandFirmware fw(DefaultConfig());
+  Frames out{};
+  ASSERT_EQ(SendServo(fw, 2, out), 1u);
+  EXPECT_EQ(out[0].can_id, 0x0080004Bu);
+  EXPECT_EQ(out[0].len, sizeof(RespDriverControl));
+  EXPECT_EQ(out[0].data[0], kDriverResultOk);
+  EXPECT_EQ(out[0].data[1], 2u);
+  EXPECT_FALSE(fw.servos_on());
+  const Bytes cmd = CmdBytes(Ramp(0.7f, 0.0f));
+  (void)SendCmd(fw, kNodeRightHand, 0, cmd, out);
+  EXPECT_FLOAT_EQ(fw.target()[0], 0.7f);
+  EXPECT_FLOAT_EQ(fw.pos()[0], 0.0f);
+
+  ASSERT_EQ(SendServo(fw, 1, out), 1u);
+  EXPECT_EQ(out[0].data[1], 1u);
+  EXPECT_TRUE(fw.servos_on());
+  (void)SendCmd(fw, kNodeRightHand, 0, cmd, out);
+  EXPECT_GT(fw.pos()[0], 0.0f);
+
+  // A sub-command the mirror does not model changes nothing.
+  EXPECT_EQ(SendServo(fw, 3, out), 0u);
+  EXPECT_EQ(fw.canfd_counters().cmd_ignored, 1u);
+}
+
+TEST(FakeHandFirmwareCanFd, ServoFaultsOfTheConfig) {
+  auto cfg = DefaultConfig();
+  cfg.servo_silence_reqs = 2;
+  cfg.servo_lost_on_replies = 1;
+  FakeHandFirmware fw(cfg);
+  Frames out{};
+  ASSERT_EQ(SendServo(fw, 2, out), 1u);
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), 0u);
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), 0u);
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), kNumRespFrames);
+  EXPECT_EQ(SendServo(fw, 1, out), 0u);  // applied, its reply lost
+  EXPECT_TRUE(fw.servos_on());
+  EXPECT_EQ(SendServo(fw, 1, out), 1u);
+}
+
 }  // namespace udp_hand_driver::test

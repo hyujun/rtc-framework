@@ -17,8 +17,10 @@
 //   bit 21..14  target     (8)  0x00 host · 0x01 right hand · 0x02 left hand · 0xFF broadcast
 //   bit 13..6   source     (8)  0x00 host · 0x01 right hand · 0x02 left hand
 //   bit  5..0   frame idx  (6)  CMD — the table below (0 position and 2 FF current
-//                               are the two the host sends)
-//                               RESP 0 · 1 · 2 (the telemetry burst)
+//                               are the two the host sends every
+//                               tick; 11 on a servo reset)
+//                               RESP 0 · 1 · 2 (the telemetry burst) · 11 (the
+//                               reply to CMD 11)
 //
 //   CMD frame index (firmware table "2.2 Frame Index", received 2026-11-10; it
 //   supersedes the numbering the vendor documents above were written with,
@@ -28,6 +30,7 @@
 //     4 control mode              5 hand side (→ flash)
 //     6..9 PID gains (position · velocity · cascade position · cascade speed)
 //     10 save gains to flash
+//     11 motor driver control (4 B payload; sub-commands below)
 //   There is no version field on the wire: a host and a firmware that disagree
 //   on this table do not fail, they misread each other — an FF current sent as
 //   idx 1 is a velocity command to this firmware, and one sent as idx 2 is a
@@ -47,7 +50,7 @@
 //   29 bits. kRespIdMask (0x1FFFFFC0) is the receive-filter mask that selects
 //   one node's RESP burst regardless of frame index (W1).
 //
-// ── Payloads (every data frame DLC 64, little-endian, IEEE 754 float32) ─────
+// ── Payloads (DLC 64 but for index 11, little-endian, IEEE 754 float32) ─────
 //   CMD Frame 0 (target position, rad) and Frame 2 (feedforward current, A)
 //   share one layout:    0..39 float[10] M0..M9       40..63 reserved (0x00)
 //   The MCU applies a CMD, then — on firmware that acknowledges commands
@@ -65,6 +68,14 @@
 //             5..17 index TactileRaw · 18..30 middle · 31..43 ring · 44..63 reserved
 //   TactileRaw (13 B): fx fy fz px py temp int16[6] + contact uint8. The thumb's
 //   is split across F1 (fx fy fz px) and F2 (py temp contact) — ThumbRaw().
+//
+//   CMD Frame 11 (motor driver control, DLC 4): sub_cmd · motor_id · 0 · 0.
+//     sub_cmd 1 all servos on · 2 all servos off (motor_id 0 for both). The
+//     firmware has more sub-commands; they are not named here because nothing
+//     sends them.
+//   RESP Frame 11 (DLC 4): result · sub_cmd echo · motor_id echo · 0, sent once
+//     the motor drivers finished; result 0 ok · 1 unknown sub-command · 2 bad
+//     motor. It leaves the hand only while REQs keep coming.
 //
 // ── Tactile scaling (Proto §4.3 — the SSoT for the signs; the §4.2 table
 //   omits the flips on fy, fz and py). The wire's contact point is in mm;
@@ -258,7 +269,7 @@ static_assert((kErrorFrameFlag & kExtIdMask) == 0, "CAN_ERR_FLAG lies above the 
 
 // ── Frames ──────────────────────────────────────────────────────────────────
 
-/// DLC of every data frame.
+/// DLC of every data frame but the motor driver control pair (index 11).
 inline constexpr std::size_t kFrameLen = 64;
 /// Motors and fingertips the proto2 wire carries (W1: 10 motors, 4 fingertips,
 /// same hand as proto1b). The wire count is pinned here, independent of the
@@ -273,9 +284,9 @@ inline constexpr std::size_t kCmdReservedLen = kFrameLen - kWireMotorCount * siz
 inline constexpr std::size_t kRespFrame2ReservedLen = 20;
 
 /// Command frame index (CmdId's `frame_idx`) — the firmware's frame-index
-/// table (file header). Only kPosition / kFeedforward payloads are built by
-/// this header and sent by the host; the rest are named so that nothing
-/// spells their numbers.
+/// table (file header). Only kPosition / kFeedforward / kDriverControl payloads
+/// are built by this header and sent by the host; the rest are named so that
+/// nothing spells their numbers.
 ///
 /// kHandSide and kGainSaveFlash make the firmware write its flash, and a
 /// broadcast CMD (id 0x003FC00x) reaches every hand on the bus: the write
@@ -292,6 +303,7 @@ enum class CmdFrame : uint8_t {
   kGainCascadePosition = 8,  ///< cascade position PID gains (unused)
   kGainCascadeSpeed = 9,     ///< cascade speed PID gains (unused)
   kGainSaveFlash = 10,       ///< save the PID gains to flash (unused)
+  kDriverControl = 11,       ///< motor driver control: all servos on / off (DriverSubCmd)
 };
 
 /// The two CMD frame indices the host sends, as CmdId / EchoId take them.
@@ -305,6 +317,24 @@ static_assert(CmdId(kNodeLeftHand, kCmdFeedforwardIdx) == 0x00008002u, "CMD FF, 
 static_assert(EchoId(kNodeRightHand, kCmdFeedforwardIdx) == 0x00000042u, "echo FF, right hand");
 static_assert(EchoId(kNodeLeftHand, kCmdFeedforwardIdx) == 0x00000082u, "echo FF, left hand");
 static_assert(CmdId(kNodeRightHand, kCmdPositionIdx) == 0x00004000u, "CMD position, right hand");
+
+/// Index of the motor driver control CMD and of its RESP. One below it is the
+/// flash save, so both the number and the ids are pinned.
+inline constexpr uint8_t kDriverControlIdx = static_cast<uint8_t>(CmdFrame::kDriverControl);
+static_assert(kDriverControlIdx == 11, "index 10 writes the hand's flash");
+static_assert(CmdId(kNodeRightHand, kDriverControlIdx) == 0x0000400Bu, "servo CMD, right hand");
+static_assert(CmdId(kNodeLeftHand, kDriverControlIdx) == 0x0000800Bu, "servo CMD, left hand");
+static_assert(RespId(kNodeRightHand, kDriverControlIdx) == 0x0080004Bu, "servo RESP, right hand");
+static_assert(RespId(kNodeLeftHand, kDriverControlIdx) == 0x0080008Bu, "servo RESP, left hand");
+
+/// Sub-commands of kDriverControl the host sends.
+enum class DriverSubCmd : uint8_t {
+  kAllServosOn = 1,
+  kAllServosOff = 2,
+};
+
+/// `result` of a kDriverControl RESP: done by the motor drivers.
+inline constexpr uint8_t kDriverResultOk = 0;
 
 /// Frames in one RESP burst (idx 0 .. kNumRespFrames-1).
 inline constexpr std::size_t kNumRespFrames = 3;
@@ -371,7 +401,25 @@ struct RespFrame2 {
   uint8_t reserved[kRespFrame2ReservedLen];
 };
 
+/// CMD Frame 11 (4 B): motor driver control.
+struct CmdDriverControl {
+  uint8_t sub_cmd;   ///< DriverSubCmd
+  uint8_t motor_id;  ///< 0 for the all-servo sub-commands
+  uint8_t reserved[2];
+};
+
+/// RESP Frame 11 (4 B): the reply to CmdDriverControl.
+struct RespDriverControl {
+  uint8_t result;  ///< kDriverResultOk, else the firmware's error
+  uint8_t sub_cmd;
+  uint8_t motor_id;
+  uint8_t reserved;
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(CmdDriverControl) == 4, "CMD Frame 11 is 4 bytes");
+static_assert(sizeof(RespDriverControl) == 4, "RESP Frame 11 is 4 bytes");
 
 static_assert(sizeof(CmdMotorFrame) == kFrameLen, "a CMD motor frame is 64 bytes");
 static_assert(sizeof(RespFrame0) == kFrameLen, "RESP F0 is 64 bytes");

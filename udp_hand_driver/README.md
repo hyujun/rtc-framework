@@ -91,6 +91,22 @@ launch 는 노드를 띄운 뒤 **자동으로 configure → activate** 한다. 
 
 토픽 이름은 YAML 의 `*_topic` 키로 바꾼다. `sensor_states` 한 건의 센서 값과 F/T 값은 **같은 tick 이 보장되지 않는다** (F/T 가 최대 1 comm cycle 앞설 수 있음). 소비자는 `1 / loop_rate_hz` 의 pairing 허용오차를 둔다. `sensor_decimation > 1` 이면 F/T 가 마지막 센서 cycle 값이라 더 오래될 수 있다.
 
+#### servo reset (서비스)
+
+모든 servo 를 껐다가 다시 켠다. `servo_reset_service` 에 이름을 줄 때만 생기는 `std_srvs/Trigger` 이고, `protocol_version "2"` · 한 손 구성 전용이다. p2 overlay 는 `/p2/right/servo_reset` · `/p2/left/servo_reset` 을 켠다.
+
+```bash
+ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger
+```
+
+> ⚠️ OFF 부터 ON 까지 손에 힘이 없다. 물체를 들었거나 관절이 기대고 있을 때 부르지 않는다.
+
+- `success` 는 ON 응답의 result 가 0 이고 telemetry 가 돌아왔을 때만 true 다. `message` 는 `outcome=done off=replied on_sends=1 max_gap_ms=…` 꼴이다. `off=unconfirmed` 는 OFF 응답을 못 받고 ON 으로 진행했다는 뜻이다
+- `success=false` 면 servo 가 꺼져 있을 수 있다. 원인을 본 뒤 다시 부른다. 진행 중에 또 부르면 `outcome=refused reason=busy` 다
+- 도중에 노드를 끄면 ON 을 보내고 끝낸다. 도중에 손 E-Stop 이 오면 ON 을 **보내지 않는다** — 노드를 다시 activate 한 뒤 servo reset 을 불러야 손이 켜진다
+- 그동안의 침묵은 link 장애로 세지 않는다. 끝나고도 telemetry 가 없으면 평소처럼 link down 이 된다
+- `loopmodel` 에는 servo 가 없어 서비스를 만들지 않는다
+
 #### 센서 캘리브레이션 재트리거
 
 ```bash
@@ -212,6 +228,9 @@ ros2 topic echo /hand/link_status --once     # 별도 터미널
 | `min_rate_hz` / `rate_fail_threshold` | `30.0` / `5` | polling rate 하한 / 연속 미달 횟수 |
 | `link_fail_timeout_ms` | `100.0` | link-down 시간 budget. cycle 수는 `ms/1000 × loop_rate_hz / comm_decimation` (센서는 `/ sensor_decimation` 추가) |
 | `startup_grace_ms` / `link_startup_grace_ms` / `sensor_startup_grace_ms` | `1000.0` / `100.0` / `0.0` | 기동 직후 rate / link / 센서 검사 유예 [ms] |
+| `servo_reset_service` | `""` | [servo reset](#servo-reset-서비스) 서비스 이름. `""` = 없음 |
+| `servo_reset_off_wait_s` / `servo_reset_on_retries` | `0.1` / `2` | OFF 응답 뒤 ON 까지 대기 [s] / ON 응답이 없을 때 재송신 횟수 |
+| `servo_reset_resp_timeout_s` / `servo_reset_resume_timeout_s` | `0.1` / `0.3` | 명령별 응답 대기 / telemetry 복귀 대기 [s]. `resp + off_wait + (retries + 1) × resp + resume > 0.9` 면 configure 거부 |
 | `enable_timing_log` | `true` | `false` 면 `hand_timing_log.csv` 를 쓰지 않는다 (stats JSON · `link_status` 는 그대로) |
 | `sil_mode` | `"off"` | [SIL 모드](#sil-모드-sil_mode) |
 | `fake_lpf_time_constant_s` · `fake_effort_stiffness` · `fake_effort_damping` | `0.1` · `1.0` · `0.1` | `loopmodel` 전용 |

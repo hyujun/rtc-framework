@@ -67,6 +67,12 @@ udp_hand_driver::FakeHandFirmware::Config LoadConfig(rclcpp::Node& node, std::st
   cfg.sensor_base_max = static_cast<int>(node.declare_parameter<int64_t>("sensor_base_max", 4000));
   cfg.sensor_noise_stddev = node.declare_parameter<double>("sensor_noise_stddev", 5.0);
   cfg.seed = static_cast<uint32_t>(node.declare_parameter<int64_t>("seed", 42));
+  // proto2 servo command faults (see FakeHandFirmware::Config).
+  cfg.servo_silence_reqs =
+      static_cast<int>(node.declare_parameter<int64_t>("servo_silence_reqs", 0));
+  cfg.servo_on_result = static_cast<uint8_t>(node.declare_parameter<int64_t>("servo_on_result", 0));
+  cfg.servo_lost_on_replies =
+      static_cast<int>(node.declare_parameter<int64_t>("servo_lost_on_replies", 0));
   return cfg;
 }
 

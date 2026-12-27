@@ -2,14 +2,37 @@
 #include "udp_hand_driver/udp_hand_node.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <exception>
+#include <memory>
 #include <string>
+#include <utility>
 
 namespace {
 // Cycles between the periodic "cycles: N" DEBUG line. `int` so it can be passed
 // to AdvanceDecimation, which shares the accumulate-and-carry arithmetic with
 // the link decimation below.
 constexpr int kCycleLogInterval = 500;
+
+// Past the reset's own budget (kServoResetBudgetS): only a comm loop that no
+// longer cycles gets here.
+constexpr std::chrono::milliseconds kServoResetReplyTimeout{1500};
+
+// The service reply's `message`: space-separated key=value.
+std::string DescribeServoReset(const udp_hand_driver::ServoResetReport& r) {
+  std::array<char, 256> buf{};
+  std::snprintf(buf.data(), buf.size(),
+                "outcome=%s off=%s off_result=%u on=%s on_result=%u on_sends=%d off_reply_ms=%.1f "
+                "on_reply_ms=%.1f max_gap_ms=%.1f total_ms=%.1f",
+                udp_hand_driver::ServoResetOutcomeName(r.outcome),
+                r.off_replied ? "replied" : "unconfirmed", static_cast<unsigned>(r.off_result),
+                r.on_replied ? "replied" : "unconfirmed", static_cast<unsigned>(r.on_result),
+                r.on_sends, static_cast<double>(r.off_reply_ms), static_cast<double>(r.on_reply_ms),
+                static_cast<double>(r.max_gap_ms), static_cast<double>(r.total_ms));
+  return buf.data();
+}
 }  // namespace
 
 void UdpHandNode::PreallocateMessages(HandUnit& unit) {
@@ -37,6 +60,10 @@ void UdpHandNode::PollAndPublish() {
     HandUnit& u = *unit;
     if (!u.controller)
       continue;
+
+    // Before the no-new-cycle exit below: a request must be answered even when
+    // the loop has stopped cycling.
+    PollServoReset(u);
 
     // Mask the low bit down to the last *completed* write: an odd sequence means
     // the CommLoop is mid-Store, and treating that as progress would both
@@ -197,6 +224,81 @@ void UdpHandNode::PublishState(HandUnit& u, const udp_hand_driver::UdpHandState&
     RCLCPP_DEBUG(::udp_hand_driver::logging::NodeLogger(), "cycles: %zu",
                  u.controller->cycle_count());
   }
+}
+
+void UdpHandNode::HandleServoResetRequest(HandUnit& u, std::shared_ptr<rmw_request_id_t> request) {
+  const char* refusal = nullptr;
+  if (u.servo_reset_request) {
+    refusal = "outcome=refused reason=busy";
+  } else if (!u.controller->IsRunning()) {
+    refusal = "outcome=refused reason=not_running";
+  } else if (!u.controller->RequestServoReset()) {
+    refusal = "outcome=refused reason=not_available";
+  }
+  if (refusal != nullptr) {
+    RCLCPP_WARN(::udp_hand_driver::logging::NodeLogger(), "%sServo reset: %s", u.log_tag.c_str(),
+                refusal);
+    std_srvs::srv::Trigger::Response response;
+    response.success = false;
+    response.message = refusal;
+    u.servo_reset_srv->send_response(*request, response);
+    return;
+  }
+  u.servo_reset_request = std::move(request);
+  u.servo_reset_deadline = std::chrono::steady_clock::now() + kServoResetReplyTimeout;
+  RCLCPP_INFO(::udp_hand_driver::logging::NodeLogger(), "%sServo reset started", u.log_tag.c_str());
+}
+
+void UdpHandNode::PollServoReset(HandUnit& u) {
+  if (!u.servo_reset_request) {
+    return;
+  }
+  if (!u.controller->ServoResetBusy()) {
+    const auto report = u.controller->LastServoReset();
+    AnswerServoReset(u, report.outcome == udp_hand_driver::ServoResetOutcome::kDone,
+                     DescribeServoReset(report));
+  } else if (!u.controller->IsRunning()) {
+    // The E-Stop ended the loop; the servos may be off and stay so.
+    AnswerServoReset(u, false, "outcome=aborted servo_on=not_sent");
+  } else if (std::chrono::steady_clock::now() >= u.servo_reset_deadline) {
+    AnswerServoReset(u, false, "outcome=timeout");
+  }
+}
+
+void UdpHandNode::AnswerServoReset(HandUnit& u, bool success, const std::string& message) {
+  if (success) {
+    RCLCPP_INFO(::udp_hand_driver::logging::NodeLogger(), "%sServo reset: %s", u.log_tag.c_str(),
+                message.c_str());
+  } else {
+    RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(), "%sServo reset failed: %s",
+                 u.log_tag.c_str(), message.c_str());
+  }
+  const auto request = std::exchange(u.servo_reset_request, nullptr);
+  std_srvs::srv::Trigger::Response response;
+  response.success = success;
+  response.message = message;
+  try {
+    u.servo_reset_srv->send_response(*request, response);
+  } catch (const std::exception& e) {
+    // Teardown after the context went down: there is nobody left to answer.
+    RCLCPP_WARN(::udp_hand_driver::logging::NodeLogger(), "%sServo reset reply not sent: %s",
+                u.log_tag.c_str(), e.what());
+  }
+}
+
+bool UdpHandNode::EstopLatchedNow() {
+  try {
+    std_msgs::msg::Bool msg;
+    rclcpp::MessageInfo info;
+    while (estop_sub_ && estop_sub_->take(msg, info)) {
+      if (msg.data) {
+        estop_flag_.store(true, std::memory_order_release);
+      }
+    }
+  } catch (const std::exception&) {
+    // The context is down: the latch is all there is to go by.
+  }
+  return estop_flag_.load(std::memory_order_acquire);
 }
 
 void UdpHandNode::PublishCalibrationStatus() {

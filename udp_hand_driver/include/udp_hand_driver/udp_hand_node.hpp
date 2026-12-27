@@ -16,6 +16,8 @@
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/bool.hpp>
 
+#include <std_srvs/srv/trigger.hpp>
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -54,6 +56,12 @@
 // Receives the E-Stop on the estop_topic (default `estop`, relative likewise):
 // a `true` latches estop_flag_, which the CommLoop checks every tick and
 // answers with one zero-write + self-exit (UdpHandController::RunCommCycle).
+//
+// Optional service `servo_reset_service` (std_srvs/Trigger, one hand on
+// protocol_version 2): switches the hand's motor drivers off and on again and
+// answers when the reset is over (hand_servo_reset.hpp). A reset cut short by a
+// deactivate or a shutdown still switches the servos back on; one cut short by
+// the hand E-Stop does not — the hand stays off until the next reset.
 //
 // Lifecycle states:
 //   Unconfigured -> on_configure -> Inactive -> on_activate -> Active
@@ -441,6 +449,13 @@ class UdpHandNode : public rclcpp_lifecycle::LifecycleNode {
     std::array<int, udp_hand_driver::kNumHandMotors> cmd_name_reorder{};
     bool cmd_name_reorder_ready{false};
 
+    // Servo reset service (null when not configured) and the one request it
+    // is working on: answered by PollServoReset(), or by StopRuntime().
+    // Executor thread only.
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr servo_reset_srv;
+    std::shared_ptr<rmw_request_id_t> servo_reset_request;
+    std::chrono::steady_clock::time_point servo_reset_deadline{};
+
     bool prev_link_ok{true};
 
     // Pre-allocated messages (PreallocateMessages).
@@ -480,6 +495,16 @@ class UdpHandNode : public rclcpp_lifecycle::LifecycleNode {
   // with the pull model. Uses pre-allocated messages.
   void PublishState(HandUnit& unit, const udp_hand_driver::UdpHandState& state,
                     const udp_hand_driver::FingertipFTState& ft_state, std::uint32_t cycles);
+
+  // Servo reset service callback: starts a reset, or refuses at once.
+  void HandleServoResetRequest(HandUnit& unit, std::shared_ptr<rmw_request_id_t> request);
+  // Answer the request in progress once its reset is over (polled with the
+  // publish lane), or when the comm loop stopped under it.
+  void PollServoReset(HandUnit& unit);
+  void AnswerServoReset(HandUnit& unit, bool success, const std::string& message);
+  // Whether the hand E-Stop is latched, counting one that arrived but has not
+  // been through the executor yet. Executor thread, or teardown after it.
+  [[nodiscard]] bool EstopLatchedNow();
 
   void PublishCalibrationStatus();
 

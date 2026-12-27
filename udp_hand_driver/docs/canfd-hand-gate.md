@@ -23,6 +23,7 @@ proto2 손 (CAN FD) 의 버스 타이밍을 한 번의 run 으로 판정하는 �
 
 - 두 손이 각각 REQ 에 답하는지 본다: `candump can0` 을 띄우고 `cansend can0 00404000##1` (오른손) · `cansend can0 00408000##1` (왼손) 에 RESP 3 프레임 (`0080004x` · `0080008x`) 이 오는지
 - broadcast REQ 는 `cansend can0 007FC000##1` 한 번에 두 손의 RESP 6 프레임이 오는지 본다
+- 측정 중에는 servo reset 을 부르지 않는다 — OFF 뒤의 침묵이 timeout 으로 집계된다
 - candump 이 없는 PC 는 같은 형식의 python 기록기로 대신한다
 
 ## 판정

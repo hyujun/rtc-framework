@@ -64,6 +64,7 @@ class Observation:
     # driver_problem: they were read but are not a calibration.
     driver_calibration: Calibration | None = None
     driver_problem: str = ""
+    servo_reset_ready: bool = False  # the driver's servo_reset service is up
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,9 @@ def _refusal(obs: Observation, cm_seen: bool, recorded: Calibration | None = Non
     return _calibration_refusal(obs, recorded)
 
 
-def _missing(obs: Observation, recorded: Calibration | None = None) -> tuple[str, ...]:
+def _missing(
+    obs: Observation, recorded: Calibration | None = None, servo_reset: bool = False
+) -> tuple[str, ...]:
     out = []
     if obs.cm_nodes == 0:
         out.append("controller manager node")
@@ -168,22 +171,36 @@ def _missing(obs: Observation, recorded: Calibration | None = None) -> tuple[str
         out.append("hand link up")
     if recorded is not None and driver_present(obs) and obs.driver_calibration is None:
         out.append("hand driver calibration (udp_hand_node parameters)")
+    if servo_reset and not obs.servo_reset_ready:
+        out.append(
+            "the hand driver's servo_reset service (--servo-reset-every needs a real hand and "
+            "a driver build that has it)"
+        )
     return tuple(out)
 
 
-def assess(obs: Observation, cm_seen: bool, recorded: Calibration | None = None) -> Verdict:
+def assess(
+    obs: Observation,
+    cm_seen: bool,
+    recorded: Calibration | None = None,
+    servo_reset: bool = False,
+) -> Verdict:
     """``cm_seen``: a CM node was seen earlier in this wait. ``recorded``: the
     calibration the postures were recorded under (None = none ships: not
-    checked); with a hardware driver up, its running calibration must be it."""
+    checked); with a hardware driver up, its running calibration must be it.
+    ``servo_reset``: the run resets the servos, so their service must be up."""
     if reason := _refusal(obs, cm_seen, recorded):
         return Verdict(REFUSE, reason)
-    if missing := _missing(obs, recorded):
+    if missing := _missing(obs, recorded, servo_reset):
         return Verdict(WAIT, "waiting for: " + ", ".join(missing), missing)
     return Verdict(READY)
 
 
-def runtime_abort(obs: Observation, link_required: bool) -> str:
-    """Why the run must stop now ("" = it may go on). Checked every tick."""
+def runtime_abort(obs: Observation, link_required: bool, link_down_ok: bool = False) -> str:
+    """Why the run must stop now ("" = it may go on). Checked every tick.
+
+    ``link_down_ok``: during a servo reset the hand is silent and its link reads
+    down; only that value is excused, not a driver that is gone."""
     if obs.joint_age is None or obs.joint_age > STALE_S:
         age = "never" if obs.joint_age is None else f"{obs.joint_age:.2f} s ago"
         return f"no hand joint_states for over {STALE_S:.1f} s (last {age})"
@@ -193,7 +210,8 @@ def runtime_abort(obs: Observation, link_required: bool) -> str:
         return "the E-STOP status has no publisher any more — no E-STOP evidence"
     if obs.estop_pubs > 0 and obs.estop:
         return "E-STOP latched"
-    if link_required and (obs.link_pubs == 0 or obs.link is not True):
+    link_down = obs.link is not True and not link_down_ok
+    if link_required and (obs.link_pubs == 0 or link_down):
         return "the hand link is down (power cut or CAN) — restart the bring-up after recovery"
     if obs.goal_matched == 0:
         return f"{CONTROLLER} no longer subscribes to joint_goal"

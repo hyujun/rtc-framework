@@ -30,6 +30,7 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
+from std_srvs.srv import Trigger
 
 from rtc_msgs.msg import RobotTarget
 from rtc_tools.analysis.ros_stop import StopFlag, stop_handlers
@@ -52,6 +53,8 @@ ESTOP_TOPIC = "/system/estop_status"
 # The hand driver's link_status per profile (config/<profile>/udp_hand_node_p2.yaml
 # link_status_topic; test_demo_sequence pins the two against the YAML).
 LINK_TOPICS = {"p2": "/p2/right/link_status", "p2_left": "/p2/left/link_status"}
+# The hand driver's servo_reset_service per profile (same YAML, pinned the same way).
+SERVO_RESET_SERVICES = {"p2": "/p2/right/servo_reset", "p2_left": "/p2/left/servo_reset"}
 GRAPH_PERIOD_S = 0.5
 PARAM_PERIOD_S = 1.0
 # Asked on its own: a controller that does not declare it (an older build)
@@ -61,7 +64,7 @@ RETARGET_PARAM = "continuous_retarget"
 RETARGET_PERIOD_S = 10.0
 PARAM_TIMEOUT_S = 1.0
 LOOP_PERIOD_S = 0.02
-# Every subscription is depth 1, so at most one sample per topic plus the three
+# Every subscription is depth 1, so at most one sample per topic plus the four
 # service answers can be waiting: this many non-blocking spins drain them all.
 SPINS_PER_LOOK = 12
 
@@ -137,6 +140,7 @@ class SequenceIo(Node):
         self._driver_future = None
         self._driver_deadline = 0.0
         self._driver_at = -1e9
+        self._servo_reset = self.create_client(Trigger, SERVO_RESET_SERVICES[robot])
 
     # ── Callbacks: stamp on arrival ──────────────────────────────────────────
 
@@ -214,6 +218,7 @@ class SequenceIo(Node):
             driver_nodes=g["driver"],
             driver_calibration=self._driver.calibration,
             driver_problem=self._driver.problem,
+            servo_reset_ready=self._servo_reset.service_is_ready(),
         )
 
     def _read_graph(self) -> None:
@@ -318,6 +323,21 @@ class SequenceIo(Node):
     def drop_speed(self, handle: object) -> None:
         if not handle.done():
             self._set.remove_pending_request(handle)
+
+    def start_servo_reset(self) -> object | None:
+        if not self._servo_reset.service_is_ready():
+            return None
+        return self._servo_reset.call_async(Trigger.Request())
+
+    def servo_reset_result(self, handle: object) -> tuple[bool, str] | None:
+        if not handle.done():
+            return None
+        response = handle.result()
+        return bool(response.success), str(response.message)
+
+    def drop_servo_reset(self, handle: object) -> None:
+        if not handle.done():
+            self._servo_reset.remove_pending_request(handle)
 
     def publish(self, target_rad: Sequence[float]) -> None:
         msg = RobotTarget()
@@ -471,6 +491,7 @@ def run(args, profile, inputs, root: str) -> int:
                 startup_timeout_s=args.startup_timeout,
                 hold_abort_after_s=args.hold_abort_after,
                 assume_yes=args.yes,
+                servo_reset_every=args.servo_reset_every,
             )
             orch = Orchestrator(io, cfg)
             io.say(f"summary: {summary_path}")

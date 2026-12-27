@@ -100,9 +100,12 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
   // Unconfigured: the node could never be configured again (#927). Same
   // guard as rtc_controller_manager's safe_declare. A later configure reads
   // the values already held, including any set_parameter() in between.
-  const auto declare_once = [this](const std::string& name, const auto& default_value) {
+  const auto declare_once = [this](const std::string& name, const auto& default_value,
+                                   const std::string& description = std::string{}) {
     if (!has_parameter(name)) {
-      declare_parameter(name, default_value);
+      rcl_interfaces::msg::ParameterDescriptor descriptor;
+      descriptor.description = description;
+      declare_parameter(name, default_value, descriptor);
     }
   };
   declare_once("target_ip", std::string{"192.168.1.2"});
@@ -726,6 +729,56 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
     }
   }
 
+  // ── Servo reset service ──────────────────────────────────────────────
+  // Off unless named. Timing and limits: hand_servo_reset.hpp.
+  const udp_hand_driver::ServoResetConfig servo_defaults{};
+  declare_once("servo_reset_service", std::string{},
+               "std_srvs/Trigger service that switches the hand's servos off and on again; empty "
+               "= no service (protocol_version 2, one hand)");
+  declare_once("servo_reset_off_wait_s", servo_defaults.off_wait_s,
+               "servo reset: time between the servo-off reply and servo-on [s], >= 0");
+  declare_once("servo_reset_on_retries", servo_defaults.on_retries,
+               "servo reset: extra servo-on sends when servo-on gets no reply, >= 0");
+  declare_once("servo_reset_resp_timeout_s", servo_defaults.resp_timeout_s,
+               "servo reset: wait for the reply to one servo command [s], > 0");
+  declare_once("servo_reset_resume_timeout_s", servo_defaults.resume_timeout_s,
+               "servo reset: wait for the telemetry after the servo-on reply [s], > 0");
+  const std::string servo_reset_service = get_parameter("servo_reset_service").as_string();
+  udp_hand_driver::ServoResetConfig servo_reset_cfg{};
+  if (!servo_reset_service.empty()) {
+    constexpr std::int64_t kMaxOnRetries = 100;  // bounds the int cast; the budget is tighter
+    const std::int64_t on_retries = get_parameter("servo_reset_on_retries").as_int();
+    servo_reset_cfg = {
+        .off_wait_s = get_parameter("servo_reset_off_wait_s").as_double(),
+        .on_retries = on_retries > kMaxOnRetries ? -1 : static_cast<int>(on_retries),
+        .resp_timeout_s = get_parameter("servo_reset_resp_timeout_s").as_double(),
+        .resume_timeout_s = get_parameter("servo_reset_resume_timeout_s").as_double(),
+    };
+    if (!is_canfd || sides.size() != 1) {
+      RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(),
+                   "servo_reset_service needs protocol_version \"2\" with one hand (got \"%s\", "
+                   "%zu hand(s))",
+                   protocol_version.c_str(), sides.size());
+      return CallbackReturn::FAILURE;
+    }
+    if (on_retries < 0 || !udp_hand_driver::IsValidServoResetConfig(servo_reset_cfg)) {
+      RCLCPP_ERROR(
+          ::udp_hand_driver::logging::NodeLogger(),
+          "servo_reset_*: off_wait_s %.3f >= 0, on_retries %ld >= 0, resp_timeout_s %.3f > 0 and "
+          "resume_timeout_s %.3f > 0 must satisfy resp + off_wait + (on_retries + 1) x resp + "
+          "resume <= %.1f s (the hand is silent meanwhile and the controller manager's device "
+          "timeout is 1.0 s)",
+          servo_reset_cfg.off_wait_s, static_cast<long>(on_retries), servo_reset_cfg.resp_timeout_s,
+          servo_reset_cfg.resume_timeout_s, udp_hand_driver::kServoResetBudgetS);
+      return CallbackReturn::FAILURE;
+    }
+    if (use_fake_hand_) {
+      RCLCPP_INFO(::udp_hand_driver::logging::NodeLogger(),
+                  "sil_mode=loopmodel has no servos: servo_reset_service '%s' is not created",
+                  servo_reset_service.c_str());
+    }
+  }
+
   // Convert the time-based link-fail budget to a cycle count once here; the three
   // consumers (failure detector CheckLink, publish link_ok, stats JSON link_ok)
   // all read this single member so they cannot drift. loop_rate_hz /
@@ -825,6 +878,7 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
             .fake_lpf_time_constant_s = fake_lpf_time_constant_s,
             .fake_effort_stiffness = fake_effort_stiffness,
             .fake_effort_damping = fake_effort_damping,
+            .servo_reset = servo_reset_cfg,
         });
     u.controller->SetSensorProtocol(udp_hand_driver::CreateSensorProtocol(protocol_version));
     if (is_canfd) {
@@ -1064,6 +1118,18 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
                       static_cast<unsigned>(msg->action), static_cast<unsigned>(msg->sample_count));
           hu.controller->RequestCalibration(msg->sensor_type, msg->action, msg->sample_count);
         });
+
+    if (!servo_reset_service.empty() && !use_fake_hand_) {
+      // Deferred reply: the callback only starts the reset (the publish lane
+      // answers), so the executor keeps serving commands meanwhile.
+      u.servo_reset_srv = create_service<std_srvs::srv::Trigger>(
+          topic(servo_reset_service),
+          [this, up](const std::shared_ptr<rclcpp::Service<std_srvs::srv::Trigger>>& /*service*/,
+                     const std::shared_ptr<rmw_request_id_t>& request,
+                     const std::shared_ptr<std_srvs::srv::Trigger::Request>& /*body*/) {
+            HandleServoResetRequest(*up, request);
+          });
+    }
 
     u.calib_status_pub = create_publisher<rtc_msgs::msg::CalibrationStatus>(
         topic(calib_status_topic), calib_status_qos);
@@ -1447,6 +1513,13 @@ UdpHandNode::CallbackReturn UdpHandNode::on_error(const rclcpp_lifecycle::State&
 // ── Teardown helpers (shared by on_deactivate / on_cleanup / on_error) ───────
 
 void UdpHandNode::StopRuntime() {
+  // Before anything here blocks: this thread also delivers the E-Stop, so while
+  // it waits below the comm loop could send servo-on past one still queued.
+  for (auto& u : units_) {
+    if (u->controller) {
+      u->controller->PauseServoReset();
+    }
+  }
   // Quiesce the aux lane first. cancel() guarantees no *further* invocation, but
   // says nothing about one already running on the hand_aux_io thread, so take
   // aux_lane_mutex_ empty as a barrier once no new callback can start. The
@@ -1498,6 +1571,24 @@ void UdpHandNode::StopRuntime() {
   comm_loop_.Join();
   for (auto& u : units_) {
     if (u->controller) {
+      // The servos before the reply and the link: a reset cut short here must
+      // not leave the hand off, unless the hand E-Stop is what cut it short.
+      const bool on_sent =
+          u->controller->RestoreServosAfterLoopJoin([this]() { return EstopLatchedNow(); });
+      if (on_sent) {
+        RCLCPP_WARN(::udp_hand_driver::logging::NodeLogger(),
+                    "%sStopped with the servos off: servo-on sent (no reply awaited)",
+                    u->log_tag.c_str());
+      }
+      if (u->servo_reset_request) {
+        if (u->controller->ServoResetBusy()) {
+          AnswerServoReset(
+              *u, false,
+              on_sent ? "outcome=aborted servo_on=sent" : "outcome=aborted servo_on=not_sent");
+        } else {
+          PollServoReset(*u);  // it ended before the loop did
+        }
+      }
       u->controller->Stop();
     }
   }

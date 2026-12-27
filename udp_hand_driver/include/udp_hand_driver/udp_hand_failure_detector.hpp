@@ -409,6 +409,11 @@ class UdpHandFailureDetector {
   }
 
   void CheckLink() {
+    // A servo reset silences the hand on purpose. The failure streaks keep
+    // counting, so a hand that stays silent latches once the hold ends.
+    if (controller_.ServoResetHoldsLink()) {
+      return;
+    }
     const auto comm_thr = static_cast<uint32_t>(std::max(0, cfg_.link_fail_threshold));
     const auto sensor_thr = static_cast<uint32_t>(std::max(0, cfg_.link_fail_threshold_sensor));
     if (!controller_.LinkDown(comm_thr, sensor_thr)) {
