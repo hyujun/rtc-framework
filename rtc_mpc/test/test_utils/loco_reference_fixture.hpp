@@ -134,20 +134,15 @@ inline std::vector<double> RandomInsideLimits(const pinocchio::Model& model, uns
   return q;
 }
 
-/// `reference:` YAML for `model`: q_default from `q_joints` (model order), arm
-/// swing on `arm_joints` (name, sign).
-inline YAML::Node ReferenceYaml(const pinocchio::Model& model, const std::vector<double>& q_joints,
-                                bool arm_enabled,
-                                const std::vector<std::pair<std::string, double>>& arm_joints) {
+/// `reference:` YAML for `model`: q_default from `q_joints` (model order).
+inline YAML::Node ReferenceYaml(const pinocchio::Model& model,
+                                const std::vector<double>& q_joints) {
   YAML::Node n;
   n["intermediate_fraction"] = 0.7;
   const std::vector<std::string> names = ActuatedJointNames(model);
   for (std::size_t i = 0; i < names.size(); ++i) {
     n["q_default"][names[i]] = q_joints[i];
   }
-  n["arm_swing"]["enabled"] = arm_enabled;
-  n["arm_swing"]["gain"] = 0.15;
-  n["arm_swing"]["phase_offset"] = 0.15;
   n["foothold"]["enabled"] = false;
   n["foothold"]["min_lateral_spacing"] = 0.0;
   n["heading_hold"]["gain"] = 0.0;
@@ -156,13 +151,6 @@ inline YAML::Node ReferenceYaml(const pinocchio::Model& model, const std::vector
   n["stand_anchor"]["enabled"] = false;
   n["stand_anchor"]["still_below"].push_back(1e-3);
   n["stand_anchor"]["still_below"].push_back(1e-3);
-  n["arm_swing"]["joints"] = YAML::Node(YAML::NodeType::Sequence);
-  for (const auto& [name, sign] : arm_joints) {
-    YAML::Node j;
-    j["name"] = name;
-    j["sign"] = sign;
-    n["arm_swing"]["joints"].push_back(j);
-  }
   return n;
 }
 

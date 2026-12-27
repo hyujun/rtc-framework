@@ -65,7 +65,6 @@ TEST(GaitPhase, FalseBeforeTheFirstAdvanceAndATileOracleAfter) {
   ASSERT_TRUE(s.PhaseInfo(info));
   EXPECT_EQ(info.anchor, 5.0);
   EXPECT_EQ(info.period, 0.5);
-  EXPECT_TRUE(info.single_mode);  // stance
   EXPECT_FALSE(info.pending);
   for (int i = 0; i <= 3000; ++i) {
     const double t = 5.0 + 3.0 * i / 3000.0;
@@ -110,8 +109,6 @@ TEST(GaitPhase, APendingSwitchPhasesTheTargetGaitFromItsSwitchTime) {
   EXPECT_TRUE(info.pending);
   EXPECT_EQ(info.t_switch, s.switch_time());
   EXPECT_EQ(info.next_period, 0.5);
-  EXPECT_FALSE(info.single_mode);
-  EXPECT_FALSE(info.next_single_mode);
   // φ(t_s) = switching_time[j_entry] / T of the target.
   const GaitTemplate& hop = table.gaits[2];
   const double entry = (s.switch_time() - info.next_anchor) / hop.period;

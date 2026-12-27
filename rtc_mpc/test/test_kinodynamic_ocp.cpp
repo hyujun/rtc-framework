@@ -932,9 +932,8 @@ struct WalkWindow {
               rtc::mpc::GaitSchedulerError::kNoError);
     const std::vector<double> q_joints(stand.data() + 7, stand.data() + model.nq);
     rtc::mpc::ReferenceConfig ref;
-    EXPECT_EQ(rtc::mpc::LoadReferenceConfig(
-                  tu::ReferenceYaml(model, q_joints, false, {{"left_elbow_joint", 1.0}}),
-                  tu::ActuatedJointNames(model), ref),
+    EXPECT_EQ(rtc::mpc::LoadReferenceConfig(tu::ReferenceYaml(model, q_joints),
+                                            tu::ActuatedJointNames(model), ref),
               rtc::mpc::ReferenceError::kNoError);
     EXPECT_EQ(builder.Init(handler, ref, tu::ShippedSwing(), rtc::mpc::FlatSurface(0.0),
                            tu::kKinoNodes + 1, tu::kKinoDt),

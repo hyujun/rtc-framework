@@ -152,9 +152,6 @@ def test_the_name_keyed_maps_name_the_profiles_own_roster(profile):
         "fault.damping_kd",
     ):
         assert len(_at(tree, path)) == len(body), path
-    # the joints the plan may move by name exist in the body
-    for entry in tree["reference"]["arm_swing"]["joints"]:
-        assert entry["name"] in body, entry
 
 
 def _self_collision(profile: str) -> tuple[dict, dict]:

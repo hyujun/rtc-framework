@@ -100,8 +100,8 @@ TEST_P(LocomotionReferenceConfig, TheInstalledSwingSectionLoadsAndBuildsASwing) 
 }
 
 // reference.* names exactly the actuated joints of the profile's rosters (body
-// group, then hand groups); arm swing ships on with the shoulder rolls opened
-// (left +, right −, equal) so the swinging hand clears the hip.
+// group, then hand groups); the shoulder rolls are opened
+// (left +, right −, equal) so the hand clears the hip as the plan swings the arms.
 TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRosters) {
   const YAML::Node root = InstalledLocomotionConfig();
   ASSERT_TRUE(root["reference"].IsMap()) << "the include: merge did not bring reference.* in";
@@ -130,10 +130,6 @@ TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRo
   ASSERT_EQ(rtc::mpc::LoadReferenceConfig(root["reference"], joints, cfg),
             rtc::mpc::ReferenceError::kNoError);
   EXPECT_EQ(cfg.q_default.size(), joints.size());
-  EXPECT_TRUE(cfg.arm_swing_enabled);
-  // Every arm-swing joint the YAML names is carried over, and no more.
-  EXPECT_EQ(cfg.arm_swing_joints.size(), root["reference"]["arm_swing"]["joints"].size());
-  EXPECT_FALSE(cfg.arm_swing_joints.empty());
   const auto q = [&](const std::string& name) {
     const auto it = std::find_if(cfg.q_default.begin(), cfg.q_default.end(),
                                  [&](const auto& e) { return e.first == name; });
@@ -152,20 +148,6 @@ TEST_P(LocomotionReferenceConfig, TheInstalledReferenceSectionCoversTheShippedRo
   // refuses any other value.
   for (const std::string& j : hand_joints) {
     EXPECT_EQ(q(j), 0.0) << j;
-  }
-  // Room to swing both ways: the builder clamps to the joint limits.
-  const YAML::Node body = devices[groups.front()];
-  const auto names = body["joint_state_names"].as<std::vector<std::string>>();
-  const auto lower = body["joint_limits"]["position_lower"].as<std::vector<double>>();
-  const auto upper = body["joint_limits"]["position_upper"].as<std::vector<double>>();
-  ASSERT_EQ(lower.size(), names.size());
-  ASSERT_EQ(upper.size(), names.size());
-  for (const auto& a : cfg.arm_swing_joints) {
-    const auto it = std::find(names.begin(), names.end(), a.name);
-    ASSERT_NE(it, names.end()) << a.name << " swings but is not a body joint";
-    const auto i = static_cast<std::size_t>(it - names.begin());
-    const double room = std::min(q(a.name) - lower[i], upper[i] - q(a.name));
-    EXPECT_GT(room, cfg.arm_swing_gain * 1.0) << a.name << ": no room for a 1 m/s swing";
   }
   // One roster joint missing is refused — the loader does check coverage.
   joints.push_back("a_joint_no_roster_has");
