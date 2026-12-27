@@ -49,6 +49,16 @@
     calibration_command_topic: "/p2/left/calibration/command"
     calibration_status_topic: "/p2/left/calibration/status"
 
+    # -- servo reset (std_srvs/Trigger: 전 servo OFF → 대기 → 전 servo ON; 모션 데모가 loop 사이에 부른다) --
+    # OFF 부터 ON 까지 손에 힘이 없다 — 물체를 들었거나 관절이 기대고 있을 때 부르지 않는다.
+    # 최악 시간 resp + off_wait + (on_retries + 1) × resp + resume 이 0.9 s 를 넘으면 configure 거부
+    # (_base.yaml 장치 timeout 1.0 s 안에서 끝나야 한다).
+    servo_reset_service: "/p2/left/servo_reset"   # "" = 서비스 없음
+    servo_reset_off_wait_s: 0.1       # [s] >= 0. OFF 응답 → ON 송신
+    servo_reset_on_retries: 2         # [회] >= 0. ON 응답이 없을 때 다시 보내는 횟수
+    servo_reset_resp_timeout_s: 0.1   # [s] > 0. 명령 하나의 응답 대기
+    servo_reset_resume_timeout_s: 0.3 # [s] > 0. ON 응답 뒤 telemetry 복귀 대기
+
     # -- 모터 토크 상수 [Nm/A] (펌웨어 모터 순서 10개; 펌웨어 작성자 제공값) --
     # JointCommand.feedforward (N·m) 를 전류로 바꾸는 상수. hand_joint_controller 의
     # dynamics_feedforward.max_abs 0.3 N·m 는 0.55 A 다.
