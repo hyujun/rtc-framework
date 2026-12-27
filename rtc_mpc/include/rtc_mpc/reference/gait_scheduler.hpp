@@ -83,8 +83,6 @@ struct GaitPhaseInfo {
   double next_anchor{0.0};  ///< [s] target gait, valid when `pending`
   double next_period{0.0};  ///< [s] target gait, valid when `pending`
   bool pending{false};
-  bool single_mode{false};       ///< running gait has one mode (no stride to phase)
-  bool next_single_mode{false};  ///< target gait has one mode
   /// A stretched support (@ref GaitScheduler::StretchSupport): the anchors hold
   /// for `t ≥ pause_end`; before it the gait's own time is
   /// `min(t + pause, pause_end)`. 0 = none.
@@ -96,10 +94,6 @@ struct GaitPhaseInfo {
 ///        of the running gait, or of the target gait for `t ≥ t_switch` when a
 ///        switch is pending. Tile-index arithmetic, strictly inside `[0, 1)`.
 [[nodiscard]] double GaitPhase(const GaitPhaseInfo& info, double t) noexcept;
-
-/// @brief Whether the gait in force at `t` (the target from `t_switch` on
-///        when a switch is pending, else the running one) has a single mode.
-[[nodiscard]] bool SingleModeAt(const GaitPhaseInfo& info, double t) noexcept;
 
 /// @brief Measured planar base velocity (v_x, v_y in the yaw-aligned base frame).
 struct PlanarVelocity {
