@@ -389,18 +389,12 @@ bool GaitScheduler::PhaseInfo(GaitPhaseInfo& out) const noexcept {
   out.anchor = anchor_;
   out.period = run.period;
   out.pending = pending_;
-  out.single_mode = SingleMode(run);
   out.t_switch = pending_ ? WallTime(t_switch_) : 0.0;
   out.next_anchor = pending_ ? next_anchor_ : 0.0;
   out.next_period = pending_ ? table_.gaits[target_].period : 0.0;
-  out.next_single_mode = pending_ && SingleMode(table_.gaits[target_]);
   out.pause = pause_;
   out.pause_end = pause_ > 0.0 ? pause_end_ : 0.0;
   return true;
-}
-
-bool SingleModeAt(const GaitPhaseInfo& info, double t) noexcept {
-  return (info.pending && t >= info.t_switch) ? info.next_single_mode : info.single_mode;
 }
 
 double GaitPhase(const GaitPhaseInfo& info, double t) noexcept {

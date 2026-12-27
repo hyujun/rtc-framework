@@ -35,7 +35,6 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
-#include <numbers>
 #include <string>
 #include <vector>
 
@@ -85,15 +84,13 @@ struct Rig {
   }
 
   // The walk running since t0 − 1.27 and the window rebuilt at t0.
-  void Walk(double t0, bool arm_swing = false, bool run_policy = false) {
-    EXPECT_EQ(
-        LoadReferenceConfig(tu::ReferenceYaml(model, q_default, arm_swing,
-                                              {{"panda_joint2", 1.0}, {"panda_joint4", -1.0}}),
-                            tu::ActuatedJointNames(model), cfg),
-        ReferenceError::kNoError);
+  void Walk(double t0) {
+    EXPECT_EQ(LoadReferenceConfig(tu::ReferenceYaml(model, q_default),
+                                  tu::ActuatedJointNames(model), cfg),
+              ReferenceError::kNoError);
     EXPECT_EQ(builder.Init(handler, cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
               ReferenceError::kNoError);
-    tu::WalkFrom(scheduler, t0, run_policy);
+    tu::WalkFrom(scheduler, t0);
   }
 
   MPCStateSnapshot Snapshot() const { return tu::RegisteredSnapshot(model, q_snapshot); }
@@ -165,7 +162,7 @@ TEST(StageReferenceBuilder, InitCapacityAndModelRefusalsHaveAcceptedTwins) {
     GTEST_SKIP() << "Panda URDF not installed";
   }
   Rig rig;
-  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default, false, {}),
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default),
                                 tu::ActuatedJointNames(rig.model), rig.cfg),
             ReferenceError::kNoError);
   const SwingConfig swing = tu::ShippedSwing();
@@ -189,7 +186,7 @@ TEST(StageReferenceBuilder, InitCapacityAndModelRefusalsHaveAcceptedTwins) {
     EXPECT_EQ(b.Init(rig.handler, rig.cfg, swing, FlatSurface(0.0), kNodes, 1e-10),
               ReferenceError::kInvalidTimeStep);
     ReferenceConfig nan_gain = rig.cfg;
-    nan_gain.arm_swing_gain = kNaN;
+    nan_gain.heading_hold_gain = kNaN;
     EXPECT_EQ(b.Init(rig.handler, nan_gain, swing, FlatSurface(0.0), kNodes, kDt),
               ReferenceError::kNonFinite);
     SwingConfig bad = swing;
@@ -209,7 +206,7 @@ TEST(StageReferenceBuilder, InitCapacityAndModelRefusalsHaveAcceptedTwins) {
     RobotModelHandler h;
     ASSERT_EQ(h.Init(fixed, YAML::Load(tu::kPandaTwoFingerYaml)), RobotModelInitError::kNoError);
     ReferenceConfig cfg;
-    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(fixed, rig.q_default, false, {}),
+    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(fixed, rig.q_default),
                                   tu::ActuatedJointNames(fixed), cfg),
               ReferenceError::kNoError);
     StageReferenceBuilder b;
@@ -236,7 +233,7 @@ TEST(StageReferenceBuilder, InitCapacityAndModelRefusalsHaveAcceptedTwins) {
     std::vector<double> at_limit = rig.q_default;
     at_limit[0] = rig.model.upperPositionLimit[7];
     ReferenceConfig cfg;
-    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, at_limit, false, {}),
+    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, at_limit),
                                   tu::ActuatedJointNames(rig.model), cfg),
               ReferenceError::kNoError);
     StageReferenceBuilder b;
@@ -244,7 +241,7 @@ TEST(StageReferenceBuilder, InitCapacityAndModelRefusalsHaveAcceptedTwins) {
               ReferenceError::kNoError);
     std::vector<double> outside = rig.q_default;
     outside[0] = rig.model.upperPositionLimit[7] + 1e-3;
-    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, outside, false, {}),
+    ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, outside),
                                   tu::ActuatedJointNames(rig.model), cfg),
               ReferenceError::kNoError);
     StageReferenceBuilder b2;
@@ -344,7 +341,7 @@ TEST(StageReferenceBuilder, AnInvalidCommandIntegratesOnlyTheMeasuredVelocity) {
     GTEST_SKIP() << "Panda URDF not installed";
   }
   Rig rig;
-  rig.Walk(kT0, true);
+  rig.Walk(kT0);
   ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand(false)),
             ReferenceError::kNoError);
   const HorizonReference& h = rig.builder.active();
@@ -360,7 +357,7 @@ TEST(StageReferenceBuilder, AnInvalidCommandIntegratesOnlyTheMeasuredVelocity) {
     for (int i = 0; i < 6; ++i) {
       ASSERT_EQ(h.stages[k].v[i], 0.0) << k << " " << i;
     }
-    for (int i = 7; i < 16; ++i) {  // arm swing on, but v_x reads 0: Δq = 0
+    for (int i = 7; i < 16; ++i) {
       ASSERT_EQ(std::memcmp(&h.stages[k].q[i], &rig.q_default[i - 7], sizeof(double)), 0);
     }
   }
@@ -589,7 +586,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
   }
   Rig rig;
   const double dt = 1.0 / 64.0;
-  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default, false, {}),
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default),
                                 tu::ActuatedJointNames(rig.model), rig.cfg),
             ReferenceError::kNoError);
   ASSERT_EQ(rig.builder.Init(rig.handler, rig.cfg, tu::ShippedSwing(), FlatSurface(0.0), 65, dt),
@@ -759,116 +756,29 @@ TEST(StageReferenceBuilder, AClampedSwingStartKeepsTheOpenStartPlan) {
   EXPECT_NEAR(st.impact_proximity[1], 0.005, kTol);
 }
 
-// ── Arm swing ─────────────────────────────────────────────────────────────────
+// ── Joints ────────────────────────────────────────────────────────────────────
 
-double TilePhase(double anchor, double period, double t) {
-  long k = 0;
-  while (anchor + static_cast<double>(k + 1) * period <= t) {
-    ++k;
-  }
-  while (anchor + static_cast<double>(k) * period > t) {
-    --k;
-  }
-  return (t - (anchor + static_cast<double>(k) * period)) / period;
-}
-
-TEST(StageReferenceBuilder, ArmSwingFollowsTheGaitPhaseAndSparesTheTerminalNode) {
+TEST(StageReferenceBuilder, TheJointsStayAtQDefaultThroughAWalk) {
   if (UrdfMissing()) {
     GTEST_SKIP() << "Panda URDF not installed";
   }
-  const auto idx2 = 7 + 1;  // panda_joint2 is the second joint after the root
-  const auto idx4 = 7 + 3;
-  Rig off;
-  off.Walk(kT0, false);
-  ASSERT_EQ(off.builder.Build(off.scheduler, off.Snapshot(), tu::RegisteredCommand()),
-            ReferenceError::kNoError);
-  Rig on;
-  on.Walk(kT0, true);
-  ASSERT_EQ(on.builder.Build(on.scheduler, on.Snapshot(), tu::RegisteredCommand()),
-            ReferenceError::kNoError);
-  GaitPhaseInfo info{};
-  ASSERT_TRUE(on.scheduler.PhaseInfo(info));
-  ASSERT_FALSE(info.pending);
-  bool moved = false;
+  Rig rig;
+  rig.Walk(kT0);
+  const FilteredCommand cmd = tu::RegisteredCommand();
+  ASSERT_GT(std::fabs(cmd.v_x), 0.1);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), cmd), ReferenceError::kNoError);
+  bool swings = false;
   for (int k = 0; k < kNodes; ++k) {
-    SCOPED_TRACE(k);
-    const StageReference& a = off.builder.active().stages[k];
-    const StageReference& b = on.builder.active().stages[k];
+    const StageReference& st = rig.builder.active().stages[k];
+    swings = swings || st.n_stance < rig.builder.active().n_contacts;
     for (int i = 7; i < 16; ++i) {
-      ASSERT_EQ(std::memcmp(&a.q[i], &on.q_default[i - 7], sizeof(double)), 0);
-      if (i != idx2 && i != idx4) {
-        ASSERT_EQ(std::memcmp(&b.q[i], &on.q_default[i - 7], sizeof(double)), 0);
-      }
+      ASSERT_EQ(std::memcmp(&st.q[i], &rig.q_default[i - 7], sizeof(double)), 0) << k << " " << i;
     }
-    if (k == kNodes - 1) {
-      ASSERT_EQ(std::memcmp(&b.q[idx2], &on.q_default[1], sizeof(double)), 0);
-      ASSERT_EQ(std::memcmp(&b.q[idx4], &on.q_default[3], sizeof(double)), 0);
-      continue;
+    for (int i = 6; i < 15; ++i) {
+      ASSERT_EQ(st.v[i], 0.0) << k << " " << i;
     }
-    const double phi = TilePhase(info.anchor, info.period, b.time);
-    const double dq = 0.15 * std::sin(2.0 * std::numbers::pi * (phi - 0.15)) * 0.5;
-    ASSERT_NEAR(b.q[idx2] - on.q_default[1], dq, kTol);
-    ASSERT_NEAR(b.q[idx4] - on.q_default[3], -dq, kTol);
-    moved = moved || std::fabs(dq) > 1e-3;
   }
-  EXPECT_TRUE(moved);
-  // A pending switch: nodes at or after t_s take the target gait's phase.
-  on.scheduler.RequestGait(2);
-  ASSERT_EQ(on.scheduler.Advance(kT0 + 0.02, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
-  ASSERT_TRUE(on.scheduler.PhaseInfo(info));
-  ASSERT_TRUE(info.pending);
-  ASSERT_LT(info.t_switch, kT0 + 0.02 + 1.0);
-  ASSERT_EQ(on.builder.Build(on.scheduler, on.Snapshot(), tu::RegisteredCommand()),
-            ReferenceError::kNoError);
-  int after = 0;
-  for (int k = 0; k < kNodes - 1; ++k) {
-    const StageReference& b = on.builder.active().stages[k];
-    const double phi = b.time >= info.t_switch
-                           ? TilePhase(info.next_anchor, info.next_period, b.time)
-                           : TilePhase(info.anchor, info.period, b.time);
-    const double dq = 0.15 * std::sin(2.0 * std::numbers::pi * (phi - 0.15)) * 0.5;
-    ASSERT_NEAR(b.q[idx2] - on.q_default[1], dq, kTol) << k;
-    after += b.time >= info.t_switch;
-  }
-  EXPECT_GT(after, 0);
-  // The swung value never leaves the joint's limits: q_default at the upper
-  // limit of joint2 (+1), a positive swing is clamped there, a negative one moves.
-  {
-    Rig lim;
-    lim.q_default[1] = lim.model.upperPositionLimit[8];
-    lim.Walk(kT0, true);
-    ASSERT_EQ(lim.builder.Build(lim.scheduler, lim.Snapshot(), tu::RegisteredCommand()),
-              ReferenceError::kNoError);
-    bool clamped_once = false, moved_down = false;
-    for (int k = 0; k < kNodes - 1; ++k) {
-      const double q2 = lim.builder.active().stages[k].q[idx2];
-      ASSERT_LE(q2, lim.model.upperPositionLimit[8]) << k;
-      clamped_once = clamped_once || q2 == lim.model.upperPositionLimit[8];
-      moved_down = moved_down || q2 < lim.model.upperPositionLimit[8] - 1e-3;
-    }
-    EXPECT_TRUE(clamped_once);
-    EXPECT_TRUE(moved_down);
-  }
-  // A single-mode gait (stance) swings nothing.
-  Rig stance;
-  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(stance.model, stance.q_default, true,
-                                                  {{"panda_joint2", 1.0}, {"panda_joint4", -1.0}}),
-                                tu::ActuatedJointNames(stance.model), stance.cfg),
-            ReferenceError::kNoError);
-  ASSERT_EQ(stance.builder.Init(stance.handler, stance.cfg, tu::ShippedSwing(), FlatSurface(0.0),
-                                kNodes, kDt),
-            ReferenceError::kNoError);
-  stance.scheduler.SetPolicyEnabled(false);
-  ASSERT_EQ(stance.scheduler.Advance(kT0, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
-  ASSERT_EQ(stance.builder.Build(stance.scheduler, stance.Snapshot(), tu::RegisteredCommand()),
-            ReferenceError::kNoError);
-  for (int k = 0; k < kNodes; ++k) {
-    ASSERT_EQ(std::memcmp(&stance.builder.active().stages[k].q[idx2], &stance.q_default[1],
-                          sizeof(double)),
-              0);
-  }
+  EXPECT_TRUE(swings) << "the window holds no swing";
 }
 
 // ── Slots ─────────────────────────────────────────────────────────────────────
@@ -904,7 +814,7 @@ TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
     return c;
   };
   const auto make = [](Rig& r, bool on, double still_linear, double still_yaw) {
-    YAML::Node y = tu::ReferenceYaml(r.model, r.q_default, false, {});
+    YAML::Node y = tu::ReferenceYaml(r.model, r.q_default);
     y["stand_anchor"]["enabled"] = on;
     y["stand_anchor"]["still_below"][0] = still_linear;
     y["stand_anchor"]["still_below"][1] = still_yaw;
@@ -1025,7 +935,7 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
   // A walking window: no anchor; the yaw terms are the registered knots.
   {
     Rig rig;
-    rig.Walk(kT0, true);
+    rig.Walk(kT0);
     ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
               ReferenceError::kNoError);
     const ReferenceTrace& t = rig.builder.trace();
@@ -1059,7 +969,7 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
   // reports 0.
   for (const bool on : {true, false}) {
     Rig rig;
-    YAML::Node y = tu::ReferenceYaml(rig.model, rig.q_default, false, {});
+    YAML::Node y = tu::ReferenceYaml(rig.model, rig.q_default);
     y["stand_anchor"]["enabled"] = on;
     ASSERT_EQ(LoadReferenceConfig(y, tu::ActuatedJointNames(rig.model), rig.cfg),
               ReferenceError::kNoError);
@@ -1168,13 +1078,6 @@ intermediate_fraction: 0.7
 q_default:
   joint_a: 0.1
   joint_b: -0.2
-arm_swing:
-  enabled: true
-  gain: 0.15
-  phase_offset: 0.15
-  joints:
-    - {name: joint_a, sign: 1}
-    - {name: joint_b, sign: -1}
 foothold: {enabled: false, min_lateral_spacing: 0.0}
 stand_anchor: {enabled: false, still_below: [1.0e-3, 1.0e-3]}
 heading_hold: {gain: 0.0, rate_max: 0.25, leash: 0.3}
@@ -1192,7 +1095,7 @@ ReferenceConfig Sentinel() {
 void WalkWithRule(Rig& rig, TouchDownReference rule, int nodes, double dt, double t0) {
   SwingConfig swing = tu::ShippedSwing();
   swing.touch_down_reference = rule;
-  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default, false, {}),
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(rig.model, rig.q_default),
                                 tu::ActuatedJointNames(rig.model), rig.cfg),
             ReferenceError::kNoError);
   ASSERT_EQ(rig.builder.Init(rig.handler, rig.cfg, swing, FlatSurface(0.0), nodes, dt),
@@ -1399,15 +1302,10 @@ TEST(ReferenceConfigYaml, TheTemplateAndTheRegisteredValuesLoad) {
   ASSERT_EQ(c.q_default.size(), 2U);
   EXPECT_EQ(c.q_default[0].first, "joint_a");
   EXPECT_EQ(c.q_default[1].second, -0.2);
-  EXPECT_TRUE(c.arm_swing_enabled);
-  EXPECT_EQ(c.arm_swing_gain, 0.15);
-  ASSERT_EQ(c.arm_swing_joints.size(), 2U);
-  EXPECT_EQ(c.arm_swing_joints[1].sign, -1.0);
   const YAML::Node root =
       YAML::LoadFile(std::string(RTC_MPC_CONFIG_DIR) + "/reference_default.yaml");
   ReferenceConfig t = Sentinel();
   EXPECT_EQ(LoadReferenceConfig(root["reference"], kAB, t), ReferenceError::kNoError);
-  EXPECT_FALSE(t.arm_swing_enabled);
   EXPECT_FALSE(t.stand_anchor_enabled);  // the template ships the anchor off
 }
 
@@ -1420,38 +1318,19 @@ TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
 
   const std::vector<Case> cases = {
       {"unknown key", [](YAML::Node& n) { n["fraction"] = 0.7; }, ReferenceError::kUnknownKey},
-      {"unknown arm key", [](YAML::Node& n) { n["arm_swing"]["amplitude"] = 0.1; },
-       ReferenceError::kUnknownKey},
       {"missing joint", [](YAML::Node& n) { n["q_default"].remove("joint_b"); },
        ReferenceError::kMissingJoint},
       {"unknown joint", [](YAML::Node& n) { n["q_default"]["joint_c"] = 0.0; },
        ReferenceError::kUnknownJoint},
       {"non-finite q", [](YAML::Node& n) { n["q_default"]["joint_a"] = YAML::Load(".nan"); },
        ReferenceError::kNonFinite},
-      {"non-finite gain", [](YAML::Node& n) { n["arm_swing"]["gain"] = YAML::Load(".inf"); },
-       ReferenceError::kNonFinite},
-      {"enabled, no joints", [](YAML::Node& n) { n["arm_swing"]["joints"] = YAML::Load("[]"); },
-       ReferenceError::kEmptyArmSwingJoints},
-      {"sign 2", [](YAML::Node& n) { n["arm_swing"]["joints"][0]["sign"] = 2; },
-       ReferenceError::kInvalidSign},
-      {"sign 0", [](YAML::Node& n) { n["arm_swing"]["joints"][0]["sign"] = 0; },
-       ReferenceError::kInvalidSign},
       {"fraction 0", [](YAML::Node& n) { n["intermediate_fraction"] = 0.0; },
        ReferenceError::kInvalidFraction},
       {"fraction 1", [](YAML::Node& n) { n["intermediate_fraction"] = 1.0; },
        ReferenceError::kInvalidFraction},
-      {"disabled, unknown swing joint",
-       [](YAML::Node& n) {
-         n["arm_swing"]["enabled"] = false;
-         n["arm_swing"]["joints"][0]["name"] = "joint_c";
-       },
-       ReferenceError::kUnknownJoint},
-      {"swing joint twice", [](YAML::Node& n) { n["arm_swing"]["joints"][1]["name"] = "joint_a"; },
-       ReferenceError::kDuplicateJoint},
-      {"missing arm_swing", [](YAML::Node& n) { n.remove("arm_swing"); },
-       ReferenceError::kMissingKey},
-      {"enabled not a bool", [](YAML::Node& n) { n["arm_swing"]["enabled"] = "maybe"; },
-       ReferenceError::kWrongType},
+      // A section this loader once read: a leftover profile is refused, not ignored.
+      {"a removed section", [](YAML::Node& n) { n["arm_swing"]["enabled"] = false; },
+       ReferenceError::kUnknownKey},
       {"q_default a list", [](YAML::Node& n) { n["q_default"] = YAML::Load("[0.1, 0.2]"); },
        ReferenceError::kNotAMap},
       {"missing stand_anchor", [](YAML::Node& n) { n.remove("stand_anchor"); },
@@ -1509,13 +1388,6 @@ TEST(ReferenceConfigYaml, RefusalsHaveAcceptedTwinsAndLeaveTheConfigUntouched) {
   }
   {
     YAML::Node n = YAML::Load(kRefYaml);
-    n["arm_swing"]["enabled"] = false;
-    n["arm_swing"]["joints"] = YAML::Load("[]");
-    ReferenceConfig cfg = Sentinel();
-    EXPECT_EQ(LoadReferenceConfig(n, kAB, cfg), ReferenceError::kNoError);
-  }
-  {
-    YAML::Node n = YAML::Load(kRefYaml);
     n["intermediate_fraction"] = 0.6;
     ReferenceConfig cfg = Sentinel();
     EXPECT_EQ(LoadReferenceConfig(n, kAB, cfg), ReferenceError::kNoError);
@@ -1533,7 +1405,7 @@ TEST(StageReferenceBuilder, TheIntermediateFractionIsTheConfigs) {
   }
   Rig rig;
   rig.Walk(kT0);
-  YAML::Node y = tu::ReferenceYaml(rig.model, rig.q_default, false, {});
+  YAML::Node y = tu::ReferenceYaml(rig.model, rig.q_default);
   y["intermediate_fraction"] = 0.6;
   ReferenceConfig cfg;
   ASSERT_EQ(LoadReferenceConfig(y, tu::ActuatedJointNames(rig.model), cfg),

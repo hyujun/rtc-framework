@@ -34,10 +34,8 @@
 ///    `v_lin,k = R_z(ψ_0 − ψ_k)·[v_x, v_y, 0]`, `ω = [0, 0, ω_z]` — the
 ///    commanded world velocity seen from the node's own yaw, so the pose and
 ///    velocity references agree.
-///  - **joints**: `q_default` (bitwise), velocity 0; with arm swing on and the
-///    gait not single-mode, `Δq_j = sign_j · gain · sin(2π(φ_k − phase_offset)) · v_x`
-///    (`φ_k` = @ref GaitPhase at `t_k`) on every node but the terminal one,
-///    the swung value clamped to the joint's position limits.
+///  - **joints**: `q_default` (bitwise), velocity 0, on every node (no arm swing is
+///    prescribed).
 ///  - **contacts**: x · y · yaw from forward kinematics of the snapshot (the
 ///    foot where it is), z from the swing plan (@ref BuildSwing on each swing
 ///    stretch of the window; a stretch already under way at `t0` is closed at
@@ -151,17 +149,11 @@
 /// base), and the target does not follow the feet's own yaw.
 ///
 /// YAML schema (`reference:`, every key required; `q_default` must name
-/// exactly the joints the caller lists, `joints` only those):
+/// exactly the joints the caller lists):
 /// ```yaml
 /// intermediate_fraction: 0.7   # in (0, 1) — where the averaged-velocity knot sits
 /// q_default:                   # [rad or m] one entry per 1-DoF joint, inside its limits
 ///   <joint>: 0.0
-/// arm_swing:
-///   enabled: false
-///   gain: 0.15                 # [rad·s/m] amplitude per m/s of commanded v_x
-///   phase_offset: 0.15         # gait-phase offset of the sine
-///   joints:                    # the swinging joints and their sign (±1); checked even when off
-///     - {name: <joint>, sign: 1}
 /// foothold:
 ///   enabled: false             # plan swing x · y · yaw to a landing target (file comment)
 ///   min_lateral_spacing: 0.0   # [m] >= 0 — d (file comment); 0 = off
@@ -207,19 +199,17 @@ inline constexpr double kMinReferenceTimeStep = 1e-9;
 enum class ReferenceError {
   kNoError = 0,
   // loader
-  kNotAMap,          ///< the section (or `q_default` · `arm_swing` · a joint entry) is not a map
+  kNotAMap,          ///< the section (or `q_default` or a sub-section) is not a map
   kUnknownKey,       ///< a key outside the schema
   kMissingKey,       ///< a schema key without a value
   kWrongType,        ///< a value of the wrong kind
   kNonFinite,        ///< a NaN / ±inf value
   kInvalidFraction,  ///< `intermediate_fraction ∉ (0, 1)`
-  kInvalidSign,      ///< an arm-swing `sign ∉ {−1, 1}`
-  kEmptyArmSwingJoints,  ///< `enabled` with no joints
-  kUnknownJoint,         ///< a joint name not in the caller's list
-  kMissingJoint,    ///< loader: a listed joint without a `q_default` entry; Init: a model joint
-                    ///< without one
-  kDuplicateJoint,  ///< a joint named twice in `arm_swing.joints`
-  kInvalidStillThreshold,  ///< a `stand_anchor.still_below` entry `≤ 0`
+  // 7 · 8 · 11 are not used: the codes are logged as numbers and keep theirs.
+  kUnknownJoint = 9,  ///< a joint name not in the caller's list
+  kMissingJoint,      ///< loader: a listed joint without a `q_default` entry; Init: a model joint
+                      ///< without one
+  kInvalidStillThreshold = 12,  ///< a `stand_anchor.still_below` entry `≤ 0`
   // Init
   kHandlerNotInitialised,
   kFixedBase,         ///< the model's root is not a free-flyer
@@ -258,19 +248,10 @@ inline constexpr double kHeadingMaxGap = 0.5;
 ///        reference is never pulled further than this off the measured yaw.
 inline constexpr double kMaxHeadingLeash = 0.5;
 
-struct ArmSwingJoint {
-  std::string name;
-  double sign{1.0};
-};
-
 /// @brief The `reference:` section (configure time — strings allowed).
 struct ReferenceConfig {
   std::vector<std::pair<std::string, double>> q_default;  ///< in YAML order
   double intermediate_fraction{0.0};
-  bool arm_swing_enabled{false};
-  double arm_swing_gain{0.0};
-  double arm_swing_phase_offset{0.0};
-  std::vector<ArmSwingJoint> arm_swing_joints;
   bool foothold_enabled{false};
   double foothold_min_lateral_spacing{0.0};  ///< [m] ≥ 0 (0 = off)
   double heading_hold_gain{0.0};             ///< [1/s] ≥ 0 (0 = off)
@@ -281,17 +262,15 @@ struct ReferenceConfig {
 };
 
 /// @brief Parse the `reference:` map. `joint_names` are the joints `q_default`
-///        must cover exactly and `arm_swing.joints` may name (checked even
-///        when arm swing is off); limits are the model's, checked at Init.
-///        `out` is written only on `kNoError`, which also implies
+///        must cover exactly; limits are the model's, checked at Init. `out` is written only on
+///        `kNoError`, which also implies
 ///        @ref ValidateReferenceConfig passed.
 [[nodiscard]] ReferenceError LoadReferenceConfig(const YAML::Node& node,
                                                  std::span<const std::string> joint_names,
                                                  ReferenceConfig& out) noexcept;
 
-/// @brief The value checks of the schema (fraction in (0, 1), finite gain and
-///        offset, signs ±1, joints when enabled, still thresholds finite and
-///        > 0, the heading hold's gain ≥ 0, rate limit > 0 and leash in
+/// @brief The value checks of the schema (fraction in (0, 1), still thresholds
+///        finite and > 0, the heading hold's gain ≥ 0, rate limit > 0 and leash in
 ///        (0, kMaxHeadingLeash), the landings' least spacing ≥ 0) — everything but names, limits
 ///        and what needs the horizon.
 [[nodiscard]] ReferenceError ValidateReferenceConfig(const ReferenceConfig& cfg) noexcept;
@@ -305,8 +284,8 @@ class StageReferenceBuilder {
 
   /// @brief Bind to `handler`'s model (floating base; every joint after the
   ///        root 1-DoF, each with a `q_default` inside its limits — `q_default`
-  ///        entries and arm-swing joints the model lacks are ignored, the
-  ///        loader having checked their names) and size the horizon: `n_nodes` stages
+  ///        entries the model lacks are ignored, the loader having checked
+  ///        their names) and size the horizon: `n_nodes` stages
   ///        (`2 … kMaxHorizon + 1`) at `dt`. The scheduler's window must
   ///        cover `(n_nodes − 1)·dt` (the caller's Init contract). Allocates;
   ///        on failure nothing changes. Both slots start zeroed.
@@ -383,19 +362,11 @@ class StageReferenceBuilder {
     double x{0.0}, y{0.0}, psi{0.0};
   };
 
-  struct ArmJoint {
-    int idx_q{0};
-    double sign{1.0};
-    double lower{0.0};  ///< position limits the swung value is clamped to
-    double upper{0.0};
-  };
-
   const RobotModelHandler* handler_{nullptr};
   std::unique_ptr<pinocchio::Data> data_{};
   std::array<std::unique_ptr<HorizonReference>, 2> slots_{};
   std::size_t active_{0};
-  std::vector<double> q_default_{};     ///< nq, joint entries (base zero)
-  std::vector<ArmJoint> arm_joints_{};  ///< empty when arm swing is off
+  std::vector<double> q_default_{};  ///< nq, joint entries (base zero)
   std::array<std::array<SwingTrajectory, kMaxSwingsPerContact>, kMaxContacts> swings_{};
   std::array<std::array<Foothold, kMaxSwingsPerContact>, kMaxContacts> footholds_{};
   /// The last successful Build's `footholds_` (a stretch under way continues its curve).
@@ -412,8 +383,6 @@ class StageReferenceBuilder {
   double dt_{0.0};
   double weight_{0.0};  ///< m·|g|
   double fraction_{0.0};
-  double gain_{0.0};
-  double phase_offset_{0.0};
   int n_nodes_{0};
   bool foothold_{false};
   double min_lateral_spacing_{0.0};  ///< [m] foothold.min_lateral_spacing (0 = off)

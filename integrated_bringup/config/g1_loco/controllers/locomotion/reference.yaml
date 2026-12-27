@@ -17,16 +17,15 @@
 # before the switch — at 0 (forearm forward) the hand's mass tips the body
 # forward, with straight arms (1.28) it tips back. The shoulder rolls are
 # opened 0.20 rad (left +, right −) so the arm and the hand clear the hip
-# links through the arm swing's extremes (at 0.15 the hand comes within
+# links through the walk's arm motion (at 0.15 the hand comes within
 # 13 mm of the hip). Everything else 0 (the hand held at 0), and
-# intermediate_fraction its 70 % averaged-velocity knot. Arm
-# swing is on (the original swings shoulder pitch and elbow with its left /
-# right phase; here the phase is the gait's): its gain was tuned in W8-F05
-# (#1155) and the shipped 0.15 kept. The foothold is on: each swing foot's
-# x · y · yaw is planned from where it lifted off to a landing target set by
-# the command (off, the feet's planar reference is where they are measured).
-# It ships with mpc.yaml's contact_tracking acceleration rows halved — at the
-# earlier weights it cost the walk 2.5 % of its forward tracking; the
+# intermediate_fraction its 70 % averaged-velocity knot. The arms' reference is
+# this fixed posture: the plan swings them itself, to keep the soles' yaw
+# moment down (mpc.yaml input_weights.contact_moment). The foothold is on: each
+# swing foot's x · y · yaw is planned from where it lifted off to a landing
+# target set by the command (off, the feet's planar reference is where they are
+# measured). It ships with mpc.yaml's contact_tracking acceleration rows halved
+# — at the earlier weights it cost the walk 2.5 % of its forward tracking; the
 # numbers are in mpc.yaml.
 # Its min_lateral_spacing is on (#1343): the target follows the base, and a side
 # step's closing foot would be asked to land about 0.035 m from the other, nearer
@@ -86,15 +85,6 @@ locomotion_controller:
       middle_mcp_fe_joint: 0.0
       middle_dip_fe_joint: 0.0
       ring_mcp_fe_joint: 0.0
-    arm_swing:
-      enabled: true
-      gain: 0.15                 # [rad·s/m]
-      phase_offset: 0.15
-      joints:
-        - {name: left_shoulder_pitch_joint, sign: -1}
-        - {name: left_elbow_joint, sign: -1}
-        - {name: right_shoulder_pitch_joint, sign: 1}
-        - {name: right_elbow_joint, sign: 1}
     foothold:
       enabled: true              # swing x · y · yaw to a landing target (header)
       min_lateral_spacing: 0.13  # [m] the least a landing target is to the side of the other,

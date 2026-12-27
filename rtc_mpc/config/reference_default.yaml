@@ -74,22 +74,15 @@ swing:
 # foothold on, each swing foot's x · y · yaw planned to a landing target set
 # by the commanded velocity and the q_default stance. Header:
 # rtc_mpc/reference/stage_reference_builder.hpp. q_default must name exactly
-# the 1-DoF joints the caller lists (the model's, in a robot config); the
-# arm_swing joints are checked even when it is off. With stand_anchor on, a
-# stand's first two base knots are a target over the measured contacts instead
-# of the measured base (knot 0 alone lets a post-stop creep stay).
+# the 1-DoF joints the caller lists (the model's, in a robot config). With
+# stand_anchor on, a stand's first two base knots are a target over the
+# measured contacts instead of the measured base (knot 0 alone lets a
+# post-stop creep stay).
 reference:
   intermediate_fraction: 0.7     # in (0, 1)
   q_default:                     # [rad or m] one per joint, inside the model's limits
     joint_a: 0.0
     joint_b: 0.0
-  arm_swing:
-    enabled: false
-    gain: 0.15                   # [rad·s/m] amplitude per m/s of commanded v_x
-    phase_offset: 0.15           # gait-phase offset of the sine
-    joints:                      # sign ±1 per joint
-      - {name: joint_a, sign: 1}
-      - {name: joint_b, sign: -1}
   foothold:
     enabled: false               # true: swing x · y · yaw planned to a landing target
     min_lateral_spacing: 0.0     # [m] >= 0 — a landing target is kept at least this far to the

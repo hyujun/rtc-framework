@@ -37,8 +37,7 @@ TEST(StageReferenceAllocGate, PositiveControlsAreCounted) {
   ASSERT_EQ(handler.Init(model, YAML::Load(tu::kLocoHandlerYaml)), RobotModelInitError::kNoError);
   ReferenceConfig cfg;
   const std::vector<double> qd = tu::RandomInsideLimits(model, 1U, 0.1);
-  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(model, qd, false, {}),
-                                tu::ActuatedJointNames(model), cfg),
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(model, qd), tu::ActuatedJointNames(model), cfg),
             ReferenceError::kNoError);
   std::size_t m_yaml = 0, m_data = 0, m_init = 0;
   std::int64_t n_yaml = 0, n_data = 0, n_init = 0;
@@ -83,9 +82,7 @@ TEST(StageReferenceAllocGate, AThousandTicksOfAdvanceAndBuildAllocateNothing) {
   ASSERT_EQ(handler.Init(model, YAML::Load(tu::kLocoHandlerYaml)), RobotModelInitError::kNoError);
   const std::vector<double> qd = tu::RandomInsideLimits(model, 2U, 0.1);
   ReferenceConfig cfg;
-  ASSERT_EQ(LoadReferenceConfig(
-                tu::ReferenceYaml(model, qd, true, {{"panda_joint2", 1.0}, {"panda_joint4", -1.0}}),
-                tu::ActuatedJointNames(model), cfg),
+  ASSERT_EQ(LoadReferenceConfig(tu::ReferenceYaml(model, qd), tu::ActuatedJointNames(model), cfg),
             ReferenceError::kNoError);
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(handler, cfg, tu::ShippedSwing(), FlatSurface(0.0), 51, 0.02),

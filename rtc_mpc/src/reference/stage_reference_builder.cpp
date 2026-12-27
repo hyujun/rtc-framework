@@ -150,7 +150,7 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
     if (!node.IsDefined() || !node.IsMap()) {
       return ReferenceError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(node, {"intermediate_fraction", "q_default", "arm_swing", "foothold",
+    if (!internal::HasOnlyKeys(node, {"intermediate_fraction", "q_default", "foothold",
                                       "stand_anchor", "heading_hold"})) {
       return ReferenceError::kUnknownKey;
     }
@@ -195,65 +195,6 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
       }
     }
 
-    const YAML::Node arm = internal::Child(node, "arm_swing");
-    if (!internal::Present(arm)) {
-      return ReferenceError::kMissingKey;
-    }
-    if (!arm.IsMap()) {
-      return ReferenceError::kNotAMap;
-    }
-    if (!internal::HasOnlyKeys(arm, {"enabled", "gain", "phase_offset", "joints"})) {
-      return ReferenceError::kUnknownKey;
-    }
-    const FieldRead reads[] = {
-        internal::ReadBool(internal::Child(arm, "enabled"), c.arm_swing_enabled),
-        internal::ReadScalar(internal::Child(arm, "gain"), c.arm_swing_gain),
-        internal::ReadScalar(internal::Child(arm, "phase_offset"), c.arm_swing_phase_offset),
-    };
-    for (const FieldRead r : reads) {
-      if (r != FieldRead::kOk) {
-        return internal::ToError<ReferenceError>(r);
-      }
-    }
-    const YAML::Node joints = internal::Child(arm, "joints");
-    if (!joints.IsDefined()) {
-      return ReferenceError::kMissingKey;
-    }
-    if (!joints.IsNull() && !joints.IsSequence()) {
-      return ReferenceError::kWrongType;
-    }
-    if (joints.IsSequence()) {
-      for (const YAML::Node& item : joints) {
-        if (!item.IsMap()) {
-          return ReferenceError::kNotAMap;
-        }
-        if (!internal::HasOnlyKeys(item, {"name", "sign"})) {
-          return ReferenceError::kUnknownKey;
-        }
-        const YAML::Node name = internal::Child(item, "name");
-        if (!internal::Present(name)) {
-          return ReferenceError::kMissingKey;
-        }
-        if (!name.IsScalar()) {
-          return ReferenceError::kWrongType;
-        }
-        ArmSwingJoint j;
-        j.name = name.Scalar();
-        if (!Listed(joint_names, j.name)) {
-          return ReferenceError::kUnknownJoint;
-        }
-        const FieldRead r = internal::ReadScalar(internal::Child(item, "sign"), j.sign);
-        if (r != FieldRead::kOk) {
-          return internal::ToError<ReferenceError>(r);
-        }
-        const bool twice = std::any_of(c.arm_swing_joints.begin(), c.arm_swing_joints.end(),
-                                       [&](const ArmSwingJoint& a) { return a.name == j.name; });
-        if (twice) {
-          return ReferenceError::kDuplicateJoint;
-        }
-        c.arm_swing_joints.push_back(std::move(j));
-      }
-    }
     const YAML::Node foothold = internal::Child(node, "foothold");
     if (!internal::Present(foothold)) {
       return ReferenceError::kMissingKey;
@@ -325,8 +266,7 @@ ReferenceError LoadReferenceConfig(const YAML::Node& node, std::span<const std::
 }
 
 ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
-  if (!std::isfinite(c.intermediate_fraction) || !std::isfinite(c.arm_swing_gain) ||
-      !std::isfinite(c.arm_swing_phase_offset) || !std::isfinite(c.heading_hold_gain) ||
+  if (!std::isfinite(c.intermediate_fraction) || !std::isfinite(c.heading_hold_gain) ||
       !std::isfinite(c.heading_hold_rate_max) || !std::isfinite(c.heading_hold_leash) ||
       !std::isfinite(c.foothold_min_lateral_spacing)) {
     return ReferenceError::kNonFinite;
@@ -340,14 +280,6 @@ ReferenceError ValidateReferenceConfig(const ReferenceConfig& c) noexcept {
   }
   if (!(c.foothold_min_lateral_spacing >= 0.0)) {
     return ReferenceError::kInvalidFootholdSpacing;
-  }
-  for (const ArmSwingJoint& j : c.arm_swing_joints) {
-    if (j.sign != 1.0 && j.sign != -1.0) {
-      return ReferenceError::kInvalidSign;
-    }
-  }
-  if (c.arm_swing_enabled && c.arm_swing_joints.empty()) {
-    return ReferenceError::kEmptyArmSwingJoints;
   }
   for (const double t : c.stand_anchor_still_below) {
     if (!std::isfinite(t)) {
@@ -416,20 +348,6 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
     }
     q_default[idx] = it->second;
   }
-  std::vector<ArmJoint> arm;  // stays empty when arm swing is off
-  for (std::size_t i = 0; cfg.arm_swing_enabled && i < cfg.arm_swing_joints.size(); ++i) {
-    const ArmSwingJoint& a = cfg.arm_swing_joints[i];
-    if (!model.existJointName(a.name)) {
-      continue;  // a joint of a bigger model (the loader checked its name), like q_default's
-    }
-    const pinocchio::JointIndex j = model.getJointId(a.name);
-    if (j < 2 || !OneDof(model, j)) {
-      return ReferenceError::kUnsupportedJoint;
-    }
-    const Eigen::Index idx = model.joints[j].idx_q();
-    arm.push_back(ArmJoint{static_cast<int>(idx), a.sign, model.lowerPositionLimit[idx],
-                           model.upperPositionLimit[idx]});
-  }
 
   auto data = std::make_unique<pinocchio::Data>(model);
   // Each contact's planar offset and yaw from the base at q_default (base at
@@ -464,7 +382,6 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   slots_ = std::move(slots);
   active_ = 0;
   q_default_ = std::move(q_default);
-  arm_joints_ = std::move(arm);
   nominal_ = nominal;
   n_carried_.fill(0);  // a re-Init continues no curve
   lift_known_.fill(false);
@@ -484,8 +401,6 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   dt_ = dt;
   weight_ = pinocchio::computeTotalMass(model) * model.gravity.linear().norm();
   fraction_ = cfg.intermediate_fraction;
-  gain_ = cfg.arm_swing_gain;
-  phase_offset_ = cfg.arm_swing_phase_offset;
   initialized_ = true;
   return ReferenceError::kNoError;
 }
@@ -945,8 +860,6 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     at[c].next = i + 1;
   }
 
-  GaitPhaseInfo phase{};
-  const bool phased = !arm_joints_.empty() && scheduler.PhaseInfo(phase);
   const WbLayout& layout = handler_->layout();
 
   // The level contact `c` stands on at `t`: its last landing at or before
@@ -1017,16 +930,6 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     }
     for (int i = 6; i < nv; ++i) {
       st.v[static_cast<std::size_t>(i)] = 0.0;
-    }
-    if (phased && k < n_nodes_ - 1) {
-      if (!SingleModeAt(phase, st.time)) {
-        const double phi = GaitPhase(phase, st.time);
-        const double swing = gain_ * std::sin(2.0 * std::numbers::pi * (phi - phase_offset_)) * vx;
-        for (const ArmJoint& a : arm_joints_) {
-          double& qj = st.q[static_cast<std::size_t>(a.idx_q)];
-          qj = std::clamp(qj + a.sign * swing, a.lower, a.upper);
-        }
-      }
     }
 
     // contacts
