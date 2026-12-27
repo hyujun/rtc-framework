@@ -20,6 +20,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
+from std_srvs.srv import Trigger
 
 from integrated_bringup.demo_gui import shipped as s
 from integrated_bringup.demo_gui.discovery import ROBOT_PROFILES
@@ -181,6 +182,26 @@ def test_a_goal_carries_the_profile_roster_and_the_speed_set_answers(io, make_st
     assert stack.goals, "the goal never reached the controller's subscription"
     assert tuple(stack.goals[-1].joint_names) == ROSTER
     assert stack.goals[-1].goal_type == "joint"
+
+
+def test_the_servo_reset_is_the_drivers_service_and_its_answer_comes_back(io, make_stack):
+    stack = make_stack()
+    assert io.start_servo_reset() is None  # no such service yet
+    calls = []
+
+    def answer(_request, response):
+        calls.append(1)
+        response.success, response.message = False, "outcome=on_no_reply"
+        return response
+
+    stack.driver.create_service(Trigger, "/p2/right/servo_reset", answer)
+    assert _until(io, lambda o: o.servo_reset_ready).servo_reset_ready
+    handle = io.start_servo_reset()
+    deadline = time.monotonic() + 5.0
+    while io.servo_reset_result(handle) is None and time.monotonic() < deadline:
+        io.spin_some(0.02)
+    assert io.servo_reset_result(handle) == (False, "outcome=on_no_reply")
+    assert calls == [1]
 
 
 def test_a_vanished_cm_is_no_longer_evidenced_by_its_latched_sample(io, make_stack):

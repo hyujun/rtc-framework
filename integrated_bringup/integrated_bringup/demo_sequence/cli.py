@@ -68,6 +68,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HOLD_ABORT_AFTER_S,
         help="a dwell drift lasting longer aborts (default 1s, 0.1s .. 60s)",
     )
+    p.add_argument(
+        "--servo-reset-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="switch every servo off and on again after each N loops (a loop = the whole "
+        "sequence once; default 0 = never). The hand is limp meanwhile",
+    )
     p.add_argument("--yes", action="store_true", help="start without typing 'start'")
     return p
 
@@ -79,6 +87,8 @@ def check_args(args: argparse.Namespace) -> str:
         return "--hold-abort-after must be between 0.1s and 60s"
     if args.startup_timeout <= 0.0:
         return "--startup-timeout must be positive"
+    if args.servo_reset_every < 0:
+        return "--servo-reset-every must be 0 (never) or a number of loops"
     if not args.yes and not sys.stdin.isatty():
         return "no terminal to type 'start' in (nohup, a service, a pipe) — pass --yes"
     return ""
@@ -117,6 +127,15 @@ def main(argv: list[str] | None = None) -> int:
         inputs = load_run_inputs(shipped_config_dir(), args.robot)
     except FileProblem as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    last = inputs.steps[-1]
+    if args.servo_reset_every > 0 and last.next_at_pct < 100:
+        # The hand must rest at the last step while its servos are off.
+        print(
+            "error: --servo-reset-every needs a last step without next_at_pct "
+            f"('{last.preset}' hands over at {last.next_at_pct} %)",
+            file=sys.stderr,
+        )
         return EXIT_USAGE
     from .ros_io import run
 
