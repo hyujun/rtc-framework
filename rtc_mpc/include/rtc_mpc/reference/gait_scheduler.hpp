@@ -11,8 +11,7 @@
 /// be called from any thread (lock-free atomics, consumed by the next Advance).
 ///
 /// Each `Advance(t, …)`:
-///  1. a pending `RequestReset` re-anchors gait 0 at `t` (epoch +1); a step
-///     (@ref RequestStep) whose touch-down is at or behind `t` is over;
+///  1. a pending `RequestReset` re-anchors gait 0 at `t` (epoch +1);
 ///  2. a pending switch whose time `t_s ≤ t` completes: the target gait runs
 ///     from `t_s` (its entry phase, below);
 ///  3. a `RequestGait(i)` commits gait `i` (it also turned the policy off —
@@ -60,22 +59,6 @@
 /// is counted once per touch-down and never taken back. The gait phase
 /// (@ref GaitPhase) stands still with it.
 ///
-/// @ref ShortenNextSwing makes one swing that has not started shorter: its
-/// touch-down and every event after it come that much earlier, and every event
-/// before that touch-down — its own lift-off too — keeps its time. No support
-/// gets shorter and no event is passed over. One swing at a time: the next can
-/// be shortened once that touch-down is behind. A reset or a completed switch
-/// drops it. The gait phase jumps forward by the cut at that touch-down.
-///
-/// @ref RequestStep puts one swing of one contact into a gait that has a single
-/// mode (standing), outside the gait table: that contact is off from the
-/// lift-off to the touch-down and every other event is as it was. While that
-/// step is under way — from the request to its touch-down — steps 3 and 4 of
-/// Advance are skipped (a `RequestGait` stays latched and commits at the first
-/// Advance at or after the touch-down), @ref StretchSupport changes nothing,
-/// and @ref ShiftClock moves the touch-down, and the lift-off while it is still
-/// to come. A reset or @ref DropStep drops it. The gait phase does not see it.
-///
 /// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
 /// running and pending gaits' anchors and periods, for @ref GaitPhase at any
 /// node time) and @ref SwingStart (the lift-off of a swing already under way
@@ -107,11 +90,6 @@ struct GaitPhaseInfo {
   /// `min(t + pause, pause_end)`. 0 = none.
   double pause{0.0};      ///< [s]
   double pause_end{0.0};  ///< [s] valid when `pause > 0`
-  /// A shortened swing (@ref GaitScheduler::ShortenNextSwing): from the gait
-  /// time `cut_start` (its touch-down) on, the running gait is `cut` ahead of
-  /// its anchor. 0 = none.
-  double cut{0.0};        ///< [s]
-  double cut_start{0.0};  ///< [s] valid when `cut > 0`
 };
 
 /// @brief The gait phase at `t`: `((t − anchor) mod period) / period ∈ [0, 1)`
@@ -163,70 +141,10 @@ class GaitScheduler {
   ///        at `t`, or the next one (file comment), is `total_s` longer than the
   ///        gait table's in all. A total at or below what that support already
   ///        has changes nothing; so do an input not finite, a total ≤ 0, `t`
-  ///        before the last Advance, nothing anchored, a step under way
-  ///        (@ref RequestStep), and a window without a touch-down into full
-  ///        support that a lift-off follows.
+  ///        before the last Advance, nothing anchored, and a window without a
+  ///        touch-down into full support that a lift-off follows.
   /// @return what was added [s].
   double StretchSupport(double t, double total_s) noexcept;
-
-  /// @brief What is known at `t` of the swing that starts next.
-  struct NextSwing {
-    std::uint32_t contact{0};  ///< the contact that lifts
-    double lift_off{0.0};      ///< [s]
-    double touch_down{0.0};    ///< [s]
-    bool full_support{false};  ///< every contact of the running gait is down at `t`
-  };
-
-  /// @brief Owner thread: the first lift-off after `t` of the running gait and
-  ///        the touch-down that ends it. false (out untouched) when nothing is
-  ///        anchored, `t` is not finite, a switch is pending, the gait has one
-  ///        mode, or that lift-off takes more than one contact off.
-  [[nodiscard]] bool FindNextSwing(double t, NextSwing& out) const noexcept;
-
-  /// @brief Owner thread, before the Advance at `t` (after a StretchSupport):
-  ///        the swing @ref FindNextSwing gives lands `cut_s` earlier, and as
-  ///        much less as keeps it `min_swing_s` long (file comment). Nothing
-  ///        changes when that swing starts less than `lead_s` after `t`, a
-  ///        shortened swing has not landed yet, a stretched support's pause
-  ///        is still ahead of that lift-off, the swing runs over more than
-  ///        one phase of the table, an input is not finite or `cut_s ≤ 0`, or
-  ///        `t` is before the last Advance.
-  /// @return what was taken off [s].
-  double ShortenNextSwing(double t, double cut_s, double lead_s, double min_swing_s) noexcept;
-
-  /// @brief Owner thread, before the Advance at `t`: contact `contact` lifts at
-  ///        `t + lead_s` and touches down `swing_s` later (file comment), epoch
-  ///        +1. Refused (nothing changes) unless the running gait has a single
-  ///        mode with that contact and at least one other in it, no switch is
-  ///        pending, no `RequestGait` waits for the next Advance, and no step
-  ///        is under way; also for an input not finite, `lead_s < 0`,
-  ///        `swing_s ≤ 0`, `t` before the last Advance, a contact out of range
-  ///        or nothing anchored.
-  /// @return whether the step was taken on.
-  [[nodiscard]] bool RequestStep(double t, std::uint32_t contact, double lead_s,
-                                 double swing_s) noexcept;
-
-  /// @brief Owner thread: the step under way is over, lifted or not — its
-  ///        contact is on again from the next Advance (epoch +1). Nothing
-  ///        changes when there is none.
-  void DropStep() noexcept;
-
-  /// @brief The step under way (@ref RequestStep).
-  struct StepInfo {
-    std::uint32_t contact{0};  ///< the contact that lifts
-    double lift_off{0.0};      ///< [s]
-    double touch_down{0.0};    ///< [s]
-  };
-
-  /// @brief Owner thread: whether a step is under way — requested and its
-  ///        touch-down not yet at or behind the last Advance.
-  [[nodiscard]] bool step_pending() const noexcept { return step_; }
-
-  /// @brief Owner thread: the step under way. false (out untouched) when none.
-  [[nodiscard]] bool PendingStep(StepInfo& out) const noexcept;
-
-  /// @brief Owner thread: what a shortened swing still to land takes off [s]; 0 = none.
-  [[nodiscard]] double pending_cut() const noexcept { return cut_; }
 
   // ── Any thread ──────────────────────────────────────────────────────────────
   /// @brief Force gait `index` and turn the policy off (latched). An index out
@@ -264,8 +182,6 @@ class GaitScheduler {
   ///        last completed switch). If the bit was already off at `since` and
   ///        never went on → off after it, `t_lo = since` and `clamped` is set
   ///        (a gait without full support, or a reset into a swing phase).
-  ///        For the contact of a step under way (@ref RequestStep) that has
-  ///        lifted, `t_lo` is that lift-off.
   ///        false (outputs untouched) when the contact is in stance at `t`,
   ///        out of range, or nothing is anchored yet.
   [[nodiscard]] bool SwingStart(std::size_t contact, double t, double& t_lo,
@@ -283,14 +199,8 @@ class GaitScheduler {
   /// The running gait's touch-down that started the full support at the gait
   /// time `x`. false when `x` is in none, or no touch-down started it.
   [[nodiscard]] bool LandingUnder(double x, double& landing) const noexcept;
-  /// A re-anchored tiling: no stretch, no shortened swing, and never moved.
+  /// A re-anchored tiling: no stretch, and never moved.
   void ForgetStretch() noexcept;
-  /// The shortened swing's touch-down is behind `t`: the anchors take the cut.
-  void FoldCutIfPassed(double t) noexcept;
-  /// The first lift-off of one contact after the gait time `x`, and the phase
-  /// (tile, index) that touches it down.
-  [[nodiscard]] bool NextSwingAfter(double x, NextSwing& out, std::int64_t& tile,
-                                    std::size_t& phase) const noexcept;
   /// Just before the pending switch, clear of its own event's rounding.
   [[nodiscard]] double BeforeSwitch() const noexcept;
   /// The tiling below (anchors, switch, take-over) is in the gait's own time,
@@ -324,18 +234,7 @@ class GaitScheduler {
   double pause_end_{0.0};        ///< [s]
   double stretch_landing_{0.0};  ///< its touch-down, in gait time
   double stretch_total_{0.0};    ///< [s] how much longer it is in all; 0 = none yet
-  // The shortened swing (file comment); cut_ 0 = none. From phase `cut_phase_`
-  // of tile `cut_tile_` on, the running gait's events are `cut_` earlier.
-  double cut_{0.0};  ///< [s]
-  std::int64_t cut_tile_{0};
-  std::size_t cut_phase_{0};
-  // The step under way (file comment), on the clock (not in gait time: the
-  // gait it is put into has one mode, so its own time moves no event).
-  bool step_{false};
-  std::uint32_t step_bit_{0};
-  double step_lift_{0.0};  ///< [s]
-  double step_land_{0.0};  ///< [s]
-  double since_{0.0};      ///< when the running gait took over (SwingStart's floor)
+  double since_{0.0};            ///< when the running gait took over (SwingStart's floor)
   double last_commit_{0.0};
   double last_t_{0.0};
   std::uint64_t epoch_{0};

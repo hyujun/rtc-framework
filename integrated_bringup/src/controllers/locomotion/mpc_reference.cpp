@@ -6,7 +6,6 @@
 #include "integrated_bringup/support/mpc_pool_wait.hpp"
 #include "integrated_bringup/support/mpc_self_collision.hpp"
 #include "rtc_base/threading/thread_utils.hpp"
-#include "rtc_controllers/estimation/contact_fsm.hpp"
 #include "rtc_mpc/handler/mpc_factory.hpp"
 #include "rtc_mpc/model/wb_layout.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
@@ -230,44 +229,16 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     pm[key] = YAML::Clone(Section(cfg, key));
   }
   pm["reference"] = ref_out;
-  if (const YAML::Node step = cfg["step_timing"]; step.IsDefined()) {
-    pm["step_timing"] = YAML::Clone(step);  // optional: absent is off
-  }
-  if (const YAML::Node stand = cfg["stand_step"]; stand.IsDefined()) {
-    pm["stand_step"] = YAML::Clone(stand);  // optional: absent is off
-  }
   phase_owned_ = std::make_unique<mpc::LocomotionPhaseManager>(*mpc_model_, contact_names_);
   if (const auto err = phase_owned_->Load(pm); err != mpc::LocomotionPhaseError::kNoError) {
-    Fail(
-        "the gait / swing / reference / step_timing / stand_step sections were refused "
-        "(LocomotionPhaseError " +
-        std::to_string(static_cast<int>(err)) + ")");
+    Fail("the gait / swing / reference sections were refused (LocomotionPhaseError " +
+         std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
   // Which level a swing lands on is a behaviour switch an overlay can flip:
   // the run's log says which one it ran (the load above accepted the name).
   RCLCPP_INFO(logger_, "[locomotion] swing.touch_down_reference: %s",
               Section(cfg, "swing")["touch_down_reference"].as<std::string>().c_str());
-  // So is the step timing rule, and a misspelt section name would leave it off
-  // without a word.
-  if (const auto& st = phase_->step_timing(); st.enabled) {
-    RCLCPP_INFO(logger_,
-                "[locomotion] step_timing: on (dcm_outward_threshold %.4f m, cut_nodes %d, "
-                "min_swing_nodes %d, lead_nodes %d, arrival_delay %.4f s)",
-                st.dcm_outward_threshold, st.cut_nodes, st.min_swing_nodes, st.lead_nodes,
-                st.arrival_delay);
-  } else {
-    RCLCPP_INFO(logger_, "[locomotion] step_timing: off");
-  }
-  if (const auto& ss = phase_->stand_step(); ss.enabled) {
-    RCLCPP_INFO(logger_,
-                "[locomotion] stand_step: on (support %.4f m ahead, %.4f m behind, rearm_margin "
-                "%.4f m, lead_nodes %d, swing_nodes %d, cooldown_nodes %d, max_steps %d)",
-                ss.support_front, ss.support_back, ss.rearm_margin, ss.lead_nodes, ss.swing_nodes,
-                ss.cooldown_nodes, ss.max_steps);
-  } else {
-    RCLCPP_INFO(logger_, "[locomotion] stand_step: off");
-  }
   if (!phase_->events_on_node_grid()) {
     RCLCPP_WARN(logger_,
                 "[locomotion] gait switching_times / switch_lead are not whole multiples of the "
@@ -545,31 +516,7 @@ void LocomotionController::WriteMpcState() noexcept {
   mpc_manager_.SetSupportExtension(contact_observer_ && stretch
                                        ? static_cast<double>(contact_gate_.ExtendTicks()) * tick_s
                                        : 0.0);
-  mpc_manager_.SetStepInhibit(StandStepInhibited());
   mpc_manager_.WriteState(qp_state_.q, qp_state_.v, mpc_t_ns_, measured_.sequence);
-}
-
-void LocomotionController::TrackStandSettled() noexcept {
-  const double height = command_log_.Current().base_height;
-  const bool level_running = measured_.estimator.level_state ==
-                             static_cast<std::uint8_t>(rtc::estimation::LevelStartState::kArmed);
-  // The commanded height is the integral of a filtered rate: its last bits go on
-  // changing for seconds after it has come to rest. A NaN counts as moving.
-  const bool height_still = std::abs(height - stand_height_) <= kStandHeightStillM;
-  if (!height_still) {
-    stand_height_ = height;
-  }
-  if (ref_source_ != ReferenceSource::kStand || contact_mask_ != all_contacts_mask_ ||
-      level_running || !height_still) {
-    stand_settled_ticks_ = 0;
-  } else if (stand_settled_ticks_ < std::numeric_limits<std::int32_t>::max()) {
-    ++stand_settled_ticks_;
-  }
-}
-
-bool LocomotionController::StandStepInhibited() const noexcept {
-  return static_cast<double>(stand_settled_ticks_) * static_cast<double>(tick_dt_ns_) * 1e-9 <
-         kStandStepSettleS;
 }
 
 void LocomotionController::RestartMpcStream() noexcept {
@@ -590,7 +537,6 @@ void LocomotionController::RestartMpcStream() noexcept {
   rejected_plan_id_ = 0;
   ForgetFollowedPlans();
   ref_source_ = ReferenceSource::kIdle;
-  stand_settled_ticks_ = 0;
   ApplyContactMask(all_contacts_mask_);
 }
 
@@ -617,7 +563,6 @@ void LocomotionController::LockstepTick(const ControllerState& state) noexcept {
   if (fault_latched_tick_) {
     return;
   }
-  TrackStandSettled();
   // 3. The grid: the stream's first latched tick is its origin.
   if (!mpc_grid_known_) {
     mpc_grid_known_ = true;
@@ -652,7 +597,6 @@ void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
   if (fault_latched_tick_) {
     return;
   }
-  TrackStandSettled();
   // The grid, as the lock-step's: the stream's first latched tick is its
   // origin. The state goes out on it alone, so every solve's observation is a
   // grid tick; nothing is requested — the MPC thread's own timer finds the
@@ -1047,11 +991,9 @@ void LocomotionController::LosePlan(const ControllerState& state) noexcept {
   // swing foot cannot wait for the robot to settle.
   if (GuardPose(/*stance=*/true) == 0) {
     ref_source_ = ReferenceSource::kIdle;
-    if (phase_ != nullptr && phase_->stand_step().enabled) {
-      // A solve under way started from the stand that is lost: its plan can
-      // still lift the foot of a step the next solve drops.
-      mpc_manager_.RestartStand();
-    }
+    // A solve under way started from the stand that is lost: its plan is not
+    // one for the stand latched below.
+    mpc_manager_.RestartStand();
     ApplyContactMask(all_contacts_mask_);
     reference_latched_ = false;
     LatchReference(state);
