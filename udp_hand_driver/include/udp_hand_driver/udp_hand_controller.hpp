@@ -412,6 +412,7 @@ class UdpHandController final : public HandCommLoopMember {
     servo_machine_.Reset();
     comm_->ClearServoReplies();
     servo_request_.store(false, std::memory_order_relaxed);
+    servo_paused_.store(false, std::memory_order_relaxed);
     servo_link_hold_.store(false, std::memory_order_relaxed);
     servo_busy_.store(false, std::memory_order_release);
     return true;
@@ -730,6 +731,12 @@ class UdpHandController final : public HandCommLoopMember {
   [[nodiscard]] bool ServoResetHoldsLink() const noexcept {
     return servo_link_hold_.load(std::memory_order_relaxed);
   }
+
+  /// Freeze a reset where it is: the comm loop sends no further servo command
+  /// in this run. The owner's stop path calls it before it blocks on anything —
+  /// its thread also delivers the E-Stop, so from then on the loop's view of the
+  /// latch is stale. RestoreServosAfterLoopJoin() then decides about ON.
+  void PauseServoReset() noexcept { servo_paused_.store(true, std::memory_order_release); }
 
   /// Stop path, after the comm loop has been joined and before Stop() closes
   /// the link: when a reset left the servos off (OFF sent, no ON confirmed),
@@ -1441,6 +1448,9 @@ class UdpHandController final : public HandCommLoopMember {
   // are accounted. Its frame goes out behind the cycle's own; the reply comes
   // in with a later cycle's receive.
   void StepServoReset() noexcept {
+    if (servo_paused_.load(std::memory_order_acquire)) {
+      return;
+    }
     if (servo_request_.load(std::memory_order_relaxed) &&
         servo_request_.exchange(false, std::memory_order_acquire)) {
       servo_link_hold_.store(true, std::memory_order_relaxed);  // over a release below
@@ -1938,6 +1948,7 @@ class UdpHandController final : public HandCommLoopMember {
   ServoResetMachine servo_machine_{};
   std::chrono::steady_clock::time_point servo_hold_until_{};
   std::atomic<bool> servo_request_{false};    // requester sets, CommLoop takes
+  std::atomic<bool> servo_paused_{false};     // stop path sets, PrepareRun clears
   std::atomic<bool> servo_busy_{false};       // requester sets, CommLoop clears
   std::atomic<bool> servo_link_hold_{false};  // read by the failure detector
   rtc::SeqLock<ServoResetReport> servo_report_seqlock_{};

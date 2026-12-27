@@ -2036,4 +2036,36 @@ TEST(HandControllerServoReset, StopPathSendsOnOnlyWhenOwedAndNotUnderAnEstop) {
   }
 }
 
+// The loop keeps running past the end of the off time, but once paused it leaves
+// the servo-on to the stop path, which knows about an E-Stop the loop does not.
+TEST(HandControllerServoReset, PausedResetSendsNothingUntilTheStopPathDecides) {
+  auto rig = MakeServoRig({.off_wait_s = 0.05, .on_retries = 0});
+  HandCommLoop loop;
+  ASSERT_TRUE(rig.ctrl->AttachLoop(&loop));
+  ASSERT_TRUE(rig.ctrl->Start());
+  loop.Start(SharedLoopConfig());
+  rig.ctrl->PauseServoReset();
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(rig.comm->off_sends, 0);
+  rig.ctrl->Stop();
+
+  ASSERT_TRUE(rig.ctrl->Start()) << "a new run is not paused";
+  loop.Start(SharedLoopConfig());
+  rig.comm->answer = false;  // the OFF reply times out first: a wide margin to pause in
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->off_sends.load() == 1; }, 2s));
+  rig.ctrl->PauseServoReset();
+  const auto cycles = rig.ctrl->cycle_count();
+  std::this_thread::sleep_for(400ms);  // reply timeout 100 ms + off time 50 ms, and more
+  EXPECT_GT(rig.ctrl->cycle_count(), cycles) << "the loop itself goes on";
+  EXPECT_EQ(rig.comm->on_sends, 0);
+  loop.Join();
+  EXPECT_FALSE(rig.ctrl->RestoreServosAfterLoopJoin([] { return true; }));
+  EXPECT_EQ(rig.comm->on_sends, 0);
+  EXPECT_TRUE(rig.ctrl->RestoreServosAfterLoopJoin([] { return false; }));
+  EXPECT_EQ(rig.comm->on_sends, 1);
+  rig.ctrl->Stop();
+}
+
 }  // namespace udp_hand_driver::test

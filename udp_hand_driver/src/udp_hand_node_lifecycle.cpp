@@ -1513,6 +1513,13 @@ UdpHandNode::CallbackReturn UdpHandNode::on_error(const rclcpp_lifecycle::State&
 // ── Teardown helpers (shared by on_deactivate / on_cleanup / on_error) ───────
 
 void UdpHandNode::StopRuntime() {
+  // Before anything here blocks: this thread also delivers the E-Stop, so while
+  // it waits below the comm loop could send servo-on past one still queued.
+  for (auto& u : units_) {
+    if (u->controller) {
+      u->controller->PauseServoReset();
+    }
+  }
   // Quiesce the aux lane first. cancel() guarantees no *further* invocation, but
   // says nothing about one already running on the hand_aux_io thread, so take
   // aux_lane_mutex_ empty as a barrier once no new callback can start. The
