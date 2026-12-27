@@ -32,38 +32,6 @@
 ///     nodes, rounded up, goes to `GaitScheduler::StretchSupport` at `t_q` —
 ///     the full support after the touch-down under way, or the next one, is
 ///     that much longer, its touch-down unmoved. 0 or not finite: none;
-///  3c. step timing (`step_timing.enabled`): for the contact that lifts next,
-///     the divergent component of motion — the centre of mass plus its
-///     velocity over `ω = sqrt(g / h)`, `h` the centre of mass over that
-///     contact's frame along gravity — past the frame's origin on its outward
-///     side (its lateral axis, away from the other contact as they stand at
-///     `q_default`), carried `arrival_delay` ahead (`· exp(ω · arrival_delay)`).
-///     Over `dcm_outward_threshold` while that contact is the only one down,
-///     its next swing loses `cut_nodes` (`GaitScheduler::ShortenNextSwing`,
-///     `lead_nodes` before the lift-off at the latest, `min_swing_nodes`
-///     left): it comes down that much earlier. Where the touch-down goes is
-///     the OCP's;
-///  3d. the stand step (`stand_step.enabled`), while the running gait has one
-///     mode and no switch is pending: the divergent component of motion — the
-///     centre of mass plus its velocity over `ω = sqrt(g / h)`, the velocity
-///     term carried `arrival_delay` ahead (`· exp(ω · arrival_delay)`), `h`
-///     the centre of mass over the mean of the two contact frames' origins
-///     along gravity — ahead of that mean origin on the forward axis (the
-///     mean of the two frames' x axes, level across gravity). Past
-///     `support_front`, or behind `−support_back`, it is outside. Outside,
-///     with the snapshot's `step_inhibit` false, fewer than `max_steps`
-///     requested in this excursion and `cooldown_nodes` gone since the last
-///     one's touch-down, one contact steps (`GaitScheduler::RequestStep`): it
-///     lifts `lead_nodes` after `t_q` and comes down `swing_nodes` later. The
-///     contact that steps is the one whose frame origin is farther sideways
-///     from the DCM (the first on a tie). The excursion is over — the count
-///     starts anew — once the DCM is inside by `rearm_margin`, or the gait is
-///     no longer standing; a `RequestReset` also ends the cooldown. Where the
-///     touch-down goes is the builder's foothold. `step_inhibit` keeps a new
-///     step out and lets one under way run on; a snapshot with another
-///     `stand_epoch` than the last ends the step (`GaitScheduler::DropStep`),
-///     the excursion and the cooldown — after an RT-side restart no step of
-///     the stand before is left, whichever solve took the reset's flag;
 ///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -84,8 +52,7 @@
 /// @ref SetCommand before the thread starts, or the builder refuses the zero
 /// base height.
 ///
-/// ## YAML (`Load` / `Init`; every key required but `step_timing` and
-/// `stand_step`, an unknown key refused)
+/// ## YAML (`Load` / `Init`; every key required, an unknown key refused)
 ///
 /// ```yaml
 /// horizon_nodes: 32   # the OCP's node count (1 … kMaxHorizon)
@@ -93,28 +60,7 @@
 /// gait: { … }         # LoadGaitTable — contact names given at construction
 /// swing: { … }        # LoadSwingConfig
 /// reference: { … }    # LoadReferenceConfig — the model's joints after the root
-/// step_timing:        # optional (absent: off); present, every key required
-///   enabled: false
-///   dcm_outward_threshold: 0.02  # [m] finite
-///   cut_nodes: 4                 # ≥ 1
-///   min_swing_nodes: 8           # ≥ 1, and · dt at least the table's shortest phase
-///   lead_nodes: 2                # ≥ 1
-///   arrival_delay: 0.07          # [s] ≥ 0: from a solve's node time to its plan in use
-/// stand_step:         # optional (absent: off); present, every key required
-///   enabled: false
-///   support_front: 0.05   # [m] ≥ 0: the region's front edge, from the contacts' mean origin
-///   support_back: 0.05    # [m] ≥ 0: its rear edge
-///   rearm_margin: 0.02    # [m] > 0, twice it under the region's length
-///   arrival_delay: 0.07   # [s] in [0, 1]
-///   lead_nodes: 5         # ≥ 1: from the request to the lift-off
-///   swing_nodes: 8        # ≥ 1
-///   cooldown_nodes: 10    # ≥ 0: after a touch-down
-///   max_steps: 1          # 1 … 8: steps per excursion
 /// ```
-///
-/// `step_timing` enabled, `Load` also needs two contacts, every gait event on
-/// the node grid and each contact apart from the other along its own lateral
-/// axis at `q_default`. `stand_step` enabled, it needs two contacts.
 ///
 /// ## Threads and real time
 ///
@@ -142,10 +88,8 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include <array>
 #include <atomic>
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -174,32 +118,6 @@ enum class LocomotionPhaseError {
   kNoSnapshot,            ///< the overload without a snapshot was called
   kAdvanceFailed,         ///< `GaitScheduler::Advance` refused the tick
   kReferenceBuildFailed,  ///< `StageReferenceBuilder::Build` refused the tick
-  // Load (later codes keep their numbers)
-  kInvalidStepTiming,  ///< `step_timing:` is malformed, or enabled on a setup it cannot run on
-  kInvalidStandStep,   ///< `stand_step:` is malformed, or enabled on a setup it cannot run on
-};
-
-/// @brief `step_timing:` (file comment, step 3c).
-struct StepTimingConfig {
-  bool enabled{false};
-  double dcm_outward_threshold{0.0};  ///< [m]
-  int cut_nodes{0};
-  int min_swing_nodes{0};
-  int lead_nodes{0};
-  double arrival_delay{0.0};  ///< [s]
-};
-
-/// @brief `stand_step:` (file comment, step 3d).
-struct StandStepConfig {
-  bool enabled{false};
-  double support_front{0.0};  ///< [m]
-  double support_back{0.0};   ///< [m]
-  double rearm_margin{0.0};   ///< [m]
-  double arrival_delay{0.0};  ///< [s]
-  int lead_nodes{0};
-  int swing_nodes{0};
-  int cooldown_nodes{0};
-  int max_steps{0};
 };
 
 /// @brief The gait phase manager (file comment).
@@ -248,14 +166,6 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        built no reference). Owner thread only.
   [[nodiscard]] bool LastReferenceTrace(ReferenceTrace& out) const noexcept override {
     out = builder_.trace();
-    out.step_dcm_outward = step_dcm_;
-    out.step_cut_nodes = step_cut_;
-    out.step_cut_total = static_cast<int>(step_cut_total_);
-    out.stand_step_dcm = stand_dcm_;
-    out.stand_step = stand_code_;
-    out.stand_step_outside_nodes =
-        stand_outside_ ? static_cast<int>(node_index_ - stand_outside_node_) : -1;
-    out.stand_step_total = static_cast<int>(stand_total_);
     return true;
   }
 
@@ -277,7 +187,6 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   void RequestReset() noexcept {
     forget_levels_.store(true, std::memory_order_release);
     rebase_hold_.store(true, std::memory_order_release);
-    stand_reset_.store(true, std::memory_order_release);
     scheduler_.RequestReset();
   }
 
@@ -326,16 +235,6 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        `Load`.
   [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
 
-  [[nodiscard]] const StepTimingConfig& step_timing() const noexcept { return step_; }
-
-  /// @return the whole nodes taken off swings (step 3c), since `Load`.
-  [[nodiscard]] std::int64_t cut_nodes() const noexcept { return step_cut_total_; }
-
-  [[nodiscard]] const StandStepConfig& stand_step() const noexcept { return stand_; }
-
-  /// @return the steps requested (step 3d), since `Load`.
-  [[nodiscard]] std::int64_t stand_steps() const noexcept { return stand_total_; }
-
   /// @return the snapshot's base velocity as the scheduler reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
@@ -351,12 +250,6 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   void SetLastError(LocomotionPhaseError e) noexcept {
     last_update_error_.store(static_cast<int>(e), std::memory_order_relaxed);
   }
-
-  /// Step 3c at `t_q`; sets `step_dcm_` and `step_cut_`.
-  void AdjustStepTiming(const MPCStateSnapshot& state, double t_q) noexcept;
-
-  /// Step 3d at `t_q` (grid index `m`); sets `stand_dcm_` and `stand_code_`.
-  void AdjustStandStep(const MPCStateSnapshot& state, double t_q, std::int64_t m) noexcept;
 
   const RobotModelHandler* model_;
   std::vector<std::string> contact_names_;
@@ -380,29 +273,10 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::int64_t hold_applied_nodes_{0};  ///< given to the scheduler since then
   std::int64_t stretched_nodes_{0};     ///< step 3b, since Load
   bool hold_known_{false};              ///< counting has begun (first Update after Load)
-  // Step timing (file comment, step 3c).
-  StepTimingConfig step_{};
-  std::unique_ptr<pinocchio::Data> step_data_{};     ///< made in Load when 3c or 3d is enabled
-  std::array<double, kMaxContacts> step_outward_{};  ///< ±1: each contact's outward side
-  double step_dcm_{ReferenceTrace::kNoValue};        ///< the last Update's (ReferenceTrace)
-  int step_cut_{-1};                                 ///< the last Update's (ReferenceTrace)
-  std::int64_t step_cut_total_{0};                   ///< since Load
-
-  // The stand step (file comment, step 3d).
-  StandStepConfig stand_{};
-  double stand_dcm_{ReferenceTrace::kNoValue};  ///< the last Update's (ReferenceTrace)
-  int stand_code_{-1};                          ///< the last Update's (ReferenceTrace)
-  int stand_steps_{0};                          ///< requested in the excursion under way
-  std::int64_t stand_total_{0};                 ///< since Load
-  std::int64_t stand_ready_node_{0};            ///< the cooldown ends at this grid index
-  std::int64_t stand_outside_node_{0};          ///< where the excursion under way began
-  bool stand_outside_{false};                   ///< an excursion is under way
-  std::uint32_t stand_epoch_{0};                ///< the last state's
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};
   std::atomic<bool> rebase_hold_{false};  ///< RequestReset: count the hold anew
-  std::atomic<bool> stand_reset_{false};  ///< RequestReset: the stand step starts anew
   std::atomic<int> last_update_error_{static_cast<int>(LocomotionPhaseError::kNotInitialised)};
 };
 
