@@ -99,7 +99,7 @@ launch 는 노드를 띄운 뒤 **자동으로 configure → activate** 한다. 
 ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger
 ```
 
-> ⚠️ OFF 부터 ON 까지 손에 힘이 없다. 물체를 들었거나 관절이 기대고 있을 때 부르지 않는다.
+> ⚠️ OFF 부터 ON 까지 손에 힘이 없어 처지고, ON 이 되면 마지막 명령 자세로 돌아간다. 물체를 들었거나 관절이 기대고 있을 때 부르지 않는다.
 
 - `success` 는 ON 응답의 result 가 0 이고 telemetry 가 돌아왔을 때만 true 다. `message` 는 `outcome=done off=replied on_sends=1 max_gap_ms=…` 꼴이다. `off=unconfirmed` 는 OFF 응답을 못 받고 ON 으로 진행했다는 뜻이다
 - `success=false` 면 servo 가 꺼져 있을 수 있다. 원인을 본 뒤 다시 부른다. 진행 중에 또 부르면 `outcome=refused reason=busy` 다
@@ -268,9 +268,10 @@ include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `p
 | `/hand/link_status` 가 `false`, recv timeout | IP · NIC 불일치, 포트 차단 | `target_ip` 확인 (YAML 은 `192.168.0.100`). `hand_stats.json` 의 `recv_timeout` · `recv_error` 확인 |
 | `sil_mode:=firmware` 인데 timeout 만 반복 | YAML 의 `local_interface` 가 실 NIC 에 소켓을 고정 | 노드가 `firmware` 모드에서 binding 을 해제하고 INFO 로 원래 값을 남긴다. 해당 NIC 이 없는 PC 에서는 `Open()` 이 ENODEV 로 실패한다 |
 | failure detector 가 all-zero / duplicate 경고 | commander 없이 단독 실행 (SIL 모터가 0 에 머묾) · 센서 없는 손 | 명령을 보내면 해소된다 |
-| `1b` · `2` 에서 `on_configure` FAILURE | [프로토콜](#센서-프로토콜-버전-protocol_version) 절의 거부 조건 | ERROR 한 줄이 원인을 적는다. 값을 고쳐 `ros2 param set` 뒤 다시 configure 하면 된다 |
+| `1b` · `2` 에서 `on_configure` FAILURE | [프로토콜](#센서-프로토콜-버전-protocol_version) 절의 거부 조건, 또는 `servo_reset_*` 값 · 구성 ([servo reset](#servo-reset-서비스)) | ERROR 한 줄이 원인을 적는다. 값을 고쳐 `ros2 param set` 뒤 다시 configure 하면 된다 |
 | `2` 의 write 가 전부 `write_echo.timeout`, 또는 `echo_unexpected` 증가 | `cmd_ack` 가 펌웨어와 불일치 | 노드 WARN 이 맞는 값을 적는다 |
 | `broadcast` 에서 한 손만 세트 timeout | 중재에 진 RESP 를 펌웨어가 버림, 또는 T 가 뒤 손 버스트보다 짧음 | `per_hand` (250 Hz · T 0.9) 로 돌리고 펌웨어 · T 확인 |
+| link 는 정상인데 손에 힘이 없음 | servo reset 이 실패했거나 도중에 E-Stop 이 와 servo 가 꺼진 채 | 원인을 본 뒤 `servo_reset` 을 다시 부른다. 노드 재시작만으로 켜진다고 보지 않는다 |
 | F/T 가 항상 0, grasp 이 안 잡힘 | `ft_inferencer.enabled=false` 인데 capability=true | [capability lockstep](#onnx-ft-추론) |
 | `recv_error` 가 증가 | 손 쪽 포트 닫힘 (ICMP port-unreachable → `ECONNREFUSED`) | 펌웨어 · 전원 · 케이블 확인. timeout 과 구분되는 결정적 link-down 신호다 |
 

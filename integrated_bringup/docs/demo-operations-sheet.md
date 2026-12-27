@@ -75,8 +75,8 @@
    ros2 run integrated_bringup demo_controller_sequence --robot p2 --mode loop --duration <운영 시간>        # 오른손
    ros2 run integrated_bringup demo_controller_sequence --robot p2_left --mode loop --duration <운영 시간>   # 왼손
    ```
-   servo fault 를 막으려면 끝에 `--servo-reset-every 1` 을 붙인다 (1 loop 마다 servo 를 껐다 켠다). 꺼진 동안 손에 힘이 없으니 손에 물체를 쥐여 두지 않는다.
-5. 계획 화면에서 두 줄을 본다.
+   servo fault 를 막으려면 끝에 `--servo-reset-every 1` 을 붙인다 (1 loop 마다 servo 를 껐다 켠다). 꺼진 동안 손이 잠깐 처졌다가 돌아오는 것은 정상이다. 손에 물체를 쥐여 두지 않는다.
+5. 계획 화면에서 두 줄을 본다 (`--servo-reset-every 1` 을 붙였으면 `servo reset after every 1 loop(s)` 줄도 있어야 한다).
    - `posture code xxxxxxxx — compare it with the code announced for this robot` → 위 표의 그 손 코드와 같은가
    - `calibration the running driver's = the recorded one`
 6. 둘 다 맞으면 `start` 를 치고 Enter. 하나라도 다르면 `Ctrl-C` 로 끝내고 ④ 표를 본다. `RUNNING` 이 나오면 돌고 있는 것이다.
@@ -84,7 +84,7 @@
 ## ③ 끝내기 · 다시 붙기
 
 - `<운영 시간>` 이 지나면 그 cycle 을 마치고 스스로 끝난다 (`exit 0: …`).
-- 중간에 끝내기: CLI 창에서 `Ctrl-C` **한 번** = 이번 cycle 끝에서 멈춤, **두 번** = 바로 멈춤.
+- 중간에 끝내기: CLI 창에서 `Ctrl-C` **한 번** = 이번 cycle 끝에서 멈춤, **두 번** = 바로 멈춤 (servo reset 중이면 손 driver 의 답을 받은 뒤).
 - 그다음 창 1 에서 `Ctrl-C` 로 bring-up 을 끈다.
 - 창에서 빠지기: `Ctrl-b` 다음 `d` (run 은 계속된다). SSH 가 끊겼거나 다시 볼 때: `tmux attach -t demo`.
 - 결과 요약: `<ws>/logging_data/sequence_runs/<시각>_<robot>.json`.
@@ -97,9 +97,16 @@ CLI 는 `exit <번호>: <이유>` 한 줄을 남기고 끝난다. 그 이유를 
 |---|---|
 | `does not exist` · `source it` | **A.** ② 1번 빌드부터 다시, 두 창 모두 source |
 | `calibration` (보정이 다름) · controller manager 가 사라짐 · `link_status` · `joint_states` 끊김 · E-STOP | **B.** 손 전원 · CAN 케이블 · E-STOP 을 확인하고 bring-up 을 껐다 다시 띄운 뒤 CLI 를 다시 실행 (처음 step 부터 돈다) |
-| `servo reset` · `the servos may be OFF` | **B.** 와 같다 (손이 꺼져 있을 수 있다) |
+| `servo reset` · `the servos may be OFF` | 손이 꺼져 있을 수 있다. **B.** 대로 하되, CLI 를 다시 실행하기 전에 아래 명령으로 손을 켠다 |
 | 기다리다 시간 초과 (5 s 마다 빠진 항목을 출력) · 다른 손의 stack 이 보임 · 노드 중복 | **C.** 두 창에서 `echo $ROS_DOMAIN_ID` 가 같고, 다른 손 NUC 와는 다른지 확인 (⑤) |
 | posture 코드가 다름 · 정본 검사 (`refused`, side tag · 관절 수 · 위치 한계 · preset 참조) · 디스크 · 그 밖의 모든 것 | **D.** 그 줄을 그대로 PC A 담당자에게 보낸다 |
+
+손 켜기 — bring-up 이 떠 있는 상태에서 부른다. 껐다 켜므로 손이 잠깐 처진다. `success=True` 가 나와야 하고, 아니면 **D.**
+
+```bash
+ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger   # 오른손
+ros2 service call /p2/left/servo_reset std_srvs/srv/Trigger    # 왼손
+```
 
 계획 화면에 `next at % IGNORED` 가 보여도 시작은 된다 (모든 step 이 도착을 기다린다). 그날 안에 PC A 담당자에게 알린다.
 
