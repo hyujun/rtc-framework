@@ -16,9 +16,9 @@ ros2 run integrated_bringup demo_controller_sequence --robot p2_left --mode loop
 0. 코드를 받고 빌드한다. repo 루트에서 `git pull --ff-only` 뒤 `./build.sh robot` 을 실행한다. posture 가 바뀌지 않은 날 해도 해가 없다. bring-up 은 그 **뒤에** 띄운다 — 드라이버는 보정을 시작할 때 한 번 읽는다.
 1. NUC 마다 `ROS_DOMAIN_ID` 를 다르게 정하고 bring-up 터미널과 CLI 터미널에 같게 둔다 (같은 네트워크의 두 손 stack 은 이름이 같아 서로를 본다 — CLI 는 둘이 보이면 시작하지 않는다).
 2. tmux 를 연다 (SSH 가 끊겨도 run 이 남는다). 한 창에서 bring-up (`enable_logging:=false`, 아래 로그와 디스크), 다른 창에서 CLI.
-3. CLI 는 stack 을 기다렸다가 (기본 60 s, `--startup-timeout`) 계획을 보여 준다: posture 코드, commit, 정본 파일의 실제 경로, 보정 확인, 속도 상한, 손 link 감시 여부, 로그 증가율과 디스크 여유, step 목록 (일찍 넘어가는 step 은 `next at NN %`). **posture 코드가 그 손에 공지된 코드와 같으면** `start` 를 친다 (`--yes` 는 묻지 않음). 다르면 Ctrl-C 로 끝내고 0단계를 확인한다.
+3. CLI 는 stack 을 기다렸다가 (기본 60 s, `--startup-timeout`) 계획을 보여 준다: posture 코드, commit, 정본 파일의 실제 경로, 보정 확인, 속도 상한, 손 link 감시 여부, 로그 증가율과 디스크 여유, step 목록 (일찍 넘어가는 step 은 `next at NN %`), `--servo-reset-every` 를 줬으면 `servo reset after every N loop(s)`. **posture 코드가 그 손에 공지된 코드와 같으면** `start` 를 친다 (`--yes` 는 묻지 않음). 다르면 Ctrl-C 로 끝내고 0단계를 확인한다.
    - commit 줄은 참고용이다: 정본을 바꾼 마지막 commit 과 날짜이고, 파일이 그 commit 과 다르면 `+ local changes` 가 붙는다. git 이 답하지 못하는 설치 (복사 설치 · git 없는 사본) 에서는 나오지 않는다. 파일을 옮겨 다시 commit 한 사본 (다른 저장소의 mirror) 에서는 같은 posture 라도 hash 가 다르므로 대조에 쓰지 않는다.
-4. 끝: duration 이 지나면 그 cycle 을 마치고 exit 0. 중간에 끝내려면 Ctrl-C 한 번 (cycle 끝에서), 두 번 (즉시).
+4. 끝: duration 이 지나면 그 cycle 을 마치고 exit 0. 중간에 끝내려면 Ctrl-C 한 번 (cycle 끝에서), 두 번 (즉시, servo reset 중이면 driver 의 답을 받고).
 
 ## loop 사이의 servo reset
 
@@ -28,10 +28,11 @@ ros2 run integrated_bringup demo_controller_sequence --robot p2_left --mode loop
 ros2 run integrated_bringup demo_controller_sequence --robot p2 --mode loop --duration 9h --servo-reset-every 1
 ```
 
-> ⚠️ servo 가 꺼진 동안 (기본 약 0.1 s + 응답 시간) 손에 힘이 없다. 마지막 step 은 손이 비어 있고 어디에도 기대지 않은 자세여야 한다.
+> ⚠️ servo 가 꺼진 동안 (기본 약 0.1 s + 응답 시간) 손에 힘이 없어 처지고, 켜지면 끄기 전 자세로 돌아온다. 마지막 step 은 손이 비어 있고 어디에도 기대지 않은 자세여야 한다.
 
+- N 은 `N × 1 loop 시간` 이 servo fault 가 나던 시간보다 충분히 짧게 정한다. 모르면 1 로 둔다
 - 마지막 step 에 도착하고 dwell 이 끝난 뒤, 손 driver 의 `/p2/right/servo_reset` · `/p2/left/servo_reset` 을 부른다. driver 의 성공 답, 손 link, 새 `joint_states`, 마지막 자세의 허용오차가 모두 확인돼야 step 1 을 보낸다
-- 성공하지 못하면 step 1 을 보내지 않고 exit 1 로 끝난다. 메시지에 `the servos may be OFF` 가 있으면 손이 꺼져 있을 수 있다 — 원인을 본 뒤 `ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger` 로 켜고 CLI 를 다시 실행한다
+- 성공하지 못하면 step 1 을 보내지 않고 exit 1 로 끝난다. 메시지에 `the servos may be OFF` 가 있으면 손이 꺼져 있을 수 있다 — 원인을 본 뒤 `ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger` (왼손은 `/p2/left/servo_reset`) 로 켜고 CLI 를 다시 실행한다. bring-up 재시작만으로 켜진다고 보지 않는다 — 재시작했으면 그 뒤에 부른다
 - reset 중의 Ctrl-C 한 번은 reset 을 마치고 끝난다. 두 번이면 driver 의 답까지만 기다린다
 - 대기 시간 · 재시도 횟수는 `config/<robot>/udp_hand_node_p2.yaml` 의 `servo_reset_*` 이고 bring-up 을 다시 띄워야 적용된다
 - loop 도중에 생긴 fault 는 복구하지 않는다. sim 에는 이 서비스가 없어 옵션을 주면 시작하지 않는다
@@ -70,7 +71,6 @@ stack 을 보고 나서는 exit 3 으로 끝난다 (아무것도 보내지 않�
 - 한 step 이 시간 안에 허용오차 (sequence 파일 `tolerance_deg`) 에 들지 못함 — 일찍 넘어가는 step 의 바로 다음 step 은 컨트롤러가 이동을 늘일 수 있는 만큼 (≈ 1.95 배) 더 기다린다
 - dwell 중 자세가 목표에서 `max(3 × tolerance, tolerance + 5°)` 넘게 `--hold-abort-after` (기본 1 s) 넘게 벗어남 — 손이 자세를 잡지 못한다는 뜻 (모터 전원). 그보다 짧은 이탈 (관람객이 손을 만짐) 은 멈추지 않고 요약에 기록한다
 - `trajectory_speed` 설정이 거부되거나 1 s 안에 답이 없음 (목표는 보내지 않는다)
-
 - `--servo-reset-every` 의 reset 이 실패함 ([loop 사이의 servo reset](#loop-사이의-servo-reset)). reset 중에는 손 link 가 끊겨 보이는 것만 허용하고 나머지 항목은 그대로 멈춘다
 
 자동 재시작 · E-STOP 해제는 하지 않는다.
@@ -99,7 +99,7 @@ controller 의 세션 파일과 손 driver 의 `timing/hand_timing_log.csv` 가 
 | 2 | 인자 · 파일 문제 (ROS 이전) |
 | 3 | stack 준비 실패 (아무것도 보내지 않음) |
 | 4 | 최종 요약을 쓰지 못함 |
-| 130 | 즉시 중단 (Ctrl-C 두 번, SIGTERM, 터미널 닫힘) |
+| 130 | 즉시 중단 (Ctrl-C 두 번, SIGTERM, 터미널 닫힘). servo reset 중의 Ctrl-C 두 번은 driver 의 답을 받은 뒤 |
 
 ## 일찍 넘어가는 step (wave)
 
@@ -111,4 +111,4 @@ GUI 는 logging_data 의 작업 사본에서 돌며 그것을 고치고, 속도 
 
 ## 한계
 
-`--servo-reset-every` 는 실기에서 검증되지 않았다. 8~10 h × 3일 실기 운용은 검증되지 않았다. 소프트웨어 검증은 `sim_p2` (동작 · cycle) 와 `robot_p2.launch.py use_mock_hardware:=true` (link · watchdog · 기동 timeout) 에서 했다. 허용오차와 dwell 이탈 문턱은 실기 1 h run 에서 다시 정한다.
+`--servo-reset-every` 는 실기 오른손에서 N = 1, 3 분만 확인했다 — 그보다 긴 run, 더 큰 N, 왼손과 servo fault 를 실제로 막는지는 검증되지 않았다. 8~10 h × 3일 실기 운용은 검증되지 않았다. 소프트웨어 검증은 `sim_p2` (동작 · cycle) 와 `robot_p2.launch.py use_mock_hardware:=true` (link · watchdog · 기동 timeout) 에서 했다. 허용오차와 dwell 이탈 문턱은 실기 1 h run 에서 다시 정한다.
