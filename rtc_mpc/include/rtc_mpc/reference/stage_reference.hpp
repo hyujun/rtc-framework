@@ -64,9 +64,11 @@ struct HorizonReference {
   SurfaceFrame terrain{};
   double t0{0.0};                         ///< [s] == the schedule's `t0`
   double dt{0.0};                         ///< [s]
+  double landing_support_s{0.0};          ///< [s] ScheduleView::landing_support
   std::uint64_t reference_id{0};          ///< +1 per successful Build (0 = never built)
   std::uint64_t schedule_id{0};           ///< the ContactSchedule it sampled
   std::uint64_t schedule_epoch{0};        ///< its gait commit count
+  std::uint64_t schedule_revision{0};     ///< ScheduleView::revision
   std::uint64_t observation_sequence{0};  ///< the MPCStateSnapshot it started from
   std::uint64_t command_sequence{0};      ///< the FilteredCommand it integrated
   std::uint32_t n_stages{0};
@@ -81,8 +83,8 @@ struct HorizonReference {
 
 static_assert(std::is_trivially_copyable_v<HorizonReference>);
 static_assert(sizeof(HorizonReference) == sizeof(StageReference) * (kMaxHorizon + 1) +
-                                              sizeof(SurfaceFrame) + 2 * sizeof(double) +
-                                              5 * sizeof(std::uint64_t) + 8 * sizeof(std::uint32_t),
+                                              sizeof(SurfaceFrame) + 3 * sizeof(double) +
+                                              6 * sizeof(std::uint64_t) + 8 * sizeof(std::uint32_t),
               "HorizonReference must carry no padding");
 static_assert(sizeof(HorizonReference) <= 256 * 1024, "two slots must stay small (heap, Init)");
 

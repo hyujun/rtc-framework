@@ -838,7 +838,9 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   if (contact_observer_ && cfg_.contact_observation.support_hold.enabled) {
     d.support_holds = static_cast<std::int32_t>(contact_gate_.SupportHoldCount());
     d.hold_caps = static_cast<std::int32_t>(contact_gate_.HoldCapCount());
-    d.support_extend_ticks = static_cast<std::int32_t>(contact_gate_.ExtendTicks());
+    const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
+    d.support_extend_ticks = static_cast<std::int32_t>(std::lround(
+        rtc::mpc::SupportExtension(contact_gate_.Facts(tick_s), support_stretch_) / tick_s));
   } else {
     d.support_holds = -1;
     d.hold_caps = -1;

@@ -453,7 +453,7 @@ struct LocomotionContactResidualConfig {
 /// @brief `contact_observation.support_hold` — a touch-down that came late does
 /// not shorten the support after it (#1300, contact_gate.hpp): the MPC lengthens
 /// the support after the late touch-down, or the next expected one, and leaves
-/// the touch-down where it is (MPCStateSnapshot::support_extension_s). A contact
+/// the touch-down where it is (rtc::mpc::SupportExtension). A contact
 /// the plan opens while another waits for its load, or before the planned
 /// support has run from the touch-down, stays closed; a wait longer than
 /// `hold_max_s` ends that (counted). Off (the default, or no section): the
@@ -1090,8 +1090,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The observed contact (header): null observer = off.
   std::unique_ptr<locomotion::ContactObserver> contact_observer_;
   locomotion::ContactGate contact_gate_;
-  /// support_hold: per gait, its support after a touch-down [ticks].
-  std::array<int, rtc::mpc::kMaxGaits> gait_support_ticks_{};
+  /// support_hold: the MPC's rule for a late touch-down (off without it).
+  rtc::mpc::SupportStretch support_stretch_{};
   locomotion::ContactObservation contact_obs_{};  ///< this tick's
   std::uint64_t rejected_plan_id_{0};
   std::uint64_t followed_id_{0};         ///< the plan followed last (0 = none since idle)

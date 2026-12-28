@@ -33,19 +33,14 @@
 //          not seen (no valid observation, or the timeout) does not settle.
 //   support hold (`hold_support`, #1300) a touch-down that came late does not
 //          shorten the support after it. The plan makes up for the wait: the
-//          MPC is told how much longer the support is to be (ExtendTicks), and
-//          lengthens the one the touch-down under way — or the next — starts,
-//          that touch-down unmoved. The time is the wait under way or the
-//          longest of the last two touch-downs' waits (any foot), whichever is
-//          more: a plan reaches the tick only a solve later, so the next wait
-//          is expected, not only the last one answered. A wait within the grace
-//          time counts as none, the most is `hold_max_ticks`.
+//          MPC is told the waits (Facts) and lengthens the support itself
+//          (rtc::mpc::SupportExtension), at most by `hold_max_ticks`.
 //          What the plan does not cover, the gate holds: a contact the plan
 //          opens while another waits stays closed, and after the touch-down
-//          (the load seen, or the wait ended any other way) until the planned
-//          support (SetPlannedSupport) has run from it. A wait past
-//          `hold_max_ticks` ends every support hold until the next wait
-//          (counted): a foot that never comes down cannot hold the gait.
+//          (the load seen, or the wait ended any other way) until the support
+//          planned at that touch-down (SetPlannedSupport) has run from it. A
+//          wait past `hold_max_ticks` ends every support hold until the next
+//          wait (counted): a foot that never comes down cannot hold the gait.
 // The expected touch-down of a swing is the planned length of the last swing
 // that ended (any foot): no look-ahead into the plan is needed, and the first
 // swing of a walk takes no early contact.
@@ -53,6 +48,7 @@
 // Plain data and integer counters: RT-safe, no allocation.
 
 #include "rtc_base/types/types.hpp"
+#include "rtc_mpc/types/contact_facts.hpp"
 
 #include <algorithm>
 #include <array>
@@ -252,14 +248,17 @@ class ContactGate {
     }
     expected_swing_ticks_ = 0;
     support_ticks_ = 0;
+    land_support_ticks_ = 0;
     land_known_ = false;
     wait_run_ = 0;
     capped_ = false;
-    last_waits_ = {};
+    landings_ = {};
   }
 
-  /// hold_support: the support the gait in force plans after a touch-down
-  /// [ticks], 0 = none. Before the tick's Step (a Reset forgets it).
+  /// hold_support: the support the followed plan has after the touch-down under
+  /// way, or the next one [ticks], without what it added for a wait; 0 = none.
+  /// Before the tick's Step. A touch-down keeps the one given on its tick (a
+  /// later plan speaks of the next). A Reset forgets it.
   void SetPlannedSupport(int ticks) noexcept {
     if (cfg_.hold_support) {
       support_ticks_ = std::max(ticks, 0);
@@ -314,7 +313,7 @@ class ContactGate {
               f.phase = ContactGatePhase::kEarly;
               f.settle_left = cfg_.settle_ticks;
               ++early_count_;
-              NoteLanding(0);
+              NoteLanding(c, 0, LandingEnd::kEarly);
             }
           }
         }
@@ -328,7 +327,7 @@ class ContactGate {
           } else {
             f.phase = ContactGatePhase::kHeld;
             f.settle_left = loaded ? cfg_.settle_ticks : 0;  // seen: it settles
-            NoteLanding(0);
+            NoteLanding(c, 0, loaded ? LandingEnd::kLoaded : LandingEnd::kUnseen);
           }
         } else if (f.phase == ContactGatePhase::kEarly) {
           expected_swing_ticks_ = f.swing_ticks;
@@ -339,7 +338,7 @@ class ContactGate {
         if (f.phase == ContactGatePhase::kWaiting) {
           ++f.wait_ticks;
           if (loaded) {
-            NoteLanding(f.wait_ticks);
+            NoteLanding(c, f.wait_ticks, LandingEnd::kLoaded);
             f.phase = ContactGatePhase::kHeld;
             if (f.wait_ticks > cfg_.late_grace_ticks) {
               out.relatch |= bit;
@@ -352,7 +351,8 @@ class ContactGate {
             out.relatch |= bit;
             f.phase = ContactGatePhase::kHeld;
             ++timeout_count_;
-            NoteLanding(f.wait_ticks);  // held from here on, seen or not
+            // Held from here on, seen or not.
+            NoteLanding(c, f.wait_ticks, valid ? LandingEnd::kTimeout : LandingEnd::kUnseen);
           } else {
             out.free |= bit;
           }
@@ -398,19 +398,23 @@ class ContactGate {
   /// The planned length of the last swing that ended [ticks]; 0 = none yet.
   [[nodiscard]] int ExpectedSwingTicks() const noexcept { return expected_swing_ticks_; }
 
-  /// hold_support: how much longer the support under way, or the next one, is
-  /// to be (header) [ticks]; 0 = as planned, or off.
-  [[nodiscard]] int ExtendTicks() const noexcept {
-    if (!cfg_.hold_support) {
-      return 0;
+  /// What the MPC is told of the touch-downs, a tick `tick_s` long. The
+  /// schedule's revision is the caller's to fill in.
+  [[nodiscard]] rtc::mpc::ContactFacts Facts(double tick_s) const noexcept {
+    rtc::mpc::ContactFacts facts;
+    for (std::size_t i = 0; i < landings_.size(); ++i) {
+      const Landing& l = landings_[i];
+      facts.landings[i] = {static_cast<double>(l.wait_ticks) * tick_s, l.contact, l.end};
     }
-    int wait = std::max(last_waits_[0], last_waits_[1]);
+    int wait = 0;
     for (std::size_t c = 0; c < contacts_; ++c) {
       if (feet_[c].phase == ContactGatePhase::kWaiting) {
         wait = std::max(wait, feet_[c].wait_ticks);
+        facts.waiting |= 1U << static_cast<std::uint32_t>(c);
       }
     }
-    return wait > cfg_.late_grace_ticks ? std::min(wait, cfg_.hold_max_ticks) : 0;
+    facts.waiting_s = static_cast<double>(wait) * tick_s;
+    return facts;
   }
 
   /// Waits past `hold_max_ticks` (hold_support), since Configure.
@@ -423,12 +427,15 @@ class ContactGate {
   [[nodiscard]] int SupportTicks() const noexcept { return support_ticks_; }
 
  private:
-  // The touch-down the controller holds the contact from, `waited` ticks after
+  using LandingEnd = rtc::mpc::LandingEnd;
+
+  // The touch-down the controller holds contact `c` from, `waited` ticks after
   // the plan's (0: on it, or before). A wait past its bound holds nothing
   // after it (header).
-  void NoteLanding(int waited) noexcept {
-    last_waits_ = {waited, last_waits_[0]};
+  void NoteLanding(std::size_t c, int waited, LandingEnd end) noexcept {
+    landings_ = {Landing{waited, static_cast<std::uint32_t>(c), end}, landings_[0]};
     land_tick_ = tick_;
+    land_support_ticks_ = support_ticks_;
     land_known_ = !capped_;
   }
 
@@ -438,8 +445,7 @@ class ContactGate {
     if (capped_) {
       return false;
     }
-    return others_waiting != 0 ||
-           (land_known_ && support_ticks_ > 0 && tick_ < land_tick_ + support_ticks_);
+    return others_waiting != 0 || (land_known_ && tick_ < land_tick_ + land_support_ticks_);
   }
 
   // After the tick: whether the wait under way has passed its bound.
@@ -471,6 +477,12 @@ class ContactGate {
     bool unloaded{false};  ///< seen without load since the plan opened it
   };
 
+  struct Landing {
+    int wait_ticks{0};
+    std::uint32_t contact{0};
+    LandingEnd end{LandingEnd::kNone};
+  };
+
   ContactGateConfig cfg_{};
   std::size_t contacts_{0};
   std::array<Foot, kMaxGateContacts> feet_{};
@@ -479,11 +491,12 @@ class ContactGate {
   std::uint32_t late_count_{0};     ///< since Configure
   std::uint32_t timeout_count_{0};  ///< since Configure
   // The support hold (hold_support, header).
-  std::int64_t tick_{0};             ///< ticks stepped since construction
-  std::int64_t land_tick_{0};        ///< the last touch-down held from
-  int support_ticks_{0};             ///< the planned support, as given; 0 = none
-  std::array<int, 2> last_waits_{};  ///< the last two touch-downs' waits [ticks]
-  int wait_run_{0};                  ///< ticks of the wait under way (any contact)
+  std::int64_t tick_{0};               ///< ticks stepped since construction
+  std::int64_t land_tick_{0};          ///< the last touch-down held from
+  int support_ticks_{0};               ///< the planned support, as given; 0 = none
+  int land_support_ticks_{0};          ///< the one given at `land_tick_`
+  std::array<Landing, 2> landings_{};  ///< the last two, newest first (any contact)
+  int wait_run_{0};                    ///< ticks of the wait under way (any contact)
   bool land_known_{false};
   bool capped_{false};              ///< the wait under way passed hold_max_ticks
   std::uint32_t hold_caps_{0};      ///< since Configure

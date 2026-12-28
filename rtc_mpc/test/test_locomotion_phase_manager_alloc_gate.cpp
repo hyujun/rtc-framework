@@ -76,6 +76,7 @@ TEST_F(LocomotionPhaseManagerAllocGate, PositiveControlsAreCounted) {
 TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::LocomotionYamlWithStepPlanner()), LocomotionPhaseError::kNoError);
+  m.SetSupportStretch({.grace_s = 0.0, .max_s = 1.0});
   PhaseManagerBase& base = m;
   const auto plan = std::make_unique<MPCSolution>();
   plan->horizon_length = tu::kKinoNodes;
@@ -112,7 +113,7 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
       cmd.valid = !(k >= 300 && k < 350);
       m.SetCommand(cmd);
       snap.sequence = static_cast<std::uint64_t>(k);
-      snap.support_extension_s = k >= 100 ? 0.002 * (k % 60) : 0.0;
+      snap.contacts.waiting_s = k >= 100 ? 0.002 * (k % 60) : 0.0;
       const PhaseContext ctx = base.Update(snap, q, v, sensor, tcp, t);
       if (ctx.horizon != nullptr) {
         ++ok;

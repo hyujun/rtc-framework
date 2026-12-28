@@ -878,6 +878,8 @@ TEST(SamplerProvenance, TheReferenceCarriesThePlansProvenance) {
   plan.state_epoch = 0;
   plan.schedule_id = 0x5555AAAA5555AAAAULL;
   plan.schedule_epoch = 9;
+  plan.schedule_revision = 11;
+  plan.landing_support_s = 0.105;
   plan.solve_duration_ns = 12345;
   plan.converged = true;
   mgr.PublishSolution(plan);
@@ -889,6 +891,8 @@ TEST(SamplerProvenance, TheReferenceCarriesThePlansProvenance) {
   EXPECT_EQ(ref.observation_source_sequence, 0xABCDEF0123ULL);
   EXPECT_EQ(ref.schedule_id, 0x5555AAAA5555AAAAULL);
   EXPECT_EQ(ref.schedule_epoch, 9u);
+  EXPECT_EQ(ref.schedule_revision, 11u);
+  EXPECT_EQ(ref.landing_support_s, 0.105);
   EXPECT_EQ(ref.solve_duration_ns, 12345u);
   EXPECT_TRUE(ref.converged);
   EXPECT_EQ(ref.plan_id, 1u);

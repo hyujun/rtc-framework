@@ -82,6 +82,8 @@ struct WbcReference {
   uint64_t observation_source_sequence{0};  ///< the caller's own sequence of that state
   uint64_t schedule_id{0};                  ///< contact schedule the plan's horizon sampled
   uint64_t schedule_epoch{0};               ///< its gait commit count
+  uint64_t schedule_revision{0};            ///< its count of edits (`MPCSolution`)
+  double landing_support_s{0.0};            ///< [s] its planned support (`MPCSolution`)
   uint64_t solve_duration_ns{0};            ///< how long the plan's solve took
   bool converged{false};                    ///< the solve converged (`MPCSolution::converged`)
   int iterations{0};                        ///< the solve's iterations (`MPCSolution::iterations`)

@@ -163,6 +163,8 @@ TEST_F(MPCHandlerCoreFloatingTest, PacksTheNodeModesTheScheduleIdsAndTheStatePro
   horizon.n_stages = kHorizon + 1;
   horizon.schedule_id = 0xFEEDFACECAFEBEEFULL;
   horizon.schedule_epoch = 41;
+  horizon.schedule_revision = 43;
+  horizon.landing_support_s = 0.105;
   for (int k = 0; k <= kHorizon; ++k) {
     horizon.stages[static_cast<std::size_t>(k)].mode = static_cast<std::uint32_t>((k % 4) + 4 * k);
   }
@@ -180,6 +182,8 @@ TEST_F(MPCHandlerCoreFloatingTest, PacksTheNodeModesTheScheduleIdsAndTheStatePro
   ASSERT_EQ(core_.Solve(ctx, state, ocp_, out), MPCSolveError::kNoError);
   EXPECT_EQ(out.schedule_id, 0xFEEDFACECAFEBEEFULL);
   EXPECT_EQ(out.schedule_epoch, 41u);
+  EXPECT_EQ(out.schedule_revision, 43u);
+  EXPECT_EQ(out.landing_support_s, 0.105);
   EXPECT_EQ(out.state_epoch, 0xC0FFEEu);
   EXPECT_EQ(out.observation_source_sequence, 0x1122334455667788ULL);
   for (std::size_t k = 0; k < out.node_mode.size(); ++k) {
@@ -203,6 +207,8 @@ TEST_F(MPCHandlerCoreFloatingTest, PacksTheNodeModesTheScheduleIdsAndTheStatePro
   ASSERT_EQ(core_.Solve(ctx_, state_, ocp_, out), MPCSolveError::kNoError);
   EXPECT_EQ(out.schedule_id, 0u);
   EXPECT_EQ(out.schedule_epoch, 0u);
+  EXPECT_EQ(out.schedule_revision, 0u);
+  EXPECT_EQ(out.landing_support_s, 0.0);
   EXPECT_EQ(out.state_epoch, 0u);
   EXPECT_EQ(out.observation_source_sequence, 0u);
   for (std::size_t k = 0; k < out.node_mode.size(); ++k) {

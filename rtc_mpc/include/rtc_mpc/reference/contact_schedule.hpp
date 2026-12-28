@@ -121,8 +121,8 @@ struct SwingInterval {
 [[nodiscard]] std::size_t SwingIntervals(const ContactSchedule& s, std::size_t contact,
                                          std::span<SwingInterval> out) noexcept;
 
-/// @brief A window and what it cannot show about its two ends: all the reference
-///        builder reads of the contact timing. It refers to its owner's window
+/// @brief A window and what it cannot show: all the reference builder reads of the
+///        contact timing. It refers to its owner's window
 ///        and is good until the owner's next step.
 struct ScheduleView {
   const ContactSchedule& window;
@@ -134,6 +134,13 @@ struct ScheduleView {
   /// stance from that landing on [s], as the gait has it (its period when the
   /// contact never lifts); else 0.
   std::array<double, kMaxContacts> last_stance{};
+  /// The full support under way at `t0` when a touch-down started it, else the
+  /// next one a touch-down starts: how long its gait has it (@ref SupportAfterTouchDown,
+  /// without what a late touch-down added) [s]. With none a lift-off follows (a
+  /// stop is pending), the gait under way's: the stop may yet be taken back. 0 = a
+  /// gait that has none.
+  double landing_support{0.0};
+  std::uint64_t revision{0};  ///< +1 per edit of the timing (a start, a switch, a stretch)
   std::uint32_t current_gait{0};
   std::uint32_t target_gait{0};  ///< the pending switch's, else `current_gait`
 };

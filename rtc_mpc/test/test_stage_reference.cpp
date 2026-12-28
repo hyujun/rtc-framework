@@ -270,6 +270,10 @@ TEST(StageReferenceBuilder, NodeTimesModesAndTheRegisteredBaseKnots) {
   EXPECT_EQ(h.reference_id, 1U);
   EXPECT_EQ(h.schedule_id, rig.scheduler.schedule().schedule_id);
   EXPECT_EQ(h.schedule_epoch, rig.scheduler.schedule().epoch);
+  EXPECT_EQ(h.schedule_revision, rig.scheduler.View().revision);
+  EXPECT_GT(h.schedule_revision, 0U);
+  EXPECT_EQ(h.landing_support_s, rig.scheduler.View().landing_support);
+  EXPECT_GT(h.landing_support_s, 0.0);
   EXPECT_EQ(h.observation_sequence, 7U);
   EXPECT_EQ(h.command_sequence, 11U);
   EXPECT_EQ(h.model_epoch, 3U);

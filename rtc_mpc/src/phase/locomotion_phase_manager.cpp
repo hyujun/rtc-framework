@@ -258,7 +258,9 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     ++m;  // on the next node, rounded short of it
   }
   const double t_q = grid_.Time(m);
-  if (const std::int64_t n = ExtensionNodes(state.support_extension_s, dt_); n > 0) {
+  if (const std::int64_t n =
+          ExtensionNodes(SupportExtension(state.contacts, support_stretch_), dt_);
+      n > 0) {
     const double added = contact_modes_.StretchSupport(t_q, static_cast<double>(n) * dt_);
     stretched_nodes_ += std::llround(added / dt_);
   }

@@ -2239,7 +2239,7 @@ if(BUILD_TESTING)
   target_include_directories(test_contact_gate PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   )
-  ament_target_dependencies(test_contact_gate rtc_base)
+  ament_target_dependencies(test_contact_gate rtc_base rtc_mpc)
 
   # ResidualContactObserver on a synthetic free-flyer biped: the loads read back
   # from equilibrium torques, the touch, warm-up and reseeds; the gate's input.

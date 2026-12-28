@@ -192,6 +192,22 @@ void ContactModeManager::Delay(std::size_t i, double delay_s) noexcept {
   }
 }
 
+std::size_t ContactModeManager::LandingAt(double t, double end) const noexcept {
+  std::size_t i = PhaseAt(t + kEventSnap);
+  if (phases_[i].landing) {
+    return i;
+  }
+  // The next touch-down into full support that a lift-off follows.
+  std::size_t last = 0;  // the last phase in the window that changes the mode
+  for (std::size_t k = 1; k < n_phases_ && phases_[k].start < end; ++k) {
+    last = phases_[k].mode != phases_[k - 1].mode ? k : last;
+  }
+  do {
+    ++i;
+  } while (i < last && !phases_[i].landing);
+  return i < last ? i : n_phases_;
+}
+
 double ContactModeManager::StretchSupport(double t, double total_s) noexcept {
   if (n_phases_ == 0 || !std::isfinite(t) || !std::isfinite(total_s) || total_s <= 0.0 ||
       t < last_t_) {
@@ -201,24 +217,15 @@ double ContactModeManager::StretchSupport(double t, double total_s) noexcept {
   if (!MoveTo(t, end)) {
     return 0.0;
   }
-  std::size_t i = PhaseAt(t + kEventSnap);
-  if (!phases_[i].landing) {
-    // The next touch-down into full support that a lift-off follows.
-    std::size_t last = 0;  // the last phase in the window that changes the mode
-    for (std::size_t k = 1; k < n_phases_ && phases_[k].start < end; ++k) {
-      last = phases_[k].mode != phases_[k - 1].mode ? k : last;
-    }
-    do {
-      ++i;
-    } while (i < last && !phases_[i].landing);
-    if (i >= last) {
-      return 0.0;
-    }
+  const std::size_t i = LandingAt(t, end);
+  if (i >= n_phases_) {
+    return 0.0;
   }
   const double add = total_s - phases_[i].stretch;
   if (add <= kEventSnap) {
     return 0.0;
   }
+  ++revision_;
   phases_[i].stretch = total_s;
   Delay(i, add);
   return add;
@@ -246,6 +253,7 @@ bool ContactModeManager::Commit(std::uint32_t gait, double t) noexcept {
     return true;
   }
   ++epoch_;
+  ++revision_;
   last_commit_ = t;
   // Cut the list at t_s. A stretch of the support that starts there stays.
   std::size_t cut = switch_;
@@ -331,6 +339,12 @@ ScheduleView ContactModeManager::View() const noexcept {
   ScheduleView view{.window = schedule_};
   view.current_gait = current_gait();
   view.target_gait = target_gait();
+  view.revision = revision_;
+  if (n_phases_ > 0) {
+    const std::size_t i = LandingAt(schedule_.t0, schedule_.t_end);
+    const std::uint32_t gait = i < n_phases_ ? phases_[i].gait : view.current_gait;
+    view.landing_support = SupportAfterTouchDown(table_.gaits[gait]);
+  }
   std::size_t end = n_phases_;
   while (end > 1 && phases_[end - 1].start >= schedule_.t_end) {
     --end;
@@ -388,6 +402,7 @@ ContactModeError ContactModeManager::Advance(double t, const FilteredCommand& cm
     Start(t);
     last_commit_ = t;
     ++epoch_;
+    ++revision_;
   }
   bool room = MoveTo(t, WindowEnd(t));
 

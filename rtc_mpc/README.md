@@ -24,7 +24,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 
 | 모듈 | 헤더 | 역할 |
 |---|---|---|
-| `types/` | `mpc_solution_types.hpp` | `MPCSolution` · `MPCStateSnapshot` (trivially copyable, 고정 용량, `SolverStatus` · 잔차 · provenance · 노드 0 의 tick 대비 시차 `horizon_offset_ns` · 노드별 primal 잔차 `node_prim_inf`) |
+| `types/` | `{mpc_solution_types,contact_facts}.hpp` | `MPCSolution` · `MPCStateSnapshot` (POD, 고정 용량, `SolverStatus` · 잔차 · provenance · 노드 0 의 tick 대비 시차 `horizon_offset_ns` · 노드별 primal 잔차 `node_prim_inf`) |
 | `types/` | `wbc_reference.hpp` | `WbcReference` — 하류 whole-body 컨트롤러에 넘기는 tick 당 참조 POD (규약은 헤더) |
 | `types/` | `contact_plan_types.hpp` | `ContactFrameInfo` · `ContactPhase` · `ContactPlan` (non-RT, OCP 빌드 경로) |
 | `model/` | `robot_model_handler.hpp` | `pinocchio::Model` 래퍼 + YAML frame 해석 (부동 베이스 감지, kinodynamic `nu`) |

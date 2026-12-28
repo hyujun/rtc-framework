@@ -302,8 +302,8 @@ struct LocomotionDiagLogPod {
   /// `hold_max_s`; −1 = support_hold off.
   std::int32_t support_holds{-1};
   std::int32_t hold_caps{-1};
-  /// `support_hold`: how much longer the MPC is told the support
-  /// is to be [ticks]; −1 = off.
+  /// `support_hold`: how much longer the MPC makes the support for the waits it
+  /// is told, before it rounds up to its nodes [ticks]; −1 = off.
   std::int32_t support_extend_ticks{-1};
 };
 

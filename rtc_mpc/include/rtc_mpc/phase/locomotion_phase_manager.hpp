@@ -17,10 +17,11 @@
 ///     is within 0.5 ns before it — `t` and the node times are rounded
 ///     apart, and a tick time of whole nanoseconds that close to a node is
 ///     on it — so the horizon moves in whole nodes whatever the MPC period;
-///  3. the support extension: the snapshot's `support_extension_s` in whole
-///     nodes, rounded up, goes to `ContactModeManager::StretchSupport` at `t_q` —
-///     the full support after the touch-down under way, or the next one, is
-///     that much longer, its touch-down unmoved. 0 or not finite: none;
+///  3. the late touch-downs: @ref SupportExtension of the snapshot's contact
+///     facts under the rule of @ref SetSupportStretch, in whole nodes, rounded
+///     up, goes to `ContactModeManager::StretchSupport` at `t_q` — the full
+///     support after the touch-down under way, or the next one, is that much
+///     longer, its touch-down unmoved;
 ///  4. `ContactModeManager::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
@@ -142,6 +143,9 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   /// @brief `Load`, throwing `std::runtime_error` on any error (this entry
   ///        returns void).
   void Init(const YAML::Node& cfg) override;
+
+  /// @brief The rule of step 3 (off until set; a Load keeps it). Configure time.
+  void SetSupportStretch(const SupportStretch& rule) noexcept { support_stretch_ = rule; }
 
   /// @brief The tick with the snapshot (file comment). Does not allocate.
   PhaseContext Update(const MPCStateSnapshot& state, const Eigen::VectorXd& q,
@@ -268,6 +272,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   rtc::SeqLock<FilteredCommand> command_slot_{};
   FilteredCommand command_{};
   PlanarVelocity measured_{};
+  SupportStretch support_stretch_{};
 
   int horizon_nodes_{0};
   double dt_{0.0};

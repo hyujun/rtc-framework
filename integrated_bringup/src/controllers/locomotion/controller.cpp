@@ -255,6 +255,7 @@ std::string LocomotionController::WireDevices() {
     // The observed contact (header): asked for, it is there or configure fails.
     contact_observer_.reset();
     contact_obs_ = loco::ContactObservation{};
+    support_stretch_ = {};
     const auto& co = cfg_.contact_observation;
     const bool residual = co.source == ContactObservationSource::kResidual;
     const std::string co_source =
@@ -320,18 +321,16 @@ std::string LocomotionController::WireDevices() {
       gc.hold_support = co.support_hold.enabled;
       gc.hold_max_ticks =
           co.support_hold.enabled ? std::max(ticks(co.support_hold.hold_max_s), 1) : 0;
-      // Whole ticks of each gait's planned support, rounded down: the plan's own
-      // lift-off comes within a tick of it and is not to be held.
-      gait_support_ticks_.fill(0);
-      if (gc.hold_support && phase_ != nullptr) {
+      if (gc.hold_support) {
+        // The gate's own bounds in its whole ticks: both sides read one wait alike.
         const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
-        const rtc::mpc::GaitTable& table = phase_->contact_modes().table();
-        for (std::size_t g = 0; g < table.n_gaits && g < gait_support_ticks_.size(); ++g) {
-          gait_support_ticks_[g] = static_cast<int>(
-              std::floor(rtc::mpc::SupportAfterTouchDown(table.gaits[g]) / tick_s + 1e-6));
-        }
+        support_stretch_ = {.grace_s = static_cast<double>(gc.late_grace_ticks) * tick_s,
+                            .max_s = static_cast<double>(gc.hold_max_ticks) * tick_s};
       }
       contact_gate_.Configure(gc, contact_frames_full_.size());
+    }
+    if (phase_ != nullptr) {
+      phase_->SetSupportStretch(support_stretch_);
     }
     if (cfg_.pd_kp.size() != nb_ || cfg_.pd_kd.size() != nb_ || cfg_.damping_kd.size() != nb_) {
       return "pd_feedforward.kp / kd and fault.damping_kd need one gain per body joint (" +

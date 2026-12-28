@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -197,6 +198,7 @@ TEST(ContactGate, TheWaitEndsAtTheTimeoutOrWhenTheObservationGoesAway) {
 // The support hold (hold_support).
 
 constexpr int kSupport = 10;  // the plan's double support [ticks]
+constexpr double kTickS = 0.002;
 
 ContactGateConfig HoldConfig(bool hold, int hold_max = 30) {
   ContactGateConfig c = Config(false, true);
@@ -341,27 +343,33 @@ TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
   cfg.late_grace_ticks = 3;
   ContactGate gate;
   gate.Configure(cfg, 2);
+  // The MPC's rule on the gate's facts, in ticks.
+  rtc::mpc::SupportStretch rule{.grace_s = 3 * kTickS, .max_s = 12 * kTickS};
+  const auto extend = [&gate, &rule] {
+    return static_cast<int>(
+        std::lround(rtc::mpc::SupportExtension(gate.Facts(kTickS), rule) / kTickS));
+  };
   // A step: `foot` swings 20 ticks, then is loaded on its `wait`-th waiting
   // tick (0: on the planned touch-down). Returns the extension after it.
   bool on = true;
-  const auto step = [&gate, &on](std::uint32_t foot, int wait) {
+  const auto step = [&gate, &on, &extend](std::uint32_t foot, int wait) {
     const std::uint32_t other = kBoth & ~foot;
-    const int before = gate.ExtendTicks();
+    const int before = extend();
     for (int k = 0; k < 20; ++k) {
       gate.SetPlannedSupport(kSupport);
       static_cast<void>(gate.Step(other, Seen(other)));
     }
-    EXPECT_EQ(gate.ExtendTicks(), before) << "kept through the swing";
+    EXPECT_EQ(extend(), before) << "kept through the swing";
     for (int k = 1; k < wait; ++k) {
       static_cast<void>(gate.Step(kBoth, Seen(other)));
-      EXPECT_EQ(gate.ExtendTicks(), std::max(before, on && k > 3 ? std::min(k, 12) : 0)) << k;
+      EXPECT_EQ(extend(), std::max(before, on && k > 3 ? std::min(k, 12) : 0)) << k;
     }
     static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-    const int now = gate.ExtendTicks();
+    const int now = extend();
     HoldFor(gate, 2 * kSupport, kBoth, kBoth);
     return now;
   };
-  EXPECT_EQ(gate.ExtendTicks(), 0);
+  EXPECT_EQ(extend(), 0);
   EXPECT_EQ(step(kA, 0), 0);
   EXPECT_EQ(step(kB, 3), 0) << "within the grace time";
   EXPECT_EQ(step(kA, 8), 8);
@@ -370,12 +378,13 @@ TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
   EXPECT_EQ(step(kB, 0), 0);
   EXPECT_EQ(step(kA, 20), 12) << "bounded";
   gate.Reset();
-  EXPECT_EQ(gate.ExtendTicks(), 0);
+  EXPECT_EQ(extend(), 0);
   // Without the support hold: never.
   on = false;
   ContactGateConfig off = cfg;
   off.hold_support = false;
   gate.Configure(off, 2);
+  rule = {};
   EXPECT_EQ(step(kA, 8), 0);
 }
 
@@ -398,6 +407,64 @@ TEST(ContactGate, AStretchedPlanIsNotHeldAndAShortOneIsForTheGivenSupport) {
     }
     EXPECT_EQ(held, kLate + kSupport - lift);
     EXPECT_EQ(gate.SupportTicks(), kSupport);
+  }
+}
+
+// What the gate tells the MPC: who waits and how long, and how each of the last
+// two touch-downs ended, newest first.
+TEST(ContactGate, TheFactsNameTheFootTheWaitAndItsEnd) {
+  using rtc::mpc::LandingEnd;
+  ContactGateConfig cfg = HoldConfig(true);
+  cfg.early = true;
+  cfg.early_window_ticks = 5;
+  cfg.late_timeout_ticks = 8;
+  ContactGate gate;
+  gate.Configure(cfg, 2);
+  const auto newest = [&gate] { return gate.Facts(kTickS).landings[0]; };
+  EXPECT_EQ(newest().end, LandingEnd::kNone);
+  HoldFor(gate, 20, kB, kB);
+  for (int k = 1; k <= 4; ++k) {
+    static_cast<void>(gate.Step(kBoth, Seen(kB)));
+    EXPECT_EQ(gate.Facts(kTickS).waiting, kA);
+    EXPECT_DOUBLE_EQ(gate.Facts(kTickS).waiting_s, k * kTickS);
+  }
+  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  EXPECT_EQ(gate.Facts(kTickS).waiting, 0U);
+  EXPECT_EQ(gate.Facts(kTickS).waiting_s, 0.0);
+  EXPECT_EQ(newest().contact, 0U);
+  EXPECT_DOUBLE_EQ(newest().wait_s, 5 * kTickS);
+  EXPECT_EQ(newest().end, LandingEnd::kLoaded);
+  // B never comes down.
+  HoldFor(gate, 20, kBoth, kBoth);
+  HoldFor(gate, 20, kA, kA);
+  HoldFor(gate, 9, kBoth, kA);
+  EXPECT_EQ(newest().contact, 1U);
+  EXPECT_DOUBLE_EQ(newest().wait_s, 8 * kTickS);
+  EXPECT_EQ(newest().end, LandingEnd::kTimeout);
+  EXPECT_EQ(gate.Facts(kTickS).landings[1].end, LandingEnd::kLoaded);
+  // A lands before the plan's touch-down.
+  HoldFor(gate, 20, kBoth, kBoth);
+  HoldFor(gate, 17, kB, kB);
+  static_cast<void>(gate.Step(kB, Seen(kBoth)));
+  EXPECT_EQ(newest().end, LandingEnd::kEarly);
+  EXPECT_EQ(newest().wait_s, 0.0);
+  gate.Reset();
+  EXPECT_EQ(newest().end, LandingEnd::kNone);
+}
+
+// A touch-down keeps the support planned on its tick: a later plan's is the
+// next touch-down's, of another gait maybe.
+TEST(ContactGate, TheHoldRunsForTheSupportPlannedAtTheTouchDown) {
+  constexpr int kLate = 6;
+  for (const int next : {0, 2, 3 * kSupport}) {
+    ContactGate gate;
+    gate.Configure(HoldConfig(true), 2);
+    OnTimeStepThenSwingB(gate);
+    for (int k = 0; k <= kLate + kSupport; ++k) {
+      gate.SetPlannedSupport(k > kLate ? next : kSupport);
+      EXPECT_EQ(LateLanding(gate, kLate, k), k < kLate + kSupport ? kA : 0U)
+          << "tick " << k << ", then " << next;
+    }
   }
 }
 
