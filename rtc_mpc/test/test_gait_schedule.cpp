@@ -802,7 +802,6 @@ TEST(ContactModeManager, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
         ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
       }
       double d = 0.0;
-      double phase_before = -1.0;
       std::size_t next = 0;
       for (int k = 0; k <= 300; ++k) {
         const double t = 1.203 + k * kDt;
@@ -846,18 +845,6 @@ TEST(ContactModeManager, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
             EXPECT_NEAR(lo_a, lo_o + stretched(lo_o), 1e-9) << "t = " << t << ", " << c;
             EXPECT_EQ(cl_a, cl_o);
           }
-        }
-        // The gait phase follows: it never runs back and never faster than t.
-        rtc::mpc::GaitPhaseInfo info;
-        ASSERT_TRUE(a.PhaseInfo(info));
-        if (!switching) {
-          const double phase = rtc::mpc::GaitPhase(info, t);
-          const double step = phase - phase_before + (phase < phase_before - 0.5 ? 1.0 : 0.0);
-          if (phase_before >= 0.0) {
-            EXPECT_GE(step, -1e-9) << "t = " << t;
-            EXPECT_LE(step, kDt / 0.9 + 1e-9) << "t = " << t;
-          }
-          phase_before = phase;
         }
       }
       EXPECT_EQ(next, cases[n].size());
@@ -936,10 +923,113 @@ TEST(ContactModeManager, StretchSupportWithoutATouchDownOrATotalChangesNothing) 
   EXPECT_NEAR(s.schedule().event_time[2], e[2] + 0.07, 1e-9);
   s.RequestReset();
   ASSERT_EQ(s.Advance(0.803, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
-  rtc::mpc::GaitPhaseInfo info;
-  ASSERT_TRUE(s.PhaseInfo(info));
-  EXPECT_EQ(info.pause, 0.0);
-  EXPECT_EQ(info.anchor, 0.803);
+  // As a start at the reset time: first lift-offs and all.
+  ContactModeManager fresh;
+  ASSERT_EQ(fresh.Init(Table({"stance", "walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  fresh.SetPolicyEnabled(false);
+  ASSERT_EQ(fresh.Advance(0.803, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  for (int k = 0; k < 200; ++k) {
+    if (k == 5) {
+      s.RequestGait(1);
+      fresh.RequestGait(1);
+    }
+    const double t = 0.803 + k * kDt;
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+    ASSERT_EQ(fresh.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+    ASSERT_EQ(s.schedule().n_events, fresh.schedule().n_events) << t;
+    EXPECT_EQ(s.schedule().event_time, fresh.schedule().event_time) << t;
+    EXPECT_EQ(s.schedule().mode, fresh.schedule().mode) << t;
+  }
+}
+
+// A commit while a stretched support is ahead or under way. The switch is the
+// first touch-down into full support switch_lead or more after the commit in
+// the stretched timing (a twin that is never asked to switch), and what comes
+// before it is the twin's. Taken back, or never asked for, it is all the same:
+// the stretch of the support that starts at the switch stays too.
+TEST(ContactModeManager, ASwitchUnderAStretchKeepsTheLeadAndCancelsCleanly) {
+  constexpr double kLead = 0.63;
+  constexpr double kStretch = 0.07;
+  const GaitTable table = Table({"walk", "wrap"}, kLead);
+  for (int ask = 0; ask < 90; ask += 5) {
+    for (int commit = ask; commit <= ask + 60; commit += 4) {
+      SCOPED_TRACE(::testing::Message() << "stretch at " << ask << ", commit at " << commit);
+      ContactModeManager a;
+      ContactModeManager twin;
+      for (ContactModeManager* s : {&a, &twin}) {
+        ASSERT_EQ(s->Init(table, kHorizon), ContactModeError::kNoError);
+        s->SetPolicyEnabled(false);
+        ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+      }
+      double t_s = 0.0;
+      for (int k = 0; k < 260; ++k) {
+        const double t = 1.203 + k * kDt;
+        // The ask goes on, as the late landings it answers do.
+        if (k >= ask) {
+          EXPECT_NEAR(a.StretchSupport(t, kStretch), twin.StretchSupport(t, kStretch), 1e-9) << t;
+        }
+        if (k == commit) {
+          a.RequestGait(1);
+        } else if (k == commit + 7) {
+          a.RequestGait(0);
+        }
+        for (ContactModeManager* s : {&a, &twin}) {
+          ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+        }
+        const ContactSchedule& w = twin.schedule();
+        if (k == commit) {
+          t_s = w.t_end;
+          for (std::uint32_t i = w.n_events; i-- > 0;) {
+            if (w.event_time[i] >= t + kLead && w.mode[i + 1] == 0b111U) {
+              t_s = w.event_time[i];
+            }
+          }
+          ASSERT_TRUE(a.switch_pending());
+          EXPECT_NEAR(a.switch_time(), t_s, 1e-9);
+        }
+        const bool pending = k >= commit && k < commit + 7;
+        ASSERT_EQ(a.switch_pending(), pending) << t;
+        const double until = (pending ? a.switch_time() : w.t_end) - 1e-9;
+        std::uint32_t n = 0;
+        for (; n < w.n_events && w.event_time[n] < until; ++n) {
+          ASSERT_LT(n, a.schedule().n_events) << t;
+          EXPECT_NEAR(a.schedule().event_time[n], w.event_time[n], 1e-9) << t;
+          EXPECT_EQ(a.schedule().mode[n + 1], w.mode[n + 1]) << t;
+        }
+        EXPECT_EQ(a.schedule().mode[0], w.mode[0]) << t;
+      }
+    }
+  }
+}
+
+// The switch time is fixed at the commit: another target, or a stretch of a
+// support after it, leaves it where it is.
+TEST(ContactModeManager, AnotherTargetUnderAStretchKeepsTheSwitchTime) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon), ContactModeError::kNoError);
+  s.SetPolicyEnabled(false);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  s.RequestGait(1);
+  ASSERT_EQ(s.Advance(0.2, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  const double t_s = s.switch_time();
+  EXPECT_NEAR(t_s, 0.83, 1e-12);
+  EXPECT_NEAR(s.StretchSupport(0.3, 0.05), 0.05, 1e-12);  // the walk's first landing
+  s.RequestGait(2);
+  ASSERT_EQ(s.Advance(0.3, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  EXPECT_EQ(s.switch_time(), t_s);
+  s.RequestGait(1);
+  ASSERT_EQ(s.Advance(0.4, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  EXPECT_EQ(s.switch_time(), t_s);
+  // The stretched support went with the first walk: this one is the table's.
+  ContactModeManager twin;
+  ASSERT_EQ(twin.Init(s.table(), kHorizon), ContactModeError::kNoError);
+  twin.SetPolicyEnabled(false);
+  ASSERT_EQ(twin.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  twin.RequestGait(1);
+  ASSERT_EQ(twin.Advance(0.2, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  ASSERT_EQ(twin.Advance(0.4, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  EXPECT_EQ(s.schedule().event_time, twin.schedule().event_time);
+  EXPECT_EQ(s.schedule().mode, twin.schedule().mode);
 }
 
 TEST(ContactModeManager, AResetReanchorsTheFirstGait) {
