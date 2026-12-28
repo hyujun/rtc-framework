@@ -208,8 +208,9 @@ ContactGateConfig HoldConfig(bool hold, int hold_max = 30) {
 
 // A step on time (A swings 20 ticks, loaded on its planned touch-down, the
 // support runs kSupport ticks), then B swings 20 ticks; the next Step is B's
-// planned touch-down. The support is measured on it.
+// planned touch-down. The planned support is given first.
 void OnTimeStepThenSwingB(ContactGate& gate) {
+  gate.SetPlannedSupport(kSupport);
   HoldFor(gate, 5, kBoth, kBoth);
   HoldFor(gate, 20, kB, kB);
   HoldFor(gate, kSupport, kBoth, kBoth);
@@ -230,7 +231,7 @@ std::uint32_t LateLanding(ContactGate& gate, int late, int k) {
   return gate.Step(plan, Seen(loaded)).mask & kA;
 }
 
-// A touch-down `d` ticks late: the clock is held d ticks, and A — opened by
+// A touch-down `d` ticks late: A — opened by
 // the plan kSupport ticks after the planned touch-down — stays down until
 // kSupport ticks after the real one, then swings with the plan's length.
 TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
@@ -247,16 +248,14 @@ TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
   }
   EXPECT_EQ(LateLanding(gate, kLate, kLate + kSupport), 0U) << "the support has run";
   EXPECT_EQ(gate.Phase(0), ContactGatePhase::kSwing);
-  EXPECT_EQ(gate.DelayTicks(), kLate) << "every waiting tick, the planned touch-down's too";
   EXPECT_EQ(gate.SupportHoldCount(), 1U);
   EXPECT_EQ(gate.HoldCapCount(), 0U);
   // A's swing is the plan's length: the held ticks count as plan-open ones.
   HoldFor(gate, 19 - kLate, kB, kB);
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
   EXPECT_EQ(gate.ExpectedSwingTicks(), 20);
-  // A reset forgets the support, not the clock's hold.
+  // A reset forgets the support.
   gate.Reset();
-  EXPECT_EQ(gate.DelayTicks(), kLate);
   EXPECT_EQ(gate.SupportTicks(), 0);
 }
 
@@ -271,12 +270,11 @@ TEST(ContactGate, AContactThePlanOpensWhileAnotherWaitsStaysDown) {
     EXPECT_EQ(LateLanding(gate, kLate, k), kA) << "tick " << k;
   }
   EXPECT_EQ(LateLanding(gate, kLate, kLate + kSupport), 0U);
-  EXPECT_EQ(gate.DelayTicks(), kLate);
   EXPECT_EQ(gate.SupportHoldCount(), 1U);
 }
 
-// A plan that already runs the held clock opens A when the support has run:
-// nothing to hold. One that closes A again while it is held (its clock held
+// A plan that already lengthened the support opens A when it has run: nothing
+// to hold. One that closes A again while it is held (lengthened
 // since) takes it back as planned, and its later opening is not held again.
 TEST(ContactGate, APlanThatCarriesTheHoldIsNotHeldAgain) {
   constexpr int kLate = 6;
@@ -309,8 +307,7 @@ TEST(ContactGate, APlanThatCarriesTheHoldIsNotHeldAgain) {
   }
 }
 
-// A wait past hold_max_ticks stops the clock's hold there (counted once) and
-// holds nothing: A opens on the plan's clock.
+// A wait past hold_max_ticks (counted once) holds nothing: A opens on the plan.
 TEST(ContactGate, AWaitPastTheBoundStopsTheHold) {
   constexpr int kLate = 15;
   ContactGate gate;
@@ -319,31 +316,11 @@ TEST(ContactGate, AWaitPastTheBoundStopsTheHold) {
   for (int k = 0; k <= kLate + kSupport; ++k) {
     EXPECT_EQ(LateLanding(gate, kLate, k), k < kSupport ? kA : 0U) << "tick " << k;
   }
-  EXPECT_EQ(gate.DelayTicks(), 8);
   EXPECT_EQ(gate.HoldCapCount(), 1U);
   EXPECT_EQ(gate.SupportHoldCount(), 0U);
 }
 
-// The support is measured on a step whose wait held the clock no longer than
-// hold_quantum_ticks (the plan's clock did not move): A lands 2 ticks late.
-TEST(ContactGate, TheSupportIsMeasuredOnAStepHeldLessThanTheQuantum) {
-  for (const int quantum : {0, 1, 2, 3}) {
-    ContactGateConfig cfg = HoldConfig(true);
-    cfg.hold_quantum_ticks = quantum;
-    ContactGate gate;
-    gate.Configure(cfg, 2);
-    HoldFor(gate, 5, kBoth, kBoth);
-    HoldFor(gate, 20, kB, kB);
-    for (int k = 0; k < kSupport; ++k) {
-      static_cast<void>(gate.Step(kBoth, Seen(k < 2 ? kB : kBoth)));
-    }
-    static_cast<void>(gate.Step(kA, Seen(kA)));
-    EXPECT_EQ(gate.DelayTicks(), 2) << quantum;
-    EXPECT_EQ(gate.SupportTicks(), quantum >= 2 ? kSupport : 0) << quantum;
-  }
-}
-
-// Off: the plan's clock, no hold counted.
+// Off: the plan's schedule, no hold counted.
 TEST(ContactGate, WithoutTheSupportHoldTheOtherFootLiftsOnThePlan) {
   constexpr int kLate = 6;
   ContactGate gate;
@@ -352,17 +329,15 @@ TEST(ContactGate, WithoutTheSupportHoldTheOtherFootLiftsOnThePlan) {
   for (int k = 0; k <= kLate + kSupport; ++k) {
     EXPECT_EQ(LateLanding(gate, kLate, k), k < kSupport ? kA : 0U) << "tick " << k;
   }
-  EXPECT_EQ(gate.DelayTicks(), 0);
   EXPECT_EQ(gate.SupportTicks(), 0);
   EXPECT_EQ(gate.SupportHoldCount(), 0U);
 }
 
-// stretch_plan: the support is asked longer by the wait under way or the
+// The support is asked longer by the wait under way or the
 // longest of the last two, whichever is more; within the grace time none, at
 // most hold_max_ticks; a reset forgets it.
 TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
   ContactGateConfig cfg = HoldConfig(true, /*hold_max=*/12);
-  cfg.stretch_plan = true;
   cfg.late_grace_ticks = 3;
   ContactGate gate;
   gate.Configure(cfg, 2);
@@ -396,23 +371,19 @@ TEST(ContactGate, TheExtensionIsTheLongestOfTheWaitUnderWayAndTheLastTwo) {
   EXPECT_EQ(step(kA, 20), 12) << "bounded";
   gate.Reset();
   EXPECT_EQ(gate.ExtendTicks(), 0);
-  // Without stretch_plan, or without the support hold: never.
+  // Without the support hold: never.
   on = false;
-  for (const bool hold : {false, true}) {
-    ContactGateConfig off = cfg;
-    off.hold_support = hold;
-    off.stretch_plan = !hold;
-    gate.Configure(off, 2);
-    EXPECT_EQ(step(kA, 8), 0) << hold;
-  }
+  ContactGateConfig off = cfg;
+  off.hold_support = false;
+  gate.Configure(off, 2);
+  EXPECT_EQ(step(kA, 8), 0);
 }
 
-// stretch_plan: the planned support is the one given, whatever the lengthened
+// The planned support is the one given, whatever the lengthened
 // plan's was; the hold covers only what the plan does not.
 TEST(ContactGate, AStretchedPlanIsNotHeldAndAShortOneIsForTheGivenSupport) {
   constexpr int kLate = 6;
   ContactGateConfig cfg = HoldConfig(true);
-  cfg.stretch_plan = true;
   for (const int lift : {kLate + kSupport, kSupport}) {
     ContactGate gate;
     gate.Configure(cfg, 2);
