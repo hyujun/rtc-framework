@@ -87,7 +87,7 @@ struct ShippedWalkWindow {
     cmd.base_height = 0.7644;
     EXPECT_EQ(scheduler.Advance(t0, cmd, rtc::mpc::PlanarVelocity{}),
               rtc::mpc::GaitSchedulerError::kNoError);
-    EXPECT_EQ(builder.Build(scheduler, SnapshotAt(model, stand), cmd),
+    EXPECT_EQ(builder.Build(scheduler.View(), SnapshotAt(model, stand), cmd),
               rtc::mpc::ReferenceError::kNoError);
   }
 

@@ -211,7 +211,7 @@ TEST_F(LocomotionPhaseManagerTest, TheHorizonIsTheDirectlyBuiltOne) {
     ASSERT_TRUE(rtc::mpc::NodeIndexAt(grid, times[i], index));
     ASSERT_EQ(scheduler.Advance(grid.Time(index), cmd, rtc::mpc::PlanarVelocity{}),
               GaitSchedulerError::kNoError);
-    ASSERT_EQ(builder.Build(scheduler, snap, cmd, grid, index), ReferenceError::kNoError);
+    ASSERT_EQ(builder.Build(scheduler.View(), snap, cmd, grid, index), ReferenceError::kNoError);
 
     ASSERT_EQ(m.LastUpdateError(), LocomotionPhaseError::kNoError) << "t " << times[i];
     ASSERT_NE(ctx.horizon, nullptr);

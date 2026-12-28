@@ -52,10 +52,11 @@
 /// is counted once per touch-down and never taken back. The gait phase
 /// (@ref GaitPhase) stands still with it.
 ///
-/// Two owner-thread readers for the reference builder: @ref PhaseInfo (the
-/// running and pending gaits' anchors and periods, for @ref GaitPhase at any
-/// node time) and @ref SwingStart (the lift-off of a swing already under way
-/// at `t`, which the window — it starts at `t` — cannot show).
+/// Owner-thread readers beside the window: @ref View (the window with what its
+/// ends cut off — the reference builder's input), @ref PhaseInfo (the running
+/// and pending gaits' anchors and periods, for @ref GaitPhase at any node time)
+/// and @ref SwingStart (the lift-off of a swing already under way at `t`, which
+/// the window — it starts at `t` — cannot show).
 
 #include "rtc_mpc/reference/command_filter.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
@@ -118,6 +119,10 @@ class GaitScheduler {
                                            const PlanarVelocity& measured) noexcept;
 
   [[nodiscard]] const ContactSchedule& schedule() const noexcept { return schedule_; }
+
+  /// @brief The current window with its two ends completed (@ref ScheduleView).
+  ///        Valid until the next call that is not const.
+  [[nodiscard]] ScheduleView View() const noexcept;
 
   /// @brief Owner thread, before the Advance at `t`: the full support under way
   ///        at `t`, or the next one (file comment), is `total_s` longer than the
@@ -190,6 +195,11 @@ class GaitScheduler {
   /// a clock time in gait time, and a gait time (of an event) on the clock.
   [[nodiscard]] double GaitTime(double t) const noexcept;
   [[nodiscard]] double WallTime(double x) const noexcept;
+  /// The gait table's stance of `contact` from its touch-down at `t_td`: the run
+  /// of phases with the contact's bit on from the phase that holds `t_td` in the
+  /// gait in force there; one period when it never lifts, 0 when the table has
+  /// it off there (or nothing is anchored).
+  [[nodiscard]] double TableStance(std::size_t contact, double t_td) const noexcept;
 
   /// `t + horizon + switch_lead`, summed in that order (the documented window end).
   [[nodiscard]] double WindowEnd(double t) const noexcept {

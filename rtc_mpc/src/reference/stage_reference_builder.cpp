@@ -56,8 +56,8 @@ void YawQuaternion(double psi, double* out) noexcept {
   return std::atan2(R(1, 0), R(0, 0));
 }
 
-/// A touch-down is a phase start; node-time rounding may read it this far
-/// before the start [s] (phases are milliseconds and longer).
+/// Two readings of one touch-down differ by less than this [s] (phases are
+/// milliseconds and longer).
 constexpr double kPhaseSnap = 1e-6;
 
 /// Within this many nodes of touch-down a stretch under way keeps its target (file comment).
@@ -94,51 +94,6 @@ struct BaseKnots {
     }
   }
 };
-
-/// The gait table's stance of `contact` from its touch-down at `t_td` (file
-/// comment): the run of phases with the contact's bit on from the phase that
-/// holds `t_td` in the gait in force there; one period when it never lifts,
-/// 0 when the table has it off there (or nothing is anchored).
-[[nodiscard]] double TableStance(const GaitScheduler& scheduler, std::size_t contact,
-                                 double t_td) noexcept {
-  GaitPhaseInfo info{};
-  if (!scheduler.PhaseInfo(info)) {
-    return 0.0;
-  }
-  const std::uint32_t g =
-      info.pending && t_td >= info.t_switch ? scheduler.target_gait() : scheduler.current_gait();
-  const GaitTable& table = scheduler.table();
-  if (g >= table.n_gaits) {
-    return 0.0;
-  }
-  const GaitTemplate& gait = table.gaits[g];
-  const std::uint32_t n = gait.n_phases;
-  if (n == 0 || n > kMaxGaitPhases || !(gait.period > 0.0)) {
-    return 0.0;
-  }
-  const std::uint32_t bit = 1U << contact;
-  double tau = GaitPhase(info, t_td) * gait.period;
-  std::uint32_t j = 0;
-  while (j + 1 < n && gait.switching_time[j + 1] <= tau) {
-    ++j;
-  }
-  if ((gait.mode[j] & bit) == 0 && gait.switching_time[j + 1] - tau <= kPhaseSnap) {
-    j = (j + 1) % n;  // read just before the phase it starts
-    tau = gait.switching_time[j];
-  }
-  if ((gait.mode[j] & bit) == 0) {
-    return 0.0;
-  }
-  double stance = gait.switching_time[j + 1] - tau;
-  for (std::uint32_t m = 1; m < n; ++m) {
-    const std::uint32_t k = (j + m) % n;
-    if ((gait.mode[k] & bit) == 0) {
-      return stance;
-    }
-    stance += gait.switching_time[k + 1] - gait.switching_time[k];
-  }
-  return gait.period;  // the contact never lifts in this gait
-}
 
 }  // namespace
 
@@ -407,23 +362,23 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
 
 // ── Build ─────────────────────────────────────────────────────────────────────
 
-ReferenceError StageReferenceBuilder::Build(const GaitScheduler& scheduler,
+ReferenceError StageReferenceBuilder::Build(const ScheduleView& view,
                                             const MPCStateSnapshot& snapshot,
                                             const FilteredCommand& cmd) noexcept {
-  return BuildImpl(scheduler, snapshot, cmd, nullptr, 0);
+  return BuildImpl(view, snapshot, cmd, nullptr, 0);
 }
 
-ReferenceError StageReferenceBuilder::Build(const GaitScheduler& scheduler,
+ReferenceError StageReferenceBuilder::Build(const ScheduleView& view,
                                             const MPCStateSnapshot& snapshot,
                                             const FilteredCommand& cmd, const NodeGrid& grid,
                                             std::int64_t first_index) noexcept {
-  if (initialized_ && (grid.dt != dt_ || scheduler.schedule().t0 != grid.Time(first_index))) {
+  if (initialized_ && (grid.dt != dt_ || view.window.t0 != grid.Time(first_index))) {
     return ReferenceError::kOffGrid;
   }
-  return BuildImpl(scheduler, snapshot, cmd, &grid, first_index);
+  return BuildImpl(view, snapshot, cmd, &grid, first_index);
 }
 
-ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
+ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
                                                 const MPCStateSnapshot& snapshot,
                                                 const FilteredCommand& cmd, const NodeGrid* grid,
                                                 std::int64_t first_index) noexcept {
@@ -431,7 +386,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   if (!initialized_) {
     return ReferenceError::kNotInitialised;
   }
-  const ContactSchedule& schedule = scheduler.schedule();
+  const ContactSchedule& schedule = view.window;
   const pinocchio::Model& model = handler_->model();
   const int nq = handler_->nq();
   const int nv = handler_->nv();
@@ -518,9 +473,9 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   }
 
   // The swing plan of every stretch in the window. A stretch under way at t0
-  // is closed at the lift-off the scheduler reports; one clamped at the
-  // gait's take-over (a reset or a switch into a swing phase) keeps the
-  // open-start plan — the foot is in the air with no lift-off to plan from.
+  // is closed at the view's lift-off; one without any (a reset or a switch
+  // into a swing phase) keeps the open-start plan — the foot is in the air
+  // with no lift-off to plan from.
   // A stretch lifting off after the last node is never sampled and is not
   // planned: the window runs past the horizon, and an event that lands
   // within rounding of the window's end would leave a degenerate stretch
@@ -635,13 +590,9 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
       if (iv.lift_off > t_last) {
         break;  // stretches are in time order: none after this one is sampled either
       }
-      if (iv.open_start) {
-        double t_lo = 0.0;
-        bool clamped = false;
-        if (scheduler.SwingStart(c, schedule.t0, t_lo, clamped) && !clamped) {
-          iv.lift_off = t_lo;
-          iv.open_start = false;
-        }
+      if (iv.open_start && view.lift_off_known[c]) {
+        iv.lift_off = view.lift_off[c];
+        iv.open_start = false;
       }
       const double lift = i == 0 ? level0[c] : land[c][i - 1];
       if (BuildSwing(iv, swing_, lift, land[c][i], swings_[c][i]) != SwingError::kNoError) {
@@ -783,7 +734,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
     }
     const double t_td = iv.touch_down;
     const double t_st =
-        i + 1 < n_swings[c] ? intervals[c][i + 1].lift_off - t_td : TableStance(scheduler, c, t_td);
+        i + 1 < n_swings[c] ? intervals[c][i + 1].lift_off - t_td : view.last_stance[c];
     double bx = 0.0, by = 0.0, bpsi = 0.0;
     knots.AtExtended(t_td - schedule.t0, bx, by, bpsi);
     const double cb = std::cos(bpsi);
@@ -1011,8 +962,8 @@ ReferenceError StageReferenceBuilder::BuildImpl(const GaitScheduler& scheduler,
   out.n_stages = static_cast<std::uint32_t>(n_nodes_);
   out.n_contacts = static_cast<std::uint32_t>(n_contacts);
   out.model_epoch = snapshot.model_epoch;
-  out.current_gait = scheduler.current_gait();
-  out.target_gait = scheduler.target_gait();
+  out.current_gait = view.current_gait;
+  out.target_gait = view.target_gait;
   out.nq = static_cast<std::uint32_t>(nq);
   out.nv = static_cast<std::uint32_t>(nv);
   out.n_contact_vars = static_cast<std::uint32_t>(layout.n_contact_vars);

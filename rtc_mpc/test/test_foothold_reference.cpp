@@ -389,8 +389,8 @@ TEST(Foothold, OnlyThePlanarContactFieldsDifferAndOffIsTheMeasuredFoot) {
   ASSERT_EQ(on.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                     kShippedDt),
             ReferenceError::kNoError);
-  ASSERT_EQ(off.Build(s, snap, cmd), ReferenceError::kNoError);
-  ASSERT_EQ(on.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(off.Build(s.View(), snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(on.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const auto measured = SolesAt(g, g.Q(snap));
 
   HorizonReference masked = on.active();
@@ -446,7 +446,7 @@ TEST(Foothold, EveryLandingIsTheHeadersFormula) {
     ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                      kShippedDt),
               ReferenceError::kNoError);
-    ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
     const double H = (kShippedNodes - 1) * kShippedDt;
     const BaseOracle base(snap, cmd, H);
     const double t_last = b.active().stages[kShippedNodes - 1].time;
@@ -479,7 +479,7 @@ TEST(Foothold, WithoutACommandTheLandingsKeepTheDefaultStance) {
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                    kShippedDt),
             ReferenceError::kNoError);
-  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference& h = b.active();
   std::array<bool, 2> found{};
   std::array<Planar, 2> land{};
@@ -535,7 +535,7 @@ TEST(Foothold, TheCurvesAreConsistentContinuousAndStartFromTheMeasuredFoot) {
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kN, kH),
             ReferenceError::kNoError);
-  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference& h = b.active();
   const auto measured = SolesAt(g, g.Q(snap));
 
@@ -748,7 +748,7 @@ TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDo
     snap.v[0] = vx;
     snap.v[1] = vy;
     snap.v[5] = wz;
-    ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
     const HorizonReference& h = b.active();
     ASSERT_NEAR(h.stages[0].time, t0, 1e-9);
     for (std::size_t c = 0; c < 2; ++c) {
@@ -813,7 +813,7 @@ TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDo
         ASSERT_EQ(fresh.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0),
                              kShippedNodes, kShippedDt),
                   ReferenceError::kNoError);
-        ASSERT_EQ(fresh.Build(s, snap, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(fresh.Build(s.View(), snap, cmd), ReferenceError::kNoError);
         const HorizonReference& f = fresh.active();
         int stance = 0;
         while (stance < kShippedNodes && (f.stages[stance].mode & (1U << c)) == 0) {
@@ -834,7 +834,7 @@ TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDo
         MPCStateSnapshot moved = snap;
         moved.q[0] += 0.03;
         moved.q[1] -= 0.02;
-        ASSERT_EQ(fresh.Build(s, moved, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(fresh.Build(s.View(), moved, cmd), ReferenceError::kNoError);
         const HorizonReference& f2 = fresh.active();
         for (int j = 0; j <= stance; ++j) {
           EXPECT_EQ(f2.stages[j].contact_pose[7 * c], land_x) << j;
@@ -913,7 +913,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
     EXPECT_EQ(f.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                      kShippedDt),
               ReferenceError::kNoError);
-    EXPECT_EQ(f.Build(s, sn, cmd), ReferenceError::kNoError);
+    EXPECT_EQ(f.Build(s.View(), sn, cmd), ReferenceError::kNoError);
     return f.active();
   };
   const auto new_builder = [&](StageReferenceBuilder& b) {
@@ -947,14 +947,14 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
         const MPCStateSnapshot off = snap_at(t, 0.03);
         StageReferenceBuilder b;
         new_builder(b);
-        ASSERT_EQ(b.Build(sa, first, cmd), ReferenceError::kNoError);
-        ASSERT_EQ(b.Build(sb, off, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(b.Build(sa.View(), first, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(b.Build(sb.View(), off, cmd), ReferenceError::kNoError);
         EXPECT_EQ(ContactDiffs(b.active(), fresh_build(sb, off), c), 0);
         // control: the same schedule continues the curve, not the measured foot
         StageReferenceBuilder same;
         new_builder(same);
-        ASSERT_EQ(same.Build(sa, first, cmd), ReferenceError::kNoError);
-        ASSERT_EQ(same.Build(sa, off, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(same.Build(sa.View(), first, cmd), ReferenceError::kNoError);
+        ASSERT_EQ(same.Build(sa.View(), off, cmd), ReferenceError::kNoError);
         EXPECT_GT(ContactDiffs(same.active(), fresh_build(sa, off), c), 0);
       }
     }
@@ -979,7 +979,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
         ASSERT_EQ(sc.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
       }
       ASSERT_TRUE(UnderWay(sc, c, iv));
-      ASSERT_EQ(b.Build(sc, snap_at(t, 0.0), cmd), ReferenceError::kNoError);
+      ASSERT_EQ(b.Build(sc.View(), snap_at(t, 0.0), cmd), ReferenceError::kNoError);
       const double landed = iv.touch_down;
       // skip the stance (no Build) to the next stretch, well before its touch-down
       k = 0;
@@ -990,7 +990,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
       ASSERT_TRUE(UnderWay(sc, c, iv));
       ASSERT_GT(iv.touch_down - t, 3.0 * kShippedDt);
       const MPCStateSnapshot sn = snap_at(t, 0.0);
-      ASSERT_EQ(b.Build(sc, sn, cmd), ReferenceError::kNoError);
+      ASSERT_EQ(b.Build(sc.View(), sn, cmd), ReferenceError::kNoError);
       EXPECT_EQ(ContactDiffs(b.active(), fresh_build(sc, sn), c), 0);
       ++checked;
     }
@@ -1024,7 +1024,7 @@ TEST(Foothold, PastTheWindowTheGaitTableAndTheLiftOffPoseStandIn) {
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kN, kH),
             ReferenceError::kNoError);
-  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference& h = b.active();
   const BaseOracle base(snap, cmd, horizon);
   const auto nominal = NominalOracle(g);
@@ -1089,7 +1089,7 @@ TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
     ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                      kShippedDt),
               ReferenceError::kNoError);
-    ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
     const BaseOracle base(snap, cmd, H);
     for (const Landing& l : Landings(s.schedule(), b.active().stages[kShippedNodes - 1].time)) {
       if (std::abs(l.t_td - t_s) < 1e-9) {
@@ -1132,9 +1132,9 @@ TEST(HeadingHold, OffOrOnItsFirstBuildTheHorizonIsTheUnheldOne) {
   ASSERT_EQ(held.Init(g.handler, g.Config(true, {0.5, 0.25, 0.3}), tu::ShippedSwing(),
                       FlatSurface(0.0), kShippedNodes, kShippedDt),
             ReferenceError::kNoError);
-  ASSERT_EQ(plain.Build(s, snap, cmd), ReferenceError::kNoError);
-  ASSERT_EQ(other.Build(s, snap, cmd), ReferenceError::kNoError);
-  ASSERT_EQ(held.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(plain.Build(s.View(), snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(other.Build(s.View(), snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(held.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   EXPECT_EQ(std::memcmp(&plain.active(), &other.active(), sizeof(HorizonReference)), 0);
   EXPECT_EQ(std::memcmp(&plain.active(), &held.active(), sizeof(HorizonReference)), 0);
 }
@@ -1182,7 +1182,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
               ReferenceError::kNoError);
     const FilteredCommand cmd = Command(0.5, 0.0, kWz);
     const MPCStateSnapshot first = g.Measured(0.4, true);
-    ASSERT_EQ(b.Build(s, first, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), first, cmd), ReferenceError::kNoError);
     if (k.between == Between::kForget) {
       b.ForgetLevels();
     }
@@ -1190,7 +1190,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
     ASSERT_EQ(s.Advance(t0 + step, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
     const double yaw2 = 0.4 + kWz * step + k.turn;
     const MPCStateSnapshot second = g.Measured(yaw2, true);
-    ASSERT_EQ(b.Build(s, second, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), second, cmd), ReferenceError::kNoError);
     const BaseOracle unheld(second, cmd, H);
     const BaseOracle first_base(first, cmd, H);
     double e = k.expected_error;
@@ -1223,10 +1223,10 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
                      FlatSurface(0.0), kShippedNodes, kShippedDt),
               ReferenceError::kNoError);
     FilteredCommand cmd = Command(0.5, 0.0, kWz);
-    ASSERT_EQ(b.Build(s, g.Measured(0.4, true), cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), g.Measured(0.4, true), cmd), ReferenceError::kNoError);
     cmd.valid = false;
     ASSERT_EQ(s.Advance(1900.0 + kShippedDt, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-    ASSERT_EQ(b.Build(s, g.Measured(0.6, true), cmd), ReferenceError::kNoError);
+    ASSERT_EQ(b.Build(s.View(), g.Measured(0.6, true), cmd), ReferenceError::kNoError);
     EXPECT_EQ(b.active().stages[3].v[5], 0.0);
     EXPECT_TRUE(std::isnan(b.trace().heading_error));
   }
@@ -1279,13 +1279,13 @@ TEST(Foothold, ANonFiniteContactVelocityIsRefusedAndTheHorizonStays) {
             ReferenceError::kNoError);
   ASSERT_EQ(on.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kN, kH),
             ReferenceError::kNoError);
-  ASSERT_EQ(on.Build(s, good, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(on.Build(s.View(), good, cmd), ReferenceError::kNoError);
   const HorizonReference before = on.active();
-  EXPECT_EQ(on.Build(s, huge, cmd), ReferenceError::kNonFiniteInput);
-  EXPECT_EQ(on.Build(s, nan, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(on.Build(s.View(), huge, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(on.Build(s.View(), nan, cmd), ReferenceError::kNonFiniteInput);
   EXPECT_EQ(std::memcmp(&before, &on.active(), sizeof(HorizonReference)), 0);
-  EXPECT_EQ(off.Build(s, huge, cmd), ReferenceError::kNoError);
-  EXPECT_EQ(off.Build(s, nan, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(off.Build(s.View(), huge, cmd), ReferenceError::kNoError);
+  EXPECT_EQ(off.Build(s.View(), nan, cmd), ReferenceError::kNonFiniteInput);
 }
 
 // ── Least lateral spacing ─────────────────────────────────────────────────────
@@ -1365,7 +1365,7 @@ TEST(FootholdSpacing, ALandingKeepsTheSpacingFromTheStandingFoot) {
       ASSERT_EQ(b.Init(g.handler, g.Config(true, kNoHold, kSpacing), tu::ShippedSwing(),
                        FlatSurface(0.0), kShippedNodes, kShippedDt),
                 ReferenceError::kNoError);
-      ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+      ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
       const BaseOracle base(snap, cmd, (kShippedNodes - 1) * kShippedDt);
       std::vector<Landing> landings =
           Landings(s.schedule(), b.active().stages[kShippedNodes - 1].time);
@@ -1435,7 +1435,7 @@ TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
                    FlatSurface(0.0), kShippedNodes, kShippedDt),
             ReferenceError::kNoError);
   MPCStateSnapshot snap = g.Measured(0.4, true);
-  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const Landing before = first(t_td - 0.1);
   ASSERT_NEAR(before.t_td, t_td, 1e-6);
   const Planar held = target(b.active(), before);
@@ -1443,7 +1443,7 @@ TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
   snap.q[0] += 0.04;  // the whole robot, so the stance foot too
   snap.q[1] -= 0.05;
   ASSERT_EQ(s.Advance(t_td - 0.05, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  ASSERT_EQ(b.Build(s, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const Landing after = first(t_td - 0.05);
   ASSERT_EQ(after.contact, before.contact);
   const Planar still = target(b.active(), after);
@@ -1472,7 +1472,7 @@ TEST(FootholdSpacingAllocGate, ASideStepWithTheSpacingOnAllocatesNothing) {
     for (int k = 1; k <= 200; ++k) {
       errors +=
           s.Advance(1000.0 + kShippedDt * k, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError;
-      errors += b.Build(s, snap, cmd) != ReferenceError::kNoError;
+      errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
     }
     malloc_count = gate.count();
   }
@@ -1529,7 +1529,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
       const double wz = (k > 450 && k < 650) ? 0.4 : 0.0;
       const FilteredCommand cmd = Command(vx, vy, wz);
       errors += s.Advance(t, cmd, PlanarVelocity{vx, vy, wz}) != GaitSchedulerError::kNoError;
-      errors += b.Build(s, snap, cmd) != ReferenceError::kNoError;
+      errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
       walked += s.current_gait() != 0U;
       const HorizonReference& h = b.active();
       anchored += h.stages[0].q[0] != snap.q[0];
@@ -1538,7 +1538,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
         sink += h.stages[i].contact_pose[0] + h.stages[i].contact_twist[6];
       }
       if (k % 100 == 0) {
-        errors += b.Build(s, bad, cmd) != ReferenceError::kNonFiniteInput;
+        errors += b.Build(s.View(), bad, cmd) != ReferenceError::kNonFiniteInput;
       }
     }
     malloc_count = gate.count();

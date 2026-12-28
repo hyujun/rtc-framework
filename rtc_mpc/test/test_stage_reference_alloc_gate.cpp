@@ -116,15 +116,15 @@ TEST(StageReferenceAllocGate, AThousandTicksOfAdvanceAndBuildAllocateNothing) {
       }
       const FilteredCommand cmd = tu::RegisteredCommand(!(k >= 550 && k < 600));
       errors += s.Advance(t, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError;
-      errors += b.Build(s, snap, cmd) != ReferenceError::kNoError;
+      errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
       const HorizonReference& h = b.active();
       sink += h.stages[0].q[0] + h.stages[h.n_stages - 1].contact_pose[2];
       for (std::uint32_t i = 0; i < h.n_stages; ++i) {
         flight_nodes += h.stages[i].mode == 0;
       }
       if (k % 100 == 0) {
-        errors += b.Build(s, bad, cmd) != ReferenceError::kNonFiniteInput;
-        errors += b.Build(s, snap, bad_cmd) != ReferenceError::kNonFiniteInput;
+        errors += b.Build(s.View(), bad, cmd) != ReferenceError::kNonFiniteInput;
+        errors += b.Build(s.View(), snap, bad_cmd) != ReferenceError::kNonFiniteInput;
       }
     }
     malloc_count = gate.count();
