@@ -166,7 +166,6 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   co["settle_s"] = 0.01;
   co["support_hold"]["enabled"] = true;
   co["support_hold"]["hold_max_s"] = 50.0;
-  co["support_hold"]["stretch_plan"] = true;
   const auto devices = ShippedLaneDevices(cfg);
   const auto stride =
       static_cast<std::size_t>(devices.at("g1").sensor_layout->inference_values_per_group);

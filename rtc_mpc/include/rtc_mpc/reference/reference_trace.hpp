@@ -13,6 +13,8 @@
 /// first Build, after a Build that failed, or a phase manager without a
 /// reference.
 
+#include "rtc_mpc/reference/step_decision.hpp"
+
 #include <limits>
 #include <type_traits>
 
@@ -38,6 +40,9 @@ struct ReferenceTrace {
   double anchor_dy{kNoValue};
   double support_level0{kNoValue};    ///< node 0 support level z used for the height [m]
   double base_height_ref0{kNoValue};  ///< node 0 base z reference [m]
+  /// The step planner's proposal of the same tick (the phase manager's, not the
+  /// builder's; it moves no reference). `kOff` when that is off.
+  StepDecision step{};
 };
 
 static_assert(std::is_trivially_copyable_v<ReferenceTrace>,

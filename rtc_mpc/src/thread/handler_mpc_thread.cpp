@@ -270,6 +270,7 @@ bool HandlerMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out) {
   // Save for next tick's cross-mode seed (trivially-copyable memcpy).
   prev_out_ = out;
   has_prev_out_ = true;
+  phase_manager_->ObservePlan(out);
   StashRecord(SolveOutcome::kPublished, 0, &out, state, entry);
   return true;
 }

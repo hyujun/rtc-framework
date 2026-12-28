@@ -56,10 +56,11 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `reference/` | `command_filter.hpp` | 보행 velocity 명령 필터 (non-RT, 고정 주기 — 체인은 헤더) → `FilteredCommand` POD |
 | `reference/` | `gait_table.hpp` · `gait_scheduler.hpp` | YAML gait 표 (접촉 비트마스크, 전환 문턱) · 창 tiling 과 전환 정책 (MPC thread, 할당 0) |
 | `reference/` | `contact_schedule.hpp` | `ContactSchedule` POD (mode 변화 event · `schedule_id` · `epoch`) + `ModeAt` 등 helper |
-| `reference/` | `swing_trajectory.hpp` | swing 발 z 참조 (두 구간 cubic Hermite, apex 50 %, 짧은 swing 은 축소) + impact proximity — YAML `swing:` 로더, 이륙 · 착지 높이는 호출자가 준다, `BuildSwing` · `Evaluate` 는 할당 0 |
+| `reference/` | `dcm_step_planner.hpp` · `step_decision.hpp` | 착지 시각 · 위치 제안 (기록만) — YAML `step_planner:` (선택) |
+| `reference/` | `swing_trajectory.hpp` | swing 발 z 참조 + impact proximity — YAML `swing:` 로더, `BuildSwing` · `Evaluate` 는 할당 0 |
 | `reference/` | `surface_frame.hpp` · `support_level.hpp` | 법선 · 지지 높이 |
 | `reference/` | `stage_reference.hpp` | `StageReference` · `HorizonReference` POD — 노드별 q · v (base 3 knot) · 접촉 pose · twist · wrench · impact proximity (padding 없음, 두 slot) |
-| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — scheduler 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · arm swing · foothold · heading_hold · stand_anchor) |
+| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — scheduler 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · foothold · heading_hold · stand_anchor) |
 | `logging/` | `mpc_timing_logger.hpp` | `<session>/timing/mpc_timing_log.csv` writer (아래 관측성) |
 
 ### 설계 약속

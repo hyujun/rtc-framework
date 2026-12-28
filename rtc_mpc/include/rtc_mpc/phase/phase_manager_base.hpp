@@ -89,6 +89,12 @@ class PhaseManagerBase {
     return Update(q, v, sensor, tcp, t);
   }
 
+  /// @brief The plan the MPC thread is about to publish, solved from the last
+  ///        `Update`'s context. Called on the MPC thread (an RT path) right
+  ///        after that solve; a withheld or failed one is not passed. The
+  ///        default ignores it.
+  virtual void ObservePlan(const MPCSolution& plan) noexcept { static_cast<void>(plan); }
+
   /// @brief Update the task target (e.g. goal SE3 + per-target weights).
   ///
   /// Payload is FSM-specific; for a grasp manager this typically carries

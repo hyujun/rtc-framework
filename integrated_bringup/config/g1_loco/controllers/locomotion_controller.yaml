@@ -11,7 +11,8 @@
 #   locomotion/model.yaml     which frames and device groups it works on (model.*)
 #   locomotion/runtime.yaml   gains, fault, state source, topics, logs
 #   locomotion/command.yaml   the operator velocity command filter (command.*)
-#   locomotion/gait.yaml      the gait table and its transition thresholds (gait.*)
+#   locomotion/gait.yaml      the gait table and its transition thresholds (gait.*),
+#                             the step planner (step_planner.*)
 #   locomotion/swing.yaml     the swing foot reference (swing.*)
 #   locomotion/reference.yaml the stage reference the OCP tracks (reference.*)
 #   locomotion/whole_body_qp.yaml the whole-body QP it solves each tick (whole_body_qp.*)

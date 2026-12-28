@@ -298,12 +298,11 @@ struct LocomotionDiagLogPod {
   /// Ticks since the observer last started its estimate anew; −1 = off or none.
   std::int32_t obs_seed_ticks{-1};
   /// `contact_observation.support_hold` (contact_gate.hpp), since configure:
-  /// the gait clock's hold in all [ticks], the contacts held after the plan
-  /// opened them, and the waits held past `hold_max_s`; −1 = support_hold off.
-  std::int64_t hold_delay_ticks{-1};
+  /// the contacts held after the plan opened them, and the waits past
+  /// `hold_max_s`; −1 = support_hold off.
   std::int32_t support_holds{-1};
   std::int32_t hold_caps{-1};
-  /// `support_hold.stretch_plan`: how much longer the MPC is told the support
+  /// `support_hold`: how much longer the MPC is told the support
   /// is to be [ticks]; −1 = off.
   std::int32_t support_extend_ticks{-1};
 };
@@ -420,10 +419,12 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
         "sample_hold_dq_max";
   os << ",mpc_ref_psi0,mpc_ref_psi1,mpc_ref_psi1_wm,mpc_ref_anchor,mpc_ref_anchor_dx,"
         "mpc_ref_anchor_dy,mpc_ref_support_z,mpc_ref_base_z";
-  os << ",hold_delay_ticks,support_holds,hold_caps";
+  os << ",support_holds,hold_caps";
   os << ",ref_sat_joints,ref_sat_dq_max";
   os << ",support_extend_ticks";
   os << ",mpc_ref_heading_err";
+  os << ",dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
+        "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -566,10 +567,14 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << rt.psi0 << ',' << rt.psi1 << ',' << rt.psi1_rate_extension << ','
      << rt.anchor_engaged << ',' << rt.anchor_dx << ',' << rt.anchor_dy << ',' << rt.support_level0
      << ',' << rt.base_height_ref0;
-  os << ',' << p.hold_delay_ticks << ',' << p.support_holds << ',' << p.hold_caps;
+  os << ',' << p.support_holds << ',' << p.hold_caps;
   os << ',' << s.sat_joints << ',' << s.sat_dq_max;
   os << ',' << p.support_extend_ticks;
   os << ',' << rt.heading_error;
+  const auto& sd = rt.step;
+  os << ',' << static_cast<int>(sd.why) << ',' << sd.cut_nodes << ',' << sd.least_cost_cut << ','
+     << sd.candidates << ',' << sd.remaining_s << ',' << sd.cost_now << ',' << sd.cost_best << ','
+     << sd.dx << ',' << sd.dy << ',' << sd.dx_free << ',' << sd.dy_free << ',' << sd.schedule_id;
 }
 
 }  // namespace integrated_bringup

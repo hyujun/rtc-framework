@@ -40,6 +40,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -581,6 +582,81 @@ TEST_F(LocomotionPhaseManagerTest, TheReferenceTraceIsThisTicksOrNoValue) {
   EXPECT_TRUE(std::isnan(trace.psi1));
 }
 
+// The step planner reads the tick and changes nothing in it: the horizons are
+// the same bytes with it on and off, while it proposes in every single support.
+TEST_F(LocomotionPhaseManagerTest, TheStepPlannerOnlyReports) {
+  LocomotionPhaseManager off(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager on(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(off.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(on.Load(tu::LocomotionYamlWithStepPlanner()), LocomotionPhaseError::kNoError);
+  // Never a shorter swing, so its landings compare one to one.
+  LocomotionPhaseManager probe(handler_, tu::ShippedContactNames());
+  YAML::Node uncut = tu::LocomotionYamlWithStepPlanner();
+  uncut["step_planner"]["max_cut_nodes"] = 0;
+  ASSERT_EQ(probe.Load(uncut), LocomotionPhaseError::kNoError);
+  auto plan = std::make_unique<rtc::mpc::MPCSolution>();
+  plan->horizon_length = tu::kKinoNodes;
+  plan->state_epoch = 3;
+  plan->node_mode.fill(0b11);
+  for (auto& lambda : plan->lambda_traj) {
+    lambda[2] = lambda[8] = 300.0;
+    lambda[4] = lambda[10] = -300.0 * 0.05;  // 5 cm ahead of either sole's centre
+  }
+  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  snap.state_epoch = 3;
+  snap.v[0] = 0.8;  // thrown forward
+  for (LocomotionPhaseManager* m : {&off, &on, &probe}) {
+    m->SetCommand(WalkCommand());
+    m->RequestGait(2);
+  }
+  int swings = 0;
+  int proposed = 0;
+  rtc::mpc::ReferenceTrace trace;
+  const auto step_of = [&](LocomotionPhaseManager& m, double t) {
+    EXPECT_NE(Tick(m, snap, t).horizon, nullptr);
+    EXPECT_TRUE(m.LastReferenceTrace(trace));
+    return trace.step;
+  };
+  for (int k = 0; k < 120; ++k) {
+    const double t = 5.0 + k * tu::kKinoDt;
+    const PhaseContext a = Tick(off, snap, t);
+    const PhaseContext b = Tick(on, snap, t);
+    ASSERT_NE(a.horizon, nullptr);
+    ASSERT_NE(b.horizon, nullptr);
+    ASSERT_EQ(std::memcmp(a.horizon, b.horizon, sizeof(*a.horizon)), 0) << k;
+    ASSERT_TRUE(off.LastReferenceTrace(trace));
+    EXPECT_EQ(trace.step.why, rtc::mpc::StepDecisionReason::kOff);
+    ASSERT_TRUE(on.LastReferenceTrace(trace));
+    const rtc::mpc::StepDecision step = trace.step;
+    const bool swing = b.horizon->stages[0].mode != 0b11;
+    ASSERT_EQ(step.why == rtc::mpc::StepDecisionReason::kNoSwing, !swing) << k;
+    static_cast<void>(step_of(probe, t));
+    if (!swing) {
+      continue;
+    }
+    ++swings;
+    proposed += step.why == rtc::mpc::StepDecisionReason::kProposed ? 1 : 0;
+    EXPECT_EQ(step.schedule_id, b.horizon->schedule_id);
+    // A plan of another state stream is not this walk's; one of this stream
+    // pushing at the toes brings the landing back.
+    const double centre = step_of(probe, t).dx_free;
+    plan->state_epoch = 4;
+    probe.ObservePlan(*plan);
+    EXPECT_EQ(step_of(probe, t).dx_free, centre) << k;
+    plan->state_epoch = 3;
+    probe.ObservePlan(*plan);
+    EXPECT_LT(step_of(probe, t).dx_free, centre) << k;
+    plan->state_epoch = 4;
+    probe.ObservePlan(*plan);
+  }
+  EXPECT_GT(swings, 60);
+  EXPECT_GT(proposed, 20);
+
+  YAML::Node bad = tu::LocomotionYamlWithStepPlanner();
+  bad["step_planner"].remove("cop_limit");
+  EXPECT_EQ(LoadWith(bad), LocomotionPhaseError::kInvalidStepPlanner);
+}
+
 TEST_F(LocomotionPhaseManagerTest, ACommandFromAnotherThreadReachesTheNextUpdate) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
@@ -656,57 +732,6 @@ TEST_F(LocomotionPhaseManagerTest, RequestsReachTheScheduler) {
   m.ForcePhase(-1);  // dropped
   ASSERT_NE(Tick(m, snap, 8.3).horizon, nullptr);
   EXPECT_EQ(m.CurrentPhaseId(), 0);
-}
-
-// The snapshot's clock hold: whole nodes, rounded down (a hold a hair short
-// of a node is on it), each gain moving the scheduler's tiling by that many
-// node intervals. A hold that goes down (the RT side's count started anew) is
-// counted from there; one seen unchanged drops its part short of a node; a
-// reset counts it anew.
-TEST_F(LocomotionPhaseManagerTest, TheSnapshotsClockHoldRunsTheGaitWholeNodesLater) {
-  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
-  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
-  m.SetCommand(WalkCommand());
-  const double dt = m.dt();
-  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
-  snap.schedule_delay_s = 0.3;  // what the RT side held before: not this stream's
-  ASSERT_NE(Tick(m, snap, 5.0).horizon, nullptr);
-  rtc::mpc::GaitPhaseInfo info;
-  ASSERT_TRUE(m.scheduler().PhaseInfo(info));
-  const double anchor0 = info.anchor;
-  EXPECT_EQ(m.held_nodes(), 0);
-
-  struct Step {
-    double delay_s;
-    std::int64_t held;
-  };
-
-  const Step steps[] = {
-      {0.3 + 0.5 * dt, 0},          // half a node: none yet
-      {0.3 + 1.4 * dt, 1},          // rounded down
-      {0.3 + 2.0 * dt - 1e-10, 2},  // a hair short of a node: on it
-      {0.0, 2},                     // the count started anew: nothing moves
-      {1.2 * dt, 3},                // and goes on from there
-      {1.2 * dt, 3},                // unchanged: its 0.2 node is dropped
-      {2.1 * dt, 3},                // so 0.9 node more is none
-      {3.0 * dt, 4},                // and 1.8 nodes one
-  };
-  double t = 5.0;
-  for (const Step& st : steps) {
-    snap.schedule_delay_s = st.delay_s;
-    t += 0.07;
-    ASSERT_NE(Tick(m, snap, t).horizon, nullptr) << st.delay_s;
-    EXPECT_EQ(m.held_nodes(), st.held) << st.delay_s;
-    ASSERT_TRUE(m.scheduler().PhaseInfo(info));
-    EXPECT_NEAR(info.anchor, anchor0 + static_cast<double>(st.held) * dt, 1e-9) << st.delay_s;
-  }
-  m.RequestReset();
-  snap.schedule_delay_s = 5.0;
-  ASSERT_NE(Tick(m, snap, t + 0.07).horizon, nullptr);
-  EXPECT_EQ(m.held_nodes(), 0) << "counted anew at the reset";
-  snap.schedule_delay_s = 5.0 + dt;
-  ASSERT_NE(Tick(m, snap, t + 0.14).horizon, nullptr);
-  EXPECT_EQ(m.held_nodes(), 1);
 }
 
 // The snapshot's support extension on the shipped walk, as the lock-step runs

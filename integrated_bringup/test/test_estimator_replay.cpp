@@ -795,7 +795,6 @@ TEST_F(EstimatorReplayCsvTest, TheObserverReplayReproducesTheLoggedReading) {
   co["early"] = false;
   co["late"] = false;
   co["support_hold"]["enabled"] = false;  // shipped on; it needs the late wait
-  co["support_hold"]["stretch_plan"] = false;
   ConfigureWithDevices(cfg, loco_rig::ShippedLaneDevices(cfg));
   ExpectPrimaryIsFirstSite();
   loco_rig::StandingStub* const stub = loco_rig::SpawnStandingStub(*ctrl_);

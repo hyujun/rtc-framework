@@ -53,3 +53,25 @@ locomotion_controller:
         faster_above: [0.5, 0.35]
         slower_below: [0.25, 0.15]
         measured_tolerance: [0.05, 0.05]
+  # When and where the swing foot should land, from the measured motion: a
+  # proposal the MPC thread logs each solve (dcm_* columns of the diag CSV) and
+  # nothing follows — the gait above and the plan are the same with it on or off.
+  # Schema and formulas: rtc_mpc reference/dcm_step_planner.hpp. Optional; every
+  # key is required when the section is here.
+  step_planner:
+    enabled: false
+    max_cut_nodes: 5            # [nodes] a landing comes forward by at most
+    handover_nodes: 2           # [nodes] one solve period: the plan is in force by then
+    min_remaining_nodes: 4      # [nodes] left of the swing after that
+    min_swing_nodes: 8          # [nodes] of the 13 above
+    weight_dcm: 25.0            # [1/m²]
+    weight_position: 1.0        # [1/m²]
+    weight_time: 0.24           # [1/s²]
+    # [-] recorded forward walks at 0.5 m/s save at most 0.012 a step unpushed and
+    # 0.071 on the first step from a stand; the ones a push felled saved 0.22 or more
+    cut_threshold: 0.1
+    step_width: 0.14            # [m] the walk's own, no lateral command
+    forward_reach: 0.45         # [m]
+    lateral_reach: [0.13, 0.45] # [m] the least is reference.foothold.min_lateral_spacing
+    cop_limit: [0.07, 0.02]     # [m] forward, lateral
+    swing_speed_max: 3.0        # [m/s] peak

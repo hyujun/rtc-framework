@@ -258,17 +258,6 @@ void GaitScheduler::Commit(std::uint32_t gait, double t) noexcept {
   }
 }
 
-void GaitScheduler::ShiftClock(double delay_s) noexcept {
-  if (!anchored_ || !std::isfinite(delay_s) || delay_s <= 0.0) {
-    return;
-  }
-  if (last_t_ >= pause_end_) {
-    pause_ = 0.0;  // it has run: nothing to come is before it
-  }
-  pause_end_ += delay_s;
-  ShiftTiling(delay_s);
-}
-
 double GaitScheduler::BeforeSwitch() const noexcept {
   return moved_ ? t_switch_ - kEventSnap
                 : std::nextafter(t_switch_, -std::numeric_limits<double>::infinity());

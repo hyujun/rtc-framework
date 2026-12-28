@@ -15,6 +15,8 @@
 #pragma GCC diagnostic ignored "-Wpedantic"
 #pragma GCC diagnostic ignored "-Wsign-conversion"
 #include <Eigen/Geometry>
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/frames.hpp>
 #pragma GCC diagnostic pop
 
 #include <algorithm>
@@ -46,22 +48,21 @@ static_assert(KinodynamicOCP::kType.size() <= 15, "the ocp_type must fit the sho
 // 0.03 ns a hundred at 10^4 s).
 constexpr double kNodeSnap = 0.5e-9;
 
-// [s] a hold past this is no walk's (the cast below stays in range): none.
-constexpr double kMaxHoldS = 1e6;
+// [s] an extension past this is no walk's (the cast below stays in range): none.
+constexpr double kMaxExtensionS = 1e6;
 
-// The gait clock's hold in whole nodes, rounded down (file comment, step 3);
-// within kNodeSnap of a node counts as on it. Not finite or ≤ 0: none.
-[[nodiscard]] std::int64_t HeldNodes(double delay_s, double dt) noexcept {
-  if (!std::isfinite(delay_s) || !(delay_s > 0.0) || delay_s > kMaxHoldS || !(dt > 0.0)) {
-    return 0;
-  }
-  return static_cast<std::int64_t>(std::floor((delay_s + kNodeSnap) / dt));
+// The share of the weight a contact must carry for its planned CoP to be read:
+// below it the moments over the force are no point of the sole.
+constexpr double kMinCopLoadShare = 0.05;
+
+[[nodiscard]] double Yaw(const Eigen::Matrix3d& R) noexcept {
+  return std::atan2(R(1, 0), R(0, 0));
 }
 
-// A support extension in whole nodes, rounded up (file comment, step 3b): the
+// A support extension in whole nodes, rounded up (file comment, step 3): the
 // support is at least as long as asked. Not finite or ≤ 0: none.
 [[nodiscard]] std::int64_t ExtensionNodes(double extension_s, double dt) noexcept {
-  if (!std::isfinite(extension_s) || !(extension_s > 0.0) || extension_s > kMaxHoldS ||
+  if (!std::isfinite(extension_s) || !(extension_s > 0.0) || extension_s > kMaxExtensionS ||
       !(dt > 0.0)) {
     return 0;
   }
@@ -100,7 +101,8 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     if (!cfg.IsDefined() || !cfg.IsMap()) {
       return LocomotionPhaseError::kNotAMap;
     }
-    if (!internal::HasOnlyKeys(cfg, {"horizon_nodes", "dt", "gait", "swing", "reference"})) {
+    if (!internal::HasOnlyKeys(
+            cfg, {"horizon_nodes", "dt", "gait", "swing", "reference", "step_planner"})) {
       return LocomotionPhaseError::kUnknownKey;
     }
     for (const char* key : {"horizon_nodes", "dt", "gait", "swing", "reference"}) {
@@ -147,6 +149,12 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
       return LocomotionPhaseError::kInvalidReference;
     }
 
+    StepPlannerConfig step_planner;
+    if (const YAML::Node n = internal::Child(cfg, "step_planner");
+        n.IsDefined() && LoadStepPlannerConfig(n, step_planner) != StepPlannerError::kNoError) {
+      return LocomotionPhaseError::kInvalidStepPlanner;
+    }
+
     if (scheduler_.Init(table, static_cast<double>(nodes) * dt) != GaitSchedulerError::kNoError) {
       return LocomotionPhaseError::kSchedulerInitFailed;
     }
@@ -154,16 +162,26 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
         ReferenceError::kNoError) {
       return LocomotionPhaseError::kReferenceInitFailed;
     }
+    planner_data_.reset();
+    if (step_planner.enabled) {
+      const double apart = builder_.nominal_lateral(0) - builder_.nominal_lateral(1);
+      if (model_->n_contacts() != 2 || !(std::fabs(apart) > 0.0) ||
+          !planner_.Init(step_planner, dt)) {
+        return LocomotionPhaseError::kInvalidStepPlanner;
+      }
+      contact0_side_ = std::copysign(1.0, apart);
+      min_cop_load_ =
+          kMinCopLoadShare * pinocchio::computeTotalMass(model) * model.gravity.linear().norm();
+      planner_data_ = std::make_unique<pinocchio::Data>(model);
+    }
+    cop_ = PlannedCop{};
+    step_ = StepDecision{};
     gait_names_ = std::move(gait_names);
     horizon_nodes_ = nodes;
     dt_ = dt;
     grid_ = NodeGrid{0.0, dt};
     node_index_ = 0;
     anchored_ = false;
-    hold_known_ = false;
-    hold_base_s_ = 0.0;
-    hold_last_s_ = 0.0;
-    hold_applied_nodes_ = 0;
     stretched_nodes_ = 0;
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
@@ -193,7 +211,7 @@ PlanarVelocity LocomotionPhaseManager::MeasuredPlanarVelocity(
   const Eigen::Vector3d omega(state.v[3], state.v[4], state.v[5]);
   const Eigen::Vector3d v_world = R * v_lin;
   const Eigen::Vector3d w_world = R * omega;
-  const double psi = std::atan2(R(1, 0), R(0, 0));
+  const double psi = Yaw(R);
   const double c = std::cos(psi);
   const double s = std::sin(psi);
   PlanarVelocity out;
@@ -224,6 +242,7 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     return Context(nullptr);
   }
   builder_.ClearTrace();
+  step_ = StepDecision{};
   command_slot_.LoadInto(command_);
   measured_ = MeasuredPlanarVelocity(state);
   if (!anchored_ && std::isfinite(t)) {
@@ -239,29 +258,6 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     ++m;  // on the next node, rounded short of it
   }
   const double t_q = grid_.Time(m);
-  // The gait clock's hold (file comment, step 3): what was held since counting
-  // began, rounded down — the base is a time, so a gain is never more than
-  // the hold that came since; and a hold that stopped growing drops its part
-  // short of a node, so the next wait's starts from a node.
-  if (const double hold_s = state.schedule_delay_s; std::isfinite(hold_s)) {
-    if (rebase_hold_.exchange(false, std::memory_order_acq_rel) || !hold_known_) {
-      hold_base_s_ = hold_s;
-      hold_applied_nodes_ = 0;
-      hold_known_ = true;
-    } else if (hold_s == hold_last_s_) {
-      hold_base_s_ = hold_s - static_cast<double>(hold_applied_nodes_) * dt_;
-    }
-    hold_last_s_ = hold_s;
-    std::int64_t held = HeldNodes(hold_s - hold_base_s_, dt_);
-    if (held < hold_applied_nodes_) {
-      hold_base_s_ = hold_s - static_cast<double>(hold_applied_nodes_) * dt_;
-      held = hold_applied_nodes_;
-    }
-    if (held > hold_applied_nodes_) {
-      scheduler_.ShiftClock(static_cast<double>(held - hold_applied_nodes_) * dt_);
-      hold_applied_nodes_ = held;
-    }
-  }
   if (const std::int64_t n = ExtensionNodes(state.support_extension_s, dt_); n > 0) {
     const double added = scheduler_.StretchSupport(t_q, static_cast<double>(n) * dt_);
     stretched_nodes_ += std::llround(added / dt_);
@@ -273,14 +269,87 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
   current_gait_.store(scheduler_.current_gait(), std::memory_order_relaxed);
   if (forget_levels_.exchange(false, std::memory_order_acq_rel)) {
     builder_.ForgetLevels();
+    cop_.nodes = 0;
   }
   if (builder_.Build(scheduler_, state, command_, grid_, m) != ReferenceError::kNoError) {
     SetLastError(LocomotionPhaseError::kReferenceBuildFailed);
     return Context(nullptr);
   }
   node_index_ = m;
+  if (planner_data_ != nullptr) {
+    step_ = ProposeStep(state, std::max(t, t_q), m);
+  }
   SetLastError(LocomotionPhaseError::kNoError);
   return GridContext(&builder_.active(), m, std::max(0.0, t - t_q));  // +0 after a snap
+}
+
+StepDecision LocomotionPhaseManager::ProposeStep(const MPCStateSnapshot& state, double t,
+                                                 std::int64_t index) noexcept {
+  const ContactSchedule& schedule = scheduler_.schedule();
+  StepDecision none;
+  none.why = StepDecisionReason::kNoSwing;
+  const std::uint32_t mode = ModeAt(schedule, t + kEventSnap);
+  if (mode != 0b01U && mode != 0b10U) {
+    return none;
+  }
+  const std::size_t stance = mode == 0b01U ? 0 : 1;
+  StepPlannerInput in;
+  bool clamped = false;
+  if (!scheduler_.SwingStart(1 - stance, t + kEventSnap, in.lift_off, clamped)) {
+    return none;
+  }
+  // Build checked the snapshot: its size, finite, a unit quaternion.
+  const pinocchio::Model& model = model_->model();
+  const Eigen::Map<const Eigen::VectorXd> q(state.q.data(), model.nq);
+  const Eigen::Map<const Eigen::VectorXd> v(state.v.data(), model.nv);
+  pinocchio::centerOfMass(model, *planner_data_, q, v, false);
+  in.com = planner_data_->com[0];
+  in.com_velocity = planner_data_->vcom[0].head<2>();
+  for (std::size_t c = 0; c < 2; ++c) {
+    const auto id = static_cast<pinocchio::FrameIndex>(model_->contact_frames()[c].frame_id);
+    in.contact[c] = pinocchio::updateFramePlacement(model, *planner_data_, id).translation();
+  }
+  const Eigen::Quaterniond quat(state.q[6], state.q[3], state.q[4], state.q[5]);
+  in.t = t;
+  in.node_time = grid_.Time(index);
+  in.heading = Yaw(quat.toRotationMatrix());
+  in.contact0_side = contact0_side_;
+  if (command_.valid) {
+    in.v_x = command_.v_x;
+    in.v_y = command_.v_y;
+    in.omega_z = command_.omega_z;
+  }
+  const std::int64_t lag = index - cop_.first;
+  if (cop_.state_epoch == state.state_epoch && lag >= 0) {
+    for (std::int64_t k = lag; k < cop_.nodes; ++k) {
+      in.cop[in.n_cop++] = cop_.offset[stance][static_cast<std::size_t>(k)];
+    }
+  }
+  return planner_.Plan(schedule, in);
+}
+
+void LocomotionPhaseManager::ObservePlan(const MPCSolution& plan) noexcept {
+  if (planner_data_ == nullptr) {
+    return;
+  }
+  const WbLayout& layout = model_->layout();
+  cop_.first = node_index_;
+  cop_.nodes = std::clamp(plan.horizon_length, 0, kMaxHorizon);
+  cop_.state_epoch = plan.state_epoch;
+  for (std::size_t c = 0; c < 2; ++c) {
+    const auto w = static_cast<std::size_t>(layout.contact_u_offset[c]);
+    for (std::size_t k = 0; k < static_cast<std::size_t>(cop_.nodes); ++k) {
+      Eigen::Vector2d& offset = cop_.offset[c][k];
+      offset.setZero();
+      if (layout.contact_dim[c] != 6 || (plan.node_mode[k] & (1U << c)) == 0) {
+        continue;
+      }
+      const auto& lambda = plan.lambda_traj[k];
+      if (const double fz = lambda[w + 2]; fz > min_cop_load_) {
+        offset << -lambda[w + 4] / fz, lambda[w + 3] / fz;
+      }
+    }
+  }
 }
 
 PhaseContext LocomotionPhaseManager::GridContext(const HorizonReference* horizon,
