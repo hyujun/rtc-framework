@@ -16,6 +16,10 @@ constexpr double kPauseAfter = kEventSnap;
 // rounding over its shifts, far under any phase).
 constexpr double kSameLanding = 1e-6;
 
+// A touch-down is a phase start; its time may be read this far before the
+// start [s] (phases are milliseconds and longer).
+constexpr double kPhaseSnap = 1e-6;
+
 // The gait's own time at `t` with a pause of `pause` that ends at `end`: it
 // stands at `end` through the pause, and before it runs `pause` ahead (the
 // tiling is kept where it is after the pause).
@@ -403,6 +407,69 @@ double GaitPhase(const GaitPhaseInfo& info, double t) noexcept {
   }
   const double phi = r / period;
   return (phi >= 0.0 && phi < 1.0) ? phi : 0.0;
+}
+
+double GaitScheduler::TableStance(std::size_t contact, double t_td) const noexcept {
+  GaitPhaseInfo info{};
+  if (!PhaseInfo(info)) {
+    return 0.0;
+  }
+  const std::uint32_t g = info.pending && t_td >= info.t_switch ? target_gait() : current_gait();
+  if (g >= table_.n_gaits) {
+    return 0.0;
+  }
+  const GaitTemplate& gait = table_.gaits[g];
+  const std::uint32_t n = gait.n_phases;
+  if (n == 0 || n > kMaxGaitPhases || !(gait.period > 0.0)) {
+    return 0.0;
+  }
+  const std::uint32_t bit = 1U << contact;
+  double tau = GaitPhase(info, t_td) * gait.period;
+  std::uint32_t j = 0;
+  while (j + 1 < n && gait.switching_time[j + 1] <= tau) {
+    ++j;
+  }
+  if ((gait.mode[j] & bit) == 0 && gait.switching_time[j + 1] - tau <= kPhaseSnap) {
+    j = (j + 1) % n;  // read just before the phase it starts
+    tau = gait.switching_time[j];
+  }
+  if ((gait.mode[j] & bit) == 0) {
+    return 0.0;
+  }
+  double stance = gait.switching_time[j + 1] - tau;
+  for (std::uint32_t m = 1; m < n; ++m) {
+    const std::uint32_t k = (j + m) % n;
+    if ((gait.mode[k] & bit) == 0) {
+      return stance;
+    }
+    stance += gait.switching_time[k + 1] - gait.switching_time[k];
+  }
+  return gait.period;  // the contact never lifts in this gait
+}
+
+ScheduleView GaitScheduler::View() const noexcept {
+  ScheduleView view{.window = schedule_};
+  view.current_gait = current_gait();
+  view.target_gait = target_gait();
+  const std::size_t n = std::min<std::size_t>(schedule_.n_contacts, kMaxContacts);
+  for (std::size_t c = 0; c < n; ++c) {
+    const std::uint32_t bit = 1U << c;
+    if ((schedule_.mode[0] & bit) == 0) {
+      double t_lo = 0.0;
+      bool clamped = false;
+      if (SwingStart(c, schedule_.t0, t_lo, clamped) && !clamped) {
+        view.lift_off[c] = t_lo;
+        view.lift_off_known[c] = true;
+      }
+    }
+    for (std::size_t i = schedule_.n_events; i > 0 && (schedule_.mode[i] & bit) != 0; --i) {
+      if ((schedule_.mode[i - 1] & bit) == 0) {
+        view.last_stance[c] = TableStance(c, schedule_.event_time[i - 1]);
+        break;
+      }
+    }
+  }
+  return view;
 }
 
 bool GaitScheduler::SwingStart(std::size_t contact, double t, double& t_lo,

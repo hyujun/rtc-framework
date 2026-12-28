@@ -2,7 +2,7 @@
 #define RTC_MPC_REFERENCE_STAGE_REFERENCE_BUILDER_HPP_
 
 /// @file stage_reference_builder.hpp
-/// @brief Turns the gait scheduler's window, the measured state and the
+/// @brief Turns the contact timing's window, the measured state and the
 ///        filtered command into one @ref HorizonReference per MPC tick.
 ///
 /// Owner: the MPC thread (SCHED_FIFO — RT path). `Init` is configure time
@@ -39,8 +39,7 @@
 ///  - **contacts**: x · y · yaw from forward kinematics of the snapshot (the
 ///    foot where it is), z from the swing plan (@ref BuildSwing on each swing
 ///    stretch of the window; a stretch already under way at `t0` is closed at
-///    the lift-off @ref GaitScheduler::SwingStart reports — unless that is
-///    clamped at the gait's take-over, when the open-start plan stands) or the
+///    @ref ScheduleView::lift_off — without one the open-start plan stands) or the
 ///    contact's level (below) in stance; twist · acceleration carry only ż · z̈.
 ///    With the foothold on (below) x · y · yaw are planned instead.
 ///  - **levels** (no terrain is known: every height is read off the soles).
@@ -74,9 +73,8 @@
 /// knots above (continued past `H` at `v_c` · `ω_c`), `(o_c, ψ_c)` the planar
 /// offset and yaw of the contact from the base at `q_default` (forward
 /// kinematics at Init, base at the origin, level), `T_st` the stance after
-/// touch-down: up to the contact's next lift-off in the window, else the gait
-/// table's (@ref GaitScheduler::table — the stance run of the gait in force at
-/// `t_td` from its phase there, one period when the contact never lifts). x ·
+/// touch-down: up to the contact's next lift-off in the window, else the gait's
+/// (@ref ScheduleView::last_stance). x ·
 /// y · yaw run one cubic Hermite each from the lift-off pose (the previous
 /// landing target, else the measured one), at rest, to the landing target at
 /// rest. A stretch under way at `t0` starts at `t0`: from where the last
@@ -167,8 +165,8 @@
 /// ```
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/reference/command_filter.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/reference_trace.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/swing_trajectory.hpp"
@@ -222,7 +220,7 @@ enum class ReferenceError {
   kInvalidTerrain,      ///< @ref ValidateSurfaceFrame refused
   // Build
   kNotInitialised,
-  kNoSchedule,        ///< the scheduler has not built a window (`schedule_id == 0`)
+  kNoSchedule,        ///< no window has been built yet (`schedule_id == 0`)
   kScheduleMismatch,  ///< the window's contact count is not the model's, or a mode bit beyond it
   kSnapshotMismatch,  ///< `nq` / `nv` differ, or the free-flyer quaternion is not unit
   kNonFiniteInput,    ///< a NaN / ±inf in the snapshot or the command, or a knot (or a foothold
@@ -286,27 +284,26 @@ class StageReferenceBuilder {
   ///        root 1-DoF, each with a `q_default` inside its limits — `q_default`
   ///        entries the model lacks are ignored, the loader having checked
   ///        their names) and size the horizon: `n_nodes` stages
-  ///        (`2 … kMaxHorizon + 1`) at `dt`. The scheduler's window must
+  ///        (`2 … kMaxHorizon + 1`) at `dt`. The window must
   ///        cover `(n_nodes − 1)·dt` (the caller's Init contract). Allocates;
   ///        on failure nothing changes. Both slots start zeroed.
   [[nodiscard]] ReferenceError Init(const RobotModelHandler& handler, const ReferenceConfig& cfg,
                                     const SwingConfig& swing, const SurfaceFrame& terrain,
                                     int n_nodes, double dt);
 
-  /// @brief Build the next horizon from the scheduler's current window (its
+  /// @brief Build the next horizon from the contact timing (its window's
   ///        `t0`), the snapshot and the command (file comment). On error
   ///        `active()` and `reference_id` are unchanged.
-  [[nodiscard]] ReferenceError Build(const GaitScheduler& scheduler,
-                                     const MPCStateSnapshot& snapshot,
+  [[nodiscard]] ReferenceError Build(const ScheduleView& view, const MPCStateSnapshot& snapshot,
                                      const FilteredCommand& cmd) noexcept;
 
   /// @brief As above, with node `k` at `grid.Time(first_index + k)`. The
-  ///        scheduler's window must start at `grid.Time(first_index)` and
+  ///        window must start at `grid.Time(first_index)` and
   ///        `grid.dt` must be the builder's (`kOffGrid` otherwise). The base
   ///        knots stay relative to node 0 (`k·dt`).
-  [[nodiscard]] ReferenceError Build(const GaitScheduler& scheduler,
-                                     const MPCStateSnapshot& snapshot, const FilteredCommand& cmd,
-                                     const NodeGrid& grid, std::int64_t first_index) noexcept;
+  [[nodiscard]] ReferenceError Build(const ScheduleView& view, const MPCStateSnapshot& snapshot,
+                                     const FilteredCommand& cmd, const NodeGrid& grid,
+                                     std::int64_t first_index) noexcept;
 
   /// @brief Drops the kept lift-off heights ("levels"): the next Build reads a
   ///        contact in the air at node 0 as lifted off from the level of the
@@ -343,8 +340,7 @@ class StageReferenceBuilder {
 
  private:
   /// The body of both Builds; node times on @p grid when it is not null.
-  [[nodiscard]] ReferenceError BuildImpl(const GaitScheduler& scheduler,
-                                         const MPCStateSnapshot& snapshot,
+  [[nodiscard]] ReferenceError BuildImpl(const ScheduleView& view, const MPCStateSnapshot& snapshot,
                                          const FilteredCommand& cmd, const NodeGrid* grid,
                                          std::int64_t first_index) noexcept;
 

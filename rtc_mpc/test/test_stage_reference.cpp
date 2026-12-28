@@ -261,7 +261,7 @@ TEST(StageReferenceBuilder, NodeTimesModesAndTheRegisteredBaseKnots) {
   rig.Walk(kT0);
   const MPCStateSnapshot snap = rig.Snapshot();
   const FilteredCommand cmd = tu::RegisteredCommand();
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference& h = rig.builder.active();
   EXPECT_EQ(h.n_stages, 51U);
   EXPECT_EQ(h.n_contacts, 2U);
@@ -342,7 +342,7 @@ TEST(StageReferenceBuilder, AnInvalidCommandIntegratesOnlyTheMeasuredVelocity) {
   }
   Rig rig;
   rig.Walk(kT0);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand(false)),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand(false)),
             ReferenceError::kNoError);
   const HorizonReference& h = rig.builder.active();
   EXPECT_NEAR(h.stages[50].q[0], kInvalidPX, 1e-9);
@@ -376,7 +376,7 @@ TEST(StageReferenceBuilder, YawInterpolatesUnwrappedPastPi) {
   FilteredCommand cmd = tu::RegisteredCommand();
   cmd.v_y = 0.0;
   cmd.omega_z = 0.5;
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference& h = rig.builder.active();
   // ψ(0.7H) = 3.225, ψ(H) = 3.375 > π; node 43 (t = 0.86) sits between them on the
   // unwrapped line (a wrap-then-interpolate mutant lands near 0.18).
@@ -395,16 +395,16 @@ TEST(StageReferenceBuilder, BaseBelowTheTerrainIsRefusedAndTheActiveHorizonStays
   }
   Rig rig;
   rig.Walk(kT0);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
   const auto before = std::make_unique<HorizonReference>(rig.builder.active());
   FilteredCommand low = tu::RegisteredCommand();
   low.base_height = 0.0;  // a height over the soles: not above them
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), low),
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), low),
             ReferenceError::kBaseBelowTerrain);
   EXPECT_EQ(std::memcmp(before.get(), &rig.builder.active(), sizeof(HorizonReference)), 0);
   low.base_height = 1e-3;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), low), ReferenceError::kNoError);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), low), ReferenceError::kNoError);
 }
 
 // ── Contacts ──────────────────────────────────────────────────────────────────
@@ -416,7 +416,7 @@ TEST(StageReferenceBuilder, ContactPosesComeFromTheMeasuredKinematicsAndTheSwing
   Rig rig;
   rig.Walk(kT0);
   const MPCStateSnapshot snap = rig.Snapshot();
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, tu::RegisteredCommand()),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, tu::RegisteredCommand()),
             ReferenceError::kNoError);
   const HorizonReference& h = rig.builder.active();
 
@@ -613,7 +613,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
     ASSERT_EQ(rig.scheduler.Advance(t, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
     ASSERT_EQ(rig.scheduler.current_gait(), 1U);
     ASSERT_FALSE(rig.scheduler.switch_pending());
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
     const HorizonReference& h = rig.builder.active();
     if (tick > 0) {
       for (std::uint32_t k = 1; k < prev->n_stages; ++k) {
@@ -638,7 +638,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
         t_event - 1e-6 > t && t_event - 1e-6 < t + dt) {
       ASSERT_EQ(rig.scheduler.Advance(t_event - 1e-6, cmd, PlanarVelocity{}),
                 GaitSchedulerError::kNoError);
-      ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+      ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
       const StageReference& st = rig.builder.active().stages[0];
       const std::size_t c = (st.mode & 1U) == 0 ? 0 : 1;
       ASSERT_EQ(st.mode & (1U << c), 0U);
@@ -648,7 +648,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
       ++touchdown_checks;
       // Back on the tick grid for the next comparison.
       ASSERT_EQ(rig.scheduler.Advance(t + dt, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-      ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+      ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
       *prev = rig.builder.active();
       ++tick;
     }
@@ -666,7 +666,7 @@ TEST(StageReferenceBuilder, StanceContactsShareTheWeightAndFlightNodesCarryNone)
   Rig rig;
   rig.Walk(kT0);
   const double weight = pinocchio::computeTotalMass(rig.model) * 9.81;
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
   const WbLayout& layout = rig.handler.layout();
   ASSERT_EQ(layout.contact_u_offset[0], 0);
@@ -702,7 +702,7 @@ TEST(StageReferenceBuilder, StanceContactsShareTheWeightAndFlightNodesCarryNone)
   ASSERT_EQ(rig.scheduler.Advance(t_s + 0.05, tu::RegisteredCommand(), PlanarVelocity{}),
             GaitSchedulerError::kNoError);
   ASSERT_EQ(rig.scheduler.current_gait(), 2U);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
   int flight = 0;
   for (int k = 0; k < kNodes; ++k) {
@@ -738,7 +738,7 @@ TEST(StageReferenceBuilder, AClampedSwingStartKeepsTheOpenStartPlan) {
   bool clamped = false;
   ASSERT_TRUE(rig.scheduler.SwingStart(1, t_s, t_lo, clamped));
   ASSERT_TRUE(clamped);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
   const StageReference& st = rig.builder.active().stages[0];
   ASSERT_EQ(st.mode & 0b10U, 0U);
@@ -766,7 +766,7 @@ TEST(StageReferenceBuilder, TheJointsStayAtQDefaultThroughAWalk) {
   rig.Walk(kT0);
   const FilteredCommand cmd = tu::RegisteredCommand();
   ASSERT_GT(std::fabs(cmd.v_x), 0.1);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), cmd), ReferenceError::kNoError);
   bool swings = false;
   for (int k = 0; k < kNodes; ++k) {
     const StageReference& st = rig.builder.active().stages[k];
@@ -867,31 +867,31 @@ TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
   ASSERT_GT((target(first) - Eigen::Vector2d(first.q[0], first.q[1])).norm(), 1e-3);
   // An invalid command reads as still; the target follows every build.
   for (const MPCStateSnapshot* snap : {&first, static_cast<const MPCStateSnapshot*>(&moved)}) {
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, *snap, tu::RegisteredCommand(false)),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), *snap, tu::RegisteredCommand(false)),
               ReferenceError::kNoError);
     expect_anchored(*snap, "invalid command");
   }
   // A filtered stop decays and is never exactly 0: still below the thresholds,
   // linear against still_below[0], yaw against still_below[1].
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(3e-222, -1e-12, 1e-6)),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), moved, command(3e-222, -1e-12, 1e-6)),
             ReferenceError::kNoError);
   expect_anchored(moved, "decayed stop");
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(1.9e-3, -1.9e-3, 4.9e-3)),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), moved, command(1.9e-3, -1.9e-3, 4.9e-3)),
             ReferenceError::kNoError);
   expect_anchored(moved, "below both thresholds");
   for (const FilteredCommand& c : {command(2e-3, 0.0, 0.0), command(0.0, -2e-3, 0.0),
                                    command(0.0, 0.0, 5e-3), tu::RegisteredCommand()}) {
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, c), ReferenceError::kNoError);
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), moved, c), ReferenceError::kNoError);
     expect_measured(moved, "a command at a threshold or moving");
   }
   // Not anchored, the horizon is byte for byte the anchor-off one.
   Rig off;
   make(off, false, 2e-3, 5e-3);
   for (const FilteredCommand& c : {tu::RegisteredCommand(false), command(2e-3, 0.0, 0.0)}) {
-    ASSERT_EQ(off.builder.Build(off.scheduler, moved, c), ReferenceError::kNoError);
+    ASSERT_EQ(off.builder.Build(off.scheduler.View(), moved, c), ReferenceError::kNoError);
     expect_measured(moved, "off");
   }
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, moved, command(2e-3, 0.0, 0.0)),
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), moved, command(2e-3, 0.0, 0.0)),
             ReferenceError::kNoError);
   for (int k = 0; k < kNodes; ++k) {  // the stages; the ids count each builder's own Builds
     EXPECT_EQ(std::memcmp(&rig.builder.active().stages[k], &off.builder.active().stages[k],
@@ -906,7 +906,7 @@ TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
   ASSERT_EQ(
       walk.builder.Init(walk.handler, walk.cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
       ReferenceError::kNoError);
-  ASSERT_EQ(walk.builder.Build(walk.scheduler, moved, tu::RegisteredCommand(false)),
+  ASSERT_EQ(walk.builder.Build(walk.scheduler.View(), moved, tu::RegisteredCommand(false)),
             ReferenceError::kNoError);
   bool swing = false;
   for (int k = 0; k < kNodes; ++k) {
@@ -936,7 +936,7 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
   {
     Rig rig;
     rig.Walk(kT0);
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
               ReferenceError::kNoError);
     const ReferenceTrace& t = rig.builder.trace();
     const StageReference& st0 = rig.builder.active().stages[0];
@@ -954,12 +954,12 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
     // A failed Build leaves "no value", not the earlier tick's.
     FilteredCommand low = tu::RegisteredCommand();
     low.base_height = 0.0;  // not above the soles
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), low),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), low),
               ReferenceError::kBaseBelowTerrain);
     EXPECT_EQ(rig.builder.trace().anchor_engaged, -1);
     EXPECT_TRUE(std::isnan(rig.builder.trace().psi1));
     // And ClearTrace does the same by hand.
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
               ReferenceError::kNoError);
     rig.builder.ClearTrace();
     EXPECT_EQ(rig.builder.trace().anchor_engaged, -1);
@@ -980,7 +980,7 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
     ASSERT_EQ(rig.scheduler.Advance(kT0, tu::RegisteredCommand(false), PlanarVelocity{}),
               GaitSchedulerError::kNoError);
     const MPCStateSnapshot snap = rig.Snapshot();
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, tu::RegisteredCommand(false)),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, tu::RegisteredCommand(false)),
               ReferenceError::kNoError);
     const ReferenceTrace& t = rig.builder.trace();
     const StageReference& st0 = rig.builder.active().stages[0];
@@ -1012,11 +1012,11 @@ TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   EXPECT_EQ(std::memcmp(zero.get(), &rig.builder.active(), sizeof(HorizonReference)), 0);
   const MPCStateSnapshot snap = rig.Snapshot();
   const FilteredCommand cmd = tu::RegisteredCommand();
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference* first = &rig.builder.active();
   const auto copy1 = std::make_unique<HorizonReference>(*first);
   EXPECT_EQ(copy1->reference_id, 1U);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
   const HorizonReference* second = &rig.builder.active();
   EXPECT_NE(first, second);
   EXPECT_EQ(second->reference_id, 2U);
@@ -1026,7 +1026,7 @@ TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   auto copy2 = std::make_unique<HorizonReference>(*second);
   copy2->reference_id = copy1->reference_id;
   EXPECT_EQ(std::memcmp(copy1.get(), copy2.get(), sizeof(HorizonReference)), 0);
-  ASSERT_EQ(rig.builder.Build(rig.scheduler, snap, cmd), ReferenceError::kNoError);
+  ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
   EXPECT_EQ(&rig.builder.active(), first);  // alternating
   EXPECT_EQ(rig.builder.active().reference_id, 3U);
 
@@ -1035,38 +1035,41 @@ TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   const HorizonReference* active = &rig.builder.active();
   MPCStateSnapshot bad_q = snap;
   bad_q.q[9] = kNaN;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, bad_q, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), bad_q, cmd), ReferenceError::kNonFiniteInput);
   MPCStateSnapshot bad_v = snap;
   bad_v.v[2] = kInf;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, bad_v, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), bad_v, cmd), ReferenceError::kNonFiniteInput);
   MPCStateSnapshot bad_dim = snap;
   bad_dim.nv = 14;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, bad_dim, cmd), ReferenceError::kSnapshotMismatch);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), bad_dim, cmd),
+            ReferenceError::kSnapshotMismatch);
   MPCStateSnapshot bad_quat = snap;
   bad_quat.q[6] *= 1.01;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, bad_quat, cmd), ReferenceError::kSnapshotMismatch);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), bad_quat, cmd),
+            ReferenceError::kSnapshotMismatch);
   FilteredCommand bad_cmd = cmd;
   bad_cmd.omega_z = kNaN;
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, snap, bad_cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), snap, bad_cmd),
+            ReferenceError::kNonFiniteInput);
   MPCStateSnapshot huge_v = snap;
   for (int i = 3; i < 6; ++i) {
     huge_v.v[i] = std::numeric_limits<double>::max();  // finite; (R·ω)_z overflows the yaw knot
   }
-  EXPECT_EQ(rig.builder.Build(rig.scheduler, huge_v, cmd), ReferenceError::kNonFiniteInput);
+  EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), huge_v, cmd), ReferenceError::kNonFiniteInput);
   // A window too short for the horizon (a scheduler with a 0.3 s horizon).
   GaitScheduler shortw;
   ASSERT_EQ(shortw.Init(rig.table, 0.3), GaitSchedulerError::kNoError);
   ASSERT_EQ(shortw.Advance(kT0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  EXPECT_EQ(rig.builder.Build(shortw, snap, cmd), ReferenceError::kWindowTooShort);
+  EXPECT_EQ(rig.builder.Build(shortw.View(), snap, cmd), ReferenceError::kWindowTooShort);
   GaitScheduler never;
   ASSERT_EQ(never.Init(rig.table, 1.0), GaitSchedulerError::kNoError);
-  EXPECT_EQ(rig.builder.Build(never, snap, cmd), ReferenceError::kNoSchedule);
+  EXPECT_EQ(rig.builder.Build(never.View(), snap, cmd), ReferenceError::kNoSchedule);
   StageReferenceBuilder uninit;
-  EXPECT_EQ(uninit.Build(rig.scheduler, snap, cmd), ReferenceError::kNotInitialised);
+  EXPECT_EQ(uninit.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNotInitialised);
   EXPECT_EQ(&rig.builder.active(), active);
   EXPECT_EQ(std::memcmp(before.get(), active, sizeof(HorizonReference)), 0);
   EXPECT_EQ(rig.builder.active().reference_id, 3U);
-  static_assert(noexcept(rig.builder.Build(rig.scheduler, snap, cmd)));
+  static_assert(noexcept(rig.builder.Build(rig.scheduler.View(), snap, cmd)));
 }
 
 // ── YAML ──────────────────────────────────────────────────────────────────────
@@ -1113,7 +1116,8 @@ bool BuildOnBothStanding(Rig& rig) {
       return false;
     }
     if (ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9) == 0b11U) {
-      return rig.builder.Build(rig.scheduler, rig.Snapshot(), cmd) == ReferenceError::kNoError &&
+      return rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), cmd) ==
+                 ReferenceError::kNoError &&
              rig.builder.active().stages[0].mode == 0b11U;
     }
   }
@@ -1181,9 +1185,9 @@ TEST(StageReferenceLevels, ShiftingTheSnapshotShiftsEveryHeightAndNothingElse) {
       WalkWithRule(high, rule, kNodes, kDt, kT0);
       MPCStateSnapshot lifted = high.Snapshot();
       lifted.q[2] += shift;
-      ASSERT_EQ(low.builder.Build(low.scheduler, low.Snapshot(), tu::RegisteredCommand()),
+      ASSERT_EQ(low.builder.Build(low.scheduler.View(), low.Snapshot(), tu::RegisteredCommand()),
                 ReferenceError::kNoError);
-      ASSERT_EQ(high.builder.Build(high.scheduler, lifted, tu::RegisteredCommand()),
+      ASSERT_EQ(high.builder.Build(high.scheduler.View(), lifted, tu::RegisteredCommand()),
                 ReferenceError::kNoError);
       auto a = std::make_unique<HorizonReference>(low.builder.active());
       const HorizonReference& b = high.builder.active();
@@ -1268,7 +1272,7 @@ TEST(StageReferenceLevels, AContactInTheAirLiftedOffFromWhereItLastStood) {
               GaitSchedulerError::kNoError);
     const std::uint32_t mode = ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9);
     const bool in_air = mode == 0b01U || mode == 0b10U;
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, in_air ? lifted : standing, cmd),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), in_air ? lifted : standing, cmd),
               ReferenceError::kNoError);
     const HorizonReference& h = rig.builder.active();
     const StageReference& st = h.stages[0];
@@ -1413,7 +1417,7 @@ TEST(StageReferenceBuilder, TheIntermediateFractionIsTheConfigs) {
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(rig.handler, cfg, tu::ShippedSwing(), FlatSurface(0.0), kNodes, kDt),
             ReferenceError::kNoError);
-  ASSERT_EQ(b.Build(rig.scheduler, rig.Snapshot(), tu::RegisteredCommand()),
+  ASSERT_EQ(b.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
   // knot 1 at 0.6 H: p + 0.6·(v_m + v_c)/2, with v_c = R_z(1.3)·(0.5, 0.1).
   const double vcx = std::cos(1.3) * 0.5 - std::sin(1.3) * 0.1;
@@ -1518,7 +1522,7 @@ TEST(StageReferenceLevels, ForgetLevelsDropsTheKeptLiftOffHeight) {
     if (in_air && seen_standing) {
       rig.builder.ForgetLevels();
     }
-    ASSERT_EQ(rig.builder.Build(rig.scheduler, in_air ? lifted : standing, cmd),
+    ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), in_air ? lifted : standing, cmd),
               ReferenceError::kNoError);
     const HorizonReference& h = rig.builder.active();
     const StageReference& st = h.stages[0];

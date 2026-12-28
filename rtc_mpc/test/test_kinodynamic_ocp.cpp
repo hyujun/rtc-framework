@@ -941,7 +941,7 @@ struct WalkWindow {
     tu::WalkFrom(scheduler, t0);
     rtc::mpc::FilteredCommand cmd = tu::RegisteredCommand();
     cmd.base_height = 0.75;
-    EXPECT_EQ(builder.Build(scheduler, tu::SnapshotAt(model, stand), cmd),
+    EXPECT_EQ(builder.Build(scheduler.View(), tu::SnapshotAt(model, stand), cmd),
               rtc::mpc::ReferenceError::kNoError);
   }
 

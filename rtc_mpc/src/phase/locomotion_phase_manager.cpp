@@ -271,7 +271,7 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     builder_.ForgetLevels();
     cop_.nodes = 0;
   }
-  if (builder_.Build(scheduler_, state, command_, grid_, m) != ReferenceError::kNoError) {
+  if (builder_.Build(scheduler_.View(), state, command_, grid_, m) != ReferenceError::kNoError) {
     SetLastError(LocomotionPhaseError::kReferenceBuildFailed);
     return Context(nullptr);
   }

@@ -24,6 +24,7 @@
 /// (configure-time only).
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/model/wb_layout.hpp"
 #include "rtc_mpc/types/contact_plan_types.hpp"
 
 #include <array>
@@ -119,6 +120,23 @@ struct SwingInterval {
 ///        is out of range).
 [[nodiscard]] std::size_t SwingIntervals(const ContactSchedule& s, std::size_t contact,
                                          std::span<SwingInterval> out) noexcept;
+
+/// @brief A window and what it cannot show about its two ends: all the reference
+///        builder reads of the contact timing. It refers to its owner's window
+///        and is good until the owner's next step.
+struct ScheduleView {
+  const ContactSchedule& window;
+  /// Contacts in swing at `t0`: when that swing started [s], where `lift_off_known`
+  /// (a swing without a lift-off — a reset into it — has none).
+  std::array<double, kMaxContacts> lift_off{};
+  std::array<bool, kMaxContacts> lift_off_known{};
+  /// Contacts that land in the window and stay down to its end: the whole
+  /// stance from that landing on [s], as the gait has it (its period when the
+  /// contact never lifts); else 0.
+  std::array<double, kMaxContacts> last_stance{};
+  std::uint32_t current_gait{0};
+  std::uint32_t target_gait{0};  ///< the pending switch's, else `current_gait`
+};
 
 enum class ContactPlanError {
   kNoError = 0,

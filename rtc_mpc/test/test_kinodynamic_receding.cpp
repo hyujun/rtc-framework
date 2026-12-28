@@ -228,7 +228,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
                   rtc::mpc::GaitSchedulerError::kNoError);
-        EXPECT_EQ(walk.builder.Build(walk.scheduler, snap, walk.cmd),
+        EXPECT_EQ(walk.builder.Build(walk.scheduler.View(), snap, walk.cmd),
                   rtc::mpc::ReferenceError::kNoError);
       }
       const HorizonReference& h = walk.horizon();
@@ -301,7 +301,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
                   rtc::mpc::GaitSchedulerError::kNoError);
-        EXPECT_EQ(walk.builder.Build(walk.scheduler, snap, walk.cmd),
+        EXPECT_EQ(walk.builder.Build(walk.scheduler.View(), snap, walk.cmd),
                   rtc::mpc::ReferenceError::kNoError);
         ctx = Context(&walk.horizon());
       }

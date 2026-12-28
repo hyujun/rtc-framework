@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -217,6 +218,41 @@ TEST(SwingStart, RightAfterASwitchAndAfterAResetItClampsAtTheTakeOver) {
   GaitPhaseInfo after{};
   ASSERT_TRUE(r.PhaseInfo(after));
   EXPECT_EQ(after.anchor, 30.4);
+}
+
+// The view's two ends, over two strides of the walk: the lift-off of a contact
+// in swing at t0, and the table's stance (a: 0.75 s, b: 0.77 s) of one whose last
+// stretch in the window ends in a landing.
+TEST(ScheduleView, CompletesTheWindowsTwoEnds) {
+  GaitTable table;
+  GaitScheduler s;
+  Walking(10.0, table, s);
+  constexpr std::array<double, 2> kStance{0.75, 0.77};
+  int swinging = 0;
+  int landed = 0;
+  for (double t = 11.0; t < 12.8; t += 0.017) {
+    ASSERT_EQ(s.Advance(t, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+    const rtc::mpc::ScheduleView view = s.View();
+    EXPECT_EQ(&view.window, &s.schedule());
+    EXPECT_EQ(view.current_gait, s.current_gait());
+    EXPECT_EQ(view.target_gait, s.target_gait());
+    for (std::size_t c = 0; c < 2; ++c) {
+      std::array<rtc::mpc::SwingInterval, 8> swings{};
+      const std::size_t n = SwingIntervals(view.window, c, swings);
+      ASSERT_GT(n, 0U);
+      EXPECT_EQ(view.lift_off_known[c], swings[0].open_start);
+      if (swings[0].open_start) {
+        const double swing = c == 0 ? 0.15 : 0.13;
+        EXPECT_NEAR(view.lift_off[c], swings[0].touch_down - swing, 1e-9) << t;
+        ++swinging;
+      }
+      const bool lands = !swings[n - 1].open_end;
+      EXPECT_NEAR(view.last_stance[c], lands ? kStance[c] : 0.0, 1e-9) << t << ", " << c;
+      landed += lands ? 1 : 0;
+    }
+  }
+  EXPECT_GT(swinging, 0);
+  EXPECT_GT(landed, 0);
 }
 
 // Far from the anchor: the phase stays in [0, 1) at 1e9 s, and SwingStart
