@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -183,6 +184,8 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
     node_index_ = 0;
     anchored_ = false;
     stretched_nodes_ = 0;
+    planner_cfg_ = step_planner;
+    ForgetCuts();
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
   }
@@ -258,8 +261,8 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
     ++m;  // on the next node, rounded short of it
   }
   const double t_q = grid_.Time(m);
-  if (const std::int64_t n =
-          ExtensionNodes(SupportExtension(state.contacts, support_stretch_), dt_);
+  if (const std::int64_t n = ExtensionNodes(
+          SupportExtension(FactsForStretch(state.contacts, t, t_q), support_stretch_), dt_);
       n > 0) {
     const double added = contact_modes_.StretchSupport(t_q, static_cast<double>(n) * dt_);
     stretched_nodes_ += std::llround(added / dt_);
@@ -272,18 +275,104 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
   if (forget_levels_.exchange(false, std::memory_order_acq_rel)) {
     builder_.ForgetLevels();
     cop_.nodes = 0;
+    ForgetCuts();
+  }
+  // Not from a state Build refuses below: a cut would outlive the tick.
+  if (planner_data_ != nullptr && StageReferenceBuilder::Fits(*model_, state)) {
+    const std::int32_t back =
+        planner_cfg_.adjust_timing ? SettleCut(state.contacts.schedule_revision, t_q) : 0;
+    step_ = ProposeStep(state, std::max(t, t_q), m);
+    if (planner_cfg_.adjust_timing) {
+      step_.shift_nodes = back - TakeCut(step_, t_q);
+      step_.awaiting = cut_.revision != 0 ? 1 : 0;
+      step_.schedule_revision = contact_modes_.View().revision;
+    }
   }
   if (builder_.Build(contact_modes_.View(), state, command_, grid_, m) !=
       ReferenceError::kNoError) {
+    step_ = StepDecision{};
     SetLastError(LocomotionPhaseError::kReferenceBuildFailed);
     return Context(nullptr);
   }
   node_index_ = m;
-  if (planner_data_ != nullptr) {
-    step_ = ProposeStep(state, std::max(t, t_q), m);
-  }
   SetLastError(LocomotionPhaseError::kNoError);
   return GridContext(&builder_.active(), m, std::max(0.0, t - t_q));  // +0 after a snap
+}
+
+ContactFacts LocomotionPhaseManager::FactsForStretch(const ContactFacts& facts, double t,
+                                                     double t_q) const noexcept {
+  ContactFacts out = facts;
+  if (!planner_cfg_.adjust_timing) {
+    return out;
+  }
+  // Two landings are nodes apart; the RT side's is the plan's to a tick.
+  const double same = 0.5 * dt_;
+  double under_way = std::numeric_limits<double>::quiet_NaN();
+  static_cast<void>(contact_modes_.LandedAt(t_q, under_way));
+  for (ContactLanding& l : out.landings) {
+    const double landed = t - l.since_s;
+    const bool cut = std::any_of(cut_landings_.begin(), cut_landings_.end(),
+                                 [&](double c) { return std::fabs(c - landed) < same; });
+    if (cut && !(std::fabs(under_way - landed) < same)) {
+      l.wait_s = 0.0;
+    }
+  }
+  return out;
+}
+
+void LocomotionPhaseManager::ForgetCuts() noexcept {
+  cut_ = Cut{};
+  cut_landings_.fill(std::numeric_limits<double>::quiet_NaN());
+}
+
+std::int32_t LocomotionPhaseManager::SettleCut(std::uint64_t followed_revision,
+                                               double t_q) noexcept {
+  if (cut_.revision == 0) {
+    return 0;
+  }
+  if (followed_revision >= cut_.revision) {
+    cut_ = Cut{};  // it stands
+    return 0;
+  }
+  const double left = cut_.touch_down - t_q;
+  if (left > planner_cfg_.handover_nodes * dt_ + kEventSnap) {
+    return 0;  // this tick's plan can still bring it
+  }
+  const Cut gone = cut_;
+  cut_ = Cut{};
+  if (left <= kEventSnap || !contact_modes_.ShiftLanding(t_q, gone.nodes * dt_)) {
+    return 0;  // the touch-down is over already
+  }
+  builder_.RestoreSwings();  // the foot follows the plan from before the cut
+  if (std::isfinite(gone.before)) {
+    cut_landings_[0] = gone.before;  // the swing had been cut before
+  } else {
+    std::copy(cut_landings_.begin() + 1, cut_landings_.end(), cut_landings_.begin());
+    cut_landings_.back() = std::numeric_limits<double>::quiet_NaN();
+  }
+  return gone.nodes;
+}
+
+std::int32_t LocomotionPhaseManager::TakeCut(const StepDecision& step, double t_q) noexcept {
+  if (cut_.revision != 0 || step.why != StepDecisionReason::kProposed || step.cut_nodes <= 0 ||
+      !contact_modes_.ShiftLanding(t_q, -step.cut_nodes * dt_)) {
+    return 0;
+  }
+  builder_.KeepSwings();
+  double touch_down = 0.0;
+  std::uint32_t mode = 0;
+  static_cast<void>(NextEvent(contact_modes_.schedule(), t_q + kEventSnap, touch_down, mode));
+  cut_ = Cut{.revision = contact_modes_.View().revision,
+             .nodes = step.cut_nodes,
+             .touch_down = touch_down,
+             .before = std::numeric_limits<double>::quiet_NaN()};
+  if (cut_landings_[0] > t_q) {
+    cut_.before = cut_landings_[0];  // this swing's own
+  } else {
+    std::copy_backward(cut_landings_.begin(), cut_landings_.end() - 1, cut_landings_.end());
+  }
+  cut_landings_[0] = touch_down;
+  return step.cut_nodes;
 }
 
 StepDecision LocomotionPhaseManager::ProposeStep(const MPCStateSnapshot& state, double t,
@@ -301,7 +390,8 @@ StepDecision LocomotionPhaseManager::ProposeStep(const MPCStateSnapshot& state, 
   if (!contact_modes_.SwingStart(1 - stance, t + kEventSnap, in.lift_off, clamped)) {
     return none;
   }
-  // Build checked the snapshot: its size, finite, a unit quaternion.
+  // The caller checked the size and the quaternion; values that are not finite
+  // reach the planner, which refuses them.
   const pinocchio::Model& model = model_->model();
   const Eigen::Map<const Eigen::VectorXd> q(state.q.data(), model.nq);
   const Eigen::Map<const Eigen::VectorXd> v(state.v.data(), model.nv);

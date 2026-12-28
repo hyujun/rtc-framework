@@ -157,6 +157,12 @@ class TwoSegmentCubic {
   ///        end values outside `[t0, t1]`.
   void Evaluate(double t, double& value, double& rate, double& acceleration) const noexcept;
 
+  /// @brief The curve from `t` on starts at `(t, p, v)` instead, with the same
+  ///        end: through the middle point as built when that is more than
+  ///        `least_rise` ahead, else straight to the end. Errors as
+  ///        @ref BuildCubicSegment; on one nothing changes.
+  [[nodiscard]] SwingError StartFrom(double t, double p, double v, double least_rise) noexcept;
+
  private:
   CubicSegment left_{};
   CubicSegment right_{};
@@ -189,6 +195,16 @@ class SwingTrajectory {
   [[nodiscard]] bool open_end() const noexcept { return open_end_; }
 
   [[nodiscard]] double scaling() const noexcept { return scaling_; }  ///< `s` (1 when open)
+
+  /// @brief Goes on from where `before`, an earlier plan of the same swing, is
+  ///        at `t` (height, proximity weight and their rates; the accelerations
+  ///        jump) to this plan's own apex and touch-down. The apex is left out
+  ///        when it is no more than `least_rise` [s] ahead. For a touch-down
+  ///        that moved during the swing: this plan alone would have the foot
+  ///        elsewhere already. `kDegenerateInterval` when either is no swing at
+  ///        `t`, or too little of it is left; on an error nothing changes.
+  [[nodiscard]] SwingError ContinueFrom(const SwingTrajectory& before, double t,
+                                        double least_rise) noexcept;
 
  private:
   friend SwingError BuildSwing(const SwingInterval&, const SwingConfig&, double, double,

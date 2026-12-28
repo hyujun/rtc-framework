@@ -54,14 +54,18 @@ locomotion_controller:
         slower_below: [0.25, 0.15]
         measured_tolerance: [0.05, 0.05]
   # When and where the swing foot should land, from the measured motion: a
-  # proposal the MPC thread logs each solve (dcm_* columns of the diag CSV) and
-  # nothing follows — the gait above and the plan are the same with it on or off.
+  # proposal the MPC thread logs each solve (dcm_* columns of the diag CSV).
+  # Nothing follows the position. The time is followed with adjust_timing: the
+  # touch-down of the swing under way comes forward by the proposed nodes, and the
+  # gait after it with it (not with contact_observation.early). Off, the gait
+  # above and the plan are the same with the planner on or off.
   # Schema and formulas: rtc_mpc reference/dcm_step_planner.hpp. Optional; every
   # key is required when the section is here.
   step_planner:
     enabled: false
-    max_cut_nodes: 5            # [nodes] a landing comes forward by at most
-    handover_nodes: 2           # [nodes] one solve period: the plan is in force by then
+    adjust_timing: false        # needs enabled
+    max_cut_nodes: 5            # [nodes] a landing comes forward by at most, per solve
+    handover_nodes: 2           # [nodes] one solve period (or more): the plan is in force by then
     min_remaining_nodes: 4      # [nodes] left of the swing after that
     min_swing_nodes: 8          # [nodes] of the 13 above
     weight_dcm: 25.0            # [1/m²]

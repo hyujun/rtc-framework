@@ -3,7 +3,8 @@
 
 /// @file step_decision.hpp
 /// @brief What the DCM step planner proposed on one MPC tick
-///        (dcm_step_planner.hpp) — a diagnostic read-out, never an input.
+///        (dcm_step_planner.hpp) and what the contact timing took of it — a
+///        diagnostic read-out, never an input.
 
 #include <cstdint>
 #include <limits>
@@ -37,6 +38,11 @@ struct StepDecision {
   double dx_free{kNoValue};  ///< the same before the reach box cut it
   double dy_free{kNoValue};
   std::uint64_t schedule_id{0};  ///< the schedule it was made on; 0 = none
+  /// Set by the phase manager (`adjust_timing`; off, they stay as here).
+  std::int32_t shift_nodes{0};  ///< nodes the touch-down was moved by on this tick: < 0 a cut
+                                ///< taken, > 0 one taken back (both: the sum)
+  std::int32_t awaiting{0};     ///< 1 = a cut is in the schedule, but not yet in the plan followed
+  std::uint64_t schedule_revision{0};  ///< ScheduleView::revision after it; 0 = `adjust_timing` off
 };
 
 static_assert(std::is_trivially_copyable_v<StepDecision>,

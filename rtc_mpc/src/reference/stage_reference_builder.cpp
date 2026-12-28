@@ -63,6 +63,11 @@ constexpr double kPhaseSnap = 1e-6;
 /// Within this many nodes of touch-down a stretch under way keeps its target (file comment).
 constexpr double kLandingHoldNodes = 2.0;
 
+// A swing whose touch-down moved rises to its new apex only when that is more
+// than this many nodes ahead; nearer, the rate to get there would be a jerk, and
+// it goes straight down.
+constexpr double kLeastRiseNodes = 2.0;
+
 /// The three base knots (file comment) and what continues them past `H`.
 struct BaseKnots {
   double p0x, p0y, psi0, p1x, p1y, psi1, p2x, p2y, psi2;
@@ -339,6 +344,7 @@ ReferenceError StageReferenceBuilder::Init(const RobotModelHandler& handler,
   q_default_ = std::move(q_default);
   nominal_ = nominal;
   n_carried_.fill(0);  // a re-Init continues no curve
+  carried_z_.fill(CarriedSwing{});
   lift_known_.fill(false);
   foothold_ = cfg.foothold_enabled;
   min_lateral_spacing_ = cfg.foothold_min_lateral_spacing;
@@ -583,6 +589,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
       }
     }
   }
+  std::array<CarriedSwing, kMaxContacts> first_z{};  // the next Build's carried_z_
   for (std::size_t c = 0; c < n_contacts; ++c) {
     const std::size_t count = n_swings[c];
     for (std::size_t i = 0; i < count; ++i) {
@@ -598,6 +605,18 @@ ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
       if (BuildSwing(iv, swing_, lift, land[c][i], swings_[c][i]) != SwingError::kNoError) {
         return ReferenceError::kSwingFailed;
       }
+      if (i > 0 || iv.open_start || iv.open_end) {
+        continue;
+      }
+      // Its touch-down moved during the swing: on from the last Build's curve
+      // (as planned from the lift-off when too little is left to join them).
+      const CarriedSwing& was = carried_z_[c];
+      const bool moved = SameSwing(view, c) &&
+                         (was.moved || std::fabs(was.touch_down - iv.touch_down) > kPhaseSnap);
+      if (moved) {
+        static_cast<void>(swings_[c][i].ContinueFrom(was.z, schedule.t0, kLeastRiseNodes * dt_));
+      }
+      first_z[c] = {swings_[c][i], iv.lift_off, iv.touch_down, true, moved};
     }
   }
 
@@ -764,7 +783,7 @@ ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
     const double ts = under_way ? schedule.t0 : iv.lift_off;
     double sx = cx, sy = cy, spsi = cpsi;
     double svx = 0.0, svy = 0.0, swz = 0.0;
-    const Foothold* prev = under_way ? CarriedStretch(c, t_td) : nullptr;
+    const Foothold* prev = under_way ? CarriedStretch(view, c, t_td) : nullptr;
     const bool continued =
         prev != nullptr && prev->curve && prev->x.t0 <= ts && ts < prev->x.t0 + prev->x.dt;
     if (continued) {
@@ -986,17 +1005,45 @@ ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
     std::copy_n(footholds_[c].begin(), n_footholds[c], carried_[c].begin());
     n_carried_[c] = n_footholds[c];
   }
+  carried_z_ = first_z;
   return ReferenceError::kNoError;
 }
 
+bool StageReferenceBuilder::Fits(const RobotModelHandler& handler,
+                                 const MPCStateSnapshot& snapshot) noexcept {
+  const Eigen::Vector4d quat(snapshot.q[3], snapshot.q[4], snapshot.q[5], snapshot.q[6]);
+  return snapshot.nq == handler.nq() && snapshot.nv == handler.nv() &&
+         std::fabs(quat.squaredNorm() - 1.0) <= kQuaternionTolerance;
+}
+
+void StageReferenceBuilder::KeepSwings() noexcept {
+  for (std::size_t c = 0; c < kMaxContacts; ++c) {
+    kept_[c] = {carried_[c][0], n_carried_[c], carried_z_[c]};
+  }
+}
+
+void StageReferenceBuilder::RestoreSwings() noexcept {
+  for (std::size_t c = 0; c < kMaxContacts; ++c) {
+    carried_[c][0] = kept_[c].foothold;
+    n_carried_[c] = std::min<std::size_t>(kept_[c].n_carried, 1);
+    carried_z_[c] = kept_[c].z;
+  }
+}
+
+bool StageReferenceBuilder::SameSwing(const ScheduleView& view,
+                                      std::size_t contact) const noexcept {
+  return view.lift_off_known[contact] && carried_z_[contact].known &&
+         std::fabs(carried_z_[contact].lift_off - view.lift_off[contact]) <= kPhaseSnap;
+}
+
 const StageReferenceBuilder::Foothold* StageReferenceBuilder::CarriedStretch(
-    std::size_t contact, double touch_down) const noexcept {
+    const ScheduleView& view, std::size_t contact, double touch_down) const noexcept {
   if (n_carried_[contact] == 0) {
     return nullptr;
   }
   const Foothold& fh = carried_[contact][0];
-  return fh.first && fh.landing && std::abs(fh.touch_down - touch_down) <= kPhaseSnap ? &fh
-                                                                                      : nullptr;
+  const bool same = std::fabs(fh.touch_down - touch_down) <= kPhaseSnap || SameSwing(view, contact);
+  return fh.first && fh.landing && same ? &fh : nullptr;
 }
 
 }  // namespace rtc::mpc
