@@ -68,10 +68,12 @@ locomotion_controller:
     weight_position: 1.0        # [1/m²]
     weight_time: 0.24           # [1/s²]
     # [-] recorded forward walks at 0.5 m/s save at most 0.012 a step unpushed and
-    # 0.071 on the first step from a stand; the ones a push felled saved 0.22 or more
+    # 0.071 on the first step from a stand; the ones a push felled saved 0.13 or more
     cut_threshold: 0.1
     step_width: 0.14            # [m] the walk's own, no lateral command
     forward_reach: 0.45         # [m]
     lateral_reach: [0.13, 0.45] # [m] the least is reference.foothold.min_lateral_spacing
     cop_limit: [0.07, 0.02]     # [m] forward, lateral
-    swing_speed_max: 3.0        # [m/s] peak
+    # [m/s] peak: the fastest swing foot in those walks, unpushed 2.32, pushed
+    # and still walking 2.67
+    swing_speed_max: 2.7
