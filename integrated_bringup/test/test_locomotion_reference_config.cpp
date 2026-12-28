@@ -4,7 +4,7 @@
 // the wiring. No ROS node or robot model, so out-of-repo models are covered.
 #include "rtc_controller_manager/controller_config_loader.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/reference/surface_frame.hpp"
@@ -71,8 +71,8 @@ TEST_P(LocomotionReferenceConfig, TheInstalledGaitSectionBitsFollowTheModelConta
   EXPECT_EQ(walk.mode[2], 0b10U);  // contacts[1] alone
   EXPECT_EQ(walk.mode[3], 0b11U);
   EXPECT_EQ(table.gaits[0].mode[0], 0b11U);
-  rtc::mpc::GaitScheduler scheduler;
-  EXPECT_EQ(scheduler.Init(table, 1.0), rtc::mpc::GaitSchedulerError::kNoError);
+  rtc::mpc::ContactModeManager scheduler;
+  EXPECT_EQ(scheduler.Init(table, 1.0), rtc::mpc::ContactModeError::kNoError);
 }
 
 TEST_P(LocomotionReferenceConfig, TheInstalledSwingSectionLoadsAndBuildsASwing) {

@@ -3,7 +3,7 @@
 
 /// @file locomotion_phase_manager.hpp
 /// @brief The phase manager of the kinodynamic OCP: each MPC tick it advances
-///        the gait scheduler, builds the per-node horizon reference from the
+///        the contact timing, builds the per-node horizon reference from the
 ///        measured state and the latest filtered command, and hands it to the
 ///        OCP through `PhaseContext::horizon`.
 ///
@@ -18,13 +18,13 @@
 ///     apart, and a tick time of whole nanoseconds that close to a node is
 ///     on it — so the horizon moves in whole nodes whatever the MPC period;
 ///  3. the support extension: the snapshot's `support_extension_s` in whole
-///     nodes, rounded up, goes to `GaitScheduler::StretchSupport` at `t_q` —
+///     nodes, rounded up, goes to `ContactModeManager::StretchSupport` at `t_q` —
 ///     the full support after the touch-down under way, or the next one, is
 ///     that much longer, its touch-down unmoved. 0 or not finite: none;
-///  4. `GaitScheduler::Advance(t_q, command, measured)`, `measured` the
+///  4. `ContactModeManager::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
-///  5. `StageReferenceBuilder::Build(scheduler, state, command, grid, m)` —
+///  5. `StageReferenceBuilder::Build(view, state, command, grid, m)` —
 ///     node `k` at `Time(m + k)`;
 ///  6. the context: `ocp_type` `"kinodynamic"`, `cost_config.horizon_length` /
 ///     `dt` the configured ones, `horizon` the builder's active slot,
@@ -71,16 +71,16 @@
 /// concurrent writers can tear the slot — wire one caller only (a timer in
 /// a mutually exclusive callback group).
 /// `RequestGait`, `SetPolicyEnabled`, `RequestReset` and `ForcePhase` may be
-/// called from any thread (the scheduler's atomics, applied by the next
+/// called from any thread (the contact mode manager's atomics, applied by the next
 /// `Update`); `CurrentPhaseId`, `CurrentPhaseName` and `LastUpdateError` too.
 
 #include "rtc_base/threading/seqlock.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/phase/phase_manager_base.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
 #include "rtc_mpc/reference/dcm_step_planner.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
 
@@ -111,12 +111,12 @@ enum class LocomotionPhaseError {
   kInvalidSwing,         ///< `LoadSwingConfig` refused `swing:`
   kInvalidTerrain,    ///< retired (no `terrain:` section); kept so later codes keep their numbers
   kInvalidReference,  ///< `LoadReferenceConfig` refused `reference:`
-  kSchedulerInitFailed,  ///< `GaitScheduler::Init` refused the table or horizon
+  kSchedulerInitFailed,  ///< `ContactModeManager::Init` refused the table or horizon
   kReferenceInitFailed,  ///< `StageReferenceBuilder::Init` refused
   // Update
   kNotInitialised,        ///< Update before a successful Load
   kNoSnapshot,            ///< the overload without a snapshot was called
-  kAdvanceFailed,         ///< `GaitScheduler::Advance` refused the tick
+  kAdvanceFailed,         ///< `ContactModeManager::Advance` refused the tick
   kReferenceBuildFailed,  ///< `StageReferenceBuilder::Build` refused the tick
   // Load (appended, so that the codes above keep their numbers)
   kInvalidStepPlanner,  ///< `LoadStepPlannerConfig` refused `step_planner:`, or it is on
@@ -131,7 +131,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///                       contact in the model's contact order (bit k)
   LocomotionPhaseManager(const RobotModelHandler& model, std::vector<std::string> contact_names);
 
-  /// @brief Load the YAML (file comment) and set the scheduler and the builder
+  /// @brief Load the YAML (file comment) and set the contact timing and the builder
   ///        up. Allocates. On failure the manager is uninitialised.
   ///        Configure time only: a Load restarts the node grid (anchored
   ///        again at the next Update), so re-loading while a handler keeps
@@ -184,18 +184,18 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        time. Does not allocate.
   void SetCommand(const FilteredCommand& cmd) noexcept { command_slot_.Store(cmd); }
 
-  /// @brief Forwarded to `GaitScheduler::RequestGait` (policy off, latched).
-  void RequestGait(std::uint32_t index) noexcept { scheduler_.RequestGait(index); }
+  /// @brief Forwarded to `ContactModeManager::RequestGait` (policy off, latched).
+  void RequestGait(std::uint32_t index) noexcept { contact_modes_.RequestGait(index); }
 
-  void SetPolicyEnabled(bool enabled) noexcept { scheduler_.SetPolicyEnabled(enabled); }
+  void SetPolicyEnabled(bool enabled) noexcept { contact_modes_.SetPolicyEnabled(enabled); }
 
-  /// @brief Forwarded to `GaitScheduler::RequestReset`; the `Update` that
+  /// @brief Forwarded to `ContactModeManager::RequestReset`; the `Update` that
   ///        applies it also drops the builder's kept lift-off heights
   ///        (`StageReferenceBuilder::ForgetLevels`). The flag is set before the
-  ///        scheduler's and read after its `Advance`, so it is never late.
+  ///        contact timing's and read after its `Advance`, so it is never late.
   void RequestReset() noexcept {
     forget_levels_.store(true, std::memory_order_release);
-    scheduler_.RequestReset();
+    contact_modes_.RequestReset();
   }
 
   /// @return the outcome of the last `Update` (`kNotInitialised` before one).
@@ -207,14 +207,14 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
 
   [[nodiscard]] bool Initialised() const noexcept { return initialised_; }
 
-  [[nodiscard]] const GaitScheduler& scheduler() const noexcept { return scheduler_; }
+  [[nodiscard]] const ContactModeManager& contact_modes() const noexcept { return contact_modes_; }
 
   [[nodiscard]] const StageReferenceBuilder& builder() const noexcept { return builder_; }
 
   /// @return the command the last `Update` read.
   [[nodiscard]] const FilteredCommand& command() const noexcept { return command_; }
 
-  /// @return the measured velocity the last `Update` gave the scheduler.
+  /// @return the measured velocity the last `Update` gave the contact timing.
   [[nodiscard]] const PlanarVelocity& measured() const noexcept { return measured_; }
 
   [[nodiscard]] int horizon_nodes() const noexcept { return horizon_nodes_; }
@@ -226,7 +226,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        When false the plan's contact mode reaches a touch-down up to one
   ///        `dt` late — a configuration to report, not an error.
   [[nodiscard]] bool events_on_node_grid() const noexcept {
-    return initialised_ && EventsOnNodeGrid(scheduler_.table(), dt_);
+    return initialised_ && EventsOnNodeGrid(contact_modes_.table(), dt_);
   }
 
   /// @return the node grid (its anchor valid once an `Update` ran after `Load`).
@@ -239,7 +239,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        `Load`.
   [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
 
-  /// @return the snapshot's base velocity as the scheduler reads it: the
+  /// @return the snapshot's base velocity as the gait policy reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
   ///        quaternion is the zero vector.
@@ -263,7 +263,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::vector<std::string> contact_names_;
   std::vector<std::string> gait_names_{};
 
-  GaitScheduler scheduler_{};
+  ContactModeManager contact_modes_{};
   StageReferenceBuilder builder_{};
   rtc::SeqLock<FilteredCommand> command_slot_{};
   FilteredCommand command_{};

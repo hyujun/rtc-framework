@@ -2,7 +2,7 @@
 /// @brief StageReferenceBuilder::Build runs on the MPC thread (SCHED_FIFO,
 ///        RT path): from the first Build after Init on — forward kinematics,
 ///        the swing plans, the knots, the slot swap — it must make no heap
-///        allocation, and neither must GaitScheduler::Advance beside it. Two
+///        allocation, and neither must ContactModeManager::Advance beside it. Two
 ///        gates in one TU (C-level malloc, operator new); three positive
 ///        controls prove they fire on library allocations: YAML::Load,
 ///        pinocchio::Data, and Init itself inside the gate.
@@ -87,9 +87,9 @@ TEST(StageReferenceAllocGate, AThousandTicksOfAdvanceAndBuildAllocateNothing) {
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(handler, cfg, tu::ShippedSwing(), FlatSurface(0.0), 51, 0.02),
             ReferenceError::kNoError);
-  GaitScheduler s;
+  ContactModeManager s;
   const GaitTable table = tu::LocoGaitTable();
-  ASSERT_EQ(s.Init(table, 1.0), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
   const MPCStateSnapshot snap =
       tu::RegisteredSnapshot(model, tu::RandomInsideLimits(model, 3U, 0.05));
@@ -115,7 +115,7 @@ TEST(StageReferenceAllocGate, AThousandTicksOfAdvanceAndBuildAllocateNothing) {
         s.RequestGait(2);
       }
       const FilteredCommand cmd = tu::RegisteredCommand(!(k >= 550 && k < 600));
-      errors += s.Advance(t, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError;
+      errors += s.Advance(t, cmd, PlanarVelocity{}) != ContactModeError::kNoError;
       errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
       const HorizonReference& h = b.active();
       sink += h.stages[0].q[0] + h.stages[h.n_stages - 1].contact_pose[2];

@@ -1,0 +1,195 @@
+// ContactModeManager's readers beside the window (reference/): SwingStart and
+// View. The swing-start oracle is the phase-start list of the running gait.
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
+#include "rtc_mpc/reference/gait_table.hpp"
+#include "test_utils/loco_reference_fixture.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+
+namespace {
+
+using rtc::mpc::ContactModeError;
+using rtc::mpc::ContactModeManager;
+using rtc::mpc::FilteredCommand;
+using rtc::mpc::GaitTable;
+using rtc::mpc::PlanarVelocity;
+using rtc::mpc::test_utils::LocoGaitTable;
+using rtc::mpc::test_utils::RegisteredCommand;
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+void Walking(double t_anchor, GaitTable& table, ContactModeManager& s) {
+  table = LocoGaitTable();
+  EXPECT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
+  rtc::mpc::test_utils::WalkFrom(s, t_anchor);  // the walk runs since t_anchor − 1.27
+}
+
+TEST(SwingStart, ReportsTheLiftOffOfASwingUnderWay) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(LocoGaitTable(), 1.0), ContactModeError::kNoError);
+  s.SetPolicyEnabled(false);
+  double t_lo = -1.0;
+  bool clamped = true;
+  EXPECT_FALSE(s.SwingStart(0, 0.0, t_lo, clamped));  // nothing started yet
+  ASSERT_EQ(s.Advance(8.0, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+  s.RequestGait(1);
+  ASSERT_EQ(s.Advance(8.1, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+  const double t_s = s.switch_time();
+  // walk: b (bit 1) swings [0, 0.13), a (bit 0) swings [0.37, 0.52) of each
+  // tile. It is entered at phase 1 (full support), 0.13 into its tile 0.
+  const double a = t_s - 0.13;
+  const auto advance = [&](double t) {
+    ASSERT_EQ(s.Advance(t, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+  };
+  // The b-swing the walk's tiling puts before it took over is fiction: at
+  // the first instant after the switch b is in stance (phase 1).
+  advance(t_s);
+  EXPECT_FALSE(s.SwingStart(1, t_s, t_lo, clamped));
+  EXPECT_FALSE(s.SwingStart(1, std::nextafter(t_s, kInf), t_lo, clamped));
+  // In stance: false, outputs untouched.
+  advance(a + 0.2);
+  EXPECT_FALSE(s.SwingStart(0, a + 0.2, t_lo, clamped));
+  EXPECT_FALSE(s.SwingStart(1, a + 0.2, t_lo, clamped));
+  EXPECT_FALSE(s.SwingStart(2, a + 0.4, t_lo, clamped));  // out of range
+  EXPECT_FALSE(s.SwingStart(0, std::numeric_limits<double>::quiet_NaN(), t_lo, clamped));
+  EXPECT_FALSE(s.SwingStart(1, a + 0.1, t_lo, clamped));  // before the last Advance
+  EXPECT_FALSE(s.SwingStart(0, s.schedule().t_end + 0.1, t_lo, clamped));
+  EXPECT_EQ(t_lo, -1.0);
+  // The first swing after the switch, seen ahead and then under way.
+  for (const double t : {a + 0.2, a + 0.40}) {
+    advance(t);
+    ASSERT_TRUE(s.SwingStart(0, a + 0.40, t_lo, clamped));
+    EXPECT_NEAR(t_lo, a + 0.37, 1e-12);
+    EXPECT_FALSE(clamped);
+  }
+  advance(a + 0.95);
+  ASSERT_TRUE(s.SwingStart(1, a + 0.95, t_lo, clamped));
+  EXPECT_NEAR(t_lo, a + 0.90, 1e-12);
+  EXPECT_FALSE(clamped);
+  advance(a + 0.90 + 0.51);
+  ASSERT_TRUE(s.SwingStart(0, a + 0.90 + 0.51, t_lo, clamped));
+  EXPECT_NEAR(t_lo, a + 0.90 + 0.37, 1e-12);
+}
+
+TEST(SwingStart, RightAfterASwitchAndAfterAResetItClampsAtTheTakeOver) {
+  // A switch into hop (no full support): the gait starts with a's single
+  // support, so b is in swing from t_s on, clamped there.
+  GaitTable table;
+  ContactModeManager s;
+  Walking(20.0, table, s);
+  s.RequestGait(2);
+  ASSERT_EQ(s.Advance(20.01, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+  const double t_s = s.switch_time();
+  ASSERT_EQ(s.Advance(t_s + 0.1, RegisteredCommand(), PlanarVelocity{}),
+            ContactModeError::kNoError);
+  ASSERT_EQ(s.current_gait(), 2U);
+  double t_lo = 0.0;
+  bool clamped = false;
+  ASSERT_TRUE(s.SwingStart(1, t_s + 0.1, t_lo, clamped));
+  EXPECT_NEAR(t_lo, t_s, 1e-12);
+  EXPECT_TRUE(clamped);
+  // After the flight phase at +0.15 the b-swing is still the one from t_s
+  // (no on → off edge); a lifts at the flight start.
+  ASSERT_TRUE(s.SwingStart(1, t_s + 0.2, t_lo, clamped));
+  EXPECT_NEAR(t_lo, t_s, 1e-12);
+  EXPECT_TRUE(clamped);
+  ASSERT_TRUE(s.SwingStart(0, t_s + 0.2, t_lo, clamped));
+  EXPECT_NEAR(t_lo, t_s + 0.15, 1e-12);
+  EXPECT_FALSE(clamped);
+  // Next tile: b lands at +0.25, lifts again at +0.40 — a real lift-off.
+  ASSERT_TRUE(s.SwingStart(1, t_s + 0.42, t_lo, clamped));
+  EXPECT_NEAR(t_lo, t_s + 0.40, 1e-12);
+  EXPECT_FALSE(clamped);
+
+  // A reset re-anchors gait 0 — in a table whose gait 0 is hop that is a
+  // swing phase for b at once: clamped at the reset time.
+  GaitTable hop_first;
+  {
+    YAML::Node y = YAML::Load(rtc::mpc::test_utils::kLocoGaitYaml);
+    y["sequence"] = YAML::Load("[hop, walk]");
+    y["gaits"]["hop"]["slower_below"] = YAML::Load("[0.0, 0.0]");
+    y["gaits"]["hop"]["faster_above"] = YAML::Load("[0.1, 0.1]");
+    y["gaits"]["walk"]["slower_below"] = YAML::Load("[0.05, 0.05]");
+    y["gaits"]["walk"]["faster_above"] = YAML::Load("[0.5, 0.5]");
+    y["gaits"].remove("stance");
+    ASSERT_EQ(rtc::mpc::LoadGaitTable(y, rtc::mpc::test_utils::LocoContactNames(), hop_first),
+              rtc::mpc::GaitTableError::kNoError);
+  }
+  ContactModeManager r;
+  ASSERT_EQ(r.Init(hop_first, 1.0), ContactModeError::kNoError);
+  ASSERT_EQ(r.Advance(30.0, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_EQ(r.Advance(30.3, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
+  r.RequestReset();
+  ASSERT_EQ(r.Advance(30.4, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_TRUE(r.SwingStart(1, 30.41, t_lo, clamped));
+  EXPECT_NEAR(t_lo, 30.4, 1e-12);
+  EXPECT_TRUE(clamped);
+  EXPECT_NEAR(r.schedule().event_time[0], 30.4 + 0.15, 1e-12);  // from phase 0 on
+}
+
+// The view's two ends, over two strides of the walk: the lift-off of a contact
+// in swing at t0, and the table's stance (a: 0.75 s, b: 0.77 s) of one whose last
+// stretch in the window ends in a landing.
+TEST(ScheduleView, CompletesTheWindowsTwoEnds) {
+  GaitTable table;
+  ContactModeManager s;
+  Walking(10.0, table, s);
+  constexpr std::array<double, 2> kStance{0.75, 0.77};
+  int swinging = 0;
+  int landed = 0;
+  for (double t = 11.0; t < 12.8; t += 0.017) {
+    ASSERT_EQ(s.Advance(t, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+    const rtc::mpc::ScheduleView view = s.View();
+    EXPECT_EQ(&view.window, &s.schedule());
+    EXPECT_EQ(view.current_gait, s.current_gait());
+    EXPECT_EQ(view.target_gait, s.target_gait());
+    for (std::size_t c = 0; c < 2; ++c) {
+      std::array<rtc::mpc::SwingInterval, 8> swings{};
+      const std::size_t n = SwingIntervals(view.window, c, swings);
+      ASSERT_GT(n, 0U);
+      EXPECT_EQ(view.lift_off_known[c], swings[0].open_start);
+      if (swings[0].open_start) {
+        const double swing = c == 0 ? 0.15 : 0.13;
+        EXPECT_NEAR(view.lift_off[c], swings[0].touch_down - swing, 1e-9) << t;
+        ++swinging;
+      }
+      const bool lands = !swings[n - 1].open_end;
+      EXPECT_NEAR(view.last_stance[c], lands ? kStance[c] : 0.0, 1e-9) << t << ", " << c;
+      landed += lands ? 1 : 0;
+    }
+  }
+  EXPECT_GT(swinging, 0);
+  EXPECT_GT(landed, 0);
+}
+
+// A day at a time, a thousand times over: the timing stays the walk's own and a
+// day costs what a tick does (whole tiles are skipped, not walked through).
+TEST(SwingStart, ADayLaterCostsNoMoreThanATick) {
+  GaitTable table;
+  ContactModeManager s;
+  Walking(10.0, table, s);
+  const double a = s.switch_time() - 0.13;
+  double t_lo = 0.0;
+  bool clamped = true;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int day = 1; day <= 1000; ++day) {
+    const double tile = a + 86400.0 * day;  // 96000 strides of 0.9 s a day
+    ASSERT_EQ(s.Advance(tile + 0.40, RegisteredCommand(), PlanarVelocity{}),
+              ContactModeError::kNoError);
+    ASSERT_TRUE(s.SwingStart(0, tile + 0.40, t_lo, clamped)) << day;
+    EXPECT_NEAR(t_lo, tile + 0.37, 1e-6) << day;
+    EXPECT_FALSE(clamped);
+    ASSERT_GE(s.schedule().n_events, 1U);
+    EXPECT_NEAR(s.schedule().event_time[0], tile + 0.52, 1e-6) << day;
+  }
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  EXPECT_LT(secs, 2.0);
+}
+
+}  // namespace

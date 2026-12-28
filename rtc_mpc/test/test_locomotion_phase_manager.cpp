@@ -13,7 +13,7 @@
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
 #include "rtc_mpc/phase/locomotion_phase_manager.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "test_utils/g1_fixture.hpp"
 #include "test_utils/kinodynamic_ocp_fixture.hpp"
@@ -50,8 +50,8 @@
 namespace {
 
 namespace tu = rtc::mpc::test_utils;
+using rtc::mpc::ContactModeError;
 using rtc::mpc::FilteredCommand;
-using rtc::mpc::GaitSchedulerError;
 using rtc::mpc::LocomotionPhaseError;
 using rtc::mpc::LocomotionPhaseManager;
 using rtc::mpc::PhaseContext;
@@ -109,7 +109,7 @@ TEST_F(LocomotionPhaseManagerTest, LoadsTheShippedSections) {
   EXPECT_EQ(m.horizon_nodes(), tu::kKinoNodes);
   EXPECT_EQ(m.dt(), tu::kKinoDt);
   EXPECT_EQ(m.builder().n_nodes(), tu::kKinoNodes + 1);
-  EXPECT_EQ(m.scheduler().table().n_gaits, 3U);
+  EXPECT_EQ(m.contact_modes().table().n_gaits, 3U);
   EXPECT_EQ(m.CurrentPhaseId(), 0);
   EXPECT_EQ(m.CurrentPhaseName(), "stance");
   EXPECT_EQ(m.LastUpdateError(), LocomotionPhaseError::kNotInitialised) << "no Update yet";
@@ -172,13 +172,13 @@ TEST_F(LocomotionPhaseManagerTest, TheHorizonIsTheDirectlyBuiltOne) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
   ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
 
-  rtc::mpc::GaitScheduler scheduler;
+  rtc::mpc::ContactModeManager scheduler;
   rtc::mpc::StageReferenceBuilder builder;
   rtc::mpc::GaitTable table;
   ASSERT_EQ(
       rtc::mpc::LoadGaitTable(YAML::Load(tu::kShippedGaitYaml), tu::ShippedContactNames(), table),
       rtc::mpc::GaitTableError::kNoError);
-  ASSERT_EQ(scheduler.Init(table, tu::kKinoNodes * tu::kKinoDt), GaitSchedulerError::kNoError);
+  ASSERT_EQ(scheduler.Init(table, tu::kKinoNodes * tu::kKinoDt), ContactModeError::kNoError);
   rtc::mpc::ReferenceConfig ref;
   ASSERT_EQ(rtc::mpc::LoadReferenceConfig(YAML::Load(tu::kShippedReferenceYaml),
                                           tu::ActuatedJointNames(model_), ref),
@@ -210,7 +210,7 @@ TEST_F(LocomotionPhaseManagerTest, TheHorizonIsTheDirectlyBuiltOne) {
     std::int64_t index = 0;
     ASSERT_TRUE(rtc::mpc::NodeIndexAt(grid, times[i], index));
     ASSERT_EQ(scheduler.Advance(grid.Time(index), cmd, rtc::mpc::PlanarVelocity{}),
-              GaitSchedulerError::kNoError);
+              ContactModeError::kNoError);
     ASSERT_EQ(builder.Build(scheduler.View(), snap, cmd, grid, index), ReferenceError::kNoError);
 
     ASSERT_EQ(m.LastUpdateError(), LocomotionPhaseError::kNoError) << "t " << times[i];
@@ -268,7 +268,7 @@ TEST_F(LocomotionPhaseManagerTest, TheTickTimeIsQuantisedToTheNodeGrid) {
     bad += !(t0 == grid.Time(ctx.node_index));
     bad += !(t - t0 >= 0.0 && t - t0 < dt * (1.0 - 1e-12));
     bad += !(ctx.horizon_offset == t - t0);
-    bad += !(m.scheduler().schedule().t0 == t0);
+    bad += !(m.contact_modes().schedule().t0 == t0);
     for (std::uint32_t k = 0; k < ctx.horizon->n_stages; ++k) {
       bad += !(ctx.horizon->stages[k].time == grid.Time(ctx.node_index + k));
     }
@@ -488,7 +488,8 @@ TEST_F(LocomotionPhaseManagerTest, AGridNodeKeepsItsTimeAndModeFromTickToTick) {
       mode_changes_in_window += h.stages[k].mode != h.stages[k - 1].mode;
     }
     // From the tick after the walk's switch is committed the window only moves.
-    if (have_prev && m.scheduler().current_gait() == 2U && !m.scheduler().switch_pending()) {
+    if (have_prev && m.contact_modes().current_gait() == 2U &&
+        !m.contact_modes().switch_pending()) {
       const std::int64_t shift = index - prev_index;
       for (std::uint32_t k = 0; k + shift < h.n_stages; ++k) {
         const auto& was = prev.stages[k + static_cast<std::uint32_t>(shift)];
@@ -538,7 +539,7 @@ TEST_F(LocomotionPhaseManagerTest, ATickWithoutAReferenceGivesNoHorizon) {
   EXPECT_EQ(m.LastUpdateError(), LocomotionPhaseError::kReferenceBuildFailed);
   EXPECT_FALSE(m.command().valid);
   EXPECT_EQ(m.command().sequence, 0U);
-  EXPECT_EQ(m.scheduler().schedule().t0, 1.0) << "the scheduler advanced";
+  EXPECT_EQ(m.contact_modes().schedule().t0, 1.0) << "the scheduler advanced";
   EXPECT_EQ(ctx.ocp_type, "kinodynamic");
 
   m.SetCommand(WalkCommand());
@@ -702,31 +703,31 @@ TEST_F(LocomotionPhaseManagerTest, RequestsReachTheScheduler) {
   m.SetCommand(WalkCommand());
   const rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
   ASSERT_NE(Tick(m, snap, 5.0).horizon, nullptr);
-  EXPECT_TRUE(m.scheduler().policy_enabled());
+  EXPECT_TRUE(m.contact_modes().policy_enabled());
 
   m.SetPolicyEnabled(false);
-  EXPECT_FALSE(m.scheduler().policy_enabled());
+  EXPECT_FALSE(m.contact_modes().policy_enabled());
   m.SetPolicyEnabled(true);
-  EXPECT_TRUE(m.scheduler().policy_enabled());
+  EXPECT_TRUE(m.contact_modes().policy_enabled());
 
   // A forced gait: committed at the next tick (policy off), running after
   // its switch.
   m.ForcePhase(1);
-  EXPECT_FALSE(m.scheduler().policy_enabled());
+  EXPECT_FALSE(m.contact_modes().policy_enabled());
   ASSERT_NE(Tick(m, snap, 5.1).horizon, nullptr);
-  EXPECT_EQ(m.scheduler().target_gait(), 1U);
+  EXPECT_EQ(m.contact_modes().target_gait(), 1U);
   ASSERT_NE(Tick(m, snap, 8.0).horizon, nullptr);
   EXPECT_EQ(m.CurrentPhaseId(), 1);
   EXPECT_EQ(m.CurrentPhaseName(), "slow_walk");
   m.RequestGait(2);
   ASSERT_NE(Tick(m, snap, 8.1).horizon, nullptr);
-  EXPECT_EQ(m.scheduler().target_gait(), 2U);
+  EXPECT_EQ(m.contact_modes().target_gait(), 2U);
 
   // A reset re-anchors gait 0.
-  const std::uint64_t epoch = m.scheduler().schedule().epoch;
+  const std::uint64_t epoch = m.contact_modes().schedule().epoch;
   m.RequestReset();
   ASSERT_NE(Tick(m, snap, 8.2).horizon, nullptr);
-  EXPECT_GT(m.scheduler().schedule().epoch, epoch);
+  EXPECT_GT(m.contact_modes().schedule().epoch, epoch);
   EXPECT_EQ(m.CurrentPhaseId(), 0);
 
   m.ForcePhase(-1);  // dropped
@@ -762,7 +763,7 @@ TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfter
     const double t = plain.grid().Time(index);
     ASSERT_NE(Tick(plain, snap, t).horizon, nullptr);
     const std::uint32_t mode = plain.builder().active().stages[0].mode;
-    if (plain.scheduler().current_gait() == 2U && !plain.scheduler().switch_pending() &&
+    if (plain.contact_modes().current_gait() == 2U && !plain.contact_modes().switch_pending() &&
         mode == kFull && before != kFull) {
       break;
     }

@@ -11,7 +11,7 @@
 /// names to bits. Mode 0 (no contact, flight) is allowed.
 ///
 /// The table also carries the velocity thresholds of the automatic transition
-/// policy run by @ref GaitScheduler (the formulas are on @ref GaitTemplate).
+/// policy run by @ref ContactModeManager (the formulas are on @ref GaitTemplate).
 /// Gaits are ordered slowest first by `sequence`.
 ///
 /// YAML (`gait:`, every key required, an unknown key refused; units and
@@ -32,7 +32,7 @@
 /// axes (else the two would chatter — refused as a hysteresis inversion).
 ///
 /// Loading allocates (non-RT, configure time); the baked table is trivially
-/// copyable and the scheduler reads only its arrays.
+/// copyable and its readers use only its arrays.
 
 #include <yaml-cpp/yaml.h>
 
@@ -141,7 +141,7 @@ inline constexpr double kNodeStepTolerance = 1e-6;
 /// @brief Whether every contact event lands on a node of a grid of spacing `dt`
 ///        whose node the gait is first anchored at: every gait's
 ///        `switching_times` (the period included) and `switch_lead` are whole
-///        numbers of `dt` (within @ref kNodeStepTolerance). The scheduler
+///        numbers of `dt` (within @ref kNodeStepTolerance). The manager
 ///        anchors gait 0 at a node time and every later anchor at an event or at
 ///        `switch_lead` (plus a whole horizon) after a node, so this condition
 ///        keeps all of them on nodes. When it fails, a node takes the mode at its

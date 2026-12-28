@@ -1,5 +1,5 @@
 /// @file test_gait_schedule_alloc_gate.cpp
-/// @brief GaitScheduler runs on the MPC thread (SCHED_FIFO, RT path): from the
+/// @brief ContactModeManager runs on the MPC thread (SCHED_FIFO, RT path): from the
 ///        first Advance after Init on, it and the ContactSchedule helpers must
 ///        make no heap allocation. Two gates in this one TU: a C-level malloc
 ///        gate (sees allocations inside other libraries and this package's own
@@ -8,8 +8,8 @@
 ///
 /// malloc_gate.hpp may be included in exactly one translation unit per binary.
 #include "rtc_base/testing/malloc_gate.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "test_utils/alloc_counter.hpp"
 #include "test_utils/alloc_counter_overrides.hpp"
@@ -25,9 +25,9 @@
 
 namespace {
 
+using rtc::mpc::ContactModeError;
+using rtc::mpc::ContactModeManager;
 using rtc::mpc::FilteredCommand;
-using rtc::mpc::GaitScheduler;
-using rtc::mpc::GaitSchedulerError;
 using rtc::mpc::GaitTable;
 using rtc::mpc::GaitTableError;
 using rtc::mpc::PlanarVelocity;
@@ -83,8 +83,8 @@ TEST(GaitScheduleAllocGate, PositiveControlLibraryAllocationIsCounted) {
 TEST(GaitScheduleAllocGate, AdvanceAndTheScheduleHelpersAllocateNothing) {
   GaitTable table;
   ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(kYaml), kAbc, table), GaitTableError::kNoError);
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(table, 1.0), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
   const PlanarVelocity rest{};
 
   std::array<std::uint32_t, 21> nodes{};
@@ -106,7 +106,7 @@ TEST(GaitScheduleAllocGate, AdvanceAndTheScheduleHelpersAllocateNothing) {
       if (k == 300) {
         s.RequestGait(1);
       }
-      if (s.Advance(t, Cmd(v), t < 3.0 ? m : rest) != GaitSchedulerError::kNoError) {
+      if (s.Advance(t, Cmd(v), t < 3.0 ? m : rest) != ContactModeError::kNoError) {
         ADD_FAILURE() << "Advance failed at k = " << k;
         break;
       }
@@ -129,7 +129,7 @@ TEST(GaitScheduleAllocGate, AdvanceAndTheScheduleHelpersAllocateNothing) {
     sink += static_cast<std::uint32_t>(rtc::mpc::SwingIntervals(w, 0, swings));
     sink += rtc::mpc::SampleNodes(w, w.t0, 0.05, 20, nodes) ? nodes[3] : 0U;
     sink += rtc::mpc::SampleNodes(w, w.t0, 1.0, 20, nodes) ? 1U : 0U;  // refused: past t_end
-    sink += s.Advance(t - 1.0, Cmd(0.0), rest) == GaitSchedulerError::kTimeWentBack ? 1U : 0U;
+    sink += s.Advance(t - 1.0, Cmd(0.0), rest) == ContactModeError::kTimeWentBack ? 1U : 0U;
     malloc_count = gate.count();
   }
   AllocCounter::Disarm();
