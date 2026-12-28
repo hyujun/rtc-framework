@@ -10,8 +10,8 @@ state logs (the URDF's position limits against the joints' positions), and write
 rtc_tools.analysis.terrain_metrics' summary of each to
 ``<out>/terrain_report.json``: whether the robot stood before the command,
 whether it walked the script to its end (no fault, no fall over the support
-surface), where it failed if it did not, and the support-relative numbers of
-the walk. A run without a terrain record is read on the flat floor.
+surface, by the fall criterion run.json records), where it failed if it did
+not, and the support-relative numbers of the walk. A run without a terrain record is read on the flat floor.
 
 It reads any command script (walk_gate.py judges the walk script only) and
 judges nothing: one line per run, and exit 0 unless a run could not be read.
@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 from rtc_tools.analysis import (
+    fall_criterion as fc,
     locomotion_diag as ld,
     stance_metrics as sm,
     terrain_metrics,
@@ -110,6 +111,7 @@ def report(run: Path) -> dict:
             z_ref=float(note["z_ref"]),
             script=wm.run_script(note.get("script", "walk"), note),
             stop_window_s=float(note.get("stop_window", 3.0)),
+            fall=fc.FallCriterion.from_record(note.get("fall_criterion")),
             joint_logs=joint_logs(run),
             joint_limits=joint_limits(note),
         )
@@ -130,6 +132,8 @@ def line(r: dict) -> str:
         )
     elif r["completed"]:
         state = "COMPLETED"
+    elif r["completed"] is None:
+        state = "NOT JUDGED (to the end without a fault; the run's fall criterion is off)"
     else:
         f = r["failure"] or {}
         state = (

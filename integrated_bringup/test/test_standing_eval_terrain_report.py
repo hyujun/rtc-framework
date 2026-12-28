@@ -111,6 +111,19 @@ def test_each_run_is_read_on_its_own_terrain(tmp_path, capsys):
     assert "FAILED fault at 6.0" in lines[2] and "(plan loss)" in lines[2]
 
 
+def test_a_run_is_judged_by_the_fall_criterion_it_recorded(tmp_path, capsys):
+    run = make_run(tmp_path, 0, None)
+    note = json.loads((run / "run.json").read_text())
+    off = {"tilt_rad": None, "drop_m": None}
+    (run / "run.json").write_text(json.dumps({**note, "fall_criterion": off}))
+    make_run(tmp_path, 1, None)  # recorded before the key: every condition on
+    assert terrain_report.main([str(tmp_path)]) == 0
+    unjudged, judged = json.loads((tmp_path / "terrain_report.json").read_text())
+    assert unjudged["fallen"] is None and unjudged["completed"] is None
+    assert judged["fallen"] is False and judged["completed"] is True
+    assert "NOT JUDGED" in capsys.readouterr().out.splitlines()[0]
+
+
 def test_a_run_it_cannot_read_is_an_error_not_a_verdict(tmp_path, capsys):
     assert terrain_report.main([str(tmp_path)]) == 2  # no run at all
     run = make_run(tmp_path, 0, None)

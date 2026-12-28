@@ -141,6 +141,12 @@ a terrain is read by terrain_report.py; the stance windows count a fall over
 the support surface (stance_metrics), with or without a terrain. On a slope use
 ``--script forward``: the walk script's yaw step turns the heading against it.
 
+A run is judged fallen by rtc_tools.analysis.fall_criterion; ``--no-fall-tilt``
+and ``--no-fall-height`` leave one of its conditions out for a task that bends or
+lowers the body by design. run.json's ``fall_criterion`` records what was on,
+for a judge that reads the recording again; with both off nothing says the robot
+stayed up, so ``fallen`` is null and a gate on it fails.
+
 Each run's recorder CSV / JSON and the controller log session land in
 ``<out>/<arm>_<k>/``. Run it under ``repo_scripts/scripts/with_verify_hold.sh``
 so no build starts between runs, with the workspace environment sourced.
@@ -167,7 +173,7 @@ from pathlib import Path
 import yaml
 
 from integrated_bringup.stand_pose import stand_pose
-from rtc_tools.analysis import stance_metrics as sm, walk_metrics as wm
+from rtc_tools.analysis import fall_criterion as fc, stance_metrics as sm, walk_metrics as wm
 from rtc_tools.analysis.weight_overlay import WeightOverlayError, merge_overlay_files
 from rtc_tools.launch.cpu_shield import mpc_solver_threads
 from rtc_tools.validation import terrain_mjcf
@@ -983,7 +989,9 @@ def script_duration(arm: str, args: argparse.Namespace) -> float:
     return total
 
 
-def window_metrics(csv_path: Path, events: list[dict], z_ref: float) -> dict:
+def window_metrics(
+    csv_path: Path, events: list[dict], z_ref: float, fall: fc.FallCriterion | None = None
+) -> dict:
     """stance_metrics over the CSV between each window's start and end marks."""
     if not csv_path.is_file():
         return {}
@@ -1000,7 +1008,12 @@ def window_metrics(csv_path: Path, events: list[dict], z_ref: float) -> dict:
         inside = [s for s in samples if t_start <= s.t <= t_end]
         try:
             m = sm.compute(
-                inside, settle_s=0.0, force_threshold_n=5.0, z_ref=z_ref, support_ref=support_ref
+                inside,
+                settle_s=0.0,
+                force_threshold_n=5.0,
+                z_ref=z_ref,
+                fall=fall,
+                support_ref=support_ref,
             )
         except ValueError as e:
             out[name] = {"error": str(e)}
@@ -1178,6 +1191,7 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
         + args.launch_arg
     )
     lockstep = args.mpc_sync == "lockstep"
+    fall = fc.from_args(args)
     wall = 1.0
     if args.rtf:
         extra.append(f"max_rtf:={args.rtf}")
@@ -1191,6 +1205,7 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
         "z_ref": args.z_ref,
         "stop_window": args.stop_window,
         "stop_hold": args.stop_hold,
+        "fall_criterion": fall.to_record(),
         "source": args.source,
         "script": args.script,
         "cmd_start_s": cmd_start_s(args) if arm in WALK_ARMS else None,
@@ -1266,6 +1281,7 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
                 "0",
                 "--z-ref",
                 str(args.z_ref),
+                *fall.to_args(),
                 "--start-now",
                 "--csv",
                 str(out / "stance.csv"),
@@ -1309,7 +1325,9 @@ def run_once(arm: str, k: int, args: argparse.Namespace) -> dict:
                             note["recorder_rc"] = stop_group(recorder)
                 if arm in WALK_ARMS:
                     note["twist_events"] = read_events(out / "twist.log")
-                note["windows"] = window_metrics(out / "stance.csv", note["events"], args.z_ref)
+                note["windows"] = window_metrics(
+                    out / "stance.csv", note["events"], args.z_ref, fall
+                )
             else:
                 rec = sh(
                     recorder_cmd,
@@ -1541,6 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--sensor-topic", default="/g1/sim_sensors")
     p.add_argument("--z-ref", type=float, default=0.764431)
+    fc.add_arguments(p)
     p.add_argument("--settle", type=float, default=2.0)
     p.add_argument("--lead", type=float, default=1.0)
     p.add_argument("--duration", type=float, default=10.0)

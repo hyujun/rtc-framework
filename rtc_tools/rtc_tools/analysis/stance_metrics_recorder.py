@@ -55,7 +55,7 @@ from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Float64
 
 from rtc_msgs.msg import JointCommand, SimSensorState
-from rtc_tools.analysis import stance_metrics as sm
+from rtc_tools.analysis import fall_criterion as fc, stance_metrics as sm
 from rtc_tools.analysis.ros_stop import StopFlag, spin_until_stopped, stop_handlers
 
 CONTACT_FORCE_OFFSET = 1  # <contact data="found force ..."> → force at values[1:4]
@@ -229,6 +229,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--settle", type=float, default=1.0, help="window opens after this [s]")
     parser.add_argument("--force-threshold", type=float, default=5.0, help="load floor [N]")
     parser.add_argument("--z-ref", type=float, default=None, help="height reference [m]")
+    fc.add_arguments(parser)
     parser.add_argument("--csv", type=Path, required=True, help="where the samples go")
     parser.add_argument(
         "--wait-timeout",
@@ -283,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     if not samples:
         print("error: no samples recorded", file=sys.stderr)
         return 1
+    fall = fc.from_args(args)
     sm.write_csv(args.csv, samples, len(args.foot_pos), sim_ts if args.sim_time_topic else None)
     try:
         metrics = sm.compute(
@@ -290,11 +292,12 @@ def main(argv: list[str] | None = None) -> int:
             settle_s=args.settle,
             force_threshold_n=args.force_threshold,
             z_ref=args.z_ref,
+            fall=fall,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    record = asdict(metrics)
+    record = {**asdict(metrics), "fall_criterion": fall.to_record()}
     if args.sim_time_topic:
         record.update(
             sim_time_topic=args.sim_time_topic,

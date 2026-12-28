@@ -289,9 +289,9 @@ ros2 run rtc_tools analyze_vision_lane <prefix>
 
 부동 베이스 로봇이 servo PD 로 서 있는 동안의 네 지표 — `stance_hold_s` · `foot_slip_max` [m] · `base_height_dev_max` [m] · `base_tilt_max` [rad] — 와 모든 발이 내내 하중을 받았는지 (`steps_without_all_feet`) 를 sim 의 `rtc_msgs/SimSensorState` 토픽에서 잰다. 센서 이름은 전부 인자다 (base 의 framepos · framequat, 발마다 framepos 하나와 `<contact>` 센서 하나 — contact 의 `force` 는 values 1..3, `--contact-sign -1` 이 발이 바닥을 누르는 힘을 양수로 만든다). 문턱은 이 도구에 없다 — 이슈가 정한 수치에 JSON 을 대 본다.
 
-서 있었는지는 세 값이 더 말한다: base 의 xy 이동 `base_pos_drift_max` [m], `fallen` (창 안 어느 샘플이든 base 가 z_ref − 0.30 m 아래이거나 tilt 가 0.50 rad 를 넘음 — `compute()` 인자로 바꾼다), 그 첫 샘플까지의 `time_to_fall_s` (안 넘어지면 `null`).
+넘어짐은 `base_pos_drift_max` · `base_drop_max` (z_ref 아래로 내려간 최대) [m] · `fallen` · `time_to_fall_s` 가 말한다. **넘어짐의 정의와 값은 `rtc_tools.analysis.fall_criterion` 한 곳**이다 (base 기울기 · 높이; fault 는 따로 센다). 몸을 굽히는 작업은 `--no-fall-tilt`, 낮추는 작업은 `--no-fall-height` 로 조건을 끈다 — JSON 의 `fall_criterion` 에 남고, 둘 다 끄면 `fallen` 은 `null` (판정 안 함).
 
-`fallen` 의 높이는 **지지면 기준**이다: 하중 실린 발들의 높이가 녹화 시작에서 움직인 만큼을 base z 에서 뺀다 (경사 · 단을 내려간 로봇은 넘어진 것이 아니다; 일부만 넘길 때는 `support_ref`). 평평하지 않은 바닥의 run 은 `terrain_metrics` 가 읽는다 (정의는 모듈 docstring).
+높이는 **지지면 기준**이다: 하중 실린 발의 높이 변화를 base z 에서 뺀다 (일부만 넘길 때 `support_ref`). 평평하지 않은 바닥의 run 은 `terrain_metrics` 가 읽는다.
 
 ```bash
 # 컨트롤러의 첫 pd_feedforward 명령에서 11 s 를 녹음하고 (모드 전환 transient 는 창 밖), 1 s 뒤부터 10 s 를 잰다

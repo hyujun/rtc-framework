@@ -6,12 +6,16 @@ script — the recorder's samples (base, feet, loads), the controller's log and
 the truth log — against the run's terrain
 (:mod:`rtc_tools.validation.terrain_mjcf`) and says:
 
-* ``stand``     — whether the robot stood before the command (upright by the
-  fall's own definition, every foot loaded, the base within ``stand_move_m``
-  of where the window opened). A robot that cannot stand on a terrain did not
-  walk on it — and one already lying still has not stood;
+* ``stand``     — whether the robot stood before the command (upright: the
+  base within ``stand_tilt_rad`` of vertical and no fallen one's height; every
+  foot loaded; the base within ``stand_move_m`` of where the window opened).
+  The run's own fall criterion does not loosen this. A robot that cannot
+  stand on a terrain did not walk on it — and one already lying still has not
+  stood;
 * ``completed`` — no fault latched, no fall (over the support surface,
-  :mod:`rtc_tools.analysis.stance_metrics`), recorded to the script's end;
+  :mod:`rtc_tools.analysis.fall_criterion`), recorded to the script's end.
+  ``None`` when nothing else ended the run and its criterion judges no fall
+  (``fallen`` is ``None`` then);
 * ``failure``   — for a run that did not complete: what came first (a fault or
   a fall), when after the command's start, how far the base had gone, how far
   the support had risen and the terrain's height under the base;
@@ -50,7 +54,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from rtc_tools.analysis import stance_metrics as sm, walk_metrics as wm
+from rtc_tools.analysis import fall_criterion as fc, stance_metrics as sm, walk_metrics as wm
 from rtc_tools.analysis.locomotion_diag import FAULT_CAUSE_NAMES
 from rtc_tools.validation.terrain_mjcf import Terrain, height_at
 
@@ -184,9 +188,9 @@ def summarise(
     stop_window_s: float = 3.0,
     stand_s: float = 2.0,
     stand_move_m: float = 0.005,
+    stand_tilt_rad: float = 0.50,
     force_threshold_n: float = 5.0,
-    fall_height_m: float = 0.30,
-    fall_tilt_rad: float = 0.50,
+    fall: fc.FallCriterion | None = None,
     contact_on: float = 0.05,
     contact_off: float = 0.02,
     edge_window_s: float = 0.2,
@@ -202,7 +206,9 @@ def summarise(
     joint position logs on the controller log's clock (``t_relative_s`` and
     ``actual_pos_<joint>`` columns) and `joint_limits` the joints' position
     limits [rad or m]; without both there is no ``joint_limit_margin``.
+    `fall` is what the run is judged fallen on (default: every condition on).
     """
+    fall = fc.FallCriterion() if fall is None else fall
     if not samples:
         return {"error": "no recorder samples"}
     t = np.asarray([s.t for s in samples] if sim_t is None else sim_t, dtype=float)
@@ -239,7 +245,7 @@ def summarise(
     moved = float(np.linalg.norm(pos[win] - pos[first], axis=1).max())
     all_loaded = bool(loaded[win].all())
     upright = bool(
-        ((over_support[win] >= z_ref - fall_height_m) & (tilt[win] <= fall_tilt_rad)).all()
+        ((over_support[win] >= z_ref - fc.FALL_DROP_M) & (tilt[win] <= stand_tilt_rad)).all()
     )
     base_ref = float(np.median(over_support[win]))
     foot_ref = np.asarray(
@@ -276,10 +282,10 @@ def summarise(
     t_diag = diag["t_relative_s"] + (start_sim - float(diag["t_relative_s"][moving[0]]))
 
     # What ended the run, if anything did.
-    fell = np.flatnonzero(
-        (t >= start_sim) & ((over_support < z_ref - fall_height_m) | (tilt > fall_tilt_rad))
-    )
-    t_fall = float(t[fell[0]]) if fell.size else None
+    t_fall = None
+    if fall.judged:
+        fell = np.flatnonzero((t >= start_sim) & fall.fell(z_ref - over_support, tilt))
+        t_fall = float(t[fell[0]]) if fell.size else None
     latched = np.flatnonzero((t_diag >= start_sim) & (diag["fault_latched"] > 0.5))
     t_fault = float(t_diag[latched[0]]) if latched.size else None
     cause = None
@@ -293,9 +299,11 @@ def summarise(
     recorded_to_end = bool(t[-1] >= end - 0.5)
     out["fault"] = t_fault is not None
     out["fault_cause"] = cause
-    out["fallen"] = t_fall is not None
+    out["fall_criterion"] = fall.to_record()
+    out["fallen"] = t_fall is not None if fall.judged else None
     out["recorded_to_end"] = recorded_to_end
-    out["completed"] = t_fault is None and t_fall is None and recorded_to_end
+    whole = t_fault is None and t_fall is None and recorded_to_end
+    out["completed"] = None if whole and not fall.judged else whole
     failed_at = min((x for x in (t_fault, t_fall) if x is not None), default=None)
     origin = pos[int(np.flatnonzero(t >= start_sim)[0])] if (t >= start_sim).any() else pos[-1]
 

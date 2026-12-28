@@ -15,22 +15,22 @@ plus whether every foot carried load throughout (``steps_without_all_feet``,
 the count of samples where some foot's normal load was at or under the
 threshold).
 
-Three more say whether the robot stayed where it stood and stayed up:
+Four more say whether the robot stayed where it stood and stayed up:
 
 * ``base_pos_drift_max``   — the largest xy excursion of the base from the
   window's first sample [m],
-* ``fallen``               — whether any sample in the window had the base under
-  ``z_ref − fall_height_m`` or tilted past ``fall_tilt_rad`` (defaults 0.30 m
-  and 0.50 rad — a robot that far down has fallen, whatever its servos do).
-  This one is a definition, not a gate: it says what "fell" means. Its height
+* ``base_drop_max``        — the furthest the base came under ``z_ref`` [m]. The
+  height is taken **over the support surface**: the base z less how far the
+  support height (:func:`support_rise`) has moved since the recording's first
+  loaded sample, so a robot that walked down a slope or off a step has not
+  sunk, and one whose feet stayed at one height is read on its base z as it is,
+* ``fallen``               — whether any sample in the window is a fallen one by
+  :mod:`rtc_tools.analysis.fall_criterion` (the definition, and its values);
+  ``None`` when the criterion has every condition off — not judged. Its height
   half needs an absolute ``z_ref`` — against the window's first sample, a robot
-  that sank during the settle time starts the window already down. The height
-  is taken **over the support surface**: the base z less how far the support
-  height (:func:`support_rise`) has moved since the recording's first loaded
-  sample, so a robot that walked down a slope or off a step has not fallen,
-  and one whose feet stayed at one height is judged on its base z as it is,
+  that sank during the settle time starts the window already down,
 * ``time_to_fall_s``       — from the window's first sample to the first fallen
-  one, ``None`` when it did not fall.
+  one, ``None`` when there is none (``fallen`` says which).
 
 The gate thresholds are not here: this module measures, the caller judges
 (the Sprint Contract numbers live with the issue that set them). A non-finite
@@ -76,6 +76,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from rtc_tools.analysis import fall_criterion as fc
+
 BASE_COLUMNS = ("t", "px", "py", "pz", "qw", "qx", "qy", "qz")
 FOOT_FIELDS = ("x", "y", "z", "load")
 
@@ -110,8 +112,9 @@ class StanceMetrics:
     sample_dt_median_s: float  # 0 when the window has one sample
     sample_gap_max_s: float  # 0 when the window has one sample
     base_pos_drift_max: float
-    fallen: bool
-    time_to_fall_s: float | None  # None when it did not fall
+    base_drop_max: float  # under z_ref, over the support surface; 0 = never under
+    fallen: bool | None  # None: not judged (the fall criterion has every condition off)
+    time_to_fall_s: float | None  # None when it did not fall or is not judged
 
 
 def tilt_rad(quat: Sequence[float]) -> float:
@@ -175,12 +178,12 @@ def compute(
     settle_s: float,
     force_threshold_n: float,
     z_ref: float | None = None,
-    fall_height_m: float = 0.30,
-    fall_tilt_rad: float = 0.50,
+    fall: fc.FallCriterion | None = None,
     support_ref: float | None = None,
 ) -> StanceMetrics:
     """Metrics over the samples whose ``t − t_first >= settle_s``.
 
+    `fall` is what the run is judged fallen on (default: every condition on).
     `support_ref` is the support height the fall's height half counts from
     (module docstring): give :func:`support_reference` of the whole recording
     when `samples` is a part of it; the default takes it from `samples`.
@@ -189,6 +192,7 @@ def compute(
     its settle time has measured nothing, and a zero metric would read as a
     pass.
     """
+    fall = fc.FallCriterion() if fall is None else fall
     rows = list(samples)
     if not rows:
         raise ValueError("no samples")
@@ -211,6 +215,7 @@ def compute(
     tilt_max = 0.0
     without_all = 0
     drift_max = 0.0
+    drop_max = 0.0
     time_to_fall = None
     for s, risen in zip(window, rise, strict=True):
         if len(s.feet) != num_feet or len(s.loads) != num_feet:
@@ -223,9 +228,9 @@ def compute(
         tilt = tilt_rad(s.quat)
         tilt_max = max(tilt_max, tilt)
         drift_max = max(drift_max, math.hypot(s.pos[0] - first.pos[0], s.pos[1] - first.pos[1]))
-        if time_to_fall is None and (
-            s.pos[2] - risen < ref_z - fall_height_m or tilt > fall_tilt_rad
-        ):
+        drop = ref_z - (s.pos[2] - risen)
+        drop_max = max(drop_max, drop)
+        if time_to_fall is None and fall.judged and fall.fell(drop, tilt):
             time_to_fall = s.t - first.t
         if not all(load > force_threshold_n for load in s.loads):
             without_all += 1
@@ -242,7 +247,8 @@ def compute(
         sample_dt_median_s=gaps[len(gaps) // 2] if gaps else 0.0,
         sample_gap_max_s=gaps[-1] if gaps else 0.0,
         base_pos_drift_max=drift_max,
-        fallen=time_to_fall is not None,
+        base_drop_max=drop_max,
+        fallen=time_to_fall is not None if fall.judged else None,
         time_to_fall_s=time_to_fall,
     )
 
@@ -315,18 +321,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--z-ref", type=float, default=None, help="height reference [m]; default = window's first"
     )
+    fc.add_arguments(parser)
     args = parser.parse_args(argv)
+    fall = fc.from_args(args)
     try:
         metrics = compute(
             read_csv(args.csv),
             settle_s=args.settle,
             force_threshold_n=args.force_threshold,
             z_ref=args.z_ref,
+            fall=fall,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(asdict(metrics), indent=2))
+    print(json.dumps({**asdict(metrics), "fall_criterion": fall.to_record()}, indent=2))
     return 0
 
 
