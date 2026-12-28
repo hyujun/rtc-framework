@@ -11,6 +11,7 @@ import math
 
 import pytest
 
+from rtc_tools.analysis.fall_criterion import FallCriterion
 from rtc_tools.analysis.stance_metrics import (
     Sample,
     columns,
@@ -144,17 +145,26 @@ def test_falling_is_dropping_past_the_height_or_tilting_past_the_angle():
     # 0.29 m down is a deep squat, not a fall.
     rows = [Sample(s.t, (0.0, 0.0, Z0 - 0.29), s.quat, s.feet, s.loads) for s in standing(1000)]
     assert compute(rows, settle_s=0.5, force_threshold_n=5.0, z_ref=Z0).fallen is False
-    # Tilted 0.6 rad (pitch about y) from sample 900.
-    q = (math.cos(0.3), 0.0, math.sin(0.3), 0.0)
-    rows = standing(1000)
-    for i in range(900, 1000):
-        s = rows[i]
-        rows[i] = Sample(s.t, s.pos, q, s.feet, s.loads)
-    m = compute(rows, settle_s=0.5, force_threshold_n=5.0)
+
+    # Tilted past the angle (pitch about y) from sample 900; short of it is a lean.
+    def pitched(deg):
+        half = math.radians(deg) / 2.0
+        q = (math.cos(half), 0.0, math.sin(half), 0.0)
+        rows = standing(1000)
+        return rows[:900] + [Sample(s.t, s.pos, q, s.feet, s.loads) for s in rows[900:]]
+
+    m = compute(pitched(61.0), settle_s=0.5, force_threshold_n=5.0)
     assert m.fallen is True
     assert m.time_to_fall_s == pytest.approx((900 - 250) * DT, abs=1e-9)
-    # The thresholds are the caller's to move.
-    assert compute(rows, settle_s=0.5, force_threshold_n=5.0, fall_tilt_rad=0.7).fallen is False
+    assert compute(pitched(37.0), settle_s=0.5, force_threshold_n=5.0).fallen is False
+    # A condition left out does not judge, but what it would read is still measured.
+    m = compute(
+        pitched(61.0), settle_s=0.5, force_threshold_n=5.0, fall=FallCriterion(tilt_rad=None)
+    )
+    assert m.fallen is False and m.base_tilt_max == pytest.approx(math.radians(61.0))
+    off = FallCriterion(tilt_rad=None, drop_m=None)
+    m = compute(pitched(61.0), settle_s=0.5, force_threshold_n=5.0, fall=off)
+    assert m.fallen is None and m.time_to_fall_s is None
 
 
 def on_terrain(n, drop_of, sink_of=lambda i: 0.0, loads_of=lambda i: (LOAD, LOAD)):
