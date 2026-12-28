@@ -268,7 +268,7 @@ void MPCSolutionManager::WriteState(const Eigen::Ref<const Eigen::VectorXd>& q,
   snap.model_epoch = model_epoch_.load(std::memory_order_acquire);
   snap.state_epoch = state_epoch_.load(std::memory_order_acquire);
   snap.contact_mask = contact_mask_;
-  snap.support_extension_s = support_extension_s_;
+  snap.contacts = contact_facts_;
   snap.valid = true;
   state_lock_.Store(snap);
 }
@@ -372,6 +372,8 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
   out.state_epoch = s.state_epoch;
   out.schedule_id = s.schedule_id;
   out.schedule_epoch = s.schedule_epoch;
+  out.schedule_revision = s.schedule_revision;
+  out.landing_support_s = s.landing_support_s;
   out.solve_duration_ns = s.solve_duration_ns;
   out.converged = s.converged;
   out.iterations = s.iterations;

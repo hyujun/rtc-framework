@@ -510,10 +510,14 @@ void LocomotionController::LogMpcTick() noexcept {
 
 void LocomotionController::WriteMpcState() noexcept {
   mpc_manager_.SetContactMask(contact_mask_);
-  // support_hold (header): how much longer the support is to be.
-  const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
-  mpc_manager_.SetSupportExtension(
-      contact_observer_ ? static_cast<double>(contact_gate_.ExtendTicks()) * tick_s : 0.0);
+  mpc::ContactFacts facts;
+  if (contact_observer_) {
+    facts = contact_gate_.Facts(static_cast<double>(tick_dt_ns_) * 1e-9);
+  }
+  // Idle follows no plan, whatever it sampled.
+  facts.schedule_revision =
+      wbc_ref_.valid && ref_source_ != ReferenceSource::kIdle ? wbc_ref_.schedule_revision : 0;
+  mpc_manager_.SetContactFacts(facts);
   mpc_manager_.WriteState(qp_state_.q, qp_state_.v, mpc_t_ns_, measured_.sequence);
 }
 
@@ -925,13 +929,15 @@ void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept 
     WriteContactSet(planned);
     return;
   }
-  if (cfg_.contact_observation.support_hold.enabled && phase_ != nullptr) {
-    const int gait = phase_->CurrentPhaseId();
-    contact_gate_.SetPlannedSupport(gait >= 0 && static_cast<std::size_t>(gait) <
-                                                     gait_support_ticks_.size()
-                                        ? gait_support_ticks_[static_cast<std::size_t>(gait)]
-                                        : 0);
-  }
+  // Whole ticks, rounded down: the plan's own lift-off comes within a tick of
+  // its support's end and is not to be held. A value that is no support's
+  // (not finite, over an hour) holds nothing.
+  constexpr double kMaxSupportS = 3600.0;
+  const double support_s = wbc_ref_.landing_support_s;
+  const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
+  contact_gate_.SetPlannedSupport(support_s > 0.0 && support_s < kMaxSupportS
+                                      ? static_cast<int>(std::floor(support_s / tick_s + 1e-6))
+                                      : 0);
   // The observation meets the plan before the gate (contact_gate.hpp).
   const locomotion::ContactGateOutput g = contact_gate_.Step(
       planned, locomotion::ObservationForGate(contact_obs_, planned, contact_gate_,

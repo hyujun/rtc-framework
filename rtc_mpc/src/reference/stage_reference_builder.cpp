@@ -957,6 +957,8 @@ ReferenceError StageReferenceBuilder::BuildImpl(const ScheduleView& view,
   out.reference_id = slots_[active_]->reference_id + 1;
   out.schedule_id = schedule.schedule_id;
   out.schedule_epoch = schedule.epoch;
+  out.schedule_revision = view.revision;
+  out.landing_support_s = view.landing_support;
   out.observation_sequence = snapshot.sequence;
   out.command_sequence = cmd.sequence;
   out.n_stages = static_cast<std::uint32_t>(n_nodes_);

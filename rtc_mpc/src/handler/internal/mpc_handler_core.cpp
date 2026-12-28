@@ -745,6 +745,8 @@ void MPCHandlerCore::PackSolution(const OCPHandlerBase& ocp, const PhaseContext&
   const HorizonReference* horizon = ctx.horizon;
   out.schedule_id = horizon != nullptr ? horizon->schedule_id : 0;
   out.schedule_epoch = horizon != nullptr ? horizon->schedule_epoch : 0;
+  out.schedule_revision = horizon != nullptr ? horizon->schedule_revision : 0;
+  out.landing_support_s = horizon != nullptr ? horizon->landing_support_s : 0.0;
   for (std::size_t k = 0; k < out.node_mode.size(); ++k) {
     out.node_mode[k] =
         (horizon != nullptr && k <= H && k < horizon->n_stages) ? horizon->stages[k].mode : 0U;

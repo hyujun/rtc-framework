@@ -43,6 +43,10 @@
 ///    total adds nothing. A switch replaced or cancelled at the touch-down that
 ///    starts a stretched support keeps the stretch.
 ///
+/// Each edit, and each start, counts one up in the **revision**
+/// (`ScheduleView::revision`): two windows of one revision are two views of the
+/// same events, the later one further along.
+///
 /// `kCapacity` cannot occur after a successful Init (the Init bound).
 
 #include "rtc_mpc/reference/command_filter.hpp"
@@ -181,6 +185,9 @@ class ContactModeManager {
   /// Every event after phase `i`, and the tilings they come from, `delay_s` later.
   void Delay(std::size_t i, double delay_s) noexcept;
   [[nodiscard]] std::size_t PhaseAt(double t) const noexcept;
+  /// The full support @ref StretchSupport works on at `t`, in a window that ends
+  /// at `end`; `n_phases_` when there is none.
+  [[nodiscard]] std::size_t LandingAt(double t, double end) const noexcept;
   [[nodiscard]] bool Commit(std::uint32_t gait, double t) noexcept;
   [[nodiscard]] double SwitchTime(double t_r) const noexcept;
   [[nodiscard]] bool Read(double t, ContactSchedule& out) const noexcept;
@@ -205,6 +212,7 @@ class ContactModeManager {
   double last_commit_{0.0};
   double last_t_{0.0};
   std::uint64_t epoch_{0};
+  std::uint64_t revision_{0};  ///< keeps counting across Init, as the epoch
   bool initialized_{false};
 
   std::atomic<std::int64_t> requested_gait_{-1};

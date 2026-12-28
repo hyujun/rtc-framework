@@ -12,6 +12,7 @@
 /// sized by the capacity constants, and the **actual** sizes of a solve travel
 /// inside each struct.
 
+#include "rtc_mpc/types/contact_facts.hpp"
 #include "rtc_urdf_bridge/free_flyer_dims.hpp"
 
 #include <algorithm>
@@ -131,6 +132,11 @@ struct MPCSolution {
   /// and its gait commit count (`schedule_epoch`); 0 for an OCP without one.
   uint64_t schedule_id{0};
   uint64_t schedule_epoch{0};
+  /// The edits of the contact timing up to that schedule, and the planned full
+  /// support after its touch-down under way or, without one, the next
+  /// (`HorizonReference::schedule_revision` / `landing_support_s`); 0 without one.
+  uint64_t schedule_revision{0};
+  double landing_support_s{0.0};  ///< [s]
   SolverStatus status{SolverStatus::kOk};
   ResidualSummary residuals{};
   /// [ns] the tick time the solve ran at minus the time of its node 0. The
@@ -215,9 +221,8 @@ constexpr void MarkSolved(MPCSolution& sol, bool converged) noexcept {
 /// reset or a change of state source), `source_sequence` is the caller's own
 /// sequence of the observation (0 when it has none), `contact_mask` is one
 /// bit per contact frame in the model handler's frame order (no left/right
-/// semantics here — ARCH-1). `support_extension_s` is how much longer than planned the full support
-/// after the touch-down under way, or the next one, is to be (the RT side measured or expects a
-/// late touch-down; 0 = as planned): the touch-down keeps its time.
+/// semantics here — ARCH-1). `contacts` is what the RT side saw of the
+/// touch-downs (@ref ContactFacts); what follows for the schedule is the MPC side's to say.
 struct MPCStateSnapshot {
   std::array<double, kMaxNq> q{};
   std::array<double, kMaxNv> v{};
@@ -227,7 +232,7 @@ struct MPCStateSnapshot {
   uint32_t model_epoch{0};
   uint32_t state_epoch{0};
   uint32_t contact_mask{0};
-  double support_extension_s{0.0};  ///< [s] (above)
+  ContactFacts contacts{};
   int nq{0};
   int nv{0};
   bool valid{false};  ///< false until the RT side has stored a state
