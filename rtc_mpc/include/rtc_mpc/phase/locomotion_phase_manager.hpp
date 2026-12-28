@@ -17,18 +17,7 @@
 ///     is within 0.5 ns before it — `t` and the node times are rounded
 ///     apart, and a tick time of whole nanoseconds that close to a node is
 ///     on it — so the horizon moves in whole nodes whatever the MPC period;
-///  3. the gait clock's hold: the snapshot's `schedule_delay_s` since
-///     counting began, in whole nodes (rounded down: an event moved by it
-///     never lands after the time the hold was counted to, so a contact the
-///     RT side already holds is not opened again); what it gained since the
-///     last `Update` goes to `GaitScheduler::ShiftClock`. Counting begins at
-///     the first `Update` after `Load` or a `RequestReset`, and goes on from
-///     where the hold is when it went down (the RT side's count started anew).
-///     An `Update` that sees the hold as the last one did (no wait since)
-///     drops its part short of a node: carried on, a later wait would move
-///     its touch-down past the time it waited. The RT side holds that part
-///     itself (its support hold). A hold not finite is skipped;
-///  3b. the support extension: the snapshot's `support_extension_s` in whole
+///  3. the support extension: the snapshot's `support_extension_s` in whole
 ///     nodes, rounded up, goes to `GaitScheduler::StretchSupport` at `t_q` —
 ///     the full support after the touch-down under way, or the next one, is
 ///     that much longer, its touch-down unmoved. 0 or not finite: none;
@@ -186,7 +175,6 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        scheduler's and read after its `Advance`, so it is never late.
   void RequestReset() noexcept {
     forget_levels_.store(true, std::memory_order_release);
-    rebase_hold_.store(true, std::memory_order_release);
     scheduler_.RequestReset();
   }
 
@@ -227,11 +215,7 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   /// @return the grid index of the last successful `Update`'s node 0.
   [[nodiscard]] std::int64_t node_index() const noexcept { return node_index_; }
 
-  /// @return the whole nodes the gait clock has been held by (step 3) since
-  ///        the hold was last counted anew.
-  [[nodiscard]] std::int64_t held_nodes() const noexcept { return hold_applied_nodes_; }
-
-  /// @return the whole nodes full supports were stretched by (step 3b), since
+  /// @return the whole nodes full supports were stretched by (step 3), since
   ///        `Load`.
   [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
 
@@ -267,16 +251,10 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   std::int64_t node_index_{0};
   bool anchored_{false};  ///< the grid's anchor is set (first Update after Load)
   bool initialised_{false};
-  // The gait clock's hold (file comment, step 3).
-  double hold_base_s_{0.0};             ///< [s] the snapshot's hold where counting began
-  double hold_last_s_{0.0};             ///< [s] the snapshot's hold at the last Update
-  std::int64_t hold_applied_nodes_{0};  ///< given to the scheduler since then
-  std::int64_t stretched_nodes_{0};     ///< step 3b, since Load
-  bool hold_known_{false};              ///< counting has begun (first Update after Load)
+  std::int64_t stretched_nodes_{0};  ///< step 3, since Load
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};
-  std::atomic<bool> rebase_hold_{false};  ///< RequestReset: count the hold anew
   std::atomic<int> last_update_error_{static_cast<int>(LocomotionPhaseError::kNotInitialised)};
 };
 

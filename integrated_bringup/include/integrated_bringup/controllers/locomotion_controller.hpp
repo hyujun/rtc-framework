@@ -451,19 +451,16 @@ struct LocomotionContactResidualConfig {
 /// `contact_observation:` (header). Every key is required once the section is
 /// there; `source: none` reads the rest and uses none of it.
 /// @brief `contact_observation.support_hold` — a touch-down that came late does
-/// not shorten the support after it (#1300 S3-4b, contact_gate.hpp). While a
-/// contact waits for its load (`late`), the gait clock is held: the MPC runs
-/// the gait that much later (in whole nodes, MPCStateSnapshot::schedule_delay_s),
-/// and a contact the plan opens meanwhile, or before the planned support has
-/// run from the touch-down, stays closed. A wait longer than `hold_max_s`
-/// stops the hold (counted). Off (the default, or no section): the plan's clock.
-/// `stretch_plan` (#1300 S3-5): the clock is not held — the MPC lengthens the
-/// support after the late touch-down, or the next expected one, and leaves the
-/// touch-down where it is (MPCStateSnapshot::support_extension_s).
+/// not shorten the support after it (#1300, contact_gate.hpp): the MPC lengthens
+/// the support after the late touch-down, or the next expected one, and leaves
+/// the touch-down where it is (MPCStateSnapshot::support_extension_s). A contact
+/// the plan opens while another waits for its load, or before the planned
+/// support has run from the touch-down, stays closed; a wait longer than
+/// `hold_max_s` ends that (counted). Off (the default, or no section): the
+/// plan's schedule as it is.
 struct LocomotionSupportHoldConfig {
   bool enabled{false};
-  double hold_max_s{0.0};  ///< > 0 [s], the longest wait the clock is held for
-  bool stretch_plan{false};
+  double hold_max_s{0.0};  ///< > 0 [s], the longest wait made up for
 };
 
 struct LocomotionContactObservationConfig {
@@ -1093,7 +1090,7 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// The observed contact (header): null observer = off.
   std::unique_ptr<locomotion::ContactObserver> contact_observer_;
   locomotion::ContactGate contact_gate_;
-  /// support_hold.stretch_plan: per gait, its support after a touch-down [ticks].
+  /// support_hold: per gait, its support after a touch-down [ticks].
   std::array<int, rtc::mpc::kMaxGaits> gait_support_ticks_{};
   locomotion::ContactObservation contact_obs_{};  ///< this tick's
   std::uint64_t rejected_plan_id_{0};

@@ -42,13 +42,6 @@
 /// Tiling: phase j of tile k starts at `anchor + k·T + switching_time[j]`
 /// (integer tile index, no accumulated sums).
 ///
-/// @ref ShiftClock runs the gait later by a given time from the next Advance on:
-/// every event still to come — of the running gait, and the pending switch
-/// with its target's tiling — moves by it, as does the time the running gait
-/// took over (@ref SwingStart's floor). It is how a touch-down that came late
-/// keeps the support that follows it as long as planned (the caller holds
-/// the clock while it waits).
-///
 /// @ref StretchSupport makes one full support longer and leaves the touch-down
 /// that starts it where it is: the gait's own time stands still for the added
 /// time from just after that touch-down on (or from `t`, when it has passed),
@@ -125,11 +118,6 @@ class GaitScheduler {
                                            const PlanarVelocity& measured) noexcept;
 
   [[nodiscard]] const ContactSchedule& schedule() const noexcept { return schedule_; }
-
-  /// @brief Owner thread: run the gait `delay_s` later (file comment), seen by
-  ///        the accessors at once and by the window at the next Advance. A
-  ///        delay not finite or ≤ 0, or nothing anchored yet, changes nothing.
-  void ShiftClock(double delay_s) noexcept;
 
   /// @brief Owner thread, before the Advance at `t`: the full support under way
   ///        at `t`, or the next one (file comment), is `total_s` longer than the
@@ -222,7 +210,7 @@ class GaitScheduler {
   std::size_t taken_phase_{0};
   double taken_start_{0.0};
   bool entry_landing_{false};  ///< that phase started with a touch-down
-  bool moved_{false};          ///< a shift or a stretch moved the tiling since it was anchored
+  bool moved_{false};          ///< a stretch moved the tiling since it was anchored
   // The stretched support (file comment); pause_ 0 = none.
   double pause_{0.0};            ///< [s]
   double pause_end_{0.0};        ///< [s]
