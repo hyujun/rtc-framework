@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 
 namespace {
@@ -207,6 +208,78 @@ TEST(ScheduleView, NamesTheLandingsSupportAndCountsTheEdits) {
   EXPECT_EQ(at(t_stop + 0.01).landing_support, 0.0);
   s.RequestReset();
   EXPECT_EQ(at(t_stop + 0.1).revision, 5U);
+}
+
+// The touch-down of the swing under way moves with everything after it, a
+// pending switch included; the lift-off and the modes' order stay. Back by as
+// much, the window is the one that was never moved.
+TEST(ShiftLanding, MovesTheTouchDownUnderWayAndWhatFollows) {
+  constexpr double kBy = 0.04;
+  for (const bool stopping : {false, true}) {
+    SCOPED_TRACE(stopping);
+    GaitTable table;
+    ContactModeManager plain;
+    ContactModeManager s;
+    Walking(10.0, table, plain);
+    Walking(10.0, table, s);
+    if (stopping) {
+      plain.RequestGait(0);
+      s.RequestGait(0);
+    }
+    const auto at = [](ContactModeManager& m, double t) {
+      EXPECT_EQ(m.Advance(t, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
+    };
+    double t = 10.0;
+    double lift = 0.0;
+    double landed = 0.0;
+    bool clamped = false;
+    for (;; t += 0.01) {  // to the first swing, just begun
+      ASSERT_LT(t, 12.0);
+      at(plain, t);
+      at(s, t);
+      if (s.SwingStart(0, t, lift, clamped) && t - lift < 0.02) {
+        break;
+      }
+    }
+    const std::uint64_t revision = s.View().revision;
+    EXPECT_FALSE(s.LandedAt(t, landed));
+    EXPECT_FALSE(s.ShiftLanding(t, 0.0));
+    EXPECT_FALSE(s.ShiftLanding(t, std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(s.ShiftLanding(t - 0.01, -kBy));
+    EXPECT_FALSE(s.ShiftLanding(t, t - plain.schedule().event_time[0])) << "a landing now";
+    EXPECT_EQ(s.View().revision, revision);
+    ASSERT_TRUE(s.ShiftLanding(t, -kBy));
+    EXPECT_EQ(s.View().revision, revision + 1);
+    const auto same = [&](double by) {
+      const auto& a = plain.schedule();
+      const auto& b = s.schedule();
+      EXPECT_EQ(b.mode[0], a.mode[0]);
+      ASSERT_GE(b.n_events, a.n_events);
+      for (std::uint32_t k = 0; k < a.n_events; ++k) {
+        EXPECT_NEAR(b.event_time[k], a.event_time[k] - by, 1e-9) << k;
+        EXPECT_EQ(b.mode[k + 1], a.mode[k + 1]) << k;
+      }
+    };
+    same(kBy);
+    EXPECT_NEAR(s.switch_time(), plain.switch_time() - (stopping ? kBy : 0.0), 1e-9);
+    double lift_now = 0.0;
+    ASSERT_TRUE(s.SwingStart(0, t, lift_now, clamped));
+    EXPECT_EQ(lift_now, lift);
+    ASSERT_TRUE(s.ShiftLanding(t, kBy));
+    EXPECT_EQ(s.View().revision, revision + 2);
+    same(0.0);
+    ASSERT_TRUE(s.ShiftLanding(t, -kBy));
+    // Down: no swing under way, and the support is the gait's own length.
+    const double t_td = s.schedule().event_time[0];
+    at(s, t_td + 0.01);
+    EXPECT_EQ(s.LandedAt(t_td + 0.01, landed), !stopping) << "a stand is no support to lengthen";
+    EXPECT_EQ(landed, stopping ? 0.0 : t_td);
+    EXPECT_FALSE(s.ShiftLanding(t_td + 0.01, -0.001));
+    // Over the walk after it the two stay as far apart.
+    at(plain, t_td + kBy + 1.0);
+    at(s, t_td + 1.0);
+    same(kBy);
+  }
 }
 
 // A day at a time, a thousand times over: the timing stays the walk's own and a

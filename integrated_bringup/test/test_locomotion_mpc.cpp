@@ -946,7 +946,19 @@ TEST_F(LocomotionMpcTest, TheStageReferenceMustNameTheHandsAndNoStrangers) {
         c["command"]["cutoff_hz"] = 2.4;
       },
       "a command timer faster than a millisecond");
-  // Positive control: the installed sections build.
+  const auto handover_below_a_period = [](YAML::Node& c, bool adjust_timing) {
+    c["step_planner"]["enabled"] = true;
+    c["step_planner"]["adjust_timing"] = adjust_timing;
+    c["step_planner"]["handover_nodes"] = c["mpc"]["period_nodes"].as<int>() - 1;
+  };
+  refused([&](YAML::Node& c) { handover_below_a_period(c, true); },
+          "a touch-down moved with no solve left to take it back");
+  // Positive controls: the same planner that moves nothing, and the installed
+  // sections, build.
+  YAML::Node moves_nothing = MpcConfig();
+  handover_below_a_period(moves_nothing, false);
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_handover");
+  EXPECT_EQ(MakeController()->PreConfigure(node, moves_nothing), CallbackReturn::SUCCESS);
   BringUpWithStub();
 }
 
@@ -1377,7 +1389,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "support_extend_ticks,"
       "mpc_ref_heading_err,"
       "dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
-      "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id";
+      "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,"
+      "dcm_shift,dcm_awaiting,dcm_revision";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1387,12 +1400,13 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1"
       ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan"
-      ",nan,nan,nan,-1,nan,nan,nan,nan"              // the reference trace: no value
-      ",-1,-1"                                       // the support hold: off
-      ",-1,nan"                                      // the joint saturation: off
-      ",-1"                                          // the support extension: off
-      ",nan"                                         // the heading hold: off
-      ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0";  // the step planner: off
+      ",nan,nan,nan,-1,nan,nan,nan,nan"             // the reference trace: no value
+      ",-1,-1"                                      // the support hold: off
+      ",-1,nan"                                     // the joint saturation: off
+      ",-1"                                         // the support extension: off
+      ",nan"                                        // the heading hold: off
+      ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0"  // the step planner: off
+      ",0,0,0";                                     // no touch-down moved
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
@@ -2444,6 +2458,14 @@ TEST_F(LocomotionContactGateTest, ConfigureIsRefusedWithoutTheLaneOrTheMpc) {
   no_anchor["contact_observation"]["late"] = false;
   EXPECT_EQ(configure(no_anchor, ShippedLaneDevices(no_anchor), &why), CallbackReturn::SUCCESS)
       << why;
+  // A planner that moves the touch-downs: with an early contact off only.
+  YAML::Node timing = YAML::Clone(on);
+  timing["step_planner"]["enabled"] = true;
+  timing["step_planner"]["adjust_timing"] = true;
+  EXPECT_EQ(configure(timing, ShippedLaneDevices(timing), &why), CallbackReturn::FAILURE);
+  EXPECT_NE(why.find("adjust_timing"), std::string::npos) << why;
+  timing["contact_observation"]["early"] = false;
+  EXPECT_EQ(configure(timing, ShippedLaneDevices(timing), &why), CallbackReturn::SUCCESS) << why;
   // A duration far past any walk is the cap, not an overflowed tick count.
   YAML::Node longest = YAML::Clone(on);
   longest["contact_observation"]["late_timeout_s"] = 1e300;

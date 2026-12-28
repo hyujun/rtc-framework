@@ -434,6 +434,7 @@ TEST(ContactGate, TheFactsNameTheFootTheWaitAndItsEnd) {
   EXPECT_EQ(newest().contact, 0U);
   EXPECT_DOUBLE_EQ(newest().wait_s, 5 * kTickS);
   EXPECT_EQ(newest().end, LandingEnd::kLoaded);
+  EXPECT_DOUBLE_EQ(newest().since_s, 4 * kTickS) << "from the first tick waited on";
   // B never comes down.
   HoldFor(gate, 20, kBoth, kBoth);
   HoldFor(gate, 20, kA, kA);
@@ -442,6 +443,8 @@ TEST(ContactGate, TheFactsNameTheFootTheWaitAndItsEnd) {
   EXPECT_DOUBLE_EQ(newest().wait_s, 8 * kTickS);
   EXPECT_EQ(newest().end, LandingEnd::kTimeout);
   EXPECT_EQ(gate.Facts(kTickS).landings[1].end, LandingEnd::kLoaded);
+  EXPECT_DOUBLE_EQ(newest().since_s, 8 * kTickS);
+  EXPECT_DOUBLE_EQ(gate.Facts(kTickS).landings[1].since_s, 53 * kTickS);
   // A lands before the plan's touch-down.
   HoldFor(gate, 20, kBoth, kBoth);
   HoldFor(gate, 17, kB, kB);

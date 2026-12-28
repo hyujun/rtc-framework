@@ -116,7 +116,8 @@ inline YAML::Node ShippedLocomotionYaml() {
 /// The same with the step planner on.
 inline YAML::Node LocomotionYamlWithStepPlanner() {
   YAML::Node n = ShippedLocomotionYaml();
-  n["step_planner"] = YAML::Load(R"({enabled: true, max_cut_nodes: 5, handover_nodes: 2,
+  n["step_planner"] =
+      YAML::Load(R"({enabled: true, adjust_timing: false, max_cut_nodes: 5, handover_nodes: 2,
     min_remaining_nodes: 4, min_swing_nodes: 8, weight_dcm: 25.0, weight_position: 1.0,
     weight_time: 0.24, cut_threshold: 0.02, step_width: 0.14, forward_reach: 0.45,
     lateral_reach: [0.13, 0.45], cop_limit: [0.07, 0.02], swing_speed_max: 3.0})");
