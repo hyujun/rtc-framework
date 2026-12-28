@@ -43,6 +43,10 @@ struct LocomotionControllerTestAccess {
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
 
   /// The last state the controller wrote for the MPC thread.
+  static rtc::mpc::SupportStretch StretchRule(const LocomotionController& c) {
+    return c.support_stretch_;
+  }
+
   static rtc::mpc::MPCStateSnapshot MpcState(const LocomotionController& c) {
     return c.mpc_manager_.ReadState();
   }
@@ -238,6 +242,8 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
     out.observation_source_sequence = state.source_sequence;
     out.model_epoch = state.model_epoch;
     out.state_epoch = state.state_epoch;
+    out.schedule_revision = revision.load();
+    out.landing_support_s = landing_support.load();
     out.horizon_offset_ns = std::llround(ctx.horizon_offset * 1e9);
     if (const double gain = joint_gain.load(); gain != 0.0) {
       // Every joint-acceleration row reads the first joint's position error.
@@ -318,6 +324,8 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
 
   void SeedWarmStart(const rtc::mpc::MPCSolution&) noexcept override {}
 
+  std::atomic<std::uint64_t> revision{0};    ///< the plan's schedule_revision
+  std::atomic<double> landing_support{0.0};  ///< the plan's landing_support_s [s]
   std::atomic<int> sleep_us{0};
   std::atomic<bool> converged{true};
   std::atomic<bool> fail{false};

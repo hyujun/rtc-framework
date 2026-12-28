@@ -168,6 +168,47 @@ TEST(ScheduleView, CompletesTheWindowsTwoEnds) {
   EXPECT_GT(landed, 0);
 }
 
+// The support a late touch-down is made up for: the gait's own length, a stretch
+// or not; and the revision, one up per edit and per start, never per tick.
+TEST(ScheduleView, NamesTheLandingsSupportAndCountsTheEdits) {
+  const GaitTable table = LocoGaitTable();
+  const double support = rtc::mpc::SupportAfterTouchDown(table.gaits[1]);
+  ASSERT_GT(support, 0.0);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
+  const auto at = [&s](double t) {
+    EXPECT_EQ(s.Advance(t, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
+    return s.View();
+  };
+  EXPECT_EQ(at(0.0).landing_support, 0.0) << "standing";
+  EXPECT_EQ(at(0.1).revision, 1U) << "the start";
+  s.RequestGait(1);
+  EXPECT_EQ(at(0.2).revision, 2U) << "the switch";
+  const double t_s = s.switch_time();
+  EXPECT_EQ(at(t_s - 0.01).landing_support, support) << "the walk's first landing";
+  for (int k = 0; k < 200; ++k) {
+    const double t = t_s + 0.017 * k;
+    EXPECT_EQ(at(t).landing_support, support) << t;
+    EXPECT_EQ(s.View().revision, 2U) << t;
+  }
+  const double t = t_s + 0.017 * 200;
+  ASSERT_GT(s.StretchSupport(t, 0.05), 0.0);
+  EXPECT_EQ(at(t).revision, 3U) << "the stretch";
+  EXPECT_EQ(s.View().landing_support, support);
+  EXPECT_EQ(s.StretchSupport(t, 0.05), 0.0);
+  EXPECT_EQ(at(t).revision, 3U) << "nothing added";
+  // A stop: the walk's support up to the landing that ends it, none after.
+  s.RequestGait(0);
+  EXPECT_EQ(at(t + 0.01).revision, 4U) << "the stop";
+  const double t_stop = s.switch_time();
+  for (double u = t + 0.02; u < t_stop; u += 0.017) {
+    EXPECT_EQ(at(u).landing_support, support) << u;
+  }
+  EXPECT_EQ(at(t_stop + 0.01).landing_support, 0.0);
+  s.RequestReset();
+  EXPECT_EQ(at(t_stop + 0.1).revision, 5U);
+}
+
 // A day at a time, a thousand times over: the timing stays the walk's own and a
 // day costs what a tick does (whole tiles are skipped, not walked through).
 TEST(SwingStart, ADayLaterCostsNoMoreThanATick) {

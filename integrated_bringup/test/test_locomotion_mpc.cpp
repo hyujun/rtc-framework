@@ -2143,6 +2143,34 @@ TEST_F(LocomotionContactGateTest, TheSupportHoldHoldsTheOtherSoleWhileOneWaits) 
   EXPECT_EQ(ctrl_->LastDiag().hold_caps, 0);
 }
 
+// support_hold: after the late load sole 0 stays down for the support the
+// followed plan names, and the snapshot names that plan's schedule.
+TEST_F(LocomotionContactGateTest, TheSupportHoldRunsForThePlansSupport) {
+  constexpr int kHeld = 25;
+  YAML::Node cfg = GateConfig(/*early=*/false, /*late=*/true);
+  YAML::Node sh = cfg["contact_observation"]["support_hold"];
+  sh["enabled"] = true;
+  sh["hold_max_s"] = 50.0;
+  BringUpWithLane(cfg);
+  stub_->landing_support = (kHeld + 0.5) * LocomotionControllerTestAccess::TickS(*ctrl_);
+  stub_->revision = 5;
+  ReachTheWait();
+  EXPECT_TRUE(LaneTickUntil([this] {
+    const auto f = LocomotionControllerTestAccess::MpcState(*ctrl_).contacts;
+    return f.schedule_revision == 5U && f.waiting == 0b10U;
+  }));
+  stub_->mask = 0b10U;  // the plan lifts sole 0 while sole 1 waits
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(0) == 5; })) << SourceName();
+  SetForce(1, 150.0);
+  ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) != 3; })) << SourceName();
+  int held = 0;  // from the touch-down's own tick on
+  while (Phase(0) == 5 && held < 10 * kHeld) {
+    ++held;
+    last_out_ = LaneTick();
+  }
+  EXPECT_EQ(held, kHeld);
+}
+
 // support_hold: the snapshot says how much longer the
 // support is to be — the wait so far, kept after the load for the next one.
 TEST_F(LocomotionContactGateTest, TheMpcIsAskedToLengthenTheSupportByTheWait) {
@@ -2161,7 +2189,7 @@ TEST_F(LocomotionContactGateTest, TheMpcIsAskedToLengthenTheSupportByTheWait) {
   const double tick_s = LocomotionControllerTestAccess::TickS(*ctrl_);
   ASSERT_GT(tick_s, 0.0);
   ASSERT_TRUE(LaneTickUntil([this, tick_s] {
-    return LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s > 5.5 * tick_s;
+    return LocomotionControllerTestAccess::MpcState(*ctrl_).contacts.waiting_s > 5.5 * tick_s;
   })) << "it reaches the MPC";
   SetForce(1, 150.0);
   ASSERT_TRUE(LaneTickUntil([this] { return Phase(1) == 0; })) << SourceName();
@@ -2185,7 +2213,9 @@ TEST_F(LocomotionContactGateTest, WithoutTheSupportHoldTheScheduleIsThePlans) {
   EXPECT_EQ(ctrl_->LastDiag().support_holds, -1);
   EXPECT_EQ(ctrl_->LastDiag().hold_caps, -1);
   EXPECT_EQ(ctrl_->LastDiag().support_extend_ticks, -1);
-  EXPECT_EQ(LocomotionControllerTestAccess::MpcState(*ctrl_).support_extension_s, 0.0);
+  EXPECT_EQ(rtc::mpc::SupportExtension(LocomotionControllerTestAccess::MpcState(*ctrl_).contacts,
+                                       LocomotionControllerTestAccess::StretchRule(*ctrl_)),
+            0.0);
   stub_->mask = 0b10U;
   ASSERT_TRUE(Applied(0b10U)) << "sole 0 lifts on the plan";
 }

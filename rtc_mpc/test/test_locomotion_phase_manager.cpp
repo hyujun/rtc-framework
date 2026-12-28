@@ -755,6 +755,7 @@ TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfter
     ASSERT_NE(Tick(*p, snap, 5.0).horizon, nullptr);
     p->RequestGait(2);
   }
+  m.SetSupportStretch({.grace_s = 0.0, .max_s = 1.0});
   // On to a tick whose node 0 is a touch-down's.
   std::int64_t index = 1;
   std::uint32_t before = kFull;
@@ -772,7 +773,7 @@ TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfter
   }
   const double t = plain.grid().Time(index);
   rtc::mpc::MPCStateSnapshot late = snap;
-  late.support_extension_s = 0.04;
+  late.contacts.waiting_s = 0.04;
   ASSERT_NE(Tick(m, late, t).horizon, nullptr);
   EXPECT_EQ(m.stretched_nodes(), 2);
   const rtc::mpc::HorizonReference& was = plain.builder().active();
@@ -800,16 +801,44 @@ TEST_F(LocomotionPhaseManagerTest, TheSnapshotsExtensionLengthensTheSupportAfter
   // The next solve: the same total again, then more, then none.
   ASSERT_NE(Tick(m, late, t + 2.0 * dt).horizon, nullptr);
   EXPECT_EQ(m.stretched_nodes(), 2) << "counted once";
-  late.support_extension_s = 0.072;
+  late.contacts.waiting_s = 0.072;
   ASSERT_NE(Tick(m, late, t + 4.0 * dt).horizon, nullptr);
   EXPECT_EQ(m.stretched_nodes(), 3) << "a longer wait: only what it adds";
   EXPECT_EQ(m.builder().active().stages[1].mode, kFull);
   EXPECT_NE(m.builder().active().stages[2].mode, kFull) << "3 + 3 nodes after the touch-down";
   for (const double none : {0.0, -0.1, std::numeric_limits<double>::quiet_NaN(), 1e-10}) {
-    late.support_extension_s = none;
+    late.contacts.waiting_s = none;
     ASSERT_NE(Tick(m, late, t + 7.0 * dt).horizon, nullptr);
     EXPECT_EQ(m.stretched_nodes(), 3) << none;
   }
+  // A longer wait under the rule off: none.
+  m.SetSupportStretch({});
+  late.contacts.waiting_s = 0.5;
+  ASSERT_NE(Tick(m, late, t + 7.0 * dt).horizon, nullptr);
+  EXPECT_EQ(m.stretched_nodes(), 3);
+}
+
+// The longest of the wait under way and the last two, within the bounds.
+TEST(SupportExtension, IsTheLongestWaitPastTheGraceUpToTheMost) {
+  constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  const auto extension = [](double waiting, double last, double before,
+                            rtc::mpc::SupportStretch rule = {.grace_s = 0.02, .max_s = 0.14}) {
+    rtc::mpc::ContactFacts facts;
+    facts.waiting_s = waiting;
+    facts.landings[0].wait_s = last;
+    facts.landings[1].wait_s = before;
+    return rtc::mpc::SupportExtension(facts, rule);
+  };
+  EXPECT_EQ(extension(0.0, 0.0, 0.0), 0.0);
+  EXPECT_EQ(extension(0.02, 0.01, 0.02), 0.0);
+  EXPECT_EQ(extension(0.022, 0.0, 0.0), 0.022);
+  EXPECT_EQ(extension(0.03, 0.05, 0.04), 0.05);
+  EXPECT_EQ(extension(0.0, 0.0, 0.06), 0.06);
+  EXPECT_EQ(extension(0.2, 0.0, 0.0), 0.14);
+  EXPECT_EQ(extension(kNan, 0.05, kInf), 0.05);
+  EXPECT_EQ(extension(0.1, 0.1, 0.1, {}), 0.0);
+  EXPECT_EQ(extension(0.1, 0.1, 0.1, {.grace_s = 0.0, .max_s = kNan}), 0.0);
 }
 
 // The scheduler's measured velocity: the LOCAL linear velocity on the
