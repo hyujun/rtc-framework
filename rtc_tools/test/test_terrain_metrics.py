@@ -8,7 +8,12 @@ import math
 import numpy as np
 import pytest
 
-from rtc_tools.analysis import stance_metrics as sm, terrain_metrics as tmx, walk_metrics as wm
+from rtc_tools.analysis import (
+    fall_criterion as fc,
+    stance_metrics as sm,
+    terrain_metrics as tmx,
+    walk_metrics as wm,
+)
 from rtc_tools.validation.terrain_mjcf import height_at, parse_spec
 
 DT = 0.002
@@ -289,6 +294,47 @@ def test_sinking_over_the_feet_is_a_fall_whatever_the_slope():
     assert both["failure"]["kind"] == "fault" and both["failure"]["t_fall_s"] == pytest.approx(
         4.0, abs=2 * DT
     )
+
+
+def _bent(samples, sim_t, lo: float, hi: float, tilt: float):
+    """The same run with the base pitched by `tilt` [rad] while lo <= t < hi."""
+    q = (math.cos(tilt / 2), 0.0, math.sin(tilt / 2), 0.0)
+    return [
+        sm.Sample(s.t, s.pos, q, s.feet, s.loads) if lo <= t < hi else s
+        for s, t in zip(samples, sim_t, strict=True)
+    ]
+
+
+def test_a_run_is_judged_on_the_conditions_it_left_on():
+    terrain, samples, sim_t, diag, truth = run("flat")
+    bent = _bent(samples, sim_t, T0 + 4.0, T0 + 5.0, math.radians(75.0))
+    kw = {"start_sim": T0, "z_ref": Z0, "script": SCRIPT}
+
+    def read(rows, fall):
+        return tmx.summarise(rows, sim_t, HEADER, diag, truth, terrain, fall=fall, **kw)
+
+    s = read(bent, fc.FallCriterion())
+    assert s["fallen"] is True and s["completed"] is False
+    s = read(bent, fc.FallCriterion(tilt_rad=None))  # a body that bends by design
+    assert s["fallen"] is False and s["completed"] is True
+    # Nothing on: a run to the end is not a completed one, and a fault still ends it.
+    off = fc.FallCriterion(tilt_rad=None, drop_m=None)
+    s = read(bent, off)
+    assert s["fallen"] is None and s["completed"] is None
+    terrain, samples, sim_t, diag, truth = run("flat", fault_at=T0 + 5.0)
+    s = read(samples, off)
+    assert s["fallen"] is None and s["completed"] is False and s["failure"]["kind"] == "fault"
+
+
+def test_a_leaning_start_is_not_standing_whatever_the_fall_criterion():
+    terrain, samples, sim_t, diag, truth = run("flat")
+    lean = _bent(samples, sim_t, 0.0, T0, 0.6)  # short of a fall
+    for fall in (fc.FallCriterion(), fc.FallCriterion(tilt_rad=None, drop_m=None)):
+        s = tmx.summarise(
+            lean, sim_t, HEADER, diag, truth, terrain,
+            start_sim=T0, z_ref=Z0, script=SCRIPT, fall=fall,
+        )  # fmt: skip
+        assert s["stand"]["upright"] is False and s["completed"] is False
 
 
 def test_a_robot_that_did_not_stand_before_the_command_is_reported_so():
