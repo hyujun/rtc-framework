@@ -40,6 +40,7 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -579,6 +580,81 @@ TEST_F(LocomotionPhaseManagerTest, TheReferenceTraceIsThisTicksOrNoValue) {
   ASSERT_TRUE(base.LastReferenceTrace(trace));
   EXPECT_EQ(trace.anchor_engaged, -1);
   EXPECT_TRUE(std::isnan(trace.psi1));
+}
+
+// The step planner reads the tick and changes nothing in it: the horizons are
+// the same bytes with it on and off, while it proposes in every single support.
+TEST_F(LocomotionPhaseManagerTest, TheStepPlannerOnlyReports) {
+  LocomotionPhaseManager off(handler_, tu::ShippedContactNames());
+  LocomotionPhaseManager on(handler_, tu::ShippedContactNames());
+  ASSERT_EQ(off.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(on.Load(tu::LocomotionYamlWithStepPlanner()), LocomotionPhaseError::kNoError);
+  // Never a shorter swing, so its landings compare one to one.
+  LocomotionPhaseManager probe(handler_, tu::ShippedContactNames());
+  YAML::Node uncut = tu::LocomotionYamlWithStepPlanner();
+  uncut["step_planner"]["max_cut_nodes"] = 0;
+  ASSERT_EQ(probe.Load(uncut), LocomotionPhaseError::kNoError);
+  auto plan = std::make_unique<rtc::mpc::MPCSolution>();
+  plan->horizon_length = tu::kKinoNodes;
+  plan->state_epoch = 3;
+  plan->node_mode.fill(0b11);
+  for (auto& lambda : plan->lambda_traj) {
+    lambda[2] = lambda[8] = 300.0;
+    lambda[4] = lambda[10] = -300.0 * 0.05;  // 5 cm ahead of either sole's centre
+  }
+  rtc::mpc::MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
+  snap.state_epoch = 3;
+  snap.v[0] = 0.8;  // thrown forward
+  for (LocomotionPhaseManager* m : {&off, &on, &probe}) {
+    m->SetCommand(WalkCommand());
+    m->RequestGait(2);
+  }
+  int swings = 0;
+  int proposed = 0;
+  rtc::mpc::ReferenceTrace trace;
+  const auto step_of = [&](LocomotionPhaseManager& m, double t) {
+    EXPECT_NE(Tick(m, snap, t).horizon, nullptr);
+    EXPECT_TRUE(m.LastReferenceTrace(trace));
+    return trace.step;
+  };
+  for (int k = 0; k < 120; ++k) {
+    const double t = 5.0 + k * tu::kKinoDt;
+    const PhaseContext a = Tick(off, snap, t);
+    const PhaseContext b = Tick(on, snap, t);
+    ASSERT_NE(a.horizon, nullptr);
+    ASSERT_NE(b.horizon, nullptr);
+    ASSERT_EQ(std::memcmp(a.horizon, b.horizon, sizeof(*a.horizon)), 0) << k;
+    ASSERT_TRUE(off.LastReferenceTrace(trace));
+    EXPECT_EQ(trace.step.why, rtc::mpc::StepDecisionReason::kOff);
+    ASSERT_TRUE(on.LastReferenceTrace(trace));
+    const rtc::mpc::StepDecision step = trace.step;
+    const bool swing = b.horizon->stages[0].mode != 0b11;
+    ASSERT_EQ(step.why == rtc::mpc::StepDecisionReason::kNoSwing, !swing) << k;
+    static_cast<void>(step_of(probe, t));
+    if (!swing) {
+      continue;
+    }
+    ++swings;
+    proposed += step.why == rtc::mpc::StepDecisionReason::kProposed ? 1 : 0;
+    EXPECT_EQ(step.schedule_id, b.horizon->schedule_id);
+    // A plan of another state stream is not this walk's; one of this stream
+    // pushing at the toes brings the landing back.
+    const double centre = step_of(probe, t).dx_free;
+    plan->state_epoch = 4;
+    probe.ObservePlan(*plan);
+    EXPECT_EQ(step_of(probe, t).dx_free, centre) << k;
+    plan->state_epoch = 3;
+    probe.ObservePlan(*plan);
+    EXPECT_LT(step_of(probe, t).dx_free, centre) << k;
+    plan->state_epoch = 4;
+    probe.ObservePlan(*plan);
+  }
+  EXPECT_GT(swings, 60);
+  EXPECT_GT(proposed, 20);
+
+  YAML::Node bad = tu::LocomotionYamlWithStepPlanner();
+  bad["step_planner"].remove("cop_limit");
+  EXPECT_EQ(LoadWith(bad), LocomotionPhaseError::kInvalidStepPlanner);
 }
 
 TEST_F(LocomotionPhaseManagerTest, ACommandFromAnotherThreadReachesTheNextUpdate) {

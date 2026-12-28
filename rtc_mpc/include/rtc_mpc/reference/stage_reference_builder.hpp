@@ -335,6 +335,12 @@ class StageReferenceBuilder {
 
   [[nodiscard]] int n_nodes() const noexcept { return n_nodes_; }
 
+  /// @return contact @p c's lateral position at `q_default`, base axes [m] (0
+  ///         before Init and past the model's contacts).
+  [[nodiscard]] double nominal_lateral(std::size_t c) const noexcept {
+    return c < nominal_.size() ? nominal_[c].y : 0.0;
+  }
+
  private:
   /// The body of both Builds; node times on @p grid when it is not null.
   [[nodiscard]] ReferenceError BuildImpl(const GaitScheduler& scheduler,

@@ -32,6 +32,11 @@
 ///     for this OCP), `phase_id` the running gait's index, `phase_name` empty
 ///     (no per-tick string), `on_node_grid` true with `node_index` `m` and
 ///     `horizon_offset` `t − t_q`, raised to +0 when the snap put it below.
+///  7. with the step planner on, its proposal for the swing under way
+///     (dcm_step_planner.hpp), from the snapshot, the schedule of step 4 and
+///     the CoP of the last plan (@ref ObservePlan). It goes to
+///     @ref LastReferenceTrace and nowhere else: the schedule and the
+///     reference are the same with it on or off.
 ///
 /// A failure of step 2 or 4 gives a context with a null `horizon` (the OCP
 /// refuses it, so nothing is solved from a stale reference) and is kept in
@@ -41,7 +46,8 @@
 /// @ref SetCommand before the thread starts, or the builder refuses the zero
 /// base height.
 ///
-/// ## YAML (`Load` / `Init`; every key required, an unknown key refused)
+/// ## YAML (`Load` / `Init`; every key but `step_planner` required, an unknown
+/// key refused)
 ///
 /// ```yaml
 /// horizon_nodes: 32   # the OCP's node count (1 … kMaxHorizon)
@@ -49,6 +55,8 @@
 /// gait: { … }         # LoadGaitTable — contact names given at construction
 /// swing: { … }        # LoadSwingConfig
 /// reference: { … }    # LoadReferenceConfig — the model's joints after the root
+/// step_planner: { … } # LoadStepPlannerConfig — optional (absent = off); on
+///                     # needs a model with two contacts
 /// ```
 ///
 /// ## Threads and real time
@@ -71,14 +79,17 @@
 #include "rtc_mpc/phase/phase_manager_base.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
+#include "rtc_mpc/reference/dcm_step_planner.hpp"
 #include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
 
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -107,6 +118,9 @@ enum class LocomotionPhaseError {
   kNoSnapshot,            ///< the overload without a snapshot was called
   kAdvanceFailed,         ///< `GaitScheduler::Advance` refused the tick
   kReferenceBuildFailed,  ///< `StageReferenceBuilder::Build` refused the tick
+  // Load (appended, so that the codes above keep their numbers)
+  kInvalidStepPlanner,  ///< `LoadStepPlannerConfig` refused `step_planner:`, or it is on
+                        ///< for other than two contacts, side by side at `q_default`
 };
 
 /// @brief The gait phase manager (file comment).
@@ -152,11 +166,17 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   void ForcePhase(int phase_id) override;
 
   /// @brief The builder's trace of the last `Update` (no value when that tick
-  ///        built no reference). Owner thread only.
+  ///        built no reference), with the step planner's proposal. Owner
+  ///        thread only.
   [[nodiscard]] bool LastReferenceTrace(ReferenceTrace& out) const noexcept override {
     out = builder_.trace();
+    out.step = step_;
     return true;
   }
+
+  /// @brief Keeps the plan's CoP per contact and node for the step planner's
+  ///        next proposals (nothing while it is off). Allocates nothing.
+  void ObservePlan(const MPCSolution& plan) noexcept override;
 
   // ── Any thread ──────────────────────────────────────────────────────────────
 
@@ -231,6 +251,10 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   [[nodiscard]] PhaseContext GridContext(const HorizonReference* horizon, std::int64_t index,
                                          double offset) const;
 
+  /// Step 7 (file comment), after a successful Build at grid node `index`.
+  [[nodiscard]] StepDecision ProposeStep(const MPCStateSnapshot& state, double t,
+                                         std::int64_t index) noexcept;
+
   void SetLastError(LocomotionPhaseError e) noexcept {
     last_update_error_.store(static_cast<int>(e), std::memory_order_relaxed);
   }
@@ -252,6 +276,23 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   bool anchored_{false};  ///< the grid's anchor is set (first Update after Load)
   bool initialised_{false};
   std::int64_t stretched_nodes_{0};  ///< step 3, since Load
+
+  /// The last observed plan's CoP: each contact's offset from its frame
+  /// origin (world axes) at the nodes from grid node `first` on; 0 where the
+  /// plan does not load the contact.
+  struct PlannedCop {
+    std::array<std::array<Eigen::Vector2d, kMaxHorizon>, 2> offset{};
+    std::int64_t first{0};
+    std::int64_t nodes{0};  ///< 0 = no plan
+    std::uint32_t state_epoch{0};
+  };
+
+  DcmStepPlanner planner_{};
+  std::unique_ptr<pinocchio::Data> planner_data_{};  ///< null = the planner is off
+  double contact0_side_{1.0};  ///< +1: contact 0 is the left one at `q_default`
+  double min_cop_load_{0.0};   ///< [N] a contact's CoP below this load is no value
+  PlannedCop cop_{};
+  StepDecision step_{};  ///< the last `Update`'s
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};

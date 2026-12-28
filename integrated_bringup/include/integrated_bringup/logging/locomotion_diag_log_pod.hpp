@@ -423,6 +423,8 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",ref_sat_joints,ref_sat_dq_max";
   os << ",support_extend_ticks";
   os << ",mpc_ref_heading_err";
+  os << ",dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
+        "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -569,6 +571,10 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << s.sat_joints << ',' << s.sat_dq_max;
   os << ',' << p.support_extend_ticks;
   os << ',' << rt.heading_error;
+  const auto& sd = rt.step;
+  os << ',' << static_cast<int>(sd.why) << ',' << sd.cut_nodes << ',' << sd.least_cost_cut << ','
+     << sd.candidates << ',' << sd.remaining_s << ',' << sd.cost_now << ',' << sd.cost_best << ','
+     << sd.dx << ',' << sd.dy << ',' << sd.dx_free << ',' << sd.dy_free << ',' << sd.schedule_id;
 }
 
 }  // namespace integrated_bringup

@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <limits>
+#include <memory>
 
 namespace rtc::mpc {
 namespace {
@@ -74,8 +75,12 @@ TEST_F(LocomotionPhaseManagerAllocGate, PositiveControlsAreCounted) {
 
 TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
   LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
-  ASSERT_EQ(m.Load(tu::ShippedLocomotionYaml()), LocomotionPhaseError::kNoError);
+  ASSERT_EQ(m.Load(tu::LocomotionYamlWithStepPlanner()), LocomotionPhaseError::kNoError);
   PhaseManagerBase& base = m;
+  const auto plan = std::make_unique<MPCSolution>();
+  plan->horizon_length = tu::kKinoNodes;
+  ReferenceTrace trace;
+  int proposals = 0;
   MPCStateSnapshot snap = tu::SnapshotAt(model_, stand_);
   MPCStateSnapshot bad = snap;
   bad.q[9] = std::numeric_limits<double>::quiet_NaN();
@@ -112,6 +117,8 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
       if (ctx.horizon != nullptr) {
         ++ok;
         sink += ctx.horizon->stages[0].q[2] + ctx.cost_config.dt;
+        base.ObservePlan(*plan);
+        proposals += base.LastReferenceTrace(trace) && trace.step.candidates > 0 ? 1 : 0;
       }
       if (k % 100 == 0) {
         // The refused ticks: a non-finite snapshot, the overload without one.
@@ -126,6 +133,7 @@ TEST_F(LocomotionPhaseManagerAllocGate, UpdateAndSetCommandAllocateNothing) {
   EXPECT_EQ(AllocCounter::AllocCount(), 0);
   EXPECT_EQ(ok, 1000);
   EXPECT_EQ(refused, 20);
+  EXPECT_GT(proposals, 100) << "the step planner ran";
   EXPECT_TRUE(std::isfinite(sink));
   EXPECT_EQ(m.command().sequence, 1000U);
   EXPECT_GT(m.stretched_nodes(), 0) << "the stretched supports ran";

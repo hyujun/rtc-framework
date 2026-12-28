@@ -1375,7 +1375,9 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "support_holds,hold_caps,"
       "ref_sat_joints,ref_sat_dq_max,"
       "support_extend_ticks,"
-      "mpc_ref_heading_err";
+      "mpc_ref_heading_err,"
+      "dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
+      "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1385,11 +1387,12 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,-1,-1,-1,-1,-1,-1"
       ",0,0,-1,-1"
       ",nan,-1,nan,-1,nan,0,0,nan,-1,-1,nan"
-      ",nan,nan,nan,-1,nan,nan,nan,nan"  // the reference trace: no value
-      ",-1,-1"                           // the support hold: off
-      ",-1,nan"                          // the joint saturation: off
-      ",-1"                              // the support extension: off
-      ",nan";                            // the heading hold: off
+      ",nan,nan,nan,-1,nan,nan,nan,nan"              // the reference trace: no value
+      ",-1,-1"                                       // the support hold: off
+      ",-1,nan"                                      // the joint saturation: off
+      ",-1"                                          // the support extension: off
+      ",nan"                                         // the heading hold: off
+      ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0";  // the step planner: off
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

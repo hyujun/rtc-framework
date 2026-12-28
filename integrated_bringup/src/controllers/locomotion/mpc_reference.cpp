@@ -229,10 +229,14 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     pm[key] = YAML::Clone(Section(cfg, key));
   }
   pm["reference"] = ref_out;
+  if (const YAML::Node step = cfg["step_planner"]; step.IsDefined()) {
+    pm["step_planner"] = YAML::Clone(step);  // optional: absent = off
+  }
   phase_owned_ = std::make_unique<mpc::LocomotionPhaseManager>(*mpc_model_, contact_names_);
   if (const auto err = phase_owned_->Load(pm); err != mpc::LocomotionPhaseError::kNoError) {
-    Fail("the gait / swing / reference sections were refused (LocomotionPhaseError " +
-         std::to_string(static_cast<int>(err)) + ")");
+    Fail(
+        "the gait / swing / reference / step_planner sections were refused (LocomotionPhaseError " +
+        std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
   // Which level a swing lands on is a behaviour switch an overlay can flip:
