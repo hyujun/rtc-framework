@@ -155,7 +155,7 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
       return LocomotionPhaseError::kInvalidStepPlanner;
     }
 
-    if (scheduler_.Init(table, static_cast<double>(nodes) * dt) != GaitSchedulerError::kNoError) {
+    if (contact_modes_.Init(table, static_cast<double>(nodes) * dt) != ContactModeError::kNoError) {
       return LocomotionPhaseError::kSchedulerInitFailed;
     }
     if (builder_.Init(*model_, reference, swing, terrain, nodes + 1, dt) !=
@@ -186,7 +186,7 @@ LocomotionPhaseError LocomotionPhaseManager::Load(const YAML::Node& cfg) noexcep
   } catch (...) {
     return LocomotionPhaseError::kNotAMap;  // only an allocation failure reaches here
   }
-  current_gait_.store(scheduler_.current_gait(), std::memory_order_relaxed);
+  current_gait_.store(contact_modes_.current_gait(), std::memory_order_relaxed);
   initialised_ = true;
   return LocomotionPhaseError::kNoError;
 }
@@ -259,19 +259,20 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
   }
   const double t_q = grid_.Time(m);
   if (const std::int64_t n = ExtensionNodes(state.support_extension_s, dt_); n > 0) {
-    const double added = scheduler_.StretchSupport(t_q, static_cast<double>(n) * dt_);
+    const double added = contact_modes_.StretchSupport(t_q, static_cast<double>(n) * dt_);
     stretched_nodes_ += std::llround(added / dt_);
   }
-  if (scheduler_.Advance(t_q, command_, measured_) != GaitSchedulerError::kNoError) {
+  if (contact_modes_.Advance(t_q, command_, measured_) != ContactModeError::kNoError) {
     SetLastError(LocomotionPhaseError::kAdvanceFailed);
     return Context(nullptr);
   }
-  current_gait_.store(scheduler_.current_gait(), std::memory_order_relaxed);
+  current_gait_.store(contact_modes_.current_gait(), std::memory_order_relaxed);
   if (forget_levels_.exchange(false, std::memory_order_acq_rel)) {
     builder_.ForgetLevels();
     cop_.nodes = 0;
   }
-  if (builder_.Build(scheduler_.View(), state, command_, grid_, m) != ReferenceError::kNoError) {
+  if (builder_.Build(contact_modes_.View(), state, command_, grid_, m) !=
+      ReferenceError::kNoError) {
     SetLastError(LocomotionPhaseError::kReferenceBuildFailed);
     return Context(nullptr);
   }
@@ -285,7 +286,7 @@ PhaseContext LocomotionPhaseManager::Update(const MPCStateSnapshot& state,
 
 StepDecision LocomotionPhaseManager::ProposeStep(const MPCStateSnapshot& state, double t,
                                                  std::int64_t index) noexcept {
-  const ContactSchedule& schedule = scheduler_.schedule();
+  const ContactSchedule& schedule = contact_modes_.schedule();
   StepDecision none;
   none.why = StepDecisionReason::kNoSwing;
   const std::uint32_t mode = ModeAt(schedule, t + kEventSnap);
@@ -295,7 +296,7 @@ StepDecision LocomotionPhaseManager::ProposeStep(const MPCStateSnapshot& state, 
   const std::size_t stance = mode == 0b01U ? 0 : 1;
   StepPlannerInput in;
   bool clamped = false;
-  if (!scheduler_.SwingStart(1 - stance, t + kEventSnap, in.lift_off, clamped)) {
+  if (!contact_modes_.SwingStart(1 - stance, t + kEventSnap, in.lift_off, clamped)) {
     return none;
   }
   // Build checked the snapshot: its size, finite, a unit quaternion.
@@ -383,7 +384,7 @@ std::string LocomotionPhaseManager::CurrentPhaseName() const {
 
 void LocomotionPhaseManager::ForcePhase(int phase_id) {
   if (phase_id >= 0) {
-    scheduler_.RequestGait(static_cast<std::uint32_t>(phase_id));
+    contact_modes_.RequestGait(static_cast<std::uint32_t>(phase_id));
   }
 }
 

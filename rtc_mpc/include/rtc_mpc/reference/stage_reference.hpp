@@ -19,7 +19,7 @@
 ///   `WbcReference::wrench_ref`.
 /// - `impact_proximity[k] ∈ [0, 1]`: 1 at and near a contact's touch-down /
 ///   lift-off, small mid-swing (the foot cost's weight ramp).
-/// - `time` is absolute on the scheduler owner's clock; a consumer exporting
+/// - `time` is absolute on the MPC thread's clock; a consumer exporting
 ///   stages off the MPC thread writes `time − t0` (the ContactSchedule rule).
 ///
 /// Both PODs are trivially copyable and carry no padding (equal fields ⇔

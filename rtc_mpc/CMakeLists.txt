@@ -76,7 +76,8 @@ add_library(rtc_mpc STATIC
   src/reference/command_filter.cpp
   src/reference/contact_schedule.cpp
   src/reference/dcm_step_planner.cpp
-  src/reference/gait_scheduler.cpp
+  src/reference/contact_mode_manager.cpp
+  src/reference/gait_policy.cpp
   src/reference/gait_table.cpp
   src/reference/stage_reference_builder.cpp
   src/reference/swing_trajectory.cpp
@@ -337,7 +338,7 @@ if(BUILD_TESTING)
         RTC_MPC_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
   endif()
   add_mpc_gtest(test_swing_trajectory_alloc_gate)
-  add_mpc_gtest(test_gait_phase)
+  add_mpc_gtest(test_contact_mode_manager)
   add_mpc_gtest(test_stage_reference)
   if(TARGET test_stage_reference)
     target_compile_definitions(test_stage_reference PRIVATE

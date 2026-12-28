@@ -1,4 +1,4 @@
-// Gait table · GaitScheduler · ContactSchedule (reference/): the W2-F01
+// Gait table · ContactModeManager · ContactSchedule (reference/): the W2-F01
 // [SPRINT] PR B gates.
 //
 // The tiling oracle is an explicit (time, mode) list built by looping tiles
@@ -11,8 +11,8 @@
 //   stance     [0, 0.5]                     {0b111}
 // Every refusal sits next to an accepted twin.
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "test_utils/panda_fixture.hpp"
 #include "test_utils/shipped_walk_yaml.hpp"
@@ -37,10 +37,10 @@
 
 namespace {
 
+using rtc::mpc::ContactModeError;
+using rtc::mpc::ContactModeManager;
 using rtc::mpc::ContactSchedule;
 using rtc::mpc::FilteredCommand;
-using rtc::mpc::GaitScheduler;
-using rtc::mpc::GaitSchedulerError;
 using rtc::mpc::GaitTable;
 using rtc::mpc::GaitTableError;
 using rtc::mpc::GaitTemplate;
@@ -423,8 +423,8 @@ TEST(GaitTable, TheShippedTemplateLoads) {
   const std::vector<std::string> ab = {"contact_a", "contact_b"};
   GaitTable t;
   ASSERT_EQ(rtc::mpc::LoadGaitTable(root["gait"], ab, t), GaitTableError::kNoError);
-  GaitScheduler s;
-  EXPECT_EQ(s.Init(t, kHorizon), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  EXPECT_EQ(s.Init(t, kHorizon), ContactModeError::kNoError);
 }
 
 // ── Tiling ───────────────────────────────────────────────────────────────────
@@ -440,7 +440,7 @@ GaitTable ScaledWalk(double period, double lead) {
   return t;
 }
 
-TEST(GaitScheduler, TilesTheGaitExactlyAsTheOracleList) {
+TEST(ContactModeManager, TilesTheGaitExactlyAsTheOracleList) {
   std::mt19937_64 rng(11);
   std::uniform_real_distribution<double> t0_dist(0.0, 100.0);
   std::uniform_real_distribution<double> period_dist(0.5, 2.2);
@@ -449,11 +449,11 @@ TEST(GaitScheduler, TilesTheGaitExactlyAsTheOracleList) {
     const double period = period_dist(rng);
     const double lead = 0.7 * period;
     const GaitTable table = ScaledWalk(period, lead);
-    GaitScheduler s;
-    ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
-    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ContactModeManager s;
+    ASSERT_EQ(s.Init(table, kHorizon), ContactModeError::kNoError);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     const double t0 = t0_dist(rng);
-    ASSERT_EQ(s.Advance(t0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     const ContactSchedule& w = s.schedule();
     const GaitTemplate& g = table.gaits[0];
     ASSERT_GE(w.t_end, t0 + kHorizon + lead);
@@ -477,18 +477,18 @@ TEST(GaitScheduler, TilesTheGaitExactlyAsTheOracleList) {
   EXPECT_EQ(mode_checks, 10000);
 }
 
-TEST(GaitScheduler, StanceHasNoEventAndALastEqualsFirstGaitNoPeriodEvent) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance"}, 0.35), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(3.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, StanceHasNoEventAndALastEqualsFirstGaitNoPeriodEvent) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance"}, 0.35), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(3.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_EQ(s.schedule().n_events, 0U);
   EXPECT_EQ(s.schedule().mode[0], 0b111U);
 
   const GaitTable wrap = Table({"wrap"}, 0.63);
-  ASSERT_EQ(s.Init(wrap, kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Init(wrap, kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   for (double t = 0.0; t < 5.0; t += 0.05) {
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     const ContactSchedule& w = s.schedule();
     for (std::uint32_t i = 0; i < w.n_events; ++i) {
       const double cycles = w.event_time[i] / 0.9;
@@ -498,7 +498,7 @@ TEST(GaitScheduler, StanceHasNoEventAndALastEqualsFirstGaitNoPeriodEvent) {
   }
 }
 
-TEST(GaitScheduler, InitRefusesAWindowBeyondTheEventCapacityAndChangesNothing) {
+TEST(ContactModeManager, InitRefusesAWindowBeyondTheEventCapacityAndChangesNothing) {
   // window = 1.0 + 0.16 = 1.16 s; ceil(1.16 / 0.04) + 2 = 31 fits, a 0.0399 s phase → 32.
   auto table_with_phase = [](double phase) {
     GaitTable t = Table({"hop"}, 0.16);
@@ -507,33 +507,33 @@ TEST(GaitScheduler, InitRefusesAWindowBeyondTheEventCapacityAndChangesNothing) {
     t.gaits[0].period = 2.0 * phase;
     return t;
   };
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(table_with_phase(0.04), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table_with_phase(0.04), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule before = s.schedule();
   EXPECT_LE(before.n_events, rtc::mpc::kMaxScheduleEvents);
-  EXPECT_EQ(s.Init(table_with_phase(0.0399), kHorizon), GaitSchedulerError::kCapacity);
+  EXPECT_EQ(s.Init(table_with_phase(0.0399), kHorizon), ContactModeError::kCapacity);
   EXPECT_EQ(std::memcmp(&before, &s.schedule(), sizeof(ContactSchedule)), 0);
   EXPECT_EQ(s.table().gaits[0].switching_time[1], 0.04);
-  EXPECT_EQ(s.Init(Table({"hop"}, 0.16), 0.0), GaitSchedulerError::kInvalidHorizon);
+  EXPECT_EQ(s.Init(Table({"hop"}, 0.16), 0.0), ContactModeError::kInvalidHorizon);
   GaitTable invalid = Table({"hop"}, 0.16);
   invalid.n_contacts = 0;
-  EXPECT_EQ(s.Init(invalid, kHorizon), GaitSchedulerError::kInvalidTable);
+  EXPECT_EQ(s.Init(invalid, kHorizon), ContactModeError::kInvalidTable);
 }
 
 // ── Switches ─────────────────────────────────────────────────────────────────
 
-TEST(GaitScheduler, ARequestedSwitchLandsOnTheFirstFullSupportEventAfterTheLead) {
+TEST(ContactModeManager, ARequestedSwitchLandsOnTheFirstFullSupportEventAfterTheLead) {
   const double lead = 0.63;
   const GaitTable table = Table({"walk", "wrap"}, lead);
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.01, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table, kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.01, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule prev = s.schedule();
   const std::uint64_t epoch = prev.epoch;
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(0.02, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.02, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule& w = s.schedule();
   EXPECT_EQ(w.epoch, epoch + 1);
 
@@ -563,7 +563,7 @@ TEST(GaitScheduler, ARequestedSwitchLandsOnTheFirstFullSupportEventAfterTheLead)
   bool switched = false;
   for (int k = 3; k <= 200; ++k) {
     const double t = k * kDt;
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     if (!switched && s.current_gait() == 1U) {
       switched = true;
       EXPECT_GE(t, t_s);
@@ -580,22 +580,22 @@ TEST(GaitScheduler, ARequestedSwitchLandsOnTheFirstFullSupportEventAfterTheLead)
                                    after.t_end));
 }
 
-TEST(GaitScheduler, WithoutFullSupportTheSwitchFallsBackToTheWindowEnd) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"hop", "stance"}, 0.35), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, WithoutFullSupportTheSwitchFallsBackToTheWindowEnd) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"hop", "stance"}, 0.35), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(0.2, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.2, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_DOUBLE_EQ(s.switch_time(), s.schedule().t_end);
   EXPECT_DOUBLE_EQ(s.switch_time(), 0.2 + kHorizon + 0.35);
 }
 
-TEST(GaitScheduler, ASingleModeGaitSwitchesAtTheLead) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, ASingleModeGaitSwitchesAtTheLead) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(0.4, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.4, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const double t_s = 0.4 + 0.63;
   EXPECT_DOUBLE_EQ(s.switch_time(), t_s);
   // Walk enters at its full-support phase 1 ([0.13, 0.37) of its period), so the
@@ -611,12 +611,12 @@ TEST(GaitScheduler, ASingleModeGaitSwitchesAtTheLead) {
 // single support) must not merge two swings into one or cut out the double
 // support: the executed mode never goes straight from one single support to the
 // other, and no swing outlasts the longest single support of either gait.
-TEST(GaitScheduler, SwitchingBetweenStridesKeepsTheDoubleSupport) {
+TEST(ContactModeManager, SwitchingBetweenStridesKeepsTheDoubleSupport) {
   const std::vector<std::string> ab = {"contact_a", "contact_b"};
   GaitTable t;
   ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(kOriginalYaml), ab, t), GaitTableError::kNoError);
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(t, kHorizon), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(t, kHorizon), ContactModeError::kNoError);
   std::mt19937_64 rng(9);
   std::uniform_real_distribution<double> gap(1.0, 3.0);
   double next_request = 0.0;
@@ -633,7 +633,7 @@ TEST(GaitScheduler, SwitchingBetweenStridesKeepsTheDoubleSupport) {
       want = want == 1 ? 2 : 1;
       next_request = t + gap(rng);
     }
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     if (s.current_gait() != last_gait) {
       ++switches;
       last_gait = s.current_gait();
@@ -656,14 +656,14 @@ TEST(GaitScheduler, SwitchingBetweenStridesKeepsTheDoubleSupport) {
   EXPECT_LE(longest, 0.65 + kDt + 1e-9);  // slow_walk's single support, at tick resolution
 }
 
-TEST(GaitScheduler, AnotherInitKeepsCountingIds) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, AnotherInitKeepsCountingIds) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule before = s.schedule();
-  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_GT(s.schedule().schedule_id, before.schedule_id);
   EXPECT_GT(s.schedule().epoch, before.epoch);
 }
@@ -674,16 +674,15 @@ std::string Content(const ContactSchedule& s) {
   return std::string(reinterpret_cast<const char*>(&c), sizeof(c));
 }
 
-TEST(GaitScheduler, TheIdChangesExactlyWithTheContent) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon),
-            GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, TheIdChangesExactlyWithTheContent) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule first = s.schedule();
   EXPECT_EQ(first.schedule_id, 1U);
-  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.5, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_EQ(std::memcmp(&first, &s.schedule(), sizeof(ContactSchedule)), 0);  // unused slots too
-  ASSERT_EQ(s.Advance(0.5 + kDt, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.5 + kDt, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_EQ(s.schedule().schedule_id, 2U);
 
   std::map<std::uint64_t, std::string> by_id;
@@ -693,7 +692,7 @@ TEST(GaitScheduler, TheIdChangesExactlyWithTheContent) {
   for (int k = 0; k < 1000; ++k) {
     const double t = 0.52 + kDt * (k / 2);  // every t twice
     const double c = (k / 100) % 2 == 0 ? 1.2 : 0.0;
-    ASSERT_EQ(s.Advance(t, Cmd(c), Meas(c + 0.1 * v(rng))), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(c), Meas(c + 0.1 * v(rng))), ContactModeError::kNoError);
     const auto [it, fresh] = by_id.emplace(s.schedule().schedule_id, Content(s.schedule()));
     if (fresh) {
       contents.insert(it->second);
@@ -705,20 +704,20 @@ TEST(GaitScheduler, TheIdChangesExactlyWithTheContent) {
   EXPECT_GE(by_id.size(), 500U);
 }
 
-TEST(GaitScheduler, AfterWalkToStanceTheTailSlotsAreZero) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, AfterWalkToStanceTheTailSlotsAreZero) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
   double t = 0.0;
   for (; t < 3.0; t += kDt) {
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   }
   ASSERT_EQ(s.current_gait(), 1U);
   ASSERT_GT(s.schedule().n_events, 2U);
   s.RequestGait(0);
   for (; t < 8.0; t += kDt) {
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   }
   const ContactSchedule& w = s.schedule();
   ASSERT_EQ(s.current_gait(), 0U);
@@ -730,21 +729,20 @@ TEST(GaitScheduler, AfterWalkToStanceTheTailSlotsAreZero) {
   }
 }
 
-TEST(GaitScheduler, ARequestedGaitLatchesUntilThePolicyIsEnabled) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon),
-            GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, ARequestedGaitLatchesUntilThePolicyIsEnabled) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
   EXPECT_FALSE(s.policy_enabled());
   double t = 0.0;
   for (; t < 10.0; t += kDt) {  // far above walk's faster_above, measured too
-    ASSERT_EQ(s.Advance(t, Cmd(1.5), Meas(1.5)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(1.5), Meas(1.5)), ContactModeError::kNoError);
     ASSERT_EQ(s.target_gait(), 1U) << "t = " << t;
   }
   EXPECT_EQ(s.current_gait(), 1U);
   s.SetPolicyEnabled(true);
-  ASSERT_EQ(s.Advance(t, Cmd(1.5), Meas(1.5)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(t, Cmd(1.5), Meas(1.5)), ContactModeError::kNoError);
   EXPECT_EQ(s.target_gait(), 2U);
 }
 
@@ -775,7 +773,7 @@ std::vector<Edge> Moved(const ContactSchedule& w, double lo, double hi,
 // touch-down) and in the support (the one under way), then grown before,
 // inside and after the pause; the same or a smaller total adds nothing. The
 // walk: touch-downs at 0.13 · 0.52 + 0.9 k, lift-offs at 0.37 · 0.90 + 0.9 k.
-TEST(GaitScheduler, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
+TEST(ContactModeManager, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
   constexpr double kLanding = 0.9 + 0.52;
   const GaitTable table = Table({"walk", "wrap"}, 0.63);
 
@@ -796,12 +794,12 @@ TEST(GaitScheduler, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
   for (const bool switching : {false, true}) {
     for (std::size_t n = 0; n < cases.size(); ++n) {
       SCOPED_TRACE(::testing::Message() << "switching " << switching << ", case " << n);
-      GaitScheduler a;
-      GaitScheduler twin;
-      for (GaitScheduler* s : {&a, &twin}) {
-        ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+      ContactModeManager a;
+      ContactModeManager twin;
+      for (ContactModeManager* s : {&a, &twin}) {
+        ASSERT_EQ(s->Init(table, kHorizon), ContactModeError::kNoError);
         s->SetPolicyEnabled(false);
-        ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+        ASSERT_EQ(s->Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
       }
       double d = 0.0;
       double phase_before = -1.0;
@@ -818,12 +816,12 @@ TEST(GaitScheduler, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
           d += added;
           ++next;
         }
-        ASSERT_EQ(a.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+        ASSERT_EQ(a.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
         // The twin at the gait's own time: t up to the touch-down and through
         // the stretch, t − d after it.
         const double own = t <= kLanding ? t : std::max(kLanding + 0.001, t - d);
         ASSERT_EQ(twin.Advance(std::max(own, twin.schedule().t0), Cmd(0.0), Meas(0.0)),
-                  GaitSchedulerError::kNoError);
+                  ContactModeError::kNoError);
         const auto stretched = [d](double e) { return e <= kLanding + 1e-9 ? 0.0 : d; };
         const double hi =
             std::min(a.schedule().t_end, twin.schedule().t_end + stretched(twin.schedule().t_end)) -
@@ -868,10 +866,10 @@ TEST(GaitScheduler, StretchSupportMovesOnlyWhatFollowsTheTouchDown) {
 }
 
 // Each touch-down is counted by itself: the next support is stretched anew.
-TEST(GaitScheduler, EverySupportIsStretchedOnItsOwn) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, EverySupportIsStretchedOnItsOwn) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   double added = 0.0;
   std::vector<double> lengths;
   double down = -1.0;
@@ -879,7 +877,7 @@ TEST(GaitScheduler, EverySupportIsStretchedOnItsOwn) {
   for (int k = 0; k < 500; ++k) {
     const double t = 0.003 + k * kDt;
     added += s.StretchSupport(t, 0.05);
-    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     const std::uint32_t mode = s.schedule().mode[0];
     if (mode == 0b111U && before != 0b111U) {
       down = t;
@@ -898,14 +896,14 @@ TEST(GaitScheduler, EverySupportIsStretchedOnItsOwn) {
 // Nothing to stretch, or nothing asked: the windows stay the twin's, byte for
 // byte. A stand's first support after the walk begins follows no touch-down,
 // so the one stretched is the next. A reset forgets the stretch.
-TEST(GaitScheduler, StretchSupportWithoutATouchDownOrATotalChangesNothing) {
+TEST(ContactModeManager, StretchSupportWithoutATouchDownOrATotalChangesNothing) {
   for (const auto& seq : {std::vector<std::string>{"stance"}, std::vector<std::string>{"wrap"},
                           std::vector<std::string>{"walk"}}) {
     const GaitTable table = Table(seq, 0.63);
-    GaitScheduler a;
-    GaitScheduler twin;
-    for (GaitScheduler* s : {&a, &twin}) {
-      ASSERT_EQ(s->Init(table, kHorizon), GaitSchedulerError::kNoError);
+    ContactModeManager a;
+    ContactModeManager twin;
+    for (ContactModeManager* s : {&a, &twin}) {
+      ASSERT_EQ(s->Init(table, kHorizon), ContactModeError::kNoError);
     }
     EXPECT_EQ(a.StretchSupport(0.0, 0.07), 0.0) << "nothing anchored";
     const bool walk = seq[0] == "walk";
@@ -915,75 +913,75 @@ TEST(GaitScheduler, StretchSupportWithoutATouchDownOrATotalChangesNothing) {
            {0.0, -0.1, std::numeric_limits<double>::quiet_NaN(), walk ? 0.0 : 0.07}) {
         EXPECT_EQ(a.StretchSupport(t, total), 0.0);
       }
-      for (GaitScheduler* s : {&a, &twin}) {
-        ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+      for (ContactModeManager* s : {&a, &twin}) {
+        ASSERT_EQ(s->Advance(t, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
       }
       ASSERT_EQ(Content(a.schedule()), Content(twin.schedule())) << seq[0] << " t = " << t;
     }
   }
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(0.003, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.003, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   // The walk enters its support at 0.633 (0.24 s): lift-off, touch-down 0.15 s on.
-  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   ASSERT_GE(s.schedule().n_events, 3U);
   const auto e = s.schedule().event_time;
   EXPECT_NEAR(s.StretchSupport(0.703, 0.07), 0.07, 1e-12);
-  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.703, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_NEAR(s.schedule().event_time[0], e[0], 1e-9) << "the first lift-off";
   EXPECT_NEAR(s.schedule().event_time[1], e[1], 1e-9) << "its touch-down";
   EXPECT_NEAR(s.schedule().event_time[2], e[2] + 0.07, 1e-9);
   s.RequestReset();
-  ASSERT_EQ(s.Advance(0.803, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(0.803, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   rtc::mpc::GaitPhaseInfo info;
   ASSERT_TRUE(s.PhaseInfo(info));
   EXPECT_EQ(info.pause, 0.0);
   EXPECT_EQ(info.anchor, 0.803);
 }
 
-TEST(GaitScheduler, AResetReanchorsTheFirstGait) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, AResetReanchorsTheFirstGait) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(2.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(4.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(2.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(4.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   ASSERT_EQ(s.current_gait(), 1U);
   const ContactSchedule before = s.schedule();
   s.RequestReset();
-  ASSERT_EQ(s.Advance(4.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(4.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   EXPECT_EQ(s.current_gait(), 0U);
   EXPECT_FALSE(s.switch_pending());
   EXPECT_EQ(s.schedule().epoch, before.epoch + 1);
   EXPECT_EQ(s.schedule().schedule_id, before.schedule_id + 1);
 }
 
-TEST(GaitScheduler, RefusesBadTimesAndLeavesTheScheduleAlone) {
-  GaitScheduler s;
-  EXPECT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNotInitialised);
-  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+TEST(ContactModeManager, RefusesBadTimesAndLeavesTheScheduleAlone) {
+  ContactModeManager s;
+  EXPECT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNotInitialised);
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule before = s.schedule();
-  EXPECT_EQ(s.Advance(0.99, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kTimeWentBack);
+  EXPECT_EQ(s.Advance(0.99, Cmd(0.0), Meas(0.0)), ContactModeError::kTimeWentBack);
   EXPECT_EQ(s.Advance(std::numeric_limits<double>::quiet_NaN(), Cmd(0.0), Meas(0.0)),
-            GaitSchedulerError::kNonFiniteTime);
+            ContactModeError::kNonFiniteTime);
   EXPECT_EQ(std::memcmp(&before, &s.schedule(), sizeof(ContactSchedule)), 0);
-  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
 }
 
 // ── Transition policy ────────────────────────────────────────────────────────
 
-TEST(GaitScheduler, ThePolicyFollowsTheScenarioTable) {
+TEST(ContactModeManager, ThePolicyFollowsTheScenarioTable) {
   // [stance, walk, wrap]: faster_above 0.1 / 0.5 / 0.9, slower_below 0 / 0.05 / 0.45,
   // tolerance 10 / 0.05 / 0.05 (same on both axes); dwell 0.2. Stance gets a
   // slower_below of 0.05 so that "slower" is true at the bottom and the clamp is what holds it.
   GaitTable table = Table({"stance", "walk", "wrap"}, 0.63);
   table.gaits[0].slower_below = {0.05, 0.05};
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(table, kHorizon), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table, kHorizon), ContactModeError::kNoError);
   const GaitTable& tb = s.table();
   const double s1 = tb.gaits[1].slower_below[0] + tb.gaits[1].measured_tolerance[0];
 
@@ -1023,15 +1021,14 @@ TEST(GaitScheduler, ThePolicyFollowsTheScenarioTable) {
   };
   for (const Step& st : steps) {
     SCOPED_TRACE(st.what);
-    ASSERT_EQ(s.Advance(st.t, st.c, st.m), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(st.t, st.c, st.m), ContactModeError::kNoError);
     EXPECT_EQ(s.target_gait(), st.expected);
   }
 }
 
-TEST(GaitScheduler, ARandomRunStaysInRangeAndKeepsTheDwell) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon),
-            GaitSchedulerError::kNoError);
+TEST(ContactModeManager, ARandomRunStaysInRangeAndKeepsTheDwell) {
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"stance", "walk", "wrap"}, 0.63), kHorizon), ContactModeError::kNoError);
   std::mt19937_64 rng(3);
   std::uniform_real_distribution<double> v(-2.0, 2.0);
   std::uint32_t last = 0;
@@ -1041,7 +1038,7 @@ TEST(GaitScheduler, ARandomRunStaysInRangeAndKeepsTheDwell) {
     const double t = k * kDt;
     const double a = v(rng);
     ASSERT_EQ(s.Advance(t, Cmd(a, 0.1 * v(rng), 0.1 * v(rng)), Meas(a + 0.1 * v(rng))),
-              GaitSchedulerError::kNoError);
+              ContactModeError::kNoError);
     const std::uint32_t g = s.target_gait();
     ASSERT_LT(g, 3U);
     if (g != last) {
@@ -1067,10 +1064,10 @@ TEST(ContactSchedule, SwingIntervalsAlternateWithTheTableLengths) {
   for (const Expect& e : {Expect{"walk", {0.15, 0.13, 0.15}}, Expect{"hop", {0.25, 0.25, 0.5}},
                           Expect{"stance", {0.0, 0.0, 0.0}}}) {
     SCOPED_TRACE(e.gait);
-    GaitScheduler s;
-    ASSERT_EQ(s.Init(Table({e.gait}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
-    ASSERT_EQ(s.Advance(5.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+    ContactModeManager s;
+    ASSERT_EQ(s.Init(Table({e.gait}, 0.63), kHorizon), ContactModeError::kNoError);
+    ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
+    ASSERT_EQ(s.Advance(5.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
     const ContactSchedule& w = s.schedule();
     for (std::size_t c = 0; c < 3; ++c) {
       std::array<rtc::mpc::SwingInterval, 16> out{};
@@ -1104,9 +1101,9 @@ TEST(ContactSchedule, SwingIntervalsAlternateWithTheTableLengths) {
 }
 
 TEST(ContactSchedule, NextEventAndSampleNodesFollowModeAt) {
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(Table({"walk"}, 0.63), kHorizon), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(0.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   const ContactSchedule& w = s.schedule();
   double te = 0.0;
   std::uint32_t after = 0;
@@ -1206,9 +1203,9 @@ TEST(ContactSchedule, ToContactPlanMapsBitsToTheModelContactFrames) {
   GaitTable t;
   YAML::Node n = TableYaml({"hop"}, 0.2);
   ASSERT_EQ(rtc::mpc::LoadGaitTable(n, two, t), GaitTableError::kNoError);
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(t, 0.6), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(t, 0.6), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(1.0, Cmd(0.0), Meas(0.0)), ContactModeError::kNoError);
   rtc::mpc::ContactPlan plan;
   ASSERT_EQ(rtc::mpc::ToContactPlan(s.schedule(), handler, plan),
             rtc::mpc::ContactPlanError::kNoError);
@@ -1236,7 +1233,7 @@ TEST(ContactSchedule, ToContactPlanMapsBitsToTheModelContactFrames) {
 // support), 1000 request times in [0.5, 1) s (seed 20261114; at that
 // magnitude the anchor arithmetic rounds above t_s for about one request in
 // five), every window until the switch completes.
-TEST(GaitSchedulerSwitch, TheEntryPhaseStartsExactlyAtTheSwitch) {
+TEST(ContactModeManagerSwitch, TheEntryPhaseStartsExactlyAtTheSwitch) {
   rtc::mpc::GaitTable table;
   const std::vector<std::string> contacts = {"left_foot", "right_foot"};
   ASSERT_EQ(
@@ -1247,16 +1244,16 @@ TEST(GaitSchedulerSwitch, TheEntryPhaseStartsExactlyAtTheSwitch) {
   int short_intervals = 0;
   int windows = 0;
   for (int n = 0; n < 1000; ++n) {
-    GaitScheduler s;
-    ASSERT_EQ(s.Init(table, 1.12), rtc::mpc::GaitSchedulerError::kNoError);
+    ContactModeManager s;
+    ASSERT_EQ(s.Init(table, 1.12), rtc::mpc::ContactModeError::kNoError);
     s.SetPolicyEnabled(false);
     const double t_r = uniform(rng);
     ASSERT_EQ(s.Advance(0.0, FilteredCommand{}, rtc::mpc::PlanarVelocity{}),
-              rtc::mpc::GaitSchedulerError::kNoError);
+              rtc::mpc::ContactModeError::kNoError);
     s.RequestGait(2);
     for (double t = t_r; t < t_r + 1.2; t += 0.035) {
       ASSERT_EQ(s.Advance(t, FilteredCommand{}, rtc::mpc::PlanarVelocity{}),
-                rtc::mpc::GaitSchedulerError::kNoError);
+                rtc::mpc::ContactModeError::kNoError);
       const ContactSchedule& w = s.schedule();
       ++windows;
       for (std::uint32_t i = 1; i < w.n_events; ++i) {
@@ -1274,7 +1271,7 @@ TEST(GaitSchedulerSwitch, TheEntryPhaseStartsExactlyAtTheSwitch) {
 // before it gave (the entry phase's): a node shared by two consecutive
 // windows keeps its mode through the take-over. 1000 grid anchors and
 // request ticks (seed 20261114).
-TEST(GaitSchedulerSwitch, AGridNodeKeepsItsModeThroughTheSwitchCompletion) {
+TEST(ContactModeManagerSwitch, AGridNodeKeepsItsModeThroughTheSwitchCompletion) {
   rtc::mpc::GaitTable table;
   const std::vector<std::string> contacts = {"left_foot", "right_foot"};
   ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(R"(
@@ -1307,8 +1304,8 @@ gaits:
   for (int n = 0; n < 1000; ++n) {
     const rtc::mpc::NodeGrid grid{anchor(rng), kDt};
     const int r = request(rng);
-    GaitScheduler s;
-    ASSERT_EQ(s.Init(table, kNodes * kDt), GaitSchedulerError::kNoError);
+    ContactModeManager s;
+    ASSERT_EQ(s.Init(table, kNodes * kDt), ContactModeError::kNoError);
     s.SetPolicyEnabled(false);
     std::array<std::uint32_t, kNodes + 1> prev{};
     std::array<std::uint32_t, kNodes + 1> modes{};
@@ -1317,7 +1314,7 @@ gaits:
         s.RequestGait(1);
       }
       ASSERT_EQ(s.Advance(grid.Time(i), FilteredCommand{}, PlanarVelocity{}),
-                GaitSchedulerError::kNoError);
+                ContactModeError::kNoError);
       ASSERT_TRUE(rtc::mpc::SampleGridNodes(s.schedule(), grid, i, kNodes, modes));
       if (i > 0 && i != r) {  // the commit tick changes the window's future
         for (std::size_t k = 0; k < kNodes; ++k) {
@@ -1360,8 +1357,8 @@ GridEventCount CountGridEvents(const rtc::mpc::GaitTable& table, std::uint64_t s
     const rtc::mpc::NodeGrid grid{anchor(rng), kDt};
     const int r1 = request(rng);
     const int r2 = r1 + 80 + request(rng);
-    GaitScheduler s;
-    EXPECT_EQ(s.Init(table, kNodes * kDt), GaitSchedulerError::kNoError);
+    ContactModeManager s;
+    EXPECT_EQ(s.Init(table, kNodes * kDt), ContactModeError::kNoError);
     s.SetPolicyEnabled(false);
     std::array<std::uint32_t, kNodes + 1> modes{};
     seen.clear();
@@ -1373,7 +1370,7 @@ GridEventCount CountGridEvents(const rtc::mpc::GaitTable& table, std::uint64_t s
         s.RequestGait(2);
       }
       EXPECT_EQ(s.Advance(grid.Time(i), FilteredCommand{}, PlanarVelocity{}),
-                GaitSchedulerError::kNoError);
+                ContactModeError::kNoError);
       const ContactSchedule& w = s.schedule();
       if (!rtc::mpc::SampleGridNodes(w, grid, i, kNodes, modes)) {
         ADD_FAILURE() << "sample at " << i;
@@ -1400,7 +1397,7 @@ GridEventCount CountGridEvents(const rtc::mpc::GaitTable& table, std::uint64_t s
 
 }  // namespace
 
-TEST(GaitSchedulerSwitch, TheShippedGaitPutsEveryEventOnANode) {
+TEST(ContactModeManagerSwitch, TheShippedGaitPutsEveryEventOnANode) {
   rtc::mpc::GaitTable shipped;
   const std::vector<std::string> contacts = {"left_foot", "right_foot"};
   ASSERT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(rtc::mpc::test_utils::kShippedGaitYaml), contacts,

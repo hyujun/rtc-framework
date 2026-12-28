@@ -2,7 +2,7 @@
 #define RTC_MPC_REFERENCE_CONTACT_SCHEDULE_HPP_
 
 /// @file contact_schedule.hpp
-/// @brief A window of contact modes over time: the gait scheduler's output.
+/// @brief A window of contact modes over time: @ref ContactModeManager's output.
 ///
 /// `ContactSchedule` covers `[t0, t_end)`. An **event** is an instant where the
 /// mode changes (two phases with the same mode are one interval, so a stance
@@ -11,7 +11,7 @@
 /// `event_time[n_events] = t_end`; outside the window the end modes hold.
 /// Bit k of a mode is contact k in the gait table's contact order (ARCH-1).
 ///
-/// Times are seconds on the scheduler owner's clock (mpc_main's configure-
+/// Times are seconds on the MPC thread's clock (mpc_main's configure-
 /// relative steady time). They do not leave the MPC thread: RT and GUI
 /// consumers get per-node modes, not this window.
 ///

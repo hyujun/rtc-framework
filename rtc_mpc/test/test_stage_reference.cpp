@@ -6,8 +6,8 @@
 // heights are PR A's BuildSwing on the window's own intervals, and the arm
 // swing phase is a tile loop. Every refusal sits next to an accepted twin.
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/reference/support_level.hpp"
@@ -65,7 +65,7 @@ struct Rig {
   pinocchio::Model model;
   RobotModelHandler handler;
   GaitTable table;
-  GaitScheduler scheduler;
+  ContactModeManager scheduler;
   std::vector<double> q_default;
   std::vector<double> q_snapshot;
   ReferenceConfig cfg;
@@ -74,7 +74,7 @@ struct Rig {
   Rig() : model(tu::BuildLocoPanda()) {
     EXPECT_EQ(handler.Init(model, YAML::Load(tu::kLocoHandlerYaml)), RobotModelInitError::kNoError);
     table = tu::LocoGaitTable();
-    EXPECT_EQ(scheduler.Init(table, 1.0), GaitSchedulerError::kNoError);
+    EXPECT_EQ(scheduler.Init(table, 1.0), ContactModeError::kNoError);
     q_default = tu::RandomInsideLimits(model, 20261112U, 0.1);
     q_snapshot = tu::RandomInsideLimits(model, 777U, 0.05);
     q_snapshot[7] = 0.011;  // the fingers
@@ -610,7 +610,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
   int touchdown_checks = 0;
   for (int tick = 0; tick <= 128; ++tick) {
     const double t = tick * dt;
-    ASSERT_EQ(rig.scheduler.Advance(t, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(rig.scheduler.Advance(t, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     ASSERT_EQ(rig.scheduler.current_gait(), 1U);
     ASSERT_FALSE(rig.scheduler.switch_pending());
     ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
@@ -637,7 +637,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
     if (NextEvent(rig.scheduler.schedule(), t, t_event, after) && after == 0b11U &&
         t_event - 1e-6 > t && t_event - 1e-6 < t + dt) {
       ASSERT_EQ(rig.scheduler.Advance(t_event - 1e-6, cmd, PlanarVelocity{}),
-                GaitSchedulerError::kNoError);
+                ContactModeError::kNoError);
       ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
       const StageReference& st = rig.builder.active().stages[0];
       const std::size_t c = (st.mode & 1U) == 0 ? 0 : 1;
@@ -647,7 +647,7 @@ TEST(StageReferenceBuilder, ConsecutiveBuildsAgreeOnOverlappingNodes) {
       ASSERT_LE(std::fabs(st.contact_twist[6 * c + 2]), max_rate + kTol);
       ++touchdown_checks;
       // Back on the tick grid for the next comparison.
-      ASSERT_EQ(rig.scheduler.Advance(t + dt, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+      ASSERT_EQ(rig.scheduler.Advance(t + dt, cmd, PlanarVelocity{}), ContactModeError::kNoError);
       ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNoError);
       *prev = rig.builder.active();
       ++tick;
@@ -697,10 +697,10 @@ TEST(StageReferenceBuilder, StanceContactsShareTheWeightAndFlightNodesCarryNone)
   // Flight (hop): every wrench entry zero on the flight nodes.
   rig.scheduler.RequestGait(2);
   ASSERT_EQ(rig.scheduler.Advance(kT0 + 0.01, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   const double t_s = rig.scheduler.switch_time();
   ASSERT_EQ(rig.scheduler.Advance(t_s + 0.05, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   ASSERT_EQ(rig.scheduler.current_gait(), 2U);
   ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), rig.Snapshot(), tu::RegisteredCommand()),
             ReferenceError::kNoError);
@@ -729,10 +729,10 @@ TEST(StageReferenceBuilder, AClampedSwingStartKeepsTheOpenStartPlan) {
   rig.Walk(kT0);
   rig.scheduler.RequestGait(2);
   ASSERT_EQ(rig.scheduler.Advance(kT0 + 0.01, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   const double t_s = rig.scheduler.switch_time();
   ASSERT_EQ(rig.scheduler.Advance(t_s, tu::RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   ASSERT_EQ(rig.scheduler.current_gait(), 2U);
   double t_lo = 0.0;
   bool clamped = false;
@@ -824,7 +824,7 @@ TEST(StageReferenceBuilder, StandAnchorPutsTheBaseTargetOverTheContacts) {
               ReferenceError::kNoError);
     r.scheduler.SetPolicyEnabled(false);
     ASSERT_EQ(r.scheduler.Advance(kT0, tu::RegisteredCommand(false), PlanarVelocity{}),
-              GaitSchedulerError::kNoError);
+              ContactModeError::kNoError);
   };
   Rig rig;
   make(rig, true, 2e-3, 5e-3);
@@ -978,7 +978,7 @@ TEST(StageReferenceBuilder, TheTraceReportsTheFirstKnotsAndTheAnchor) {
         ReferenceError::kNoError);
     rig.scheduler.SetPolicyEnabled(false);
     ASSERT_EQ(rig.scheduler.Advance(kT0, tu::RegisteredCommand(false), PlanarVelocity{}),
-              GaitSchedulerError::kNoError);
+              ContactModeError::kNoError);
     const MPCStateSnapshot snap = rig.Snapshot();
     ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), snap, tu::RegisteredCommand(false)),
               ReferenceError::kNoError);
@@ -1057,12 +1057,12 @@ TEST(StageReferenceBuilder, SlotsSwapOnSuccessAndStayOnFailure) {
   }
   EXPECT_EQ(rig.builder.Build(rig.scheduler.View(), huge_v, cmd), ReferenceError::kNonFiniteInput);
   // A window too short for the horizon (a scheduler with a 0.3 s horizon).
-  GaitScheduler shortw;
-  ASSERT_EQ(shortw.Init(rig.table, 0.3), GaitSchedulerError::kNoError);
-  ASSERT_EQ(shortw.Advance(kT0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ContactModeManager shortw;
+  ASSERT_EQ(shortw.Init(rig.table, 0.3), ContactModeError::kNoError);
+  ASSERT_EQ(shortw.Advance(kT0, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   EXPECT_EQ(rig.builder.Build(shortw.View(), snap, cmd), ReferenceError::kWindowTooShort);
-  GaitScheduler never;
-  ASSERT_EQ(never.Init(rig.table, 1.0), GaitSchedulerError::kNoError);
+  ContactModeManager never;
+  ASSERT_EQ(never.Init(rig.table, 1.0), ContactModeError::kNoError);
   EXPECT_EQ(rig.builder.Build(never.View(), snap, cmd), ReferenceError::kNoSchedule);
   StageReferenceBuilder uninit;
   EXPECT_EQ(uninit.Build(rig.scheduler.View(), snap, cmd), ReferenceError::kNotInitialised);
@@ -1112,7 +1112,7 @@ bool BuildOnBothStanding(Rig& rig) {
   const double dt = 1.0 / 64.0;
   const FilteredCommand cmd = tu::RegisteredCommand();
   for (int tick = 0; tick <= 128; ++tick) {
-    if (rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError) {
+    if (rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}) != ContactModeError::kNoError) {
       return false;
     }
     if (ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9) == 0b11U) {
@@ -1268,8 +1268,7 @@ TEST(StageReferenceLevels, AContactInTheAirLiftedOffFromWhereItLastStood) {
   bool seen_standing = false;
   int checked = 0;
   for (int tick = 0; tick <= 128 && checked == 0; ++tick) {
-    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}),
-              GaitSchedulerError::kNoError);
+    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     const std::uint32_t mode = ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9);
     const bool in_air = mode == 0b01U || mode == 0b10U;
     ASSERT_EQ(rig.builder.Build(rig.scheduler.View(), in_air ? lifted : standing, cmd),
@@ -1473,7 +1472,7 @@ gaits:
 )"),
                           tu::LocoContactNames(), rig.table),
             GaitTableError::kNoError);
-  ASSERT_EQ(rig.scheduler.Init(rig.table, 1.0), GaitSchedulerError::kNoError);
+  ASSERT_EQ(rig.scheduler.Init(rig.table, 1.0), ContactModeError::kNoError);
   WalkWithRule(rig, TouchDownReference::kStance, 65, 1.0 / 64.0, 0.0);
   ASSERT_TRUE(BuildOnBothStanding(rig));
   const HorizonReference& h = rig.builder.active();
@@ -1515,8 +1514,7 @@ TEST(StageReferenceLevels, ForgetLevelsDropsTheKeptLiftOffHeight) {
   bool seen_standing = false;
   int checked = 0;
   for (int tick = 0; tick <= 128 && checked == 0; ++tick) {
-    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}),
-              GaitSchedulerError::kNoError);
+    ASSERT_EQ(rig.scheduler.Advance(tick * dt, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     const std::uint32_t mode = ModeAt(rig.scheduler.schedule(), tick * dt + 1e-9);
     const bool in_air = mode == 0b01U || mode == 0b10U;
     if (in_air && seen_standing) {

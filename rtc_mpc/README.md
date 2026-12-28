@@ -31,7 +31,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `model/` | `wb_layout.hpp` | 전신 상태 · 입력 layout 한 곳 — free-flyer `[p, q_xyzw]` · LOCAL twist · `[W_1 … W_nc; q̈_j]` · tangent 상태 차 (`StateDifference`) |
 | `dynamics/` | `kinodynamic_dynamics.hpp` | 부동 베이스 kinodynamic ODE 와 stage 이산화 (`semi_implicit_euler` · `rk2`) 생성 · stage 안 사본의 접촉 mode 를 제자리 전환 (`OdeOf` · `SetMode`, 할당 0) |
 | `phase/` | `phase_manager_base.hpp` | 순수 가상 FSM 경계 (MPC thread 는 snapshot overload 를 부른다). 작업 FSM 은 하위 bringup 패키지가 갖는다 |
-| `phase/` | `locomotion_phase_manager.hpp` | gait scheduler + reference builder → `PhaseContext::horizon` (MPC thread, 할당 0) · 명령 slot (SeqLock) · tick 시각을 node grid 로 양자화 (warm start 는 grid index 차만큼 shift) |
+| `phase/` | `locomotion_phase_manager.hpp` | 접촉 일정 + reference builder → `PhaseContext::horizon` (MPC thread, 할당 0) · 명령 slot (SeqLock) · tick 시각을 node grid 로 양자화 (warm start 는 grid index 차만큼 shift) |
 | `phase/` | `phase_cost_config.hpp` | cost POD + no-throw YAML factory |
 | `phase/` | `phase_context.hpp` | manager → OCP builder 묶음 (dispatch key `ocp_type` · `horizon`) |
 | `ocp/` | `ocp_handler_base.hpp` | 추상 OCP builder (`Build` / `UpdateReferences`) · `control_model()` (joint torque / kinodynamic wrench — handler 가 이 값으로 base 를 거부 · `u` 를 pack) · `cold_seed()` |
@@ -54,13 +54,13 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `handler/` | `mpc_factory.hpp` | `ocp_type` 으로 dispatch 하는 YAML factory (`MPCFactory::Create`) |
 | `handler/` | `kinodynamic_mpc.hpp` | `KinodynamicOCP` 의 handler |
 | `reference/` | `command_filter.hpp` | 보행 velocity 명령 필터 (non-RT, 고정 주기 — 체인은 헤더) → `FilteredCommand` POD |
-| `reference/` | `gait_table.hpp` · `gait_scheduler.hpp` | YAML gait 표 (접촉 비트마스크, 전환 문턱) · 창 tiling 과 전환 정책 (MPC thread, 할당 0) |
+| `reference/` | `gait_{table,policy}.hpp` · `contact_mode_manager.hpp` | YAML gait 표 · 전환 규칙 · 접촉 일정의 소유자 (MPC thread, 할당 0) |
 | `reference/` | `contact_schedule.hpp` | `ContactSchedule` POD (mode 변화 event · `schedule_id` · `epoch`) + `ModeAt` 등 helper |
 | `reference/` | `dcm_step_planner.hpp` · `step_decision.hpp` | 착지 시각 · 위치 제안 (기록만) — YAML `step_planner:` (선택) |
 | `reference/` | `swing_trajectory.hpp` | swing 발 z 참조 + impact proximity — YAML `swing:` 로더, `BuildSwing` · `Evaluate` 는 할당 0 |
 | `reference/` | `surface_frame.hpp` · `support_level.hpp` | 법선 · 지지 높이 |
 | `reference/` | `stage_reference.hpp` | `StageReference` · `HorizonReference` POD — 노드별 q · v (base 3 knot) · 접촉 pose · twist · wrench · impact proximity (padding 없음, 두 slot) |
-| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — scheduler 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · foothold · heading_hold · stand_anchor) |
+| `reference/` | `stage_reference_builder.hpp` | `StageReferenceBuilder` (MPC thread, 할당 0) — 일정 창 + snapshot + 명령 → horizon, 완성 뒤 slot swap · YAML `reference:` (q_default · foothold · heading_hold · stand_anchor) |
 | `logging/` | `mpc_timing_logger.hpp` | `<session>/timing/mpc_timing_log.csv` writer (아래 관측성) |
 
 ### 설계 약속

@@ -203,7 +203,7 @@ struct LocomotionDiagLogPod {
   /// input was stale and the output is decaying to rest).
   bool cmd_valid{false};
   /// The phase manager's gait (an index into its gait table) when the timer
-  /// read it; −1 = no MPC. It is the latest gait the scheduler advanced to, so
+  /// read it; −1 = no MPC. It is the latest gait the contact timing advanced to, so
   /// it leads the sampled plan's contact_mask.
   std::int32_t gait_latest{-1};
   std::array<double, 3> ref_base_v{};  ///< the plan's base linear velocity, base frame; NaN = none

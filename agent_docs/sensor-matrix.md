@@ -63,7 +63,7 @@
 ### rtc_tsid · rtc_mpc
 
 - QP · task · constraint gtest: `test_floating_wqp_gates` · `test_floating_bounds` · `test_locomotion_formulation` · `test_locomotion_gait` · `test_wbc_health` · `test_tsid_compute_malloc`
-- MPC gtest (Riccati · SolutionManager 외): `test_command_filter` · `test_gait_schedule` · `test_gait_schedule_alloc_gate` · `test_swing_trajectory` · `test_swing_trajectory_alloc_gate` · `test_gait_phase` · `test_stage_reference` · `test_stage_reference_alloc_gate` · `test_mpc_handler_core_guards` · `test_kinodynamic_dynamics`
+- MPC gtest (Riccati · SolutionManager 외): `test_command_filter` · `test_gait_schedule` · `test_gait_schedule_alloc_gate` · `test_swing_trajectory` · `test_swing_trajectory_alloc_gate` · `test_contact_mode_manager` · `test_stage_reference` · `test_stage_reference_alloc_gate` · `test_mpc_handler_core_guards` · `test_kinodynamic_dynamics`
 - kinodynamic: `test_kinodynamic_alloc_gate` · `test_kinodynamic_derivatives` · `test_kinodynamic_integrator` · `test_contact_tracking_residual` · `test_contact_tracking_alloc_gate` · `test_contact_constraints` · `test_barrier_costs` · `test_contact_constraints_alloc_gate` · `test_kinodynamic_ocp` · `test_kinodynamic_ocp_alloc_gate` · `test_structured_quadratic_costs` · `test_mpc_factory`
 - MPC 런타임: `test_aligator_api` · `test_mpc_handler_core_floating` · `test_kinodynamic_receding` · `test_mpc_solver_pool` · `test_mpc_thread_publish` · `test_mpc_state_epoch_threads` · `test_policy_sampler` · `test_kinodynamic_mpc_soak`
 

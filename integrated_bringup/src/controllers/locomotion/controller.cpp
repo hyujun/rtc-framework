@@ -325,7 +325,7 @@ std::string LocomotionController::WireDevices() {
       gait_support_ticks_.fill(0);
       if (gc.hold_support && phase_ != nullptr) {
         const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
-        const rtc::mpc::GaitTable& table = phase_->scheduler().table();
+        const rtc::mpc::GaitTable& table = phase_->contact_modes().table();
         for (std::size_t g = 0; g < table.n_gaits && g < gait_support_ticks_.size(); ++g) {
           gait_support_ticks_[g] = static_cast<int>(
               std::floor(rtc::mpc::SupportAfterTouchDown(table.gaits[g]) / tick_s + 1e-6));

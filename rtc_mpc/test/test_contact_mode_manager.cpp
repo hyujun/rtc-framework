@@ -1,8 +1,8 @@
-// GaitScheduler::PhaseInfo · GaitPhase · SwingStart (reference/): the W2-F02
+// ContactModeManager::PhaseInfo · GaitPhase · SwingStart (reference/): the W2-F02
 // [SPRINT] PR B gates on the scheduler's two new readers. The phase oracle is a
 // tile loop from the anchor (the tile index k with a + kT ≤ t < a + (k+1)T), not
 // a modulo; the swing-start oracle is the phase-start list of the running gait.
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "test_utils/loco_reference_fixture.hpp"
 
@@ -17,11 +17,11 @@
 
 namespace {
 
+using rtc::mpc::ContactModeError;
+using rtc::mpc::ContactModeManager;
 using rtc::mpc::FilteredCommand;
 using rtc::mpc::GaitPhase;
 using rtc::mpc::GaitPhaseInfo;
-using rtc::mpc::GaitScheduler;
-using rtc::mpc::GaitSchedulerError;
 using rtc::mpc::GaitTable;
 using rtc::mpc::GaitTemplate;
 using rtc::mpc::PlanarVelocity;
@@ -50,19 +50,19 @@ double Circular(double a, double b) {
   return std::min(d, 1.0 - d);
 }
 
-void Walking(double t_anchor, GaitTable& table, GaitScheduler& s) {
+void Walking(double t_anchor, GaitTable& table, ContactModeManager& s) {
   table = LocoGaitTable();
-  EXPECT_EQ(s.Init(table, 1.0), GaitSchedulerError::kNoError);
+  EXPECT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
   rtc::mpc::test_utils::WalkFrom(s, t_anchor);  // the walk runs since t_anchor − 1.27
 }
 
 TEST(GaitPhase, FalseBeforeTheFirstAdvanceAndATileOracleAfter) {
   GaitTable table = LocoGaitTable();
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(table, 1.0), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(table, 1.0), ContactModeError::kNoError);
   GaitPhaseInfo info{};
   EXPECT_FALSE(s.PhaseInfo(info));
-  ASSERT_EQ(s.Advance(5.0, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(5.0, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
   ASSERT_TRUE(s.PhaseInfo(info));
   EXPECT_EQ(info.anchor, 5.0);
   EXPECT_EQ(info.period, 0.5);
@@ -84,7 +84,7 @@ TEST(GaitPhase, FalseBeforeTheFirstAdvanceAndATileOracleAfter) {
   // (switching_time 0.13), so φ(t_s) = 0.13 / 0.9 — the target's anchor is
   // t_s − 0.13, not t_s.
   s.RequestGait(1);
-  ASSERT_EQ(s.Advance(5.1, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(5.1, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
   ASSERT_TRUE(s.switch_pending());
   ASSERT_TRUE(s.PhaseInfo(info));
   ASSERT_TRUE(info.pending);
@@ -100,10 +100,10 @@ TEST(GaitPhase, FalseBeforeTheFirstAdvanceAndATileOracleAfter) {
 
 TEST(GaitPhase, APendingSwitchPhasesTheTargetGaitFromItsSwitchTime) {
   GaitTable table;
-  GaitScheduler s;
+  ContactModeManager s;
   Walking(10.0, table, s);
   s.RequestGait(2);  // hop: no full support → its first phase starts at t_s
-  ASSERT_EQ(s.Advance(10.01, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(10.01, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
   ASSERT_TRUE(s.switch_pending());
   GaitPhaseInfo info{};
   ASSERT_TRUE(s.PhaseInfo(info));
@@ -130,7 +130,7 @@ TEST(GaitPhase, APendingSwitchPhasesTheTargetGaitFromItsSwitchTime) {
 
 TEST(SwingStart, ReportsTheLiftOffOfASwingUnderWay) {
   GaitTable table;
-  GaitScheduler s;
+  ContactModeManager s;
   Walking(10.0, table, s);
   GaitPhaseInfo info{};
   ASSERT_TRUE(s.PhaseInfo(info));
@@ -166,13 +166,13 @@ TEST(SwingStart, RightAfterASwitchAndAfterAResetItClampsAtTheTakeOver) {
   // A switch into hop (no full support): the gait starts with a's single
   // support, so b is in swing from t_s on, clamped there.
   GaitTable table;
-  GaitScheduler s;
+  ContactModeManager s;
   Walking(20.0, table, s);
   s.RequestGait(2);
-  ASSERT_EQ(s.Advance(20.01, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(20.01, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
   const double t_s = s.switch_time();
   ASSERT_EQ(s.Advance(t_s + 0.1, RegisteredCommand(), PlanarVelocity{}),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   ASSERT_EQ(s.current_gait(), 2U);
   double t_lo = 0.0;
   bool clamped = false;
@@ -206,12 +206,12 @@ TEST(SwingStart, RightAfterASwitchAndAfterAResetItClampsAtTheTakeOver) {
     ASSERT_EQ(rtc::mpc::LoadGaitTable(y, rtc::mpc::test_utils::LocoContactNames(), hop_first),
               rtc::mpc::GaitTableError::kNoError);
   }
-  GaitScheduler r;
-  ASSERT_EQ(r.Init(hop_first, 1.0), GaitSchedulerError::kNoError);
-  ASSERT_EQ(r.Advance(30.0, FilteredCommand{}, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  ASSERT_EQ(r.Advance(30.3, FilteredCommand{}, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ContactModeManager r;
+  ASSERT_EQ(r.Init(hop_first, 1.0), ContactModeError::kNoError);
+  ASSERT_EQ(r.Advance(30.0, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_EQ(r.Advance(30.3, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
   r.RequestReset();
-  ASSERT_EQ(r.Advance(30.4, FilteredCommand{}, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(r.Advance(30.4, FilteredCommand{}, PlanarVelocity{}), ContactModeError::kNoError);
   ASSERT_TRUE(r.SwingStart(1, 30.41, t_lo, clamped));
   EXPECT_NEAR(t_lo, 30.4, 1e-12);
   EXPECT_TRUE(clamped);
@@ -225,13 +225,13 @@ TEST(SwingStart, RightAfterASwitchAndAfterAResetItClampsAtTheTakeOver) {
 // stretch in the window ends in a landing.
 TEST(ScheduleView, CompletesTheWindowsTwoEnds) {
   GaitTable table;
-  GaitScheduler s;
+  ContactModeManager s;
   Walking(10.0, table, s);
   constexpr std::array<double, 2> kStance{0.75, 0.77};
   int swinging = 0;
   int landed = 0;
   for (double t = 11.0; t < 12.8; t += 0.017) {
-    ASSERT_EQ(s.Advance(t, RegisteredCommand(), PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, RegisteredCommand(), PlanarVelocity{}), ContactModeError::kNoError);
     const rtc::mpc::ScheduleView view = s.View();
     EXPECT_EQ(&view.window, &s.schedule());
     EXPECT_EQ(view.current_gait, s.current_gait());
@@ -260,7 +260,7 @@ TEST(ScheduleView, CompletesTheWindowsTwoEnds) {
 // tile of t, not at the take-over).
 TEST(GaitPhase, LargeTimesAndALongRunningGaitStayCheap) {
   GaitTable table;
-  GaitScheduler s;
+  ContactModeManager s;
   Walking(1e9, table, s);
   GaitPhaseInfo info{};
   ASSERT_TRUE(s.PhaseInfo(info));

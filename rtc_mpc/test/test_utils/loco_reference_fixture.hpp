@@ -10,7 +10,7 @@
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/reference/swing_trajectory.hpp"
@@ -198,19 +198,19 @@ inline MPCStateSnapshot RegisteredSnapshot(const pinocchio::Model& model,
 /// walk requested at once (a single-mode gait switches at the 0.63 s lead, so
 /// the walk runs since `t0 − 1.27`), the window rebuilt at `t0`. The policy
 /// stays off unless `run_policy`.
-inline void WalkFrom(GaitScheduler& s, double t0, bool run_policy = false) {
+inline void WalkFrom(ContactModeManager& s, double t0, bool run_policy = false) {
   if (!run_policy) {
     s.SetPolicyEnabled(false);
   }
   FilteredCommand cmd;
   cmd.v_x = 0.5;
   cmd.valid = true;
-  if (s.Advance(t0 - 2.0, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError) {
+  if (s.Advance(t0 - 2.0, cmd, PlanarVelocity{}) != ContactModeError::kNoError) {
     throw std::runtime_error("WalkFrom: first Advance failed");
   }
   s.RequestGait(1);
-  if (s.Advance(t0 - 1.9, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError ||
-      s.Advance(t0, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError ||
+  if (s.Advance(t0 - 1.9, cmd, PlanarVelocity{}) != ContactModeError::kNoError ||
+      s.Advance(t0, cmd, PlanarVelocity{}) != ContactModeError::kNoError ||
       s.current_gait() != 1U || s.switch_pending()) {
     throw std::runtime_error("WalkFrom: the walk did not take over");
   }

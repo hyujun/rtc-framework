@@ -227,7 +227,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
         }
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
-                  rtc::mpc::GaitSchedulerError::kNoError);
+                  rtc::mpc::ContactModeError::kNoError);
         EXPECT_EQ(walk.builder.Build(walk.scheduler.View(), snap, walk.cmd),
                   rtc::mpc::ReferenceError::kNoError);
       }
@@ -300,7 +300,7 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
         }
         const double t = kT0 + n * tu::kKinoDt;
         EXPECT_EQ(walk.scheduler.Advance(t, walk.cmd, rtc::mpc::PlanarVelocity{}),
-                  rtc::mpc::GaitSchedulerError::kNoError);
+                  rtc::mpc::ContactModeError::kNoError);
         EXPECT_EQ(walk.builder.Build(walk.scheduler.View(), snap, walk.cmd),
                   rtc::mpc::ReferenceError::kNoError);
         ctx = Context(&walk.horizon());
@@ -361,7 +361,8 @@ class KinodynamicReceding : public ::testing::TestWithParam<const char*> {
     EXPECT_NE(GridTick(m, snap, 16.0).horizon, nullptr);
     m.RequestGait(2);
     std::int64_t index = 0;
-    while (m.scheduler().current_gait() != 2U || m.scheduler().switch_pending() || index < 115) {
+    while (m.contact_modes().current_gait() != 2U || m.contact_modes().switch_pending() ||
+           index < 115) {
       ++index;
       EXPECT_NE(GridTick(m, snap, m.grid().Time(index)).horizon, nullptr);
     }

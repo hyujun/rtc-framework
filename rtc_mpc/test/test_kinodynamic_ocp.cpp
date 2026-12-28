@@ -16,7 +16,7 @@
 #include "rtc_mpc/ocp/contact_tracking_residual.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp.hpp"
 #include "rtc_mpc/ocp/kinodynamic_ocp_config.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
 #include "rtc_mpc/reference/surface_frame.hpp"
@@ -922,14 +922,14 @@ TEST_F(KinodynamicOCPTest, BuildChecksTheCostConfigAndShapesTheProblem) {
 /// The stage-reference builder on the G1 walking from the stand pose: the
 /// gait fixture's walk (contacts = the soles, bit 0 left, bit 1 right).
 struct WalkWindow {
-  rtc::mpc::GaitScheduler scheduler;
+  rtc::mpc::ContactModeManager scheduler;
   rtc::mpc::StageReferenceBuilder builder;
 
   WalkWindow(const pinocchio::Model& model, const rtc::mpc::RobotModelHandler& handler,
              const Eigen::VectorXd& stand, double t0) {
     const rtc::mpc::GaitTable table = tu::LocoGaitTable();
     EXPECT_EQ(scheduler.Init(table, tu::kKinoNodes * tu::kKinoDt),
-              rtc::mpc::GaitSchedulerError::kNoError);
+              rtc::mpc::ContactModeError::kNoError);
     const std::vector<double> q_joints(stand.data() + 7, stand.data() + model.nq);
     rtc::mpc::ReferenceConfig ref;
     EXPECT_EQ(rtc::mpc::LoadReferenceConfig(tu::ReferenceYaml(model, q_joints),

@@ -11,8 +11,8 @@
 // malloc_gate.hpp may be included in exactly one translation unit per binary.
 #include "rtc_base/testing/malloc_gate.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/contact_schedule.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
@@ -262,14 +262,14 @@ FilteredCommand Command(double vx, double vy, double wz) {
 
 /// The shipped walk running at `t0` (stance from t0 − 5, walk requested at
 /// once, policy off), the window rebuilt at `t0`.
-void ShippedWalkAt(GaitScheduler& s, double t0, double lead = 0.0) {
-  ASSERT_EQ(s.Init(ShippedTable(), (kShippedNodes - 1) * kShippedDt), GaitSchedulerError::kNoError);
+void ShippedWalkAt(ContactModeManager& s, double t0, double lead = 0.0) {
+  ASSERT_EQ(s.Init(ShippedTable(), (kShippedNodes - 1) * kShippedDt), ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
   const FilteredCommand walk = Command(0.5, 0.0, 0.0);
-  ASSERT_EQ(s.Advance(t0 - 5.0 - lead, walk, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(t0 - 5.0 - lead, walk, PlanarVelocity{}), ContactModeError::kNoError);
   s.RequestGait(2);
   for (const double t : {t0 - 4.9 - lead, t0 - 3.0 - lead, t0 - 1.0 - lead, t0}) {
-    ASSERT_EQ(s.Advance(t, walk, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t, walk, PlanarVelocity{}), ContactModeError::kNoError);
   }
   ASSERT_EQ(s.current_gait(), 2U);
   ASSERT_FALSE(s.switch_pending());
@@ -378,7 +378,7 @@ TEST(Foothold, OnlyThePlanarContactFieldsDifferAndOffIsTheMeasuredFoot) {
   }
   const G1 g;
   const double t0 = 300.0 + 0.0123;
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, t0);
   const MPCStateSnapshot snap = g.Measured(0.4, true);
   const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
@@ -438,7 +438,7 @@ TEST(Foothold, EveryLandingIsTheHeadersFormula) {
   for (const double lead : {0.0, 0.2, 0.47}) {
     SCOPED_TRACE("lead " + std::to_string(lead));
     const double t0 = 400.0 + 0.0123;
-    GaitScheduler s;
+    ContactModeManager s;
     ShippedWalkAt(s, t0, lead);
     const MPCStateSnapshot snap = g.Measured(2.9, true);  // near π: the yaw unwraps
     const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
@@ -471,7 +471,7 @@ TEST(Foothold, WithoutACommandTheLandingsKeepTheDefaultStance) {
   const G1 g;
   const auto nominal = NominalOracle(g);
   const double t0 = 500.0 + 0.0123;
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, t0);
   const MPCStateSnapshot snap = g.Measured(0.7, false);
   const FilteredCommand cmd = Command(0.0, 0.0, 0.0);
@@ -522,15 +522,15 @@ TEST(Foothold, TheCurvesAreConsistentContinuousAndStartFromTheMeasuredFoot) {
   constexpr int kN = 65;
   constexpr double kH = 0.002;
   const double horizon = (kN - 1) * kH;
-  GaitScheduler s;
+  ContactModeManager s;
   ASSERT_EQ(s.Init(OneWalk("[0.0, 0.06, 0.08, 0.14, 0.16]", 0.04), horizon),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
   const double ta = 600.0;
   const double t0 = ta + 0.16 + 0.01;  // one stride later: the lift-off is a real one
   const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
-  ASSERT_EQ(s.Advance(ta, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(ta, cmd, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   const MPCStateSnapshot snap = g.Measured(3.12, true);
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kN, kH),
@@ -712,7 +712,7 @@ TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDo
                    kShippedDt),
             ReferenceError::kNoError);
   const double t_start = 1200.0;
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, t_start);
   const double vx = 0.5;
   const double vy = 0.05;
@@ -737,7 +737,7 @@ TEST(Foothold, AStretchUnderWayContinuesTheLastCurveAndHoldsItsTargetNearTouchDo
   for (int k = 0; k < 160; ++k) {
     const double t0 = t_start + step * k;
     if (k > 0) {
-      ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{vx, vy, wz}), GaitSchedulerError::kNoError);
+      ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{vx, vy, wz}), ContactModeError::kNoError);
       px += step * (std::cos(yaw) * vx - std::sin(yaw) * vy);
       py += step * (std::sin(yaw) * vx + std::cos(yaw) * vy);
       yaw += step * wz;
@@ -877,7 +877,7 @@ int ContactDiffs(const HorizonReference& a, const HorizonReference& b, std::size
 }
 
 /// Contact `c`'s first stretch of the window when it is under way at the window's start.
-bool UnderWay(const GaitScheduler& s, std::size_t c, SwingInterval& iv) {
+bool UnderWay(const ContactModeManager& s, std::size_t c, SwingInterval& iv) {
   std::array<SwingInterval, kMaxSwingsPerContact> all{};
   const std::size_t n = SwingIntervals(s.schedule(), c, all);
   if (n == 0 || !all[0].open_start || all[0].open_end) {
@@ -908,7 +908,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
     sn.v[0] = 0.5;
     return sn;
   };
-  const auto fresh_build = [&](const GaitScheduler& s, const MPCStateSnapshot& sn) {
+  const auto fresh_build = [&](const ContactModeManager& s, const MPCStateSnapshot& sn) {
     StageReferenceBuilder f;
     EXPECT_EQ(f.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                      kShippedDt),
@@ -924,15 +924,15 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
 
   // Another touch-down: the same window time on two schedules a phase apart.
   {
-    GaitScheduler sa, sb;
+    ContactModeManager sa, sb;
     ShippedWalkAt(sa, t_a);
     ShippedWalkAt(sb, t_a, 0.05);
     bool found = false;
     for (int k = 0; k < 40 && !found; ++k) {
       const double t = t_a + step * k;
       if (k > 0) {
-        ASSERT_EQ(sa.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
-        ASSERT_EQ(sb.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+        ASSERT_EQ(sa.Advance(t, cmd, moving), ContactModeError::kNoError);
+        ASSERT_EQ(sb.Advance(t, cmd, moving), ContactModeError::kNoError);
       }
       for (std::size_t c = 0; c < 2 && !found; ++c) {
         SwingInterval ia{}, ib{};
@@ -967,7 +967,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
     int checked = 0;
     for (std::size_t c = 0; c < 2; ++c) {
       SCOPED_TRACE("contact " + std::to_string(c));
-      GaitScheduler sc;
+      ContactModeManager sc;
       ShippedWalkAt(sc, t_a);
       StageReferenceBuilder b;
       new_builder(b);
@@ -976,7 +976,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
       int k = 0;
       while (!UnderWay(sc, c, iv) && k++ < 40) {
         t += step;
-        ASSERT_EQ(sc.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+        ASSERT_EQ(sc.Advance(t, cmd, moving), ContactModeError::kNoError);
       }
       ASSERT_TRUE(UnderWay(sc, c, iv));
       ASSERT_EQ(b.Build(sc.View(), snap_at(t, 0.0), cmd), ReferenceError::kNoError);
@@ -985,7 +985,7 @@ TEST(Foothold, OnlyTheSameStretchFromAMeasuredStartIsContinued) {
       k = 0;
       while ((!UnderWay(sc, c, iv) || iv.touch_down <= landed + 1e-6) && k++ < 60) {
         t += step;
-        ASSERT_EQ(sc.Advance(t, cmd, moving), GaitSchedulerError::kNoError);
+        ASSERT_EQ(sc.Advance(t, cmd, moving), ContactModeError::kNoError);
       }
       ASSERT_TRUE(UnderWay(sc, c, iv));
       ASSERT_GT(iv.touch_down - t, 3.0 * kShippedDt);
@@ -1011,15 +1011,14 @@ TEST(Foothold, PastTheWindowTheGaitTableAndTheLiftOffPoseStandIn) {
   constexpr int kN = 31;
   constexpr double kH = 0.02;
   const double horizon = (kN - 1) * kH;
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(OneWalk("[0.0, 0.3, 0.4, 0.7, 0.8]", 0.0), horizon),
-            GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(OneWalk("[0.0, 0.3, 0.4, 0.7, 0.8]", 0.0), horizon), ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
   const double ta = 700.0;
   const double t0 = ta + 0.8 + 0.05;
   const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
-  ASSERT_EQ(s.Advance(ta, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(ta, cmd, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   const MPCStateSnapshot snap = g.Measured(0.4, true);
   StageReferenceBuilder b;
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kN, kH),
@@ -1074,11 +1073,11 @@ TEST(Foothold, LandingIntoAGaitThatNeverLiftsTakesOnePeriod) {
   int found = 0;
   for (int j = 0; j < 23 && found == 0; ++j) {
     const double t0 = 800.0 + 0.0123;
-    GaitScheduler s;
+    ContactModeManager s;
     ShippedWalkAt(s, t0, 0.05 * j);
     s.RequestGait(0);
     const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
-    ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t0, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     ASSERT_TRUE(s.switch_pending());
     const double t_s = s.switch_time();
     if (t_s > t0 + H) {
@@ -1118,7 +1117,7 @@ TEST(HeadingHold, OffOrOnItsFirstBuildTheHorizonIsTheUnheldOne) {
     GTEST_SKIP() << "G1 URDF not installed";
   }
   const G1 g;
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, 1700.0123, 0.2);
   const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
   const MPCStateSnapshot snap = g.Measured(0.4, true);
@@ -1174,7 +1173,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
   for (const Case& k : cases) {
     SCOPED_TRACE(k.what);
     const double t0 = 1800.0;
-    GaitScheduler s;
+    ContactModeManager s;
     ShippedWalkAt(s, t0, 0.2);
     StageReferenceBuilder b;
     ASSERT_EQ(b.Init(g.handler, g.Config(true, {kK, kRate, kLeash}), tu::ShippedSwing(),
@@ -1187,7 +1186,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
       b.ForgetLevels();
     }
     const double step = k.between == Between::kGap ? kHeadingMaxGap + kShippedDt : kShippedDt;
-    ASSERT_EQ(s.Advance(t0 + step, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(t0 + step, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     const double yaw2 = 0.4 + kWz * step + k.turn;
     const MPCStateSnapshot second = g.Measured(yaw2, true);
     ASSERT_EQ(b.Build(s.View(), second, cmd), ReferenceError::kNoError);
@@ -1216,7 +1215,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
     }
   }
   {  // an invalid command: no hold (the rate is the command's, 0)
-    GaitScheduler s;
+    ContactModeManager s;
     ShippedWalkAt(s, 1900.0, 0.2);
     StageReferenceBuilder b;
     ASSERT_EQ(b.Init(g.handler, g.Config(true, {kK, kRate, kLeash}), tu::ShippedSwing(),
@@ -1225,7 +1224,7 @@ TEST(HeadingHold, TheYawRatePullsTowardTheIntegratedTarget) {
     FilteredCommand cmd = Command(0.5, 0.0, kWz);
     ASSERT_EQ(b.Build(s.View(), g.Measured(0.4, true), cmd), ReferenceError::kNoError);
     cmd.valid = false;
-    ASSERT_EQ(s.Advance(1900.0 + kShippedDt, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+    ASSERT_EQ(s.Advance(1900.0 + kShippedDt, cmd, PlanarVelocity{}), ContactModeError::kNoError);
     ASSERT_EQ(b.Build(s.View(), g.Measured(0.6, true), cmd), ReferenceError::kNoError);
     EXPECT_EQ(b.active().stages[3].v[5], 0.0);
     EXPECT_TRUE(std::isnan(b.trace().heading_error));
@@ -1260,13 +1259,13 @@ TEST(Foothold, ANonFiniteContactVelocityIsRefusedAndTheHorizonStays) {
   const G1 g;
   constexpr int kN = 31;
   constexpr double kH = 0.02;
-  GaitScheduler s;
+  ContactModeManager s;
   ASSERT_EQ(s.Init(OneWalk("[0.0, 0.3, 0.4, 0.7, 0.8]", 0.0), (kN - 1) * kH),
-            GaitSchedulerError::kNoError);
+            ContactModeError::kNoError);
   s.SetPolicyEnabled(false);
   const FilteredCommand cmd = Command(0.5, 0.1, 0.3);
-  ASSERT_EQ(s.Advance(900.0, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
-  ASSERT_EQ(s.Advance(900.85, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(900.0, cmd, PlanarVelocity{}), ContactModeError::kNoError);
+  ASSERT_EQ(s.Advance(900.85, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   const MPCStateSnapshot good = g.Measured(0.4, true);
   MPCStateSnapshot huge = good;
   for (int i = 6; i < g.model.nv; ++i) {
@@ -1357,7 +1356,7 @@ TEST(FootholdSpacing, ALandingKeepsTheSpacingFromTheStandingFoot) {
     for (const double lead : {0.0, 0.2, 0.47}) {
       SCOPED_TRACE("vy " + std::to_string(vy) + " lead " + std::to_string(lead));
       const double t0 = 400.0 + 0.0123;
-      GaitScheduler s;
+      ContactModeManager s;
       ShippedWalkAt(s, t0, lead);
       const MPCStateSnapshot snap = g.Measured(2.9, true);
       const FilteredCommand cmd = Command(0.1, vy, 0.2);
@@ -1406,7 +1405,7 @@ TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
   const G1 g;
   const FilteredCommand cmd = Command(0.0, 0.3, 0.0);
   const double t0 = 400.0 + 0.0123;
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, t0);
   double t_td = std::numeric_limits<double>::infinity();  // the first with a Build 0.1 s before it
   for (const Landing& l : Landings(s.schedule(), t0 + (kShippedNodes - 1) * kShippedDt)) {
@@ -1415,7 +1414,7 @@ TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
     }
   }
   ASSERT_TRUE(std::isfinite(t_td));
-  ASSERT_EQ(s.Advance(t_td - 0.1, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(t_td - 0.1, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   const auto first = [&](double from) {
     std::vector<Landing> l = Landings(s.schedule(), from + (kShippedNodes - 1) * kShippedDt);
     return *std::min_element(l.begin(), l.end(),
@@ -1442,7 +1441,7 @@ TEST(FootholdSpacing, ATargetHeldNearTouchDownIsNotMoved) {
 
   snap.q[0] += 0.04;  // the whole robot, so the stance foot too
   snap.q[1] -= 0.05;
-  ASSERT_EQ(s.Advance(t_td - 0.05, cmd, PlanarVelocity{}), GaitSchedulerError::kNoError);
+  ASSERT_EQ(s.Advance(t_td - 0.05, cmd, PlanarVelocity{}), ContactModeError::kNoError);
   ASSERT_EQ(b.Build(s.View(), snap, cmd), ReferenceError::kNoError);
   const Landing after = first(t_td - 0.05);
   ASSERT_EQ(after.contact, before.contact);
@@ -1460,7 +1459,7 @@ TEST(FootholdSpacingAllocGate, ASideStepWithTheSpacingOnAllocatesNothing) {
   ASSERT_EQ(b.Init(g.handler, g.Config(true, kNoHold, kSpacing), tu::ShippedSwing(),
                    FlatSurface(0.0), kShippedNodes, kShippedDt),
             ReferenceError::kNoError);
-  GaitScheduler s;
+  ContactModeManager s;
   ShippedWalkAt(s, 1000.0);
   const MPCStateSnapshot snap = g.Measured(0.4, true);
   const FilteredCommand cmd = Command(0.0, 0.3, 0.0);
@@ -1471,7 +1470,7 @@ TEST(FootholdSpacingAllocGate, ASideStepWithTheSpacingOnAllocatesNothing) {
     const rtc::testing::ScopedMallocGate gate;
     for (int k = 1; k <= 200; ++k) {
       errors +=
-          s.Advance(1000.0 + kShippedDt * k, cmd, PlanarVelocity{}) != GaitSchedulerError::kNoError;
+          s.Advance(1000.0 + kShippedDt * k, cmd, PlanarVelocity{}) != ContactModeError::kNoError;
       errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
     }
     malloc_count = gate.count();
@@ -1494,8 +1493,8 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
   ASSERT_EQ(b.Init(g.handler, g.Config(true), tu::ShippedSwing(), FlatSurface(0.0), kShippedNodes,
                    kShippedDt),
             ReferenceError::kNoError);
-  GaitScheduler s;
-  ASSERT_EQ(s.Init(ShippedTable(), (kShippedNodes - 1) * kShippedDt), GaitSchedulerError::kNoError);
+  ContactModeManager s;
+  ASSERT_EQ(s.Init(ShippedTable(), (kShippedNodes - 1) * kShippedDt), ContactModeError::kNoError);
   const MPCStateSnapshot snap = g.Measured(0.4, true);
   MPCStateSnapshot bad = snap;
   bad.v[12] = std::numeric_limits<double>::infinity();
@@ -1528,7 +1527,7 @@ TEST(FootholdAllocGate, AThousandTicksOfTheShippedWalkAllocateNothing) {
       const double vy = (k > 300 && k < 450) ? 0.15 : 0.0;
       const double wz = (k > 450 && k < 650) ? 0.4 : 0.0;
       const FilteredCommand cmd = Command(vx, vy, wz);
-      errors += s.Advance(t, cmd, PlanarVelocity{vx, vy, wz}) != GaitSchedulerError::kNoError;
+      errors += s.Advance(t, cmd, PlanarVelocity{vx, vy, wz}) != ContactModeError::kNoError;
       errors += b.Build(s.View(), snap, cmd) != ReferenceError::kNoError;
       walked += s.current_gait() != 0U;
       const HorizonReference& h = b.active();

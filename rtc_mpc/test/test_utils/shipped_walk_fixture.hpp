@@ -9,7 +9,7 @@
 
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/reference/command_filter.hpp"
-#include "rtc_mpc/reference/gait_scheduler.hpp"
+#include "rtc_mpc/reference/contact_mode_manager.hpp"
 #include "rtc_mpc/reference/gait_table.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/reference/stage_reference_builder.hpp"
@@ -49,7 +49,7 @@ inline Eigen::VectorXd ShippedStand(const pinocchio::Model& model) {
 /// the warm-up, and with it every gait event, earlier against `t0` and its
 /// node grid; 0 is the window the gates without a lead were registered on.
 struct ShippedWalkWindow {
-  rtc::mpc::GaitScheduler scheduler;
+  rtc::mpc::ContactModeManager scheduler;
   rtc::mpc::StageReferenceBuilder builder;
 
   ShippedWalkWindow(const pinocchio::Model& model, const rtc::mpc::RobotModelHandler& handler,
@@ -58,7 +58,7 @@ struct ShippedWalkWindow {
     const std::vector<std::string> contacts = {"left_foot", "right_foot"};
     EXPECT_EQ(rtc::mpc::LoadGaitTable(YAML::Load(kShippedGaitYaml), contacts, table),
               rtc::mpc::GaitTableError::kNoError);
-    EXPECT_EQ(scheduler.Init(table, kKinoNodes * kKinoDt), rtc::mpc::GaitSchedulerError::kNoError);
+    EXPECT_EQ(scheduler.Init(table, kKinoNodes * kKinoDt), rtc::mpc::ContactModeError::kNoError);
     rtc::mpc::ReferenceConfig ref;
     EXPECT_EQ(rtc::mpc::LoadReferenceConfig(YAML::Load(kShippedReferenceYaml),
                                             ActuatedJointNames(model), ref),
@@ -71,12 +71,12 @@ struct ShippedWalkWindow {
     walk.v_x = 0.5;
     walk.valid = true;
     EXPECT_EQ(scheduler.Advance(t0 - 4.0 - lead, walk, rtc::mpc::PlanarVelocity{}),
-              rtc::mpc::GaitSchedulerError::kNoError);
+              rtc::mpc::ContactModeError::kNoError);
     scheduler.RequestGait(2);
     for (const double t :
          {t0 - 3.9 - lead, t0 - 3.0 - lead, t0 - 2.0 - lead, t0 - 1.0 - lead, t0}) {
       EXPECT_EQ(scheduler.Advance(t, walk, rtc::mpc::PlanarVelocity{}),
-                rtc::mpc::GaitSchedulerError::kNoError);
+                rtc::mpc::ContactModeError::kNoError);
     }
     EXPECT_EQ(scheduler.current_gait(), 2U);
     EXPECT_FALSE(scheduler.switch_pending());
@@ -86,7 +86,7 @@ struct ShippedWalkWindow {
     cmd.omega_z = 0.0;
     cmd.base_height = 0.7644;
     EXPECT_EQ(scheduler.Advance(t0, cmd, rtc::mpc::PlanarVelocity{}),
-              rtc::mpc::GaitSchedulerError::kNoError);
+              rtc::mpc::ContactModeError::kNoError);
     EXPECT_EQ(builder.Build(scheduler.View(), SnapshotAt(model, stand), cmd),
               rtc::mpc::ReferenceError::kNoError);
   }
