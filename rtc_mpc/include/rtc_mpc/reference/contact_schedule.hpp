@@ -140,7 +140,7 @@ struct ScheduleView {
   /// stop is pending), the gait under way's: the stop may yet be taken back. 0 = a
   /// gait that has none.
   double landing_support{0.0};
-  std::uint64_t revision{0};  ///< +1 per edit of the timing (a start, a switch, a stretch)
+  std::uint64_t revision{0};  ///< +1 per edit of the timing (a start, a switch, a stretch, a shift)
   std::uint32_t current_gait{0};
   std::uint32_t target_gait{0};  ///< the pending switch's, else `current_gait`
 };

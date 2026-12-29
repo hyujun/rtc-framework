@@ -627,6 +627,7 @@ TEST_F(LocomotionPhaseManagerTest, TheStepPlannerOnlyReports) {
     ASSERT_EQ(std::memcmp(a.horizon, b.horizon, sizeof(*a.horizon)), 0) << k;
     ASSERT_TRUE(off.LastReferenceTrace(trace));
     EXPECT_EQ(trace.step.why, rtc::mpc::StepDecisionReason::kOff);
+    EXPECT_EQ(trace.step.schedule_revision, 0U);
     ASSERT_TRUE(on.LastReferenceTrace(trace));
     const rtc::mpc::StepDecision step = trace.step;
     const bool swing = b.horizon->stages[0].mode != 0b11;
@@ -656,6 +657,226 @@ TEST_F(LocomotionPhaseManagerTest, TheStepPlannerOnlyReports) {
   YAML::Node bad = tu::LocomotionYamlWithStepPlanner();
   bad["step_planner"].remove("cop_limit");
   EXPECT_EQ(LoadWith(bad), LocomotionPhaseError::kInvalidStepPlanner);
+}
+
+// A walk a step planner may cut, solved every 2 nodes on a state thrown to the
+// swing side. The RT side follows each plan by the next solve, or none of the
+// plans made with a cut (`follow` off).
+class StepTimingTest : public LocomotionPhaseManagerTest {
+ protected:
+  void Start(LocomotionPhaseManager& m, int max_cut = 5) {
+    YAML::Node cfg = tu::LocomotionYamlWithStepPlanner();
+    cfg["step_planner"]["adjust_timing"] = true;
+    cfg["step_planner"]["max_cut_nodes"] = max_cut;
+    ASSERT_EQ(m.Load(cfg), LocomotionPhaseError::kNoError);
+    ASSERT_TRUE(m.adjusts_timing());
+    m.SetSupportStretch({.grace_s = 0.0, .max_s = 1.0});
+    m.SetCommand(WalkCommand());
+    m.SetPolicyEnabled(false);
+    snap_ = tu::SnapshotAt(model_, stand_);
+    index_ = 0;
+    Solve(m);
+    m.RequestGait(2);
+  }
+
+  /// One solve at `index_`, then 2 nodes on.
+  rtc::mpc::StepDecision Solve(LocomotionPhaseManager& m) {
+    t_ = 5.0 + static_cast<double>(index_) * tu::kKinoDt;
+    EXPECT_NE(Tick(m, snap_, t_).horizon, nullptr) << index_;
+    index_ += 2;
+    rtc::mpc::ReferenceTrace trace;
+    EXPECT_TRUE(m.LastReferenceTrace(trace));
+    return trace.step;
+  }
+
+  /// On to the solve that cuts. The state is thrown forward from then on.
+  rtc::mpc::StepDecision RunToCut(LocomotionPhaseManager& m) {
+    for (int k = 0; k < 200; ++k) {
+      snap_.v[0] = m.contact_modes().current_gait() == 2U ? 0.8 : 0.0;
+      const rtc::mpc::StepDecision d = Solve(m);
+      if (d.shift_nodes != 0) {
+        return d;
+      }
+      snap_.contacts.schedule_revision = m.builder().active().schedule_revision;
+    }
+    ADD_FAILURE() << "no cut";
+    return {};
+  }
+
+  [[nodiscard]] double TouchDown(const LocomotionPhaseManager& m) const {
+    return m.contact_modes().schedule().event_time[0];
+  }
+
+  rtc::mpc::MPCStateSnapshot snap_{};
+  std::int64_t index_{0};
+  double t_{0.0};
+};
+
+// A state Build refuses moves nothing: the cut would outlive the tick.
+TEST_F(StepTimingTest, ARefusedStateTakesNoCut) {
+  LocomotionPhaseManager good(handler_, tu::ShippedContactNames());
+  Start(good);
+  static_cast<void>(RunToCut(good));
+  const std::int64_t at = index_ - 2;
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  Start(m);
+  while (index_ < at) {
+    snap_.v[0] = m.contact_modes().current_gait() == 2U ? 0.8 : 0.0;
+    ASSERT_EQ(Solve(m).shift_nodes, 0);
+    snap_.contacts.schedule_revision = m.builder().active().schedule_revision;
+  }
+  const std::uint64_t revision = m.contact_modes().View().revision;
+  rtc::mpc::MPCStateSnapshot bad = snap_;
+  bad.v[0] = 0.8;
+  bad.q[6] *= 1.01;
+  EXPECT_EQ(Tick(m, bad, 5.0 + static_cast<double>(at) * tu::kKinoDt).horizon, nullptr);
+  EXPECT_EQ(m.contact_modes().View().revision, revision);
+}
+
+TEST_F(StepTimingTest, ACutIsInTheSameTicksPlanAndStandsOnceFollowed) {
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  Start(m);
+  const rtc::mpc::StepDecision cut = RunToCut(m);
+  ASSERT_LT(cut.shift_nodes, 0);
+  EXPECT_EQ(cut.shift_nodes, -cut.cut_nodes);
+  EXPECT_EQ(cut.awaiting, 1);
+  const double t_td = TouchDown(m);
+  EXPECT_NEAR(t_td - t_, cut.remaining_s - cut.cut_nodes * tu::kKinoDt, 1e-9);
+  const rtc::mpc::HorizonReference& h = m.builder().active();
+  EXPECT_EQ(h.schedule_revision, cut.schedule_revision);
+  EXPECT_EQ(h.schedule_id, m.contact_modes().schedule().schedule_id);
+  const auto down = static_cast<std::size_t>(std::llround((t_td - t_) / tu::kKinoDt));
+  EXPECT_NE(h.stages[down - 1].mode, 0b11U);
+  EXPECT_EQ(h.stages[down].mode, 0b11U);
+  // Followed: it stands, whatever is followed after.
+  snap_.contacts.schedule_revision = cut.schedule_revision;
+  snap_.v[0] = 0.0;
+  const rtc::mpc::StepDecision next = Solve(m);
+  EXPECT_LE(next.shift_nodes, 0);
+  snap_.contacts.schedule_revision = 0;
+  double last = TouchDown(m);
+  while (last - t_ > 1.5 * tu::kKinoDt) {
+    const rtc::mpc::StepDecision d = Solve(m);
+    if (d.awaiting != 0) {
+      break;  // cut again: that one is not followed
+    }
+    EXPECT_EQ(d.shift_nodes, 0);
+  }
+  EXPECT_LE(last, t_td + 1e-9);
+}
+
+// The plans made with the cut are refused, all of them: the schedule goes back
+// to the touch-down of the plan followed, and not before the last solve whose
+// plan could still have brought the cut.
+TEST_F(StepTimingTest, ACutNeverFollowedIsTakenBackInTime) {
+  LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+  Start(m);
+  const rtc::mpc::StepDecision cut = RunToCut(m);
+  const double planned = t_ + cut.remaining_s;
+  int waited = 0;
+  for (;; ++waited) {
+    ASSERT_LT(waited, 8);
+    const double left = TouchDown(m) - (t_ + 2.0 * tu::kKinoDt);
+    const rtc::mpc::StepDecision d = Solve(m);
+    if (left > 2.0 * tu::kKinoDt + 1e-6) {
+      EXPECT_EQ(d.shift_nodes, 0);
+      EXPECT_EQ(d.awaiting, 1);
+      continue;
+    }
+    EXPECT_GT(d.shift_nodes, 0);
+    break;
+  }
+  EXPECT_GT(waited, 0);
+  EXPECT_NEAR(TouchDown(m), planned, 1e-9);
+}
+
+// Cuts that stand and cuts taken back: the swing foot's reference has no jump —
+// node 0 is where the last solve's plan had the foot by then, and where a cut is
+// taken back, the last plan before it, which is the one followed.
+TEST_F(StepTimingTest, TheSwingFootGoesOnFromWhereItsReferenceWas) {
+  for (const bool followed : {true, false}) {
+    SCOPED_TRACE(followed);
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    Start(m);
+    rtc::mpc::HorizonReference before{};
+    rtc::mpc::HorizonReference uncut{};
+    std::int64_t uncut_index = 0;
+    int shifted = 0;
+    int compared = 0;
+    for (int k = 0; k < 240; ++k) {
+      snap_.v[0] = m.contact_modes().current_gait() == 2U ? 0.8 : 0.0;
+      const rtc::mpc::StepDecision d = Solve(m);
+      const rtc::mpc::HorizonReference& now = m.builder().active();
+      const std::uint32_t mode = now.stages[0].mode;
+      shifted += d.shift_nodes != 0 ? 1 : 0;
+      const std::int64_t index = index_ - 2;
+      if (d.shift_nodes < 0) {
+        std::memcpy(&uncut, &before, sizeof(uncut));
+        uncut_index = index - 2;
+      }
+      const rtc::mpc::HorizonReference& from = d.shift_nodes > 0 ? uncut : before;
+      const auto n = static_cast<std::size_t>(d.shift_nodes > 0 ? index - uncut_index : 2);
+      if (k > 0 && mode != 0b11U && from.stages[n].mode == mode && from.stages[1].mode == mode) {
+        const std::size_t foot = mode == 0b01U ? 1 : 0;
+        for (std::size_t i = 0; i < 3; ++i) {
+          EXPECT_NEAR(now.stages[0].contact_pose[7 * foot + i],
+                      from.stages[n].contact_pose[7 * foot + i], i == 2 ? 2e-3 : 1e-9)
+              << "solve " << k << ", axis " << i << ", shift " << d.shift_nodes;
+          EXPECT_NEAR(now.stages[0].contact_twist[6 * foot + i],
+                      from.stages[n].contact_twist[6 * foot + i], i == 2 ? 2e-2 : 1e-8)
+              << "solve " << k << ", axis " << i << ", shift " << d.shift_nodes;
+        }
+        ++compared;
+      }
+      std::memcpy(&before, &now, sizeof(before));
+      if (followed) {
+        snap_.contacts.schedule_revision = now.schedule_revision;
+      }
+    }
+    EXPECT_GT(shifted, 5);
+    EXPECT_GT(compared, 60);
+  }
+}
+
+// The wait of a landing brought forward lengthens the support it starts, and
+// not the ones after it; that of any other landing does both.
+TEST_F(StepTimingTest, ACutLandingsWaitIsNotExpectedOfTheNext) {
+  for (const bool cut_one : {true, false}) {
+    SCOPED_TRACE(cut_one);
+    LocomotionPhaseManager m(handler_, tu::ShippedContactNames());
+    Start(m, cut_one ? 5 : 0);
+    if (cut_one) {
+      snap_.contacts.schedule_revision = RunToCut(m).schedule_revision;
+    } else {
+      while (m.contact_modes().current_gait() != 2U || m.contact_modes().schedule().mode[0] == 3U) {
+        Solve(m);
+      }
+    }
+    snap_.v[0] = 0.0;  // nothing more to cut
+    const auto standing = [&m] { return m.contact_modes().schedule().mode[0] == 3U; };
+    const auto solve = [&](double t_td) {
+      const double t = 5.0 + static_cast<double>(index_) * tu::kKinoDt;
+      if (t > t_td - 1e-6) {
+        snap_.contacts.landings[0] = {.wait_s = 0.03,
+                                      .contact = 0,
+                                      .end = rtc::mpc::LandingEnd::kLoaded,
+                                      .since_s = t - t_td};
+      }
+      Solve(m);
+    };
+    double t_td = 0.0;
+    while (!standing()) {
+      ASSERT_EQ(m.stretched_nodes(), 0);
+      t_td = TouchDown(m);  // maybe cut again
+      solve(t_td);
+    }
+    EXPECT_EQ(m.stretched_nodes(), 1) << "its own support";
+    while (standing()) {
+      EXPECT_EQ(m.stretched_nodes(), 1);
+      solve(t_td);
+    }
+    EXPECT_EQ(m.stretched_nodes(), cut_one ? 1 : 2) << "the next one";
+  }
 }
 
 TEST_F(LocomotionPhaseManagerTest, ACommandFromAnotherThreadReachesTheNextUpdate) {

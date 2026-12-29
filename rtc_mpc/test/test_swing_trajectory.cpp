@@ -663,6 +663,61 @@ TEST(SwingTwoSurfaces, TheCurveRunsFromTheLiftOffSurfaceToTheLandingOne) {
   }
 }
 
+// A touch-down that moved during the swing: the plan goes on from where the
+// earlier one is — height, proximity and their rates — to its own apex, or
+// straight down when that is near or past, and ends as planned.
+TEST(SwingContinue, GoesOnFromTheEarlierPlanToItsOwnTouchDown) {
+  const SwingConfig cfg = Config(-0.03);
+  constexpr double kRise = 0.07;
+  SwingTrajectory before = SwingTrajectory::Stance(0.0);
+  ASSERT_EQ(BuildSwing(Interval(kLo, kLo + 0.455), cfg, 0.0, before), SwingError::kNoError);
+  int risen = 0;
+  for (const double length : {0.28, 0.35, 0.42, 0.63}) {
+    const double td = kLo + length;
+    SwingTrajectory plan = SwingTrajectory::Stance(0.0);
+    ASSERT_EQ(BuildSwing(Interval(kLo, td), cfg, 0.0, plan), SwingError::kNoError);
+    for (double t = kLo; t < std::min(td, kLo + 0.455) - 0.05; t += 0.035) {
+      SCOPED_TRACE(testing::Message() << length << " at " << t - kLo);
+      SwingTrajectory s = plan;
+      ASSERT_EQ(s.ContinueFrom(before, t, kRise), SwingError::kNoError);
+      const SwingSample was = before.Evaluate(t);
+      const SwingSample now = s.Evaluate(t);
+      EXPECT_NEAR(now.z, was.z, 1e-12);
+      EXPECT_NEAR(now.z_dot, was.z_dot, 1e-10);
+      EXPECT_NEAR(now.impact, was.impact, 1e-12);
+      const double mid = 0.5 * (kLo + td);
+      if (mid - t > kRise) {
+        EXPECT_NEAR(s.Evaluate(mid).z, plan.Evaluate(mid).z, 1e-12);
+        ++risen;
+      }
+      EXPECT_NEAR(s.Evaluate(Before(td)).z, cfg.touch_down_offset, 1e-9);
+      EXPECT_NEAR(s.Evaluate(Before(td)).z_dot, plan.Evaluate(Before(td)).z_dot, 1e-6);
+      EXPECT_EQ(s.Evaluate(td).z, 0.0);
+      // One curve still: continued from itself a node later, it is the same one.
+      SwingTrajectory again = plan;
+      const double next = t + 0.035;
+      if (next < td - 0.05 && (mid - next > kRise || mid - t <= kRise)) {
+        ASSERT_EQ(again.ContinueFrom(s, next, kRise), SwingError::kNoError);
+        for (double u = next; u < td; u += 0.01) {
+          EXPECT_NEAR(again.Evaluate(u).z, s.Evaluate(u).z, 1e-12);
+        }
+      }
+    }
+  }
+  EXPECT_GT(risen, 5);
+  // No swing to go on from, or none left: refused, and unchanged.
+  SwingTrajectory plan = SwingTrajectory::Stance(0.0);
+  ASSERT_EQ(BuildSwing(Interval(kLo, kLo + 0.35), cfg, 0.0, plan), SwingError::kNoError);
+  SwingTrajectory s = plan;
+  EXPECT_NE(s.ContinueFrom(SwingTrajectory::Stance(0.0), kLo + 0.1, kRise), SwingError::kNoError);
+  EXPECT_NE(s.ContinueFrom(before, kLo + 0.35, kRise), SwingError::kNoError);
+  EXPECT_NE(s.ContinueFrom(before, kLo - 0.1, kRise), SwingError::kNoError);
+  EXPECT_NE(s.ContinueFrom(before, kNaN, kRise), SwingError::kNoError);
+  for (const double t : {kLo, kLo + 0.1, kLo + 0.3}) {
+    EXPECT_EQ(s.Evaluate(t).z, plan.Evaluate(t).z);
+  }
+}
+
 TEST(SwingConfigYaml, TheTouchDownReferenceIsOneOfTwoNames) {
   SwingConfig c = Sentinel();
   ASSERT_EQ(LoadSwingConfig(YAML::Load(kSwingYaml), c), SwingError::kNoError);

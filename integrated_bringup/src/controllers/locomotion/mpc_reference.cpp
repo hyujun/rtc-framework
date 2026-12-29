@@ -239,6 +239,13 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
         std::to_string(static_cast<int>(err)) + ")");
   }
   phase_ = phase_owned_.get();
+  if (const auto& step = phase_->step_planner();
+      step.adjust_timing && step.handover_nodes < cfg_.mpc.period_nodes) {
+    // A cut nobody follows is taken back by a solve in the last handover_nodes.
+    Fail("step_planner.handover_nodes must be at least mpc.period_nodes (" +
+         std::to_string(cfg_.mpc.period_nodes) + ") with adjust_timing, got " +
+         std::to_string(step.handover_nodes));
+  }
   // Which level a swing lands on is a behaviour switch an overlay can flip:
   // the run's log says which one it ran (the load above accepted the name).
   RCLCPP_INFO(logger_, "[locomotion] swing.touch_down_reference: %s",

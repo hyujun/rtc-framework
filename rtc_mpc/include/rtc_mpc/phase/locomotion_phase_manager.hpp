@@ -21,25 +21,43 @@
 ///     facts under the rule of @ref SetSupportStretch, in whole nodes, rounded
 ///     up, goes to `ContactModeManager::StretchSupport` at `t_q` — the full
 ///     support after the touch-down under way, or the next one, is that much
-///     longer, its touch-down unmoved;
+///     longer, its touch-down unmoved. A touch-down brought forward (step 5)
+///     comes late more easily: its wait lengthens the support it starts and no
+///     later one;
 ///  4. `ContactModeManager::Advance(t_q, command, measured)`, `measured` the
 ///     snapshot's base velocity on the yaw-aligned axes (`v_x`, `v_y`) and its
 ///     world yaw rate (`omega_z`);
-///  5. `StageReferenceBuilder::Build(view, state, command, grid, m)` —
+///  5. with the step planner on, its proposal for the swing under way
+///     (dcm_step_planner.hpp), from the snapshot, the schedule of step 4 and
+///     the CoP of the last plan (@ref ObservePlan). It goes to
+///     @ref LastReferenceTrace; with `adjust_timing` off nowhere else (the
+///     schedule and the reference are the same with the planner on or off), on
+///     it moves the touch-down (below);
+///  6. `StageReferenceBuilder::Build(view, state, command, grid, m)` —
 ///     node `k` at `Time(m + k)`;
-///  6. the context: `ocp_type` `"kinodynamic"`, `cost_config.horizon_length` /
+///  7. the context: `ocp_type` `"kinodynamic"`, `cost_config.horizon_length` /
 ///     `dt` the configured ones, `horizon` the builder's active slot,
 ///     `phase_changed` false (a contact mode change is not a topology change
 ///     for this OCP), `phase_id` the running gait's index, `phase_name` empty
 ///     (no per-tick string), `on_node_grid` true with `node_index` `m` and
 ///     `horizon_offset` `t − t_q`, raised to +0 when the snap put it below.
-///  7. with the step planner on, its proposal for the swing under way
-///     (dcm_step_planner.hpp), from the snapshot, the schedule of step 4 and
-///     the CoP of the last plan (@ref ObservePlan). It goes to
-///     @ref LastReferenceTrace and nowhere else: the schedule and the
-///     reference are the same with it on or off.
 ///
-/// A failure of step 2 or 4 gives a context with a null `horizon` (the OCP
+/// **The touch-down moved** (`step_planner.adjust_timing`). A proposed cut goes
+/// into the schedule of the same tick (`ContactModeManager::ShiftLanding`) and
+/// stands once the RT side follows a plan made with it — the snapshot's
+/// `contacts.schedule_revision` is at or past the cut's. Until then no other cut
+/// is taken, and it is taken back when the touch-down is `handover_nodes` or
+/// less away: no plan of this tick would be followed before it, so the foot
+/// lands with the plan that is (its own touch-down), and its reference goes on
+/// from that plan's. A cut that stands is not
+/// taken back; the swing may be cut again. Known
+/// limits: a solve that outlasts its period reads facts from before its
+/// predecessor's plan was followed, so a cut refused until that late can be taken
+/// back as its first plan is taken; and with no solve in the last `handover_nodes`
+/// before the touch-down (`handover_nodes` is at least the solves' period, the
+/// caller's to check) a cut never followed stays.
+///
+/// A failure of step 2, 4 or 6 gives a context with a null `horizon` (the OCP
 /// refuses it, so nothing is solved from a stale reference) and is kept in
 /// @ref LastUpdateError. So does the overload without a snapshot (the base
 /// class one): the builder needs the snapshot's provenance. The owner stores
@@ -144,6 +162,9 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        returns void).
   void Init(const YAML::Node& cfg) override;
 
+  /// @return the loaded step planner's settings (all off without the section).
+  [[nodiscard]] const StepPlannerConfig& step_planner() const noexcept { return planner_cfg_; }
+
   /// @brief The rule of step 3 (off until set; a Load keeps it). Configure time.
   void SetSupportStretch(const SupportStretch& rule) noexcept { support_stretch_ = rule; }
 
@@ -243,6 +264,9 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   ///        `Load`.
   [[nodiscard]] std::int64_t stretched_nodes() const noexcept { return stretched_nodes_; }
 
+  /// @return whether the step planner moves the touch-downs (`adjust_timing`).
+  [[nodiscard]] bool adjusts_timing() const noexcept { return planner_cfg_.adjust_timing; }
+
   /// @return the snapshot's base velocity as the gait policy reads it: the
   ///        LOCAL linear velocity rotated to the yaw-aligned axes, and the
   ///        world z of the angular velocity. Zero for a snapshot whose base
@@ -255,9 +279,23 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   [[nodiscard]] PhaseContext GridContext(const HorizonReference* horizon, std::int64_t index,
                                          double offset) const;
 
-  /// Step 7 (file comment), after a successful Build at grid node `index`.
+  /// Step 3's facts: the waits of touch-downs step 5 brought forward count only
+  /// for the support they started. `t` the state's time, `t_q` its node.
+  [[nodiscard]] ContactFacts FactsForStretch(const ContactFacts& facts, double t,
+                                             double t_q) const noexcept;
+
+  /// Step 5 (file comment), at grid node `index`.
   [[nodiscard]] StepDecision ProposeStep(const MPCStateSnapshot& state, double t,
                                          std::int64_t index) noexcept;
+
+  /// The cut not standing yet, before the proposal: it stands now, or is taken
+  /// back. @return the nodes the touch-down went back by.
+  std::int32_t SettleCut(std::uint64_t followed_revision, double t_q) noexcept;
+
+  /// Takes the proposal's cut when none is waiting. @return the nodes cut.
+  std::int32_t TakeCut(const StepDecision& step, double t_q) noexcept;
+
+  void ForgetCuts() noexcept;
 
   void SetLastError(LocomotionPhaseError e) noexcept {
     last_update_error_.store(static_cast<int>(e), std::memory_order_relaxed);
@@ -298,6 +336,20 @@ class LocomotionPhaseManager final : public PhaseManagerBase {
   double min_cop_load_{0.0};   ///< [N] a contact's CoP below this load is no value
   PlannedCop cop_{};
   StepDecision step_{};  ///< the last `Update`'s
+
+  /// The cut in the schedule that does not stand yet.
+  struct Cut {
+    std::uint64_t revision{0};  ///< the schedule's with it; 0 = none
+    std::int32_t nodes{0};
+    double touch_down{0.0};  ///< [s] with it
+    double before{0.0};      ///< [s] `cut_landings_[0]` before it
+  };
+
+  StepPlannerConfig planner_cfg_{};
+  Cut cut_{};
+  /// The last touch-downs brought forward [s], newest first; NaN = none. Three:
+  /// the swing under way and the two landings of `ContactFacts`.
+  std::array<double, 3> cut_landings_{};
 
   std::atomic<std::uint32_t> current_gait_{0};
   std::atomic<bool> forget_levels_{false};

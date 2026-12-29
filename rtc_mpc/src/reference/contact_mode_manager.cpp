@@ -231,6 +231,39 @@ double ContactModeManager::StretchSupport(double t, double total_s) noexcept {
   return add;
 }
 
+bool ContactModeManager::ShiftLanding(double t, double by_s) noexcept {
+  if (n_phases_ == 0 || t != last_t_ || !std::isfinite(by_s) || by_s == 0.0) {
+    return false;
+  }
+  std::size_t k = PhaseAt(t + kEventSnap) + 1;
+  while (k < n_phases_ && phases_[k].mode == phases_[k - 1].mode) {
+    ++k;  // a switch inside one mode
+  }
+  // The landing a stop ends in too, which starts no support a lift-off ends.
+  if (k >= n_phases_ || phases_[k].mode != ModeUnion(table_.gaits[phases_[k].gait]) ||
+      !(phases_[k].start + by_s > std::max(t, phases_[k - 1].start) + kEventSnap)) {
+    return false;
+  }
+  Delay(k - 1, by_s);
+  if (!MoveTo(t, WindowEnd(t)) || !Refresh(t)) {
+    Delay(k - 1, -by_s);  // no room: the window stays the one it was
+    return false;
+  }
+  ++revision_;
+  return true;
+}
+
+bool ContactModeManager::LandedAt(double t, double& touch_down) const noexcept {
+  if (n_phases_ == 0 || !(t >= last_t_)) {
+    return false;
+  }
+  const Phase& p = phases_[PhaseAt(t + kEventSnap)];
+  if (p.landing) {
+    touch_down = p.start;
+  }
+  return p.landing;
+}
+
 double ContactModeManager::SwitchTime(double t_r) const noexcept {
   const GaitTemplate& g = table_.gaits[running_.gait];
   const double earliest = t_r + table_.switch_lead;
@@ -335,6 +368,18 @@ bool ContactModeManager::Read(double t, ContactSchedule& out) const noexcept {
   return true;
 }
 
+bool ContactModeManager::Refresh(double t) noexcept {
+  if (!Read(t, scratch_)) {
+    return false;
+  }
+  scratch_.schedule_id = schedule_.schedule_id;
+  if (std::memcmp(&scratch_, &schedule_, sizeof(ContactSchedule)) != 0) {
+    scratch_.schedule_id = schedule_.schedule_id + 1;
+    schedule_ = scratch_;
+  }
+  return true;
+}
+
 ScheduleView ContactModeManager::View() const noexcept {
   ScheduleView view{.window = schedule_};
   view.current_gait = current_gait();
@@ -416,13 +461,8 @@ ContactModeError ContactModeManager::Advance(double t, const FilteredCommand& cm
     room = room && Commit(NextGait(table_, target_gait(), cmd, measured), t);
   }
 
-  if (!room || !Read(t, scratch_)) {
+  if (!room || !Refresh(t)) {
     return ContactModeError::kCapacity;
-  }
-  scratch_.schedule_id = schedule_.schedule_id;
-  if (std::memcmp(&scratch_, &schedule_, sizeof(ContactSchedule)) != 0) {
-    scratch_.schedule_id = schedule_.schedule_id + 1;
-    schedule_ = scratch_;
   }
   last_t_ = t;
   return ContactModeError::kNoError;

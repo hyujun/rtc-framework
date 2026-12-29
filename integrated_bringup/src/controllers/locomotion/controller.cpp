@@ -310,6 +310,10 @@ std::string LocomotionController::WireDevices() {
         oc.max_age_ns = std::llround(cfg_.estimator.body_max_age_ms * 1e6);
         contact_observer_ = std::make_unique<loco::ForceLaneContactObserver>(oc);
       }
+      if (co.early && phase_ != nullptr && phase_->adjusts_timing()) {
+        return "contact_observation.early and step_planner.adjust_timing cannot both be on (an "
+               "early contact is judged by the last swing's length, which the planner changes)";
+      }
       loco::ContactGateConfig gc;
       gc.early = co.early;
       gc.late = co.late;

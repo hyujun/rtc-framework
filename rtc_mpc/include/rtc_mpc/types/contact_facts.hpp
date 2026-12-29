@@ -29,6 +29,8 @@ struct ContactLanding {
   double wait_s{0.0};        ///< [s] how long after the plan's touch-down; 0 = on it, or before
   std::uint32_t contact{0};  ///< the contact's index (model-handler order)
   LandingEnd end{LandingEnd::kNone};
+  double since_s{0.0};  ///< [s] how long ago the plan's touch-down was; for one held before it
+                        ///< (kEarly), how long ago the load was seen
 };
 
 /// @brief The RT side's contact facts on one tick. All zero: a restarted

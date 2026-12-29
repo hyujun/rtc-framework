@@ -188,6 +188,30 @@ void TwoSegmentCubic::Evaluate(double t, double& value, double& rate,
   }
 }
 
+SwingError TwoSegmentCubic::StartFrom(double t, double p, double v, double least_rise) noexcept {
+  const bool rises = t_mid_ - t > std::max(least_rise, kMinSwingDuration);
+  const double t_end = rises ? t_mid_ : right_.t0 + right_.dt;
+  double p_end = 0.0;
+  double v_end = 0.0;
+  double unused = 0.0;
+  if (rises) {
+    p_end = right_.c0;  // the middle point, at rest
+  } else {
+    right_.Evaluate(t_end, p_end, v_end, unused);
+  }
+  CubicSegment first;
+  if (const SwingError e = BuildCubicSegment(t, p, v, t_end, p_end, v_end, first);
+      e != SwingError::kNoError) {
+    return e;
+  }
+  left_ = first;
+  if (!rises) {
+    right_ = first;
+    t_mid_ = t;
+  }
+  return SwingError::kNoError;
+}
+
 // ── Swing ─────────────────────────────────────────────────────────────────────
 
 SwingTrajectory SwingTrajectory::Stance(double terrain_z) noexcept {
@@ -212,6 +236,30 @@ SwingSample SwingTrajectory::Evaluate(double t) const noexcept {
     out.impact_dot = 0.0;
   }
   return out;
+}
+
+SwingError SwingTrajectory::ContinueFrom(const SwingTrajectory& before, double t,
+                                         double least_rise) noexcept {
+  const auto swings = [t](const SwingTrajectory& s) noexcept {
+    return s.swinging_ && t >= s.t_lo_ && (s.open_end_ || t <= s.t_td_);
+  };
+  if (!swings(*this) || !swings(before)) {
+    return SwingError::kDegenerateInterval;
+  }
+  SwingTrajectory r = *this;
+  double p = 0.0;
+  double v = 0.0;
+  double unused = 0.0;
+  before.z_.Evaluate(t, p, v, unused);
+  if (const SwingError e = r.z_.StartFrom(t, p, v, least_rise); e != SwingError::kNoError) {
+    return e;
+  }
+  before.impact_.Evaluate(t, p, v, unused);
+  if (const SwingError e = r.impact_.StartFrom(t, p, v, least_rise); e != SwingError::kNoError) {
+    return e;
+  }
+  *this = r;
+  return SwingError::kNoError;
 }
 
 SwingError BuildSwing(const SwingInterval& iv, const SwingConfig& cfg, double terrain_z,

@@ -37,6 +37,7 @@ const double kOmega = std::sqrt(9.81 / kHeight);
 
 constexpr const char* kYaml = R"(
 enabled: true
+adjust_timing: false
 max_cut_nodes: 5
 handover_nodes: 2
 min_remaining_nodes: 4
@@ -383,6 +384,13 @@ TEST(DcmStepPlannerConfig, EveryKeyIsRequiredAndNoOtherIsRead) {
     const char* value;
     StepPlannerError error;
   };
+
+  n = YAML::Clone(good);
+  n["adjust_timing"] = true;
+  ASSERT_EQ(LoadStepPlannerConfig(n, out), StepPlannerError::kNoError);
+  EXPECT_TRUE(out.adjust_timing);
+  n["enabled"] = false;
+  EXPECT_EQ(LoadStepPlannerConfig(n, out), StepPlannerError::kOutOfRange) << "nothing to follow";
 
   for (const Bad& b : {Bad{"weight_dcm", ".nan", StepPlannerError::kNonFinite},
                        Bad{"weight_dcm", "0", StepPlannerError::kOutOfRange},

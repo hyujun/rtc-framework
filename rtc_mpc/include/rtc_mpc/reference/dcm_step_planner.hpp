@@ -6,8 +6,9 @@
 ///        component of motion (DCM) of a two-contact walk — a proposal.
 ///
 /// Pure computation: it reads the contact schedule and the measured motion and
-/// changes neither. Nothing follows the proposal yet; the phase manager logs it
-/// (@ref LocomotionPhaseManager). Allocates nothing, throws nothing.
+/// changes neither. The phase manager logs the proposal and, with
+/// `adjust_timing`, moves the touch-down as it says (@ref LocomotionPhaseManager);
+/// nothing follows the position yet. Allocates nothing, throws nothing.
 ///
 /// Linear inverted pendulum with the CoM a height `h` over the stance contact:
 /// `ω = √(g/h)`, `ξ = c + ċ/ω`, and while the CoP rests at `p` for `T`
@@ -59,8 +60,9 @@
 /// YAML schema (`step_planner:`, every key required):
 /// ```yaml
 /// enabled: false            # compute and log the proposal
-/// max_cut_nodes: 5          # [nodes] 0 … kMaxStepCutNodes
-/// handover_nodes: 2         # [nodes] ≥ 0 — from the state to the plan in force
+/// adjust_timing: false      # and bring the touch-down forward by it; needs `enabled`
+/// max_cut_nodes: 5          # [nodes] 0 … kMaxStepCutNodes, each time (min_swing_nodes bounds the
+/// sum) handover_nodes: 2         # [nodes] ≥ 0 — from the state to the plan in force
 /// min_remaining_nodes: 4    # [nodes] ≥ 1 — left of the swing after that
 /// min_swing_nodes: 8        # [nodes] ≥ 1
 /// weight_dcm: 25.0          # [1/m²] > 0
@@ -93,6 +95,7 @@ inline constexpr int kMaxStepCutNodes = 16;
 /// @brief The `step_planner:` section (file comment).
 struct StepPlannerConfig {
   bool enabled{false};
+  bool adjust_timing{false};
   int max_cut_nodes{0};
   int handover_nodes{0};
   int min_remaining_nodes{1};

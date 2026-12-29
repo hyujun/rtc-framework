@@ -404,7 +404,12 @@ class ContactGate {
     rtc::mpc::ContactFacts facts;
     for (std::size_t i = 0; i < landings_.size(); ++i) {
       const Landing& l = landings_[i];
-      facts.landings[i] = {static_cast<double>(l.wait_ticks) * tick_s, l.contact, l.end};
+      facts.landings[i] = {.wait_s = static_cast<double>(l.wait_ticks) * tick_s,
+                           .contact = l.contact,
+                           .end = l.end,
+                           .since_s = l.end == LandingEnd::kNone
+                                          ? 0.0
+                                          : static_cast<double>(tick_ - l.tick) * tick_s};
     }
     int wait = 0;
     for (std::size_t c = 0; c < contacts_; ++c) {
@@ -433,7 +438,10 @@ class ContactGate {
   // the plan's (0: on it, or before). A wait past its bound holds nothing
   // after it (header).
   void NoteLanding(std::size_t c, int waited, LandingEnd end) noexcept {
-    landings_ = {Landing{waited, static_cast<std::uint32_t>(c), end}, landings_[0]};
+    // The plan's touch-down is the first tick waited on.
+    landings_ = {
+        Landing{waited, static_cast<std::uint32_t>(c), end, tick_ - std::max(waited - 1, 0)},
+        landings_[0]};
     land_tick_ = tick_;
     land_support_ticks_ = support_ticks_;
     land_known_ = !capped_;
@@ -481,6 +489,7 @@ class ContactGate {
     int wait_ticks{0};
     std::uint32_t contact{0};
     LandingEnd end{LandingEnd::kNone};
+    std::int64_t tick{0};  ///< the plan's touch-down
   };
 
   ContactGateConfig cfg_{};

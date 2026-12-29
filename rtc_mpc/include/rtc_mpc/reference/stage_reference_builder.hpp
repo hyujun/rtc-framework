@@ -41,6 +41,10 @@
 ///    stretch of the window; a stretch already under way at `t0` is closed at
 ///    @ref ScheduleView::lift_off — without one the open-start plan stands) or the
 ///    contact's level (below) in stance; twist · acceleration carry only ż · z̈.
+///    A stretch under way whose touch-down moved since the last successful Build
+///    goes on, from then to its touch-down, from where that Build's curve is at
+///    `t0` (@ref SwingTrajectory::ContinueFrom) — the plan from its lift-off
+///    would have the foot elsewhere already.
 ///    With the foothold on (below) x · y · yaw are planned instead.
 ///  - **levels** (no terrain is known: every height is read off the soles).
 ///    A contact in stance at node 0 stands on its measured height (forward
@@ -81,8 +85,9 @@
 /// successful Build's curve of the same stretch is at `t0` (pose and rate);
 /// else from the measured pose and world velocity of the contact frame. The
 /// same stretch is the contact's first in that Build's window (its start was
-/// measured or continued, not a planned landing) with the same touch-down (a
-/// reset or a switch that moves it plans anew). Within `2·dt` of touch-down
+/// measured or continued, not a planned landing) with the same lift-off
+/// (@ref ScheduleView::lift_off) or, where that is not known, the same
+/// touch-down (a reset into a swing plans anew). Within `2·dt` of touch-down
 /// (`t_td − t0 ≤ 2·dt`) a stretch under way no longer moves its target: it
 /// keeps the last Build's target of the same stretch (a continued curve: the
 /// same curve), and with no curve to continue it holds the target (twist 0) —
@@ -305,6 +310,12 @@ class StageReferenceBuilder {
                                      const FilteredCommand& cmd, const NodeGrid& grid,
                                      std::int64_t first_index) noexcept;
 
+  /// @brief Whether `snapshot` is one Build takes for `handler`'s model: its sizes and
+  ///        a unit base quaternion (`kSnapshotMismatch` otherwise). Not whether
+  ///        it is finite.
+  [[nodiscard]] static bool Fits(const RobotModelHandler& handler,
+                                 const MPCStateSnapshot& snapshot) noexcept;
+
   /// @brief Drops the kept lift-off heights ("levels"): the next Build reads a
   ///        contact in the air at node 0 as lifted off from the level of the
   ///        contacts standing then. For a restart of the reference — the
@@ -314,6 +325,14 @@ class StageReferenceBuilder {
     lift_known_.fill(false);
     heading_known_ = false;
   }
+
+  /// @brief For a touch-down moved on trial: Keep, before the Build that moves
+  ///        it, holds on to the swings under way as the last Build planned them;
+  ///        Restore, before the Build that moves it back, has them go on from
+  ///        there and not from the plans made in between. One set is kept. Same
+  ///        thread as Build; neither allocates.
+  void KeepSwings() noexcept;
+  void RestoreSwings() noexcept;
 
   /// @brief The last successfully built horizon (zeroed before the first).
   ///        Valid until the next Build.
@@ -354,10 +373,22 @@ class StageReferenceBuilder {
     double touch_down{0.0};  ///< [s] when `landing`
   };
 
-  /// The last successful Build's first stretch of `contact` when it lands at `touch_down`, or
-  /// null.
-  [[nodiscard]] const Foothold* CarriedStretch(std::size_t contact,
+  /// The z plan of a contact's first stretch in the last successful Build's window.
+  struct CarriedSwing {
+    SwingTrajectory z{};
+    double lift_off{0.0};    ///< [s]
+    double touch_down{0.0};  ///< [s]
+    bool known{false};       ///< false: none, or its lift-off or touch-down is not known
+    bool moved{false};       ///< its touch-down moved during the swing: `z` goes on from itself
+  };
+
+  /// The last successful Build's first stretch of `contact` when it is the one
+  /// under way in `view` that lands at `touch_down` (file comment), or null.
+  [[nodiscard]] const Foothold* CarriedStretch(const ScheduleView& view, std::size_t contact,
                                                double touch_down) const noexcept;
+
+  /// Whether `contact`'s swing under way in `view` is the one `carried_z_` holds.
+  [[nodiscard]] bool SameSwing(const ScheduleView& view, std::size_t contact) const noexcept;
 
   /// A contact's planar pose at `q_default` relative to the base (Init).
   struct Nominal {
@@ -374,6 +405,16 @@ class StageReferenceBuilder {
   /// The last successful Build's `footholds_` (a stretch under way continues its curve).
   std::array<std::array<Foothold, kMaxSwingsPerContact>, kMaxContacts> carried_{};
   std::array<std::size_t, kMaxContacts> n_carried_{};
+  std::array<CarriedSwing, kMaxContacts> carried_z_{};
+
+  /// A contact's first stretch, as KeepSwings found it.
+  struct KeptSwing {
+    Foothold foothold{};
+    std::size_t n_carried{0};
+    CarriedSwing z{};
+  };
+
+  std::array<KeptSwing, kMaxContacts> kept_{};
   /// The measured height of each contact when a successful Build last saw it in stance at node 0.
   std::array<double, kMaxContacts> lift_z_{};
   std::array<bool, kMaxContacts> lift_known_{};

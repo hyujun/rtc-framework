@@ -28,7 +28,7 @@
 ///     the target;
 ///  5. the window `[t, t + horizon + switch_lead)` is read off the list.
 ///
-/// Two edits change the timing, and only what follows the edited event moves:
+/// Three edits change the timing, and only what follows the edited event moves:
 ///  - **Switch.** A commit at `t_r` (epoch +1) fixes `t_s` once: the first event
 ///    of the running gait at or after `t_r + switch_lead` whose new mode is that
 ///    gait's full support (@ref ModeUnion); a gait with a single mode switches at
@@ -42,6 +42,8 @@
 ///    later. How much is kept with that support, so asking again for the same
 ///    total adds nothing. A switch replaced or cancelled at the touch-down that
 ///    starts a stretched support keeps the stretch.
+///  - **Shift** (@ref ShiftLanding). The touch-down that ends the single support
+///    under way, and every event after it, moves; the lift-off before it stays.
 ///
 /// Each edit, and each start, counts one up in the **revision**
 /// (`ScheduleView::revision`): two windows of one revision are two views of the
@@ -98,6 +100,19 @@ class ContactModeManager {
   ///        lift-off follows.
   /// @return what was added [s].
   double StretchSupport(double t, double total_s) noexcept;
+
+  /// @brief Owner thread, after the Advance at `t`: the touch-down that ends the
+  ///        swing under way comes `by_s` later (negative: sooner), and every
+  ///        event after it with it; the window is read anew. Nothing changes
+  ///        (false) for an input not finite or 0, a `t` that is not the last
+  ///        Advance's, a next event that is no touch-down into full support, and
+  ///        a touch-down that would come at `t` or before.
+  [[nodiscard]] bool ShiftLanding(double t, double by_s) noexcept;
+
+  /// @brief When the full support under way at `t` started, if a touch-down
+  ///        started it. false (output untouched): none, a stand, or `t` is before the
+  ///        last Advance.
+  [[nodiscard]] bool LandedAt(double t, double& touch_down) const noexcept;
 
   // ── Any thread ──────────────────────────────────────────────────────────────
   /// @brief Force gait `index` and turn the policy off (latched). An index out
@@ -191,6 +206,8 @@ class ContactModeManager {
   [[nodiscard]] bool Commit(std::uint32_t gait, double t) noexcept;
   [[nodiscard]] double SwitchTime(double t_r) const noexcept;
   [[nodiscard]] bool Read(double t, ContactSchedule& out) const noexcept;
+  /// Reads the window at `t` into `schedule_`, a new id when it differs. false: no room.
+  [[nodiscard]] bool Refresh(double t) noexcept;
 
   /// `t + horizon + switch_lead`, summed in that order (the documented window end).
   [[nodiscard]] double WindowEnd(double t) const noexcept {

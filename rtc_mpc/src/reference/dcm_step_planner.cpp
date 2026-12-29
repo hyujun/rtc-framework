@@ -86,15 +86,22 @@ StepPlannerError LoadStepPlannerConfig(const YAML::Node& node, StepPlannerConfig
     }
     if (!internal::HasOnlyKeys(
             node,
-            {"enabled", "max_cut_nodes", "handover_nodes", "min_remaining_nodes", "min_swing_nodes",
-             "weight_dcm", "weight_position", "weight_time", "cut_threshold", "step_width",
-             "forward_reach", "lateral_reach", "cop_limit", "swing_speed_max"})) {
+            {"enabled", "adjust_timing", "max_cut_nodes", "handover_nodes", "min_remaining_nodes",
+             "min_swing_nodes", "weight_dcm", "weight_position", "weight_time", "cut_threshold",
+             "step_width", "forward_reach", "lateral_reach", "cop_limit", "swing_speed_max"})) {
       return StepPlannerError::kUnknownKey;
     }
     StepPlannerConfig c;
     if (const auto r = internal::ReadBool(internal::Child(node, "enabled"), c.enabled);
         r != internal::FieldRead::kOk) {
       return internal::ToError<StepPlannerError>(r);
+    }
+    if (const auto r = internal::ReadBool(internal::Child(node, "adjust_timing"), c.adjust_timing);
+        r != internal::FieldRead::kOk) {
+      return internal::ToError<StepPlannerError>(r);
+    }
+    if (c.adjust_timing && !c.enabled) {
+      return StepPlannerError::kOutOfRange;  // nothing would be adjusted
     }
 
     struct Count {
