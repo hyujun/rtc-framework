@@ -1085,6 +1085,22 @@ TEST_F(LocomotionCommandTest, ATwistReachesTheFilterAndThePlanner) {
   EXPECT_NEAR(stub_->horizon_base_vx.load(), cmd.v_x, 0.02);
 }
 
+TEST_F(LocomotionCommandTest, ATwistPastTheLimitsIsHeldAtThem) {
+  BringUpSpinning();
+  const auto v_max = MpcConfig()["command"]["v_max"].as<std::vector<double>>();
+  ASSERT_EQ(v_max.size(), 3U);
+  const auto twist = Twist(v_max[0] + 1.0, -v_max[1] - 1.0, v_max[2] + 1.0);
+  SpinFor(800ms, &twist);
+  const auto cmd = ctrl_->LastCommand();
+  EXPECT_TRUE(cmd.fresh);
+  EXPECT_NEAR(cmd.v_x, v_max[0], 0.02);
+  EXPECT_NEAR(cmd.v_y, -v_max[1], 0.02);
+  EXPECT_NEAR(cmd.omega_z, v_max[2], 0.02);
+  EXPECT_LE(cmd.v_x, v_max[0]);
+  EXPECT_GE(cmd.v_y, -v_max[1]);
+  EXPECT_LE(cmd.omega_z, v_max[2]);
+}
+
 TEST_F(LocomotionCommandTest, AStaleTwistDecaysToRestAndStaysValid) {
   BringUpSpinning();
   const auto twist = Twist(0.3);
@@ -1674,9 +1690,11 @@ class LocomotionJoyCommandTest : public LocomotionCommandTest {
     joy_pub_ = helper_->create_publisher<sensor_msgs::msg::Joy>(kJoyTopic, rclcpp::QoS(1));
   }
 
+  // The stick scale these cases expect is their own, not the shipped limit.
   static YAML::Node JoyMpcConfig() {
     YAML::Node cfg = MpcConfig();
     SetJoyCommand(cfg);
+    cfg["command"]["v_max"] = std::vector<double>{2.0, 1.2, 1.0};
     return cfg;
   }
 

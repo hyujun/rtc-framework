@@ -33,7 +33,7 @@ using loco_rig::ExpectRefused;
 constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
-// The shipped g1_loco mapping (lefty / leftx / rightx, LB) and v_max / hdot_max.
+// The shipped g1_loco mapping (lefty / leftx / rightx, LB) and a scale of these tests' own.
 constexpr JoyCommandMapping kMap{1, 0, 2, -1, 9};
 constexpr JoyCommandScale kScale{2.0, 1.2, 1.0, 0.1};
 
