@@ -62,10 +62,10 @@ locomotion_controller:
   # planner on or off.
   # Shipped on (sim, lock-step, state from the InEKF, 100 ms pushes at the pelvis
   # at and 30 N above the force that fells the walk with it off; 18 pairs a
-  # speed, gates registered before): falls 17 -> 8 at 0.25 m/s and 17 -> 10 at
-  # 0.5 m/s, none new; at 0.85 m/s 17 -> 16, not judged: swing_speed_max leaves
-  # nearly no cut there. Pushes 30 N below that force, starts, side, back, turn,
-  # stops and terrain: no worse. Not tried on the robot.
+  # speed, gates registered before): falls 17 -> 10 at 0.25 m/s and 17 -> 10 at
+  # 0.5 m/s, none new; at 0.85 m/s 17 -> 15, no effect shown. Pushes 30 N below
+  # that force, starts, side, back, turn, stops and terrain: no worse. Not tried
+  # on the robot.
   # Schema and formulas: rtc_mpc reference/dcm_step_planner.hpp. Optional; every
   # key is required when the section is here.
   step_planner:
@@ -86,6 +86,10 @@ locomotion_controller:
     forward_reach: 0.6
     lateral_reach: [0.13, 0.45] # [m] the least is reference.foothold.min_lateral_spacing
     cop_limit: [0.07, 0.02]     # [m] forward, lateral
-    # [m/s] peak: the fastest swing foot in those walks, unpushed 2.32, pushed
-    # and still walking 2.67
-    swing_speed_max: 2.7
+    # [m/s] peak, relative to the CoM (header). Walks that a push did not fell
+    # (sim, 0.25 – 0.85 m/s) reached 2.8 – 3.5 with the leg joints at most at 0.42
+    # of their speed limit and the swing leg at its torque limit under 1 % of the
+    # swing; an unpushed walk needs 0.9 · 1.2 · 2.0 at 0.25 · 0.5 · 0.85 m/s
+    # The cap before it, 2.7 in the world, refused nearly every cut at 0.85 m/s;
+    # without that the falls are about the same (39 against 36 of 72 pushes)
+    relative_foot_speed_max: 3.2

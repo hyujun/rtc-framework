@@ -47,8 +47,12 @@
 /// **The choice.** Candidates bring the landing forward by `a = 0 … max_cut_nodes`
 /// nodes, never back. One with `a > 0` needs `min_remaining_nodes` nodes left
 /// after the plan that carries it is in force (`handover_nodes` from node 0), a
-/// swing of `min_swing_nodes`, and a foot no faster than `swing_speed_max`
-/// (a cubic's peak, 1.5 × the mean). Each one's target is
+/// swing of `min_swing_nodes`, and a foot whose peak speed relative to the body
+/// is at most `relative_foot_speed_max`: `|1.5·(z − foot)/T_left − v_com|`, the
+/// peak of a cubic from rest to rest over the time left, less the CoM's velocity
+/// now. The leg moves the foot from the body, so a body moving the foot's way
+/// allows a faster foot in the world and one moving against it a slower one.
+/// Each one's target is
 /// `(w_d·u + w_p·n)/(w_d + w_p)`, `n = p₀ + d_0` the nominal landing, cut to the reach
 /// box, at the cost
 ///
@@ -73,7 +77,7 @@
 /// forward_reach: 0.45       # [m] > 0 — from the stance contact, either way
 /// lateral_reach: [0.13, 0.45] # [m] 0 < least < most, to the swing's side
 /// cop_limit: [0.07, 0.02]   # [m] ≥ 0 — forward, lateral
-/// swing_speed_max: 3.0      # [m/s] > 0
+/// relative_foot_speed_max: 3.2 # [m/s] > 0 — horizontal, relative to the CoM
 /// ```
 
 #include "rtc_mpc/reference/contact_schedule.hpp"
@@ -108,7 +112,7 @@ struct StepPlannerConfig {
   double forward_reach{0.0};
   std::array<double, 2> lateral_reach{};
   std::array<double, 2> cop_limit{};
-  double swing_speed_max{0.0};
+  double relative_foot_speed_max{0.0};
 };
 
 enum class StepPlannerError {

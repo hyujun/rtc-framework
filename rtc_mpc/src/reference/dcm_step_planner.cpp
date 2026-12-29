@@ -85,10 +85,10 @@ StepPlannerError LoadStepPlannerConfig(const YAML::Node& node, StepPlannerConfig
       return StepPlannerError::kNotAMap;
     }
     if (!internal::HasOnlyKeys(
-            node,
-            {"enabled", "adjust_timing", "max_cut_nodes", "handover_nodes", "min_remaining_nodes",
-             "min_swing_nodes", "weight_dcm", "weight_position", "weight_time", "cut_threshold",
-             "step_width", "forward_reach", "lateral_reach", "cop_limit", "swing_speed_max"})) {
+            node, {"enabled", "adjust_timing", "max_cut_nodes", "handover_nodes",
+                   "min_remaining_nodes", "min_swing_nodes", "weight_dcm", "weight_position",
+                   "weight_time", "cut_threshold", "step_width", "forward_reach", "lateral_reach",
+                   "cop_limit", "relative_foot_speed_max"})) {
       return StepPlannerError::kUnknownKey;
     }
     StepPlannerConfig c;
@@ -140,7 +140,7 @@ StepPlannerError LoadStepPlannerConfig(const YAML::Node& node, StepPlannerConfig
                             Scalar{"cut_threshold", &c.cut_threshold, true},
                             Scalar{"step_width", &c.step_width, false},
                             Scalar{"forward_reach", &c.forward_reach, false},
-                            Scalar{"swing_speed_max", &c.swing_speed_max, false}}) {
+                            Scalar{"relative_foot_speed_max", &c.relative_foot_speed_max, false}}) {
       if (const auto r = internal::ReadScalar(internal::Child(node, f.key), *f.value);
           r != internal::FieldRead::kOk) {
         return internal::ToError<StepPlannerError>(r);
@@ -248,6 +248,7 @@ StepDecision DcmStepPlanner::Plan(const ContactSchedule& schedule,
   const Eigen::Vector2d xi0 =
       Rotate(-in.heading, in.com.head<2>() + in.com_velocity / omega - origin);
   const Eigen::Vector2d foot = Rotate(-in.heading, in.contact[swing].head<2>() - origin);
+  const Eigen::Vector2d body_velocity = Rotate(-in.heading, in.com_velocity);
   const Eigen::Vector2d nominal = step(0);
   const double side = side_of(swing);
   const double lateral_low = std::min(side * cfg_.lateral_reach[0], side * cfg_.lateral_reach[1]);
@@ -300,7 +301,9 @@ StepDecision DcmStepPlanner::Plan(const ContactSchedule& schedule,
                                  (cfg_.weight_dcm + cfg_.weight_position);
     const Eigen::Vector2d z(std::clamp(free.x(), -cfg_.forward_reach, cfg_.forward_reach),
                             std::clamp(free.y(), lateral_low, lateral_high));
-    if (a > 0 && kPeakToMeanSpeed * (z - foot).norm() > cfg_.swing_speed_max * left) {
+    // |1.5·(z − foot)/left − v_com| against the bound, both sides times left.
+    if (a > 0 && (kPeakToMeanSpeed * (z - foot) - left * body_velocity).norm() >
+                     cfg_.relative_foot_speed_max * left) {
       continue;
     }
     const double cost = cfg_.weight_dcm * (z - u).squaredNorm() +

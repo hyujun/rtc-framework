@@ -773,6 +773,8 @@ TEST_F(StepTimingTest, ACutNeverFollowedIsTakenBackInTime) {
   Start(m);
   const rtc::mpc::StepDecision cut = RunToCut(m);
   const double planned = t_ + cut.remaining_s;
+  // The push is over: the solve that takes the cut back has no reason for another.
+  snap_.v[0] = 0.0;
   int waited = 0;
   for (;; ++waited) {
     ASSERT_LT(waited, 8);
