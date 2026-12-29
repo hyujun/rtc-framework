@@ -159,6 +159,7 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   co["source"] = "force_lane";
   co["confirm_ticks"] = 1;
   co["early"] = true;
+  cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
   co["late"] = true;
   co["early_window_s"] = 100.0;
   co["late_grace_s"] = 0.0;
@@ -231,6 +232,7 @@ TEST_F(LocomotionAlloc, TheResidualObserverPathAllocatesNothing) {
   YAML::Node co = cfg["contact_observation"];
   co["source"] = "residual";
   co["early"] = true;
+  cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
   co["late"] = true;
   co["early_window_s"] = 100.0;
   co["late_grace_s"] = 0.0;

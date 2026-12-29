@@ -1942,6 +1942,9 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
     co["late_timeout_s"] = 100.0;
     co["settle_s"] = 0.0;
     co["support_hold"]["enabled"] = false;
+    if (early) {
+      cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
+    }
     return cfg;
   }
 
