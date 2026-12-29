@@ -50,7 +50,7 @@ step_width: 0.14
 forward_reach: 0.45
 lateral_reach: [0.13, 0.45]
 cop_limit: [0.07, 0.02]
-swing_speed_max: 3.0
+relative_foot_speed_max: 3.0
 )";
 
 StepPlannerConfig Config() {
@@ -222,11 +222,52 @@ TEST(DcmStepPlanner, ADivergingWalkLandsSoonerWithinItsLimits) {
 
   // A foot that cannot get there sooner.
   cfg = Config();
-  cfg.swing_speed_max = 1e-3;
+  cfg.relative_foot_speed_max = 1e-3;
   ASSERT_TRUE(planner.Init(cfg, kDt));
   const StepDecision slow = planner.Plan(Walk(t, t_td, 3), in);
   EXPECT_EQ(slow.cut_nodes, 0);
   EXPECT_EQ(slow.candidates, 1);
+}
+
+// The bound is on the foot's speed relative to the body: with the same DCM, foot
+// and landing, a body moving the foot's way leaves more cuts than one at rest,
+// and one moving against it fewer.
+TEST(DcmStepPlanner, TheFootSpeedBoundIsRelativeToTheBody) {
+  StepPlannerConfig cfg = Config();
+  cfg.weight_position = 1e9;  // every candidate lands on the nominal
+  cfg.relative_foot_speed_max = 1.8;
+  DcmStepPlanner planner;
+  ASSERT_TRUE(planner.Init(cfg, kDt));
+  const double t_td = 3.0;
+  const double t = t_td - 11 * kDt;
+  constexpr double kWalkSpeed = 0.7;
+  const double travel = kWalkSpeed * (kSwing + kDouble);  // the foot is beside the stance one
+
+  const auto count = [&](double body, double heading) {
+    StepPlannerInput in = Input(t, t_td - kSwing, {0.0, 0.05});
+    in.v_x = kWalkSpeed;
+    in.heading = heading;
+    // The CoM's place goes with its velocity, so that the DCM stays.
+    const Eigen::Rotation2Dd turn(heading);
+    const Eigen::Vector2d velocity = turn * Eigen::Vector2d(body, 0.0);
+    in.com.head<2>() = turn * Eigen::Vector2d(0.0, 0.05) - velocity / kOmega;
+    in.com_velocity = velocity;
+    in.contact[0].head<2>() = turn * Eigen::Vector2d(0.0, 0.14);
+    return planner.Plan(Walk(t, t_td, 3), in).candidates;
+  };
+  const auto expected = [&](double body) {
+    int n = 1;  // the schedule's own landing is never refused
+    for (int a = 1; a <= 5; ++a) {
+      n += std::fabs(1.5 * travel / ((11 - a) * kDt) - body) <= 1.8 ? 1 : 0;
+    }
+    return n;
+  };
+  ASSERT_LT(expected(-0.5), expected(0.0));
+  ASSERT_LT(expected(0.0), expected(0.5));
+  for (const double body : {-0.5, 0.0, 0.5}) {
+    EXPECT_EQ(count(body, 0.0), expected(body)) << body;
+    EXPECT_EQ(count(body, 2.0), expected(body)) << body << ", turned";
+  }
 }
 
 TEST(DcmStepPlanner, NoShorterSwingWithoutTheNodesForIt) {
@@ -404,7 +445,7 @@ TEST(DcmStepPlannerConfig, EveryKeyIsRequiredAndNoOtherIsRead) {
                        Bad{"lateral_reach", "[0.45, 0.13]", StepPlannerError::kOutOfRange},
                        Bad{"lateral_reach", "[0.0, 0.13]", StepPlannerError::kOutOfRange},
                        Bad{"cop_limit", "[-0.01, 0.02]", StepPlannerError::kOutOfRange},
-                       Bad{"swing_speed_max", "0", StepPlannerError::kOutOfRange}}) {
+                       Bad{"relative_foot_speed_max", "0", StepPlannerError::kOutOfRange}}) {
     n = YAML::Clone(good);
     n[b.key] = YAML::Load(b.value);
     out.weight_dcm = -5.0;

@@ -50,7 +50,8 @@
 /// less away: no plan of this tick would be followed before it, so the foot
 /// lands with the plan that is (its own touch-down), and its reference goes on
 /// from that plan's. A cut that stands is not
-/// taken back; the swing may be cut again. Known
+/// taken back; the swing may be cut again, by the solve that takes one back too.
+/// Known
 /// limits: a solve that outlasts its period reads facts from before its
 /// predecessor's plan was followed, so a cut refused until that late can be taken
 /// back as its first plan is taken; and with no solve in the last `handover_nodes`
