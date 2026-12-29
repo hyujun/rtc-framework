@@ -79,65 +79,77 @@ TEST(ContactGate, WithBothOffTheMaskIsThePlansAndNothingElseIsAsked) {
   EXPECT_EQ(gate.TimeoutCount(), 0U);
 }
 
+// One tick of B's swing, the plan closing B `in` ticks from it (0: not shown).
+ContactGateOutput SwingTickB(ContactGate& gate, int in, const ContactObservation& obs) {
+  gate.SetPlannedTouchDowns({0, in});
+  return gate.Step(kA, obs);
+}
+
 TEST(ContactGate, AnEarlyTouchDownInsideTheWindowClosesTheContactOnThatTick) {
   ContactGate gate;
   gate.Configure(Config(true, false), 2);
-  SwingB(gate, 20);
-  ASSERT_EQ(gate.ExpectedSwingTicks(), 20);
-  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  // The next swing: the load comes back on tick 15 = 20 − 5, the window's edge.
-  for (int k = 1; k < 15; ++k) {
-    EXPECT_EQ(gate.Step(kA, Seen(kA)).mask, kA) << k;
+  // A walk's first swing, 20 ticks: the foot lifts, its load is back 10 ticks
+  // before the planned touch-down and is taken 5 before it, the window's edge.
+  for (int in = 20; in > 5; --in) {
+    EXPECT_EQ(SwingTickB(gate, in, Seen(in > 10 ? kA : kBoth)).mask, kA) << in;
   }
-  const ContactGateOutput out = gate.Step(kA, Seen(kBoth));
+  const ContactGateOutput out = SwingTickB(gate, 5, Seen(kBoth));
   EXPECT_EQ(out.mask, kBoth);
   EXPECT_EQ(out.relatch, 0U) << "the activation itself latches the anchor";
   EXPECT_EQ(gate.Phase(1), ContactGatePhase::kEarly);
   EXPECT_EQ(gate.EarlyCount(), 1U);
-  // Held until the plan closes it, whatever the load does; the plan's
-  // touch-down then counts the swing's planned length, not the shortened one.
-  EXPECT_EQ(gate.Step(kA, Seen(kA)).mask, kBoth);
-  for (int k = 17; k <= 20; ++k) {
-    EXPECT_EQ(gate.Step(kA, Seen(kBoth)).mask, kBoth);
-  }
+  // Held until the plan closes it, whatever the load does and wherever the
+  // plan's touch-down goes.
+  EXPECT_EQ(SwingTickB(gate, 4, Seen(kA)).mask, kBoth);
+  EXPECT_EQ(SwingTickB(gate, 9, Seen(kBoth)).mask, kBoth);
+  EXPECT_EQ(SwingTickB(gate, 0, Seen(kBoth)).mask, kBoth);
   const ContactGateOutput down = gate.Step(kBoth, Seen(kBoth));
   EXPECT_EQ(down.mask, kBoth);
   EXPECT_EQ(down.relatch, 0U);
   EXPECT_EQ(gate.Phase(1), ContactGatePhase::kHeld);
-  EXPECT_EQ(gate.ExpectedSwingTicks(), 20);
   EXPECT_EQ(gate.EarlyCount(), 1U);
 }
 
-TEST(ContactGate, ALoadBeforeTheWindowOrWithoutALiftOffIsNotATouchDown) {
+// The window is the followed plan's on every tick: a touch-down the MPC brings
+// forward opens it at once, and the swing after a shortened one is judged by
+// its own touch-down, not by the short one's length.
+TEST(ContactGate, TheWindowFollowsATouchDownThePlanMoves) {
   ContactGate gate;
   gate.Configure(Config(true, false), 2);
-  // The first swing of a walk: no swing length known yet, no early contact.
+  EXPECT_EQ(SwingTickB(gate, 20, Seen(kA)).mask, kA);
+  EXPECT_EQ(SwingTickB(gate, 19, Seen(kBoth)).mask, kA);
+  EXPECT_EQ(SwingTickB(gate, 3, Seen(kBoth)).mask, kBoth) << "brought forward by 15 ticks";
+  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
+  for (int in = 20; in > 5; --in) {
+    EXPECT_EQ(SwingTickB(gate, in, Seen(in == 20 ? kA : kBoth)).mask, kA) << in;
+  }
+  EXPECT_EQ(SwingTickB(gate, 5, Seen(kBoth)).mask, kBoth);
+  EXPECT_EQ(gate.EarlyCount(), 2U);
+}
+
+TEST(ContactGate, WithoutAPlannedTouchDownOrALiftOffALoadIsNotATouchDown) {
+  ContactGate gate;
+  gate.Configure(Config(true, false), 2);
+  // The plan does not show B's touch-down; A's own is not B's.
+  gate.SetPlannedTouchDowns({1, 0});
   for (int k = 0; k < 20; ++k) {
     EXPECT_EQ(gate.Step(kA, Seen(k < 3 ? kA : kBoth)).mask, kA) << k;
   }
   static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  ASSERT_EQ(gate.ExpectedSwingTicks(), 20);
   // A load that never went away: it did not lift off, so no tick takes it.
-  for (int k = 1; k <= 20; ++k) {
-    EXPECT_EQ(gate.Step(kA, Seen(kBoth)).mask, kA) << "never seen unloaded, tick " << k;
+  for (int in = 20; in > 0; --in) {
+    EXPECT_EQ(SwingTickB(gate, in, Seen(kBoth)).mask, kA) << "never seen unloaded, " << in;
   }
-  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  // Lifted, back under load at tick 10 (outside), still loaded at tick 15: taken there.
-  for (int k = 1; k <= 14; ++k) {
-    EXPECT_EQ(gate.Step(kA, Seen(k < 10 ? kA : kBoth)).mask, kA) << k;
-  }
-  EXPECT_EQ(gate.Step(kA, Seen(kBoth)).mask, kBoth);
-  EXPECT_EQ(gate.EarlyCount(), 1U);
+  EXPECT_EQ(gate.EarlyCount(), 0U);
 }
 
 TEST(ContactGate, AnObservationThatIsNotValidTakesNoEarlyContact) {
   ContactGate gate;
   gate.Configure(Config(true, false), 2);
-  SwingB(gate, 20);
-  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  for (int k = 1; k <= 20; ++k) {
+  EXPECT_EQ(SwingTickB(gate, 20, Seen(kA)).mask, kA);
+  for (int in = 19; in > 0; --in) {
     // B's verdict is not this tick's: its loaded bit says nothing.
-    EXPECT_EQ(gate.Step(kA, Seen(kBoth, /*valid=*/kA)).mask, kA) << k;
+    EXPECT_EQ(SwingTickB(gate, in, Seen(kBoth, /*valid=*/kA)).mask, kA) << in;
   }
   EXPECT_EQ(gate.EarlyCount(), 0U);
 }
@@ -235,7 +247,7 @@ std::uint32_t LateLanding(ContactGate& gate, int late, int k) {
 
 // A touch-down `d` ticks late: A — opened by
 // the plan kSupport ticks after the planned touch-down — stays down until
-// kSupport ticks after the real one, then swings with the plan's length.
+// kSupport ticks after the real one, then swings.
 TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
   constexpr int kLate = 6;
   ContactGate gate;
@@ -252,10 +264,6 @@ TEST(ContactGate, ALateTouchDownKeepsTheOtherFootDownForThePlannedSupport) {
   EXPECT_EQ(gate.Phase(0), ContactGatePhase::kSwing);
   EXPECT_EQ(gate.SupportHoldCount(), 1U);
   EXPECT_EQ(gate.HoldCapCount(), 0U);
-  // A's swing is the plan's length: the held ticks count as plan-open ones.
-  HoldFor(gate, 19 - kLate, kB, kB);
-  static_cast<void>(gate.Step(kBoth, Seen(kBoth)));
-  EXPECT_EQ(gate.ExpectedSwingTicks(), 20);
   // A reset forgets the support.
   gate.Reset();
   EXPECT_EQ(gate.SupportTicks(), 0);
@@ -448,6 +456,7 @@ TEST(ContactGate, TheFactsNameTheFootTheWaitAndItsEnd) {
   // A lands before the plan's touch-down.
   HoldFor(gate, 20, kBoth, kBoth);
   HoldFor(gate, 17, kB, kB);
+  gate.SetPlannedTouchDowns({3, 0});
   static_cast<void>(gate.Step(kB, Seen(kBoth)));
   EXPECT_EQ(newest().end, LandingEnd::kEarly);
   EXPECT_EQ(newest().wait_s, 0.0);
@@ -559,7 +568,7 @@ TEST(ContactGate, ALoadWithinTheGraceTimeIsAnOnTimeTouchDown) {
   EXPECT_EQ(gate.TimeoutCount(), 0U);
 }
 
-TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsTheSwingLength) {
+TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsThePlannedTouchDowns) {
   ContactGate gate;
   gate.Configure(Config(true, true, /*settle=*/3), 2);
   SwingB(gate, 20);
@@ -567,9 +576,9 @@ TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsTheSwingLength) {
   HoldFor(gate, 20, kA, kA);
   ASSERT_EQ(gate.Step(kBoth, Seen(kA)).free, kB);
   ASSERT_EQ(gate.Phase(1), ContactGatePhase::kWaiting);
+  gate.SetPlannedTouchDowns({0, 1});
   gate.Reset();
   EXPECT_EQ(gate.Phase(1), ContactGatePhase::kHeld);
-  EXPECT_EQ(gate.ExpectedSwingTicks(), 0);
   // A new configuration starts its counts over; a reset does not.
   ASSERT_EQ(gate.Step(kBoth, Seen(kBoth)).mask, kBoth);
   gate.Configure(Config(true, true, /*settle=*/3), 2);
@@ -582,7 +591,7 @@ TEST(ContactGate, ResetHoldsEveryContactAsPlannedAndForgetsTheSwingLength) {
   EXPECT_EQ(out.free, 0U);
   EXPECT_EQ(out.relatch, 0U);
   EXPECT_EQ(out.settle, 0U);
-  // And the next swing takes no early contact: the length is not known again.
+  // And the next swing takes no early contact: no touch-down was given since.
   for (int k = 0; k < 20; ++k) {
     EXPECT_EQ(gate.Step(kA, Seen(k < 3 ? kA : kBoth)).mask, kA) << k;
   }
