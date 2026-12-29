@@ -38,6 +38,14 @@ struct StepDecision {
   double dx_free{kNoValue};  ///< the same before the reach box cut it
   double dy_free{kNoValue};
   std::uint64_t schedule_id{0};  ///< the schedule it was made on; 0 = none
+  /// Which candidates each limit held: bit `a` = the landing `a` nodes earlier;
+  /// −1 = no value. A candidate short of time or of swing is not computed, so it
+  /// shows in neither the speed's bits nor the box's.
+  std::int32_t refused_time{-1};   ///< less than `handover_nodes + min_remaining_nodes` left
+  std::int32_t refused_swing{-1};  ///< a swing under `min_swing_nodes`
+  std::int32_t refused_speed{-1};  ///< a foot past `relative_foot_speed_max`
+  std::int32_t reach_x{-1};        ///< a target the box cut forward (refused by the speed or not)
+  std::int32_t reach_y{-1};        ///< the same to the side
   /// Set by the phase manager (`adjust_timing`; off, they stay as here).
   std::int32_t shift_nodes{0};  ///< nodes the touch-down was moved by on this tick: < 0 a cut
                                 ///< taken, > 0 one taken back (both: the sum)
