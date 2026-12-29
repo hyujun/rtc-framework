@@ -6,17 +6,24 @@
 # unknown key refused); the template is rtc_mpc/config/reference_default.yaml.
 #
 # Twist in: linear.x / linear.y / angular.z = v_x / v_y / yaw rate, linear.z =
-# pelvis height RATE (integrated into base_height). Limits are the original
-# whole-body MPC's (2.0 / 1.2 / 1.0); the height range is its reference.info
-# defaultBaseHeight 0.7925 − maxDeltaPelvisHeight 0.4 up to the 1.0 clamp of
-# its velocity command. base_height is where the filter starts; with
-# mpc.activation_height: measured (mpc.yaml) the activation's first latch
-# replaces it with the measured height. Retuning belongs to the sim evaluation.
+# pelvis height RATE (integrated into base_height). v_max is what the shipped
+# walk was measured to hold on flat ground (sim, one axis at a time, unpushed):
+#   v_x  0.80: at 0.85 no fall in 4 × 30 s (0.82 m/s reached), at 0.90 all 4
+#        fall. The limit is symmetric; backward, 0.90 held.
+#   v_y  0.35: no fall up to 0.45, a fall at 0.50, but past 0.35 the speed reached
+#        barely rises (0.26 – 0.27 m/s there, 0.28 – 0.29 at 0.45).
+#   ω_z  1.0: tracked, no fall; faster was not measured.
+# Axes combined were not measured. An evaluation past these limits raises them
+# in its overlay, or the filter clamps its command. The height range is the
+# original whole-body MPC's: its reference.info defaultBaseHeight 0.7925 −
+# maxDeltaPelvisHeight 0.4 up to the 1.0 clamp of its velocity command.
+# base_height is where the filter starts; with mpc.activation_height: measured
+# (mpc.yaml) the activation's first latch replaces it with the measured height.
 locomotion_controller:
   command:
     sample_rate_hz: 100.0            # [Hz] the consumer timer's rate
     cutoff_hz: 2.4                   # [Hz] Bessel −3 dB
-    v_max: [2.0, 1.2, 1.0]           # [m/s, m/s, rad/s]
+    v_max: [0.80, 0.35, 1.0]         # [m/s, m/s, rad/s]
     hdot_max: 0.1                    # [m/s]
     accel_max: [0.0, 0.0, 0.0, 0.0]  # slew off
     t_stale: 0.5                     # [s]

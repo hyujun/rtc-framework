@@ -306,7 +306,7 @@ locomotion_controller:
     sanity:
       joint_delta_rad: 0.5            # [rad]
       joint_gap: saturate             # refuse | saturate (past joint_delta_rad from the measurement)
-      base_speed: 3.0                 # [m/s] (command v_max 2.0)
+      base_speed: 3.0                 # [m/s] (above command.v_max)
       wrench_scale: 3.0               # × m·g
     ocp_type: "kinodynamic"
     solver:
