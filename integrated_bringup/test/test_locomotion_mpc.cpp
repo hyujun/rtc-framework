@@ -953,6 +953,24 @@ TEST_F(LocomotionMpcTest, TheStageReferenceMustNameTheHandsAndNoStrangers) {
   };
   refused([&](YAML::Node& c) { handover_below_a_period(c, true); },
           "a touch-down moved with no solve left to take it back");
+  // The planner's copies of the plan's lengths: apart from them, only with the planner off.
+  const auto other_spacing = [](YAML::Node& c) {
+    c["reference"]["foothold"]["min_lateral_spacing"] =
+        c["step_planner"]["lateral_reach"][0].as<double>() + 0.01;
+  };
+  const auto other_cop = [](YAML::Node& c) {
+    c["mpc"]["kinodynamic"]["constraints"]["contact_rectangle"]["y_max"] =
+        c["step_planner"]["cop_limit"][1].as<double>() + 0.001;
+  };
+  refused(other_spacing, "a least step width the landing target does not have");
+  refused(other_cop, "a CoP limit the plan does not have");
+  YAML::Node planner_off = MpcConfig();
+  other_spacing(planner_off);
+  other_cop(planner_off);
+  planner_off["step_planner"]["enabled"] = false;
+  planner_off["step_planner"]["adjust_timing"] = false;
+  auto off_node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("test_loco_planner_off");
+  EXPECT_EQ(MakeController()->PreConfigure(off_node, planner_off), CallbackReturn::SUCCESS);
   // Positive controls: the same planner that moves nothing, and the installed
   // sections, build.
   YAML::Node moves_nothing = MpcConfig();
@@ -1406,7 +1424,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "mpc_ref_heading_err,"
       "dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
       "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,"
-      "dcm_shift,dcm_awaiting,dcm_revision";
+      "dcm_shift,dcm_awaiting,dcm_revision,"
+      "dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,dcm_reach_y";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1422,7 +1441,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1"                                         // the support extension: off
       ",nan"                                        // the heading hold: off
       ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0"  // the step planner: off
-      ",0,0,0";                                     // no touch-down moved
+      ",0,0,0"                                      // no touch-down moved
+      ",-1,-1,-1,-1,-1";                            // no candidate judged
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

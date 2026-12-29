@@ -59,7 +59,9 @@
 ///     J = w_d·|z − u|² + w_p·|z − n|² + w_t·(a·dt)².
 ///
 /// The least cost wins if it saves more than `cut_threshold` over `a = 0`; else,
-/// and when no other candidate is allowed, the schedule stands.
+/// and when no other candidate is allowed, the schedule stands. The decision
+/// says which limit refused which candidate (`StepDecision::refused_*`) and whose
+/// target the box cut (`reach_*`).
 ///
 /// YAML schema (`step_planner:`, every key required):
 /// ```yaml

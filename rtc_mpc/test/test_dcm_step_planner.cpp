@@ -301,6 +301,56 @@ TEST(DcmStepPlanner, TheReachBoxCutsTheLandingNotTheReportOfIt) {
   EXPECT_LT(d.dy_free, d.dy);
 }
 
+// Every candidate past the schedule's own is allowed or refused by a limit that
+// says so, and turning one limit off clears its bits alone.
+TEST(DcmStepPlanner, TheDecisionSaysWhatHeldEachCandidate) {
+  const double t_td = 3.0;
+  const auto plan = [&](const StepPlannerConfig& cfg, int left, const Eigen::Vector2d& dcm) {
+    DcmStepPlanner planner;
+    EXPECT_TRUE(planner.Init(cfg, kDt));
+    const double t = t_td - left * kDt;
+    return planner.Plan(Walk(t, t_td, 3), Input(t, t_td - kSwing, dcm));
+  };
+  constexpr std::int32_t kCuts = 0b111110;
+
+  StepPlannerConfig cfg = Config();
+  cfg.relative_foot_speed_max = 1e3;
+  // 9 nodes left: 9 − a ≥ 2 + 4 allows a ≤ 3; 13 − a ≥ 8 allows all five.
+  StepDecision d = plan(cfg, 9, {0.0, 0.05});
+  EXPECT_EQ(d.refused_time, 0b110000);
+  EXPECT_EQ(d.refused_swing, 0);
+  EXPECT_EQ(d.refused_speed, 0);
+  EXPECT_EQ(d.candidates, 4);
+  // 13 left and a least swing of 11 nodes: a ≤ 2.
+  cfg.min_swing_nodes = 11;
+  d = plan(cfg, 13, {0.0, 0.05});
+  EXPECT_EQ(d.refused_time, 0);
+  EXPECT_EQ(d.refused_swing, 0b111000);
+  EXPECT_EQ(d.candidates, 3);
+
+  cfg = Config();
+  cfg.relative_foot_speed_max = 1e-3;
+  d = plan(cfg, 11, {0.2, 0.05});
+  EXPECT_EQ(d.refused_speed, kCuts) << "never the schedule's own";
+  EXPECT_EQ(d.why, StepDecisionReason::kTooLate);
+
+  // The box: every target asked past it, on one axis each.
+  cfg.relative_foot_speed_max = 1e3;
+  d = plan(cfg, 11, {0.9, 0.09});
+  EXPECT_EQ(d.reach_x, kCuts | 1);
+  cfg.forward_reach = 100.0;
+  EXPECT_EQ(plan(cfg, 11, {0.9, 0.09}).reach_x, 0);
+  EXPECT_EQ(plan(cfg, 11, {0.0, -0.9}).reach_y, kCuts | 1);
+  EXPECT_EQ(plan(cfg, 11, {0.0, -0.9}).reach_x, 0);
+
+  // No proposal, no value.
+  DcmStepPlanner planner;
+  ASSERT_TRUE(planner.Init(Config(), kDt));
+  ContactSchedule standing = Walk(1.0, 1.3, 3);
+  standing.mode[0] = 0b11;
+  EXPECT_EQ(planner.Plan(standing, Input(1.0, 0.9, {0.0, 0.05})).refused_time, -1);
+}
+
 TEST(DcmStepPlanner, HeadingAndSideOnlyChangeTheAxes) {
   DcmStepPlanner planner;
   ASSERT_TRUE(planner.Init(Config(), kDt));

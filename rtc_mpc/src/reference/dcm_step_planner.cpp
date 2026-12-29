@@ -269,15 +269,26 @@ StepDecision DcmStepPlanner::Plan(const ContactSchedule& schedule,
   double cost_now = best_cost;
   std::int32_t best = 0;
   std::int32_t allowed = 0;
+  std::int32_t refused_time = 0;  // bit a = candidate a (StepDecision)
+  std::int32_t refused_swing = 0;
+  std::int32_t refused_speed = 0;
+  std::int32_t reach_x = 0;
+  std::int32_t reach_y = 0;
   std::array<Eigen::Vector2d, kMaxStepCutNodes + 1> target{};
   std::array<Eigen::Vector2d, kMaxStepCutNodes + 1> unbounded{};
   for (int a = 0; a <= std::min(cfg_.max_cut_nodes, kMaxStepCutNodes); ++a) {
     const double early = static_cast<double>(a) * dt_;
     const double left = remaining - early;
-    if (a > 0 && (t_td - in.node_time - early <
-                      (cfg_.handover_nodes + cfg_.min_remaining_nodes) * dt_ - kEventSnap ||
-                  swing_length - early < cfg_.min_swing_nodes * dt_ - kEventSnap)) {
-      break;  // a longer cut leaves less still
+    const std::int32_t bit = 1 << a;
+    if (a > 0) {
+      const bool late = t_td - in.node_time - early <
+                        (cfg_.handover_nodes + cfg_.min_remaining_nodes) * dt_ - kEventSnap;
+      const bool brief = swing_length - early < cfg_.min_swing_nodes * dt_ - kEventSnap;
+      refused_time |= late ? bit : 0;
+      refused_swing |= brief ? bit : 0;
+      if (late || brief) {
+        continue;
+      }
     }
     // The DCM at the touch-down, the CoP node by node.
     Eigen::Vector2d xi = xi0;
@@ -301,9 +312,12 @@ StepDecision DcmStepPlanner::Plan(const ContactSchedule& schedule,
                                  (cfg_.weight_dcm + cfg_.weight_position);
     const Eigen::Vector2d z(std::clamp(free.x(), -cfg_.forward_reach, cfg_.forward_reach),
                             std::clamp(free.y(), lateral_low, lateral_high));
+    reach_x |= z.x() != free.x() ? bit : 0;
+    reach_y |= z.y() != free.y() ? bit : 0;
     // |1.5·(z − foot)/left − v_com| against the bound, both sides times left.
     if (a > 0 && (kPeakToMeanSpeed * (z - foot) - left * body_velocity).norm() >
                      cfg_.relative_foot_speed_max * left) {
+      refused_speed |= bit;
       continue;
     }
     const double cost = cfg_.weight_dcm * (z - u).squaredNorm() +
@@ -339,6 +353,11 @@ StepDecision DcmStepPlanner::Plan(const ContactSchedule& schedule,
   out.dx_free = unbounded[i].x() - nominal.x();
   out.dy_free = side * (unbounded[i].y() - nominal.y());
   out.schedule_id = schedule.schedule_id;
+  out.refused_time = refused_time;
+  out.refused_swing = refused_swing;
+  out.refused_speed = refused_speed;
+  out.reach_x = reach_x;
+  out.reach_y = reach_y;
   return out;
 }
 

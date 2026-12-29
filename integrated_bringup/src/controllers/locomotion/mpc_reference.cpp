@@ -28,6 +28,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -150,10 +151,12 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
   // The state of the self-collision barrier, once per configure: the run's log
   // is the evidence that an overlay reached the controller. The load is the
   // factory's own, so a refusal here is the one activation would hit.
+  std::optional<mpc::ContactRectangle> cop_box;  // the plan's CoP bounds, when the load took them
   {
     mpc::KinodynamicOCPConfig ocp_cfg;
     const auto err = mpc::LoadKinodynamicOCPConfig(kino, *mpc_model_, ocp_cfg);
     if (err == mpc::KinodynamicOCPConfigError::kNoError) {
+      cop_box = ocp_cfg.constraints.contact_rectangle;
       RCLCPP_INFO(logger_, "[locomotion] %s",
                   ocp_cfg.constraints.self_collision.Describe().c_str());
     } else {
@@ -245,6 +248,24 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("step_planner.handover_nodes must be at least mpc.period_nodes (" +
          std::to_string(cfg_.mpc.period_nodes) + ") with adjust_timing, got " +
          std::to_string(step.handover_nodes));
+  }
+  if (const auto& step = phase_->step_planner(); step.enabled) {
+    // The planner judges a landing by lengths the plan has keys of its own for;
+    // apart, it would propose what the plan does not do. The load above read the
+    // foothold section.
+    const YAML::Node foothold = ref_in["foothold"];
+    const double spacing = foothold["min_lateral_spacing"].as<double>();  // 0 = off
+    if (foothold["enabled"].as<bool>() && spacing > 0.0 && step.lateral_reach[0] != spacing) {
+      Fail("step_planner.lateral_reach[0] (" + std::to_string(step.lateral_reach[0]) +
+           ") must be reference.foothold.min_lateral_spacing (" + std::to_string(spacing) + ")");
+    }
+    const auto& cop = step.cop_limit;
+    if (cop_box && (cop_box->x_min != -cop[0] || cop_box->x_max != cop[0] ||
+                    cop_box->y_min != -cop[1] || cop_box->y_max != cop[1])) {
+      Fail("step_planner.cop_limit [" + std::to_string(cop[0]) + ", " + std::to_string(cop[1]) +
+           "] must be the half lengths of mpc.kinodynamic.constraints.contact_rectangle, centred "
+           "on the contact");
+    }
   }
   // Which level a swing lands on is a behaviour switch an overlay can flip:
   // the run's log says which one it ran (the load above accepted the name).

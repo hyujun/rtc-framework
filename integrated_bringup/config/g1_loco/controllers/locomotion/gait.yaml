@@ -83,8 +83,8 @@ locomotion_controller:
     step_width: 0.14            # [m] the walk's own, no lateral command
     # [m] 0.45 is the plain step of 0.8 m/s; the evaluation above ran with 0.6
     forward_reach: 0.6
-    lateral_reach: [0.13, 0.45] # [m] the least is reference.foothold.min_lateral_spacing
-    cop_limit: [0.07, 0.02]     # [m] forward, lateral
+    lateral_reach: [0.13, 0.45] # [m] the least must be reference.foothold.min_lateral_spacing
+    cop_limit: [0.07, 0.02]     # [m] forward, lateral; must be the MPC's contact_rectangle
     # [m/s] peak, relative to the CoM (header). Walks that a push did not fell
     # (sim, 0.25 – 0.85 m/s) reached 2.8 – 3.5 with the leg joints at most at 0.42
     # of their speed limit and the swing leg at its torque limit under 1 % of the
