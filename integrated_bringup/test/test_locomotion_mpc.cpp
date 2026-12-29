@@ -1942,9 +1942,6 @@ class LocomotionContactGateTest : public LocomotionMpcTest {
     co["late_timeout_s"] = 100.0;
     co["settle_s"] = 0.0;
     co["support_hold"]["enabled"] = false;
-    if (early) {
-      cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
-    }
     return cfg;
   }
 
@@ -2078,23 +2075,22 @@ TEST_F(LocomotionContactGateTest, APlannedContactWaitsForItsLoadAndIsThenAnchore
 }
 
 TEST_F(LocomotionContactGateTest, ASwingFootUnderLoadClosesItsContactBeforeThePlanDoes) {
-  BringUpWithLane(GateConfig(/*early=*/true, /*late=*/false));
+  YAML::Node cfg = GateConfig(/*early=*/true, /*late=*/false);
+  cfg["contact_observation"]["early_window_s"] = 0.3;
+  BringUpWithLane(cfg);
   ASSERT_TRUE(LaneTickUntil([this] { return Standing(); })) << SourceName();
-  // One whole swing first: the gate takes the swing's length from it.
+  // Lifted, then under load while the plan's touch-down is 0.98 s ahead: outside
+  // the window.
+  stub_->touch_down_node = 28;
   stub_->mask = 0b01U;
   SetForce(1, 0.0);
   ASSERT_TRUE(Applied(0b01U)) << SourceName();
   SetForce(1, 150.0);
   LaneTick();
-  EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b01U) << "no early contact on a walk's first swing";
-  stub_->mask = 0b11U;
-  ASSERT_TRUE(Applied(0b11U)) << SourceName();
-  // The next one: lifted, then under load while the plan still swings it.
-  stub_->mask = 0b01U;
-  SetForce(1, 0.0);
-  ASSERT_TRUE(Applied(0b01U)) << SourceName();
   ASSERT_EQ(Phase(1), 1) << "swing";
-  SetForce(1, 150.0);
+  EXPECT_EQ(ctrl_->LastDiag().contact_mask, 0b01U);
+  // A plan that brings it forward to 0.28 s: inside, on the first swing.
+  stub_->touch_down_node = 8;
   ASSERT_TRUE(Applied(0b11U)) << SourceName();
   const auto& d = ctrl_->LastDiag();
   EXPECT_EQ(ctrl_->LastPlanSample().contact_mask, 0b01U) << "the plan still swings it";
@@ -2461,13 +2457,11 @@ TEST_F(LocomotionContactGateTest, ConfigureIsRefusedWithoutTheLaneOrTheMpc) {
   no_anchor["contact_observation"]["late"] = false;
   EXPECT_EQ(configure(no_anchor, ShippedLaneDevices(no_anchor), &why), CallbackReturn::SUCCESS)
       << why;
-  // A planner that moves the touch-downs: with an early contact off only.
+  // A planner that moves the touch-downs goes with an early contact.
   YAML::Node timing = YAML::Clone(on);
   timing["step_planner"]["enabled"] = true;
   timing["step_planner"]["adjust_timing"] = true;
-  EXPECT_EQ(configure(timing, ShippedLaneDevices(timing), &why), CallbackReturn::FAILURE);
-  EXPECT_NE(why.find("adjust_timing"), std::string::npos) << why;
-  timing["contact_observation"]["early"] = false;
+  ASSERT_TRUE(timing["contact_observation"]["early"].as<bool>());
   EXPECT_EQ(configure(timing, ShippedLaneDevices(timing), &why), CallbackReturn::SUCCESS) << why;
   // A duration far past any walk is the cap, not an overflowed tick count.
   YAML::Node longest = YAML::Clone(on);

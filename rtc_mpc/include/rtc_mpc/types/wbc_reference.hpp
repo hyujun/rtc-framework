@@ -29,6 +29,11 @@
 ///   of the node interval this tick falls in (its wrench is held over the
 ///   interval, the slots of inactive contacts 0). No left/right semantics
 ///   (ARCH-1).
+/// - `touch_down_in_s[c]`: the time from this tick to the first later node
+///   whose mode (`MPCSolution::node_mode`) holds contact c, for a contact
+///   `contact_mask` leaves open: when the plan itself closes it, so a schedule
+///   the MPC moved is already in it. Always positive then; 0 = the contact is
+///   held now, or the horizon ends before it comes down.
 /// - `schedule_id` changes every tick; a consumer that reacts to a gait
 ///   change compares `schedule_epoch` or the mode.
 /// - Both stamps are in the consumer's clock (the one it hands to the
@@ -47,6 +52,7 @@
 /// - No feedforward torque: a kinodynamic plan has none; the consumer's QP
 ///   produces torques.
 
+#include "rtc_mpc/model/wb_layout.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
 
 #include <array>
@@ -66,6 +72,7 @@ struct WbcReference {
   std::array<double, kMaxNv> u_fb_acc{};
   std::array<double, kMaxContactVars> wrench_ref{};
   uint32_t contact_mask{0};
+  std::array<double, kMaxContacts> touch_down_in_s{};  ///< [s] 0 = none (above)
 
   // ── Actual dimensions ───────────────────────────────────────────────
   int nq{0};

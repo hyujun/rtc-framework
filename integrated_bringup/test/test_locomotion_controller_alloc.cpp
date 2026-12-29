@@ -159,7 +159,6 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   co["source"] = "force_lane";
   co["confirm_ticks"] = 1;
   co["early"] = true;
-  cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
   co["late"] = true;
   co["early_window_s"] = 100.0;
   co["late_grace_s"] = 0.0;
@@ -216,6 +215,7 @@ TEST_F(LocomotionAlloc, TheContactGatePathAllocatesNothing) {
   s->mask = 0b01U;
   force(1, 0.0);
   ASSERT_TRUE(until(applied(0b01U)));
+  s->touch_down_node = loco_rig::kNodes / 2;
   force(1, 150.0);  // the early contact
   ASSERT_TRUE(until(applied(0b11U)));
   EXPECT_EQ(ctrl_->LastDiag().contact_early, 1);
@@ -232,7 +232,6 @@ TEST_F(LocomotionAlloc, TheResidualObserverPathAllocatesNothing) {
   YAML::Node co = cfg["contact_observation"];
   co["source"] = "residual";
   co["early"] = true;
-  cfg["step_planner"]["adjust_timing"] = false;  // shipped on; refused with early
   co["late"] = true;
   co["early_window_s"] = 100.0;
   co["late_grace_s"] = 0.0;

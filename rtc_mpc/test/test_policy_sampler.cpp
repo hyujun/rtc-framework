@@ -749,6 +749,35 @@ TEST_F(SamplerTest, TheWrenchIsHeldAndMaskedByTheIntervalsMode) {
   }
 }
 
+// Contact 0 swings over nodes 0–2 and 5–6, contact 1 over 3–8 and is not back
+// within the horizon: each open contact is given its own next touch-down, one
+// that is held none, at every phase of an interval.
+TEST_F(SamplerTest, TheTouchDownIsTheTimeToTheNodeThatClosesTheContact) {
+  MPCSolution plan = FloatingPlan();
+  constexpr std::array<uint32_t, kH + 1> kModes = {0b10, 0b10, 0b10, 0b01, 0b01,
+                                                   0b00, 0b00, 0b01, 0b01};
+  std::copy(kModes.begin(), kModes.end(), plan.node_mode.begin());
+  mgr_.PublishSolution(plan);
+  for (int k = 0; k < kH; ++k) {
+    for (const int64_t d : {int64_t{0}, kDtNs / 2, kDtNs - 1}) {
+      SCOPED_TRACE(::testing::Message() << "node " << k << " + " << d);
+      ASSERT_TRUE(Sample(kOrigin + k * kDtNs + d));
+      const int down = k < 3 ? 3 : (k == 5 || k == 6) ? 7 : -1;
+      const double want = down < 0 ? 0.0 : static_cast<double>((down - k) * kDtNs - d) * 1e-9;
+      EXPECT_NEAR(ref_.touch_down_in_s[0], want, 1e-15);
+      EXPECT_EQ(ref_.touch_down_in_s[1], 0.0);
+    }
+  }
+  ASSERT_TRUE(Sample(kOrigin + kH * kDtNs));
+  EXPECT_EQ(ref_.touch_down_in_s[0], 0.0) << "nothing is ahead beyond the horizon";
+  // Down on the last node only: still the plan's.
+  plan.node_mode.fill(0b10U);
+  plan.node_mode[static_cast<std::size_t>(kH)] = 0b11U;
+  mgr_.PublishSolution(plan);
+  ASSERT_TRUE(Sample(kOrigin));
+  EXPECT_NEAR(ref_.touch_down_in_s[0], kH * kDt, 1e-12);
+}
+
 // At the full horizon the last interval reads row H − 1 of the H-row arrays
 // (the old kernel read row H, past the end); the fixed-base Interpolate path
 // too.

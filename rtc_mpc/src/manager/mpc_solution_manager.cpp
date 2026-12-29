@@ -340,6 +340,34 @@ bool MPCSolutionManager::Tick(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
   return SampleActive(q_curr, v_curr, now_ns, out);
 }
 
+namespace {
+
+/// `WbcReference::touch_down_in_s`: one pass over the nodes after the sampled
+/// one (at most the horizon), whose mode is `out.contact_mask`. None beyond the
+/// horizon.
+void FillTouchDowns(const MPCSolution& s, const SampleSpot& spot, WbcReference& out) noexcept {
+  out.touch_down_in_s.fill(0.0);
+  if (spot.beyond_horizon) {
+    return;
+  }
+  uint32_t seen = out.contact_mask;  // held now, or its touch-down already found
+  for (int k = spot.node + 1; k <= s.horizon_length; ++k) {
+    const uint32_t down = s.node_mode[static_cast<std::size_t>(k)] & ~seen;
+    if (down == 0U) {
+      continue;
+    }
+    const double in_s = static_cast<double>(int64_t{k} * spot.dt_ns - spot.tau_ns) * 1e-9;
+    for (std::size_t c = 0; c < out.touch_down_in_s.size(); ++c) {
+      if (((down >> c) & 1U) != 0U) {
+        out.touch_down_in_s[c] = in_s;
+      }
+    }
+    seen |= down;
+  }
+}
+
+}  // namespace
+
 bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
                                       const Eigen::Ref<const Eigen::VectorXd>& v_curr,
                                       uint64_t now_ns, WbcReference& out) noexcept {
@@ -383,6 +411,7 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
   out.prim_inf_node = h.prim_inf_node;
   out.progress = spot.progress;
   out.beyond_horizon = spot.beyond_horizon;
+  FillTouchDowns(s, spot, out);
 
   // Riccati feedback: the gain of the interval the sample reads (K_k maps
   // the node-k state error to the input u_k held over [t_k, t_{k+1}), the

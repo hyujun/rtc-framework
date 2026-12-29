@@ -254,6 +254,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       }
     }
     const std::uint32_t m = mask.load();
+    const int touch_down = touch_down_node.load();
     for (int k = 0; k <= kNodes; ++k) {
       auto& q = out.q_traj[static_cast<std::size_t>(k)];
       for (int i = 0; i < kNq; ++i) {
@@ -275,7 +276,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       // A rate flipping each node is a large joint acceleration (the
       // interval means below).
       out.v_traj[static_cast<std::size_t>(k)][6] = (k % 2 == 0 ? 1.0 : -1.0) * joint_rate.load();
-      out.node_mode[static_cast<std::size_t>(k)] = m;
+      out.node_mode[static_cast<std::size_t>(k)] = k < touch_down ? m : 0b11U;
       out.node_prim_inf[static_cast<std::size_t>(k)] = 0.0;
     }
     for (int k = 0; k < kNodes; ++k) {
@@ -330,6 +331,9 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<bool> converged{true};
   std::atomic<bool> fail{false};
   std::atomic<std::uint32_t> mask{0b11U};
+  /// The node every plan closes both contacts from (> kNodes: none does). The
+  /// forces stay the mask's.
+  std::atomic<int> touch_down_node{kNodes + 1};
   std::atomic<double> joint_offset{0.0};
   std::atomic<double> joint_offset_last{0.0};  ///< [rad] the last body joint's offset
   std::atomic<bool> zero_quaternion{false};

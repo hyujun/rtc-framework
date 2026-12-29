@@ -12,8 +12,8 @@
 // The plan's schedule stays what it is — the gate changes only when the QP
 // holds a foot and where its anchor is:
 //   early  a foot the plan still swings touches down inside the window before
-//          its expected touch-down: the contact closes on that tick (the
-//          activation latches the anchor where the foot is).
+//          its planned touch-down (SetPlannedTouchDowns): the contact closes on
+//          that tick (the activation latches the anchor where the foot is).
 //   late   the plan closes a contact that carries no load yet: the contact is
 //          closed as planned, but its anchor does not pull (position gain 0)
 //          until the load is seen. Seen within the grace time, the touch-down
@@ -41,9 +41,10 @@
 //          planned at that touch-down (SetPlannedSupport) has run from it. A
 //          wait past `hold_max_ticks` ends every support hold until the next
 //          wait (counted): a foot that never comes down cannot hold the gait.
-// The expected touch-down of a swing is the planned length of the last swing
-// that ended (any foot): no look-ahead into the plan is needed, and the first
-// swing of a walk takes no early contact.
+// The planned touch-down is the followed plan's own, read anew on every tick: a
+// walk's first swing has one like any other, and a touch-down the MPC moved
+// (rtc::mpc step_planner) moves the window with it. A swing whose touch-down
+// the plan does not show takes no early contact.
 //
 // Plain data and integer counters: RT-safe, no allocation.
 
@@ -210,7 +211,7 @@ enum class ContactGatePhase : std::uint8_t {
 struct ContactGateConfig {
   bool early{false};          ///< take early contacts
   bool late{false};           ///< wait for the load on a planned contact
-  int early_window_ticks{0};  ///< how long before the expected touch-down an early one counts
+  int early_window_ticks{0};  ///< how long before the planned touch-down an early one counts
   int late_grace_ticks{0};    ///< a load seen within this of the planned touch-down is on time
   int late_timeout_ticks{0};  ///< how long a planned contact waits for its load
   int settle_ticks{0};        ///< 0 = no settle time
@@ -240,19 +241,27 @@ class ContactGate {
     Reset();
   }
 
-  /// Every contact held as planned, no history (the swing length included):
+  /// Every contact held as planned, no history (the planned times included):
   /// a restarted stream, a lost plan, a fault.
   void Reset() noexcept {
     for (Foot& f : feet_) {
       f = Foot{};
     }
-    expected_swing_ticks_ = 0;
+    touch_down_ticks_ = {};
     support_ticks_ = 0;
     land_support_ticks_ = 0;
     land_known_ = false;
     wait_run_ = 0;
     capped_ = false;
     landings_ = {};
+  }
+
+  /// The ticks from this one to the one the followed plan closes each contact
+  /// on; 0 = not known (held now, or beyond the plan's horizon). Before the
+  /// tick's Step, on every tick: a plan is followed as it is on that tick. A
+  /// Reset forgets them.
+  void SetPlannedTouchDowns(const std::array<int, kMaxGateContacts>& ticks) noexcept {
+    touch_down_ticks_ = ticks;
   }
 
   /// hold_support: the support the followed plan has after the touch-down under
@@ -284,32 +293,26 @@ class ContactGate {
       Foot& f = feet_[c];
       if (!plan_on) {
         bool hold = false;
-        int carried = 0;  // ticks the plan has had it open while it was held
         if (cfg_.hold_support &&
             (f.phase == ContactGatePhase::kHeld || f.phase == ContactGatePhase::kSupportHold)) {
           hold = HoldsSupport(waiting_before & ~bit);
-          carried = f.phase == ContactGatePhase::kSupportHold ? f.hold_ticks : 0;
         }
         if (hold) {
           if (f.phase != ContactGatePhase::kSupportHold) {
             f.phase = ContactGatePhase::kSupportHold;
-            f.hold_ticks = 0;
             ++support_holds_;
           }
-          ++f.hold_ticks;
           out.support_hold |= bit;
         } else {
           if (f.phase != ContactGatePhase::kSwing && f.phase != ContactGatePhase::kEarly) {
             f = Foot{};
             f.phase = ContactGatePhase::kSwing;
-            f.swing_ticks = carried;
           }
-          ++f.swing_ticks;
           if (f.phase == ContactGatePhase::kSwing) {
             f.unloaded = f.unloaded || (valid && !loaded);
             // Lifted, back under load, and inside the window: the touch-down.
-            if (cfg_.early && loaded && f.unloaded && expected_swing_ticks_ > 0 &&
-                f.swing_ticks + cfg_.early_window_ticks >= expected_swing_ticks_) {
+            if (cfg_.early && loaded && f.unloaded && touch_down_ticks_[c] > 0 &&
+                touch_down_ticks_[c] <= cfg_.early_window_ticks) {
               f.phase = ContactGatePhase::kEarly;
               f.settle_left = cfg_.settle_ticks;
               ++early_count_;
@@ -320,7 +323,6 @@ class ContactGate {
       } else {
         if (f.phase == ContactGatePhase::kSwing) {
           // The planned touch-down.
-          expected_swing_ticks_ = f.swing_ticks;
           if (cfg_.late && valid && !loaded) {
             f.phase = ContactGatePhase::kWaiting;
             f.wait_ticks = 0;
@@ -330,7 +332,6 @@ class ContactGate {
             NoteLanding(c, 0, loaded ? LandingEnd::kLoaded : LandingEnd::kUnseen);
           }
         } else if (f.phase == ContactGatePhase::kEarly) {
-          expected_swing_ticks_ = f.swing_ticks;
           f.phase = ContactGatePhase::kHeld;
         } else if (f.phase == ContactGatePhase::kSupportHold) {
           f.phase = ContactGatePhase::kHeld;  // the plan holds it again
@@ -394,9 +395,6 @@ class ContactGate {
   [[nodiscard]] std::uint32_t LateCount() const noexcept { return late_count_; }
 
   [[nodiscard]] std::uint32_t TimeoutCount() const noexcept { return timeout_count_; }
-
-  /// The planned length of the last swing that ended [ticks]; 0 = none yet.
-  [[nodiscard]] int ExpectedSwingTicks() const noexcept { return expected_swing_ticks_; }
 
   /// What the MPC is told of the touch-downs, a tick `tick_s` long. The
   /// schedule's revision is the caller's to fill in.
@@ -478,10 +476,8 @@ class ContactGate {
 
   struct Foot {
     ContactGatePhase phase{ContactGatePhase::kHeld};
-    int swing_ticks{0};    ///< ticks the plan has had it open
     int wait_ticks{0};     ///< ticks waited for the load
     int settle_left{0};    ///< settle ticks still to run
-    int hold_ticks{0};     ///< ticks held after the plan opened it (kSupportHold)
     bool unloaded{false};  ///< seen without load since the plan opened it
   };
 
@@ -495,7 +491,7 @@ class ContactGate {
   ContactGateConfig cfg_{};
   std::size_t contacts_{0};
   std::array<Foot, kMaxGateContacts> feet_{};
-  int expected_swing_ticks_{0};
+  std::array<int, kMaxGateContacts> touch_down_ticks_{};  ///< as given; 0 = not known
   std::uint32_t early_count_{0};    ///< since Configure (not cleared by Reset)
   std::uint32_t late_count_{0};     ///< since Configure
   std::uint32_t timeout_count_{0};  ///< since Configure
