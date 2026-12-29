@@ -425,7 +425,8 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
   os << ",mpc_ref_heading_err";
   os << ",dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
         "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,dcm_shift,dcm_awaiting,"
-        "dcm_revision";
+        "dcm_revision,dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,"
+        "dcm_reach_y";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -576,7 +577,9 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   os << ',' << static_cast<int>(sd.why) << ',' << sd.cut_nodes << ',' << sd.least_cost_cut << ','
      << sd.candidates << ',' << sd.remaining_s << ',' << sd.cost_now << ',' << sd.cost_best << ','
      << sd.dx << ',' << sd.dy << ',' << sd.dx_free << ',' << sd.dy_free << ',' << sd.schedule_id
-     << ',' << sd.shift_nodes << ',' << sd.awaiting << ',' << sd.schedule_revision;
+     << ',' << sd.shift_nodes << ',' << sd.awaiting << ',' << sd.schedule_revision << ','
+     << sd.refused_time << ',' << sd.refused_swing << ',' << sd.refused_speed << ',' << sd.reach_x
+     << ',' << sd.reach_y;
 }
 
 }  // namespace integrated_bringup
