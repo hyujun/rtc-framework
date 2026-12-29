@@ -220,8 +220,8 @@ locomotion_controller:
   # which on this profile is the simulator's truth: an evaluation input, set by
   # an overlay (the keys have to exist here for an overlay to replace them),
   # and configure is refused where that lane is not declared.
-  #   early  a swing foot under load inside early_window_s before its expected
-  #          touch-down closes the contact at once
+  #   early  a swing foot under load inside early_window_s before the
+  #          touch-down of the plan followed closes the contact at once
   #   late   a planned contact's anchor does not pull until the load is seen
   #          (at most late_timeout_s; then it is taken where the foot is). A
   #          load within late_grace_s is an on-time touch-down: the gains come

@@ -937,14 +937,23 @@ void LocomotionController::ApplyPlannedContacts(std::uint32_t planned) noexcept 
     return;
   }
   // Whole ticks, rounded down: the plan's own lift-off comes within a tick of
-  // its support's end and is not to be held. A value that is no support's
-  // (not finite, over an hour) holds nothing.
-  constexpr double kMaxSupportS = 3600.0;
+  // its support's end and is not to be held. A value that is no plan's
+  // (not finite, over an hour) counts as none, here and below.
+  constexpr double kMaxPlanS = 3600.0;
   const double support_s = wbc_ref_.landing_support_s;
   const double tick_s = static_cast<double>(tick_dt_ns_) * 1e-9;
-  contact_gate_.SetPlannedSupport(support_s > 0.0 && support_s < kMaxSupportS
+  contact_gate_.SetPlannedSupport(support_s > 0.0 && support_s < kMaxPlanS
                                       ? static_cast<int>(std::floor(support_s / tick_s + 1e-6))
                                       : 0);
+  // Whole ticks, rounded up: the first tick the plan has the contact closed.
+  std::array<int, locomotion::kMaxGateContacts> touch_down{};
+  for (std::size_t c = 0; c < std::min(touch_down.size(), wbc_ref_.touch_down_in_s.size()); ++c) {
+    const double in_s = wbc_ref_.touch_down_in_s[c];
+    if (in_s > 0.0 && in_s < kMaxPlanS) {
+      touch_down[c] = std::max(static_cast<int>(std::ceil(in_s / tick_s - 1e-6)), 1);
+    }
+  }
+  contact_gate_.SetPlannedTouchDowns(touch_down);
   // The observation meets the plan before the gate (contact_gate.hpp).
   const locomotion::ContactGateOutput g = contact_gate_.Step(
       planned, locomotion::ObservationForGate(contact_obs_, planned, contact_gate_,
