@@ -57,13 +57,20 @@ locomotion_controller:
   # proposal the MPC thread logs each solve (dcm_* columns of the diag CSV).
   # Nothing follows the position. The time is followed with adjust_timing: the
   # touch-down of the swing under way comes forward by the proposed nodes, and the
-  # gait after it with it (not with contact_observation.early). Off, the gait
-  # above and the plan are the same with the planner on or off.
+  # gait after it with it (not with contact_observation.early: configure refuses
+  # the two together). Off, the gait above and the plan are the same with the
+  # planner on or off.
+  # Shipped on (sim, lock-step, state from the InEKF, 100 ms pushes at the pelvis
+  # at and 30 N above the force that fells the walk with it off; 18 pairs a
+  # speed, gates registered before): falls 17 -> 8 at 0.25 m/s and 17 -> 10 at
+  # 0.5 m/s, none new; at 0.85 m/s 17 -> 16, not judged: swing_speed_max leaves
+  # nearly no cut there. Pushes 30 N below that force, starts, side, back, turn,
+  # stops and terrain: no worse. Not tried on the robot.
   # Schema and formulas: rtc_mpc reference/dcm_step_planner.hpp. Optional; every
   # key is required when the section is here.
   step_planner:
-    enabled: false
-    adjust_timing: false        # needs enabled
+    enabled: true
+    adjust_timing: true         # needs enabled
     max_cut_nodes: 5            # [nodes] a landing comes forward by at most, per solve
     handover_nodes: 2           # [nodes] one solve period (or more): the plan is in force by then
     min_remaining_nodes: 4      # [nodes] left of the swing after that
@@ -75,7 +82,8 @@ locomotion_controller:
     # 0.071 on the first step from a stand; the ones a push felled saved 0.13 or more
     cut_threshold: 0.1
     step_width: 0.14            # [m] the walk's own, no lateral command
-    forward_reach: 0.45         # [m]
+    # [m] 0.45 is the plain step of 0.8 m/s; the evaluation above ran with 0.6
+    forward_reach: 0.6
     lateral_reach: [0.13, 0.45] # [m] the least is reference.foothold.min_lateral_spacing
     cop_limit: [0.07, 0.02]     # [m] forward, lateral
     # [m/s] peak: the fastest swing foot in those walks, unpushed 2.32, pushed
