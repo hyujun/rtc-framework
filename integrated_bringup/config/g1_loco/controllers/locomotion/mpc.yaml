@@ -20,12 +20,16 @@
 #                     in a row (their first nodes over publish_prim_tol).
 #   riccati.enabled   the plan's feedback gain added to the acceleration
 #                     reference — on (the manager reads an absent key as on),
-#                     scaled by gain_scale 0.25: in the W8-F05 campaign (#1155,
-#                     truth input, the three shipped-off options on) 0.25 tracked
-#                     and survived the walk better than 1.0 but rejects a forward
-#                     push less well; against the options-off profile it walks
-#                     longer and tracks 0.03 slower (the v_ratio non-inferiority
-#                     it was held to, -0.02, was not met);
+#                     scaled by gain_scale 0.5 (#1367, paired sim walks
+#                     against 0.25, lock-step, estimator input, rules registered
+#                     before the runs): on the flat cells 0.5 kept the walk within
+#                     the registered margins of 0.25 with no fall, 0 and 1.0 did
+#                     not; over 18 push pairs it was not worse than 0.25 and not
+#                     shown better (one pair survived only at 0.5, none only at
+#                     0.25). 0.25 shipped before it: in the W8-F05 campaign
+#                     (#1155, truth input) it tracked and survived the walk
+#                     better than 1.0. The walk and push figures elsewhere in
+#                     this header and in command.yaml were measured at 0.25;
 #                     the other riccati keys are the manager's (rtc_mpc
 #                     manager/mpc_solution_manager.hpp).
 #   sync              optional. Either mode: the RT tick writes the MPC state
@@ -294,7 +298,7 @@ locomotion_controller:
       poll_period_s: 0.002            # [s] free_run: the MPC thread's timer (the control tick)
     riccati:
       enabled: true
-      gain_scale: 0.25                # W8-F05 (#1155), see the header
+      gain_scale: 0.5                 # #1367, see the header
       accel_only: true
       max_delta_blocks:               # the Δx cap per state block
         base_position: 0.05           # [m]

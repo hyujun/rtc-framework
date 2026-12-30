@@ -46,7 +46,7 @@ locomotion_controller:
       poll_period_s: 0.002            # [s] free_run: the MPC thread's timer (the control tick)
     riccati:
       enabled: true
-      gain_scale: 0.25                # the g1_loco value
+      gain_scale: 0.5                 # the g1_loco value
       accel_only: true
       max_delta_blocks:               # the Δx cap per state block
         base_position: 0.05           # [m]
