@@ -56,7 +56,7 @@ MPC 를 기동하는 최소 흐름은 `MPCFactory::Create(cfg, model, initial_ct
 | `reference/` | `command_filter.hpp` | 보행 velocity 명령 필터 (non-RT, 고정 주기 — 체인은 헤더) → `FilteredCommand` POD |
 | `reference/` | `gait_{table,policy}.hpp` · `contact_mode_manager.hpp` | YAML gait 표 · 전환 규칙 · 접촉 일정의 소유자 (MPC thread, 할당 0) |
 | `reference/` | `contact_schedule.hpp` | `ContactSchedule` POD (mode 변화 event · `schedule_id` · `epoch`) + `ModeAt` 등 helper |
-| `reference/` | `dcm_step_planner.hpp` · `step_decision.hpp` | 착지 시각 · 위치 (기록만) 제안 — YAML `step_planner:` (선택) |
+| `reference/` | `dcm_step_planner.hpp` · `step_decision.hpp` | 착지 앞당김 · 위치 (위치는 기록만) — YAML `step_planner:` (선택) |
 | `reference/` | `swing_trajectory.hpp` | swing 발 z 참조 + impact proximity — YAML `swing:` 로더, `BuildSwing` · `Evaluate` 는 할당 0 |
 | `reference/` | `surface_frame.hpp` · `support_level.hpp` | 법선 · 지지 높이 |
 | `reference/` | `stage_reference.hpp` | `StageReference` · `HorizonReference` POD — 노드별 q · v (base 3 knot) · 접촉 pose · twist · wrench · impact proximity (padding 없음, 두 slot) |
