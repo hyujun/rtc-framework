@@ -22,6 +22,11 @@ MPCSolveError ContactLightMPC::Solve(const PhaseContext& ctx, const MPCStateSnap
   return core_->Solve(ctx, state, ocp_, out);
 }
 
+MPCSolveError ContactLightMPC::Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                      MPCSolution& out) noexcept {
+  return core_->Refine(ctx, state, ocp_, out);
+}
+
 bool ContactLightMPC::Initialised() const noexcept {
   return core_->Initialised();
 }

@@ -25,6 +25,11 @@ MPCSolveError KinodynamicMPC::Solve(const PhaseContext& ctx, const MPCStateSnaps
   return core_->Solve(ctx, state, ocp_, out);
 }
 
+MPCSolveError KinodynamicMPC::Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                     MPCSolution& out) noexcept {
+  return core_->Refine(ctx, state, ocp_, out);
+}
+
 bool KinodynamicMPC::Initialised() const noexcept {
   return core_->Initialised();
 }

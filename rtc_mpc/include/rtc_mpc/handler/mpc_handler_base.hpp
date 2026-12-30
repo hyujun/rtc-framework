@@ -119,6 +119,16 @@ enum class MPCLinearSolver {
 /// budget that cannot converge is withheld by the MPC thread; the next solve
 /// warm-starts from its iterates and is judged by the residual rule.
 ///
+/// `refine_iters` (default 0 = off) adds a second, conditional budget: a warm
+/// solve that used `max_iters` without converging and whose consumed
+/// segment's residual is over `publish_prim_tol` is continued once from its
+/// own iterates for at most `refine_iters` more Newton iterations
+/// (`MPCHandlerBase::Refine`), and the publish rules judge the continued
+/// result. It needs `publish_prim_tol > 0` (the trigger) and never applies
+/// to a cold-seeded solve. The continuation is a new solver run from the
+/// first one's iterates and multipliers, not the same run with a larger
+/// ceiling: `max_iters + refine_iters` at once gives other iterates.
+///
 /// The step acceptance (non-monotone line search) and the Hessian
 /// approximation (Gauss-Newton) are Aligator's defaults and are not keys.
 /// `reset_line_search` (default false, an evaluation switch) clears the line
@@ -153,6 +163,7 @@ struct MPCSolverConfig {
   double mu_init{1e-2};   ///< AL penalty initial value
   int max_iters{30};      ///< per-solve Newton iteration ceiling
   int max_al_iters{20};   ///< per-solve AL outer-loop ceiling
+  int refine_iters{0};  ///< ≥ 0; extra Newton iterations of a continued solve, 0 = never continued
   MPCRolloutType rollout_type{MPCRolloutType::kLinear};
   MPCLinearSolver linear_solver{MPCLinearSolver::kSerial};  ///< `kParallel` is refused
   /// Solver threads, the calling (MPC) thread included. 1 = the serial solve,
@@ -264,6 +275,32 @@ class MPCHandlerBase {
   /// @return enum; `out` is only guaranteed valid when `kNoError`.
   [[nodiscard]] virtual MPCSolveError Solve(const PhaseContext& ctx, const MPCStateSnapshot& state,
                                             MPCSolution& out) noexcept = 0;
+
+  /// @brief Continue the solve the last successful `Solve` left, from its
+  ///        own iterates, for at most `MPCSolverConfig::refine_iters` more
+  ///        Newton iterations, and pack the result into @p out. Same thread
+  ///        and allocation rules as `Solve`.
+  ///
+  /// @param ctx    the context of that `Solve`
+  /// @param state  the snapshot of that `Solve`
+  /// @param out    the solution that `Solve` filled; on `kNoError` it holds
+  ///               the continued one — `iterations` and `solve_duration_ns`
+  ///               are the two runs' sums, `cold_start` and
+  ///               `horizon_offset_ns` are kept. Unchanged when there is
+  ///               nothing to continue (`refine_iters == 0`, no successful
+  ///               `Solve` since the last `Refine`, another snapshot).
+  /// @return `kNoError`, or the solver error of the continued run — then
+  ///         the iterates are discarded as after a failed `Solve`.
+  ///
+  /// The default does nothing: a handler without a continuation keeps the
+  /// one budget.
+  [[nodiscard]] virtual MPCSolveError Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                             MPCSolution& out) noexcept {
+    static_cast<void>(ctx);
+    static_cast<void>(state);
+    static_cast<void>(out);
+    return MPCSolveError::kNoError;
+  }
 
   /// @return true once `Init` has succeeded.
   [[nodiscard]] virtual bool Initialised() const noexcept = 0;

@@ -105,6 +105,7 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
                                           "mu_init",
                                           "max_iters",
                                           "max_al_iters",
+                                          "refine_iters",
                                           "rollout_type",
                                           "linear_solver",
                                           "num_threads",
@@ -137,6 +138,8 @@ bool MPCFactory::LoadSolverConfig(const YAML::Node& solver_node, MPCSolverConfig
       cfg.max_iters = solver_node["max_iters"].as<int>();
     if (solver_node["max_al_iters"])
       cfg.max_al_iters = solver_node["max_al_iters"].as<int>();
+    if (solver_node["refine_iters"])
+      cfg.refine_iters = solver_node["refine_iters"].as<int>();
     if (solver_node["rollout_type"] &&
         !ParseRolloutType(solver_node["rollout_type"].as<std::string>(), cfg.rollout_type))
       return false;

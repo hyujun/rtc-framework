@@ -16,12 +16,11 @@
 ///     mu_init: 1.0e-2
 ///     max_iters: 30             # Newton iterations a solve
 ///     max_al_iters: 20          # AL outer iterations a solve
-///     rollout_type: "linear"    # or "nonlinear"
-///     linear_solver: "serial"   # "parallel" is refused at Init
-///     num_threads: 1            # > 1 needs num_threads - 1 worker slots (Create's arg)
-///     force_initial_condition: true   # false is refused at Init
-///     verbose: false
-///     publish_deadline_ms: 0.0  # >= 0; 0 = off — the MPC thread's publish rules
+///     refine_iters: 0           # >= 0; 0 = off — more iterations for a solve over
+///     publish_prim_tol rollout_type: "linear"    # or "nonlinear" linear_solver: "serial"   #
+///     "parallel" is refused at Init num_threads: 1            # > 1 needs num_threads - 1 worker
+///     slots (Create's arg) force_initial_condition: true   # false is refused at Init verbose:
+///     false publish_deadline_ms: 0.0  # >= 0; 0 = off — the MPC thread's publish rules
 ///     publish_prim_tol: 0.0     # >= 0; 0 = off   (MPCSolverConfig)
 ///     require_fresh_state: false  # solve each state snapshot once
 ///     enforce_deadline_on_trigger: false  # withhold a late solve in the lock-step too

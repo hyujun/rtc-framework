@@ -75,6 +75,12 @@ class MPCHandlerCore {
   [[nodiscard]] MPCSolveError Solve(const PhaseContext& ctx, const MPCStateSnapshot& state,
                                     OCPHandlerBase& ocp, MPCSolution& out) noexcept;
 
+  /// @brief `MPCHandlerBase::Refine`: run the solver again from the iterates
+  ///        the last successful `Solve` left, on `refine_iters`, and pack.
+  ///        `noexcept`; non-allocating.
+  [[nodiscard]] MPCSolveError Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                     OCPHandlerBase& ocp, MPCSolution& out) noexcept;
+
   /// @brief Copy xs/us from @p prev into the solver's `results_` so the
   ///        next `Solve` warm-starts from it. Used by `MPCFactory` to
   ///        transfer a trajectory across a cross-mode handler swap. The next
@@ -174,6 +180,8 @@ class MPCHandlerCore {
   std::int64_t last_node_index_{0};
   bool have_state_epoch_{false};  // last_state_epoch_ names the iterates' state stream
   std::uint32_t last_state_epoch_{0};
+  bool refinable_{false};                // the last Solve succeeded and has not been continued
+  std::uint64_t refinable_sequence_{0};  // its snapshot's sequence
 
   const RobotModelHandler* model_{nullptr};  // non-owning; set at Init
   OCPLimits limits_{};
