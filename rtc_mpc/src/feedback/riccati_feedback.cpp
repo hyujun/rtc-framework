@@ -142,13 +142,18 @@ bool RiccatiFeedback::ComputeFromDelta(const Eigen::Ref<const Eigen::VectorXd>& 
   return Apply(u_fb_out);
 }
 
-double RiccatiFeedback::CapScale() const noexcept {
+double RiccatiFeedback::CapScale(int& block) const noexcept {
+  block = -1;
   const double dx_norm = dx_.head(ndx_).norm();
   if (!std::isfinite(dx_norm)) {
     return -1.0;
   }
   if (!block_caps_ || block_start_[kRiccatiBlockCount] != ndx_) {
-    return dx_norm > max_delta_x_norm_ ? max_delta_x_norm_ / dx_norm : 1.0;
+    if (dx_norm > max_delta_x_norm_) {
+      block = kRiccatiBlockCount;
+      return max_delta_x_norm_ / dx_norm;
+    }
+    return 1.0;
   }
   double s = 1.0;
   for (int b = 0; b < kRiccatiBlockCount; ++b) {
@@ -159,8 +164,9 @@ double RiccatiFeedback::CapScale() const noexcept {
       continue;
     }
     const double nb = dx_.segment(start, n).norm();
-    if (nb > caps_[bb]) {
-      s = std::min(s, caps_[bb] / nb);
+    if (nb > caps_[bb] && caps_[bb] / nb < s) {
+      s = caps_[bb] / nb;
+      block = b;
     }
   }
   // A floating base has a rotation block: a log map, its norm at most π,
@@ -171,6 +177,9 @@ double RiccatiFeedback::CapScale() const noexcept {
     const double theta = dx_.segment(block_start_[rot], n_rot).norm();
     if (theta > std::numbers::pi - kRotationFadeRad) {
       s *= std::max(0.0, (std::numbers::pi - theta) / kRotationFadeRad);
+      if (block < 0) {
+        block = static_cast<int>(rot);
+      }
     }
   }
   return s;
@@ -180,14 +189,19 @@ bool RiccatiFeedback::Apply(Eigen::Ref<Eigen::VectorXd> u_fb_out) noexcept {
   // Magnitude guard. A non-finite Δx would slip past the comparisons, so it
   // is refused here — this is the last stage before the controller's
   // acceleration reference.
-  const double cap = CapScale();
+  int cap_block = -1;
+  const double cap = CapScale(cap_block);
   if (cap < 0.0) {
     u_fb_out.setZero();
     last_scale_ = 0.0;
+    last_cap_scale_ = 0.0;
+    last_cap_block_ = -1;
     return false;
   }
   const double effective_scale = gain_scale_ * cap;
   last_scale_ = effective_scale;
+  last_cap_scale_ = cap;
+  last_cap_block_ = cap_block;
 
   // Only the rows written out are multiplied: u = (K_rows · Δx) · scale.
   const int out_size = static_cast<int>(u_fb_out.size());

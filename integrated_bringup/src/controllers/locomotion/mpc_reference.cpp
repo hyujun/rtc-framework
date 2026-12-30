@@ -902,6 +902,8 @@ void LocomotionController::CopyPlan() noexcept {
     const ConstMap u_fb(r.u_fb_acc.data(), ref_.a_des.size());
     ref_.a_des += u_fb;
     u_fb_norm_ = u_fb.norm();
+    sample_diag_.fb_cap_scale = mpc_manager_.FeedbackCapScale();
+    sample_diag_.fb_cap_block = mpc_manager_.FeedbackCapBlock();
   }
   if (cfg_.mpc.sanity_joint_gap_saturate) {
     SaturateJointGap();

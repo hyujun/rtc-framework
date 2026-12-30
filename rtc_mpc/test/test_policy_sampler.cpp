@@ -1141,7 +1141,9 @@ TEST_F(FloatingRiccatiTest, GainFeedforwardAndMaskSwitchOnTheSameTick) {
 }
 
 // One block perturbed at a time, its cap set below the perturbation: the
-// whole feedback scales by cap / ‖Δx_b‖; with the cap above it, by 1.
+// whole feedback scales by cap / ‖Δx_b‖; with the cap above it, by 1. A
+// regression that reported the wrong block, or a stale factor, would make the
+// log blame a cap that did not bind.
 TEST_F(FloatingRiccatiTest, EachBlockCapScalesTheWholeFeedback) {
   const auto& names = kRiccatiBlockNames;
   const int nv = model_.nv;
@@ -1166,6 +1168,9 @@ TEST_F(FloatingRiccatiTest, EachBlockCapScalesTheWholeFeedback) {
       const double nb = block(b);
       const double scale = nb > cap ? cap / nb : 1.0;
       Expect(0, dx, scale, ref_, names[static_cast<std::size_t>(b)]);
+      // The diagnostic pair names the cap that did it, and none when none did.
+      EXPECT_DOUBLE_EQ(mgr_.FeedbackCapScale(), scale) << names[static_cast<std::size_t>(b)];
+      EXPECT_EQ(mgr_.FeedbackCapBlock(), nb > cap ? b : -1) << names[static_cast<std::size_t>(b)];
     }
   }
 }

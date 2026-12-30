@@ -85,6 +85,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace rtc::mpc {
 
@@ -403,6 +404,19 @@ class MPCSolutionManager {
     return feedback_skips_.load(std::memory_order_relaxed);
   }
 
+  /// @return the factor the feedback's `Δx` caps applied to the last sample's
+  ///         feedback (`RiccatiFeedback::LastCapScale`: 1 = under every cap,
+  ///         below 1 = scaled down, 0 = `Δx` refused), the gain scale not
+  ///         included; NaN when that sample computed no feedback (no gain
+  ///         installed, feedback off or skipped, or nothing sampled).
+  ///         Consumer thread.
+  [[nodiscard]] double FeedbackCapScale() const noexcept { return fb_cap_scale_; }
+
+  /// @return the `RiccatiBlock` whose cap set @ref FeedbackCapScale
+  ///         (`RiccatiFeedback::LastCapBlock`); −1 when nothing was capped or
+  ///         no feedback was computed. Consumer thread.
+  [[nodiscard]] int FeedbackCapBlock() const noexcept { return fb_cap_block_; }
+
   [[nodiscard]] uint64_t ActiveObservationStampNs() const noexcept {
     const MPCSolution* s = ActiveSolution();
     return s != nullptr ? s->observation_stamp_ns : 0;
@@ -494,6 +508,8 @@ class MPCSolutionManager {
   std::atomic<uint64_t> dimension_rejections_{0};
   std::atomic<uint64_t> gain_node_clamps_{0};
   std::atomic<uint64_t> feedback_skips_{0};
+  double fb_cap_scale_{std::numeric_limits<double>::quiet_NaN()};  // consumer thread
+  int fb_cap_block_{-1};
   std::atomic<uint64_t> superseded_pending_{0};
 
   const pinocchio::Model* model_{nullptr};  // Init's; floating-base Riccati Δx

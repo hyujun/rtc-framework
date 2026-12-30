@@ -1425,7 +1425,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "dcm_why,dcm_cut,dcm_cut_least,dcm_candidates,dcm_remaining,dcm_cost_now,dcm_cost_best,"
       "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,"
       "dcm_shift,dcm_awaiting,dcm_revision,"
-      "dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,dcm_reach_y";
+      "dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,dcm_reach_y,"
+      "fb_cap_scale,fb_cap_block";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1442,7 +1443,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",nan"                                        // the heading hold: off
       ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0"  // the step planner: off
       ",0,0,0"                                      // no touch-down moved
-      ",-1,-1,-1,-1,-1";                            // no candidate judged
+      ",-1,-1,-1,-1,-1"                             // no candidate judged
+      ",nan,-1";                                    // no feedback computed
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
