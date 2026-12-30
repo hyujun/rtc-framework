@@ -213,7 +213,7 @@ locomotion_controller:
     max_age_ms: 100.0
 
   # The observed contact (controllers/locomotion/contact_gate.hpp) — shipped
-  # residual with late and settle_s, the observation a robot without foot force
+  # residual with early, late and settle_s, the observation a robot without foot force
   # sensors has (#1300). It needs mpc.enabled: the launch's enable_mpc:=false
   # and sim_overlays/mpc_off set `source: none` with the MPC off.
   # `source: force_lane` reads the body group's contact force lane,
@@ -221,7 +221,14 @@ locomotion_controller:
   # an overlay (the keys have to exist here for an overlay to replace them),
   # and configure is refused where that lane is not declared.
   #   early  a swing foot under load inside early_window_s before the
-  #          touch-down of the plan followed closes the contact at once
+  #          touch-down of the plan followed closes the contact at once.
+  #          Shipped on (#1305): against off, in sim, the largest tilt fell
+  #          1.3 – 4.3° on 2 – 3 cm steps up and 0.4 – 1.7° on 3 – 5° uphill;
+  #          scattered 2 cm objects showed no difference (57 terrains) and
+  #          flat, downhill, side and turn walks never close early. No
+  #          contact closed in the air — on a simulator's torques, which
+  #          carry no sensor noise: count contact_early on the robot's first
+  #          walks. The MPC's schedule is not told of an early contact.
   #   late   a planned contact's anchor does not pull until the load is seen
   #          (at most late_timeout_s; then it is taken where the foot is). A
   #          load within late_grace_s is an on-time touch-down: the gains come
@@ -245,7 +252,7 @@ locomotion_controller:
     source: "residual"        # none | force_lane | residual
     load_threshold_n: 20.0
     confirm_ticks: 3
-    early: false
+    early: true
     late: true
     early_window_s: 0.12
     late_grace_s: 0.02
