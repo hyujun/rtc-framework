@@ -277,6 +277,8 @@ bool MPCSolutionManager::Tick(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
                               const Eigen::Ref<const Eigen::VectorXd>& v_curr, uint64_t now_ns,
                               bool count_stale, WbcReference& out) noexcept {
   out = WbcReference{};
+  fb_cap_scale_ = std::numeric_limits<double>::quiet_NaN();
+  fb_cap_block_ = -1;
   if (!enabled_.load(std::memory_order_acquire)) {
     return false;
   }
@@ -437,6 +439,9 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
     }
     if (!fed_back) {
       Bump(feedback_skips_);
+    } else if (riccati_.HasGain()) {
+      fb_cap_scale_ = riccati_.LastCapScale();
+      fb_cap_block_ = riccati_.LastCapBlock();
     }
   }
   out.valid = true;

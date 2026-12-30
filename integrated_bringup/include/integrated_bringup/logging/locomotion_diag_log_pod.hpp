@@ -90,6 +90,14 @@ struct LocomotionPlanSampleDiag {
   std::int32_t sat_joints{-1};
   /// Their largest |q_plan − q_measured| before that [rad]; NaN = none
   double sat_dq_max{std::numeric_limits<double>::quiet_NaN()};
+  /// The factor the Riccati feedback's Δx caps applied to this tick's feedback (the gain
+  /// scale not included): 1 = under every cap, below 1 = the whole feedback scaled down,
+  /// 0 = Δx refused; NaN = no feedback computed (no plan followed, feedback off or skipped).
+  double fb_cap_scale{std::numeric_limits<double>::quiet_NaN()};
+  /// The Δx block whose cap set it (rtc_mpc RiccatiBlock: 0 base position, 1 base
+  /// orientation, 2 joint position, 3 base linear velocity, 4 base angular velocity,
+  /// 5 joint velocity); −1 = none.
+  std::int32_t fb_cap_block{-1};
 };
 
 struct LocomotionDiagLogPod {
@@ -427,6 +435,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
         "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,dcm_shift,dcm_awaiting,"
         "dcm_revision,dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,"
         "dcm_reach_y";
+  os << ",fb_cap_scale,fb_cap_block";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -580,6 +589,7 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
      << ',' << sd.shift_nodes << ',' << sd.awaiting << ',' << sd.schedule_revision << ','
      << sd.refused_time << ',' << sd.refused_swing << ',' << sd.refused_speed << ',' << sd.reach_x
      << ',' << sd.reach_y;
+  os << ',' << s.fb_cap_scale << ',' << s.fb_cap_block;
 }
 
 }  // namespace integrated_bringup

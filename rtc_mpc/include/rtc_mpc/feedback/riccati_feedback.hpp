@@ -209,6 +209,18 @@ class RiccatiFeedback {
   ///         scale times the cap and fade factor (0 after a refused `Δx`).
   [[nodiscard]] double LastScale() const noexcept { return last_scale_; }
 
+  /// @return the cap and fade factor alone of the last feedback computed
+  ///         (@ref LastScale without the gain scale): 1 = `Δx` under every
+  ///         cap, below 1 = the feedback was scaled down, 0 = a refused `Δx`.
+  ///         A call that computed nothing (no gain, a size mismatch) leaves it.
+  [[nodiscard]] double LastCapScale() const noexcept { return last_cap_scale_; }
+
+  /// @return what set @ref LastCapScale: the @ref RiccatiBlock whose cap was
+  ///         the tightest (the base rotation when only its fade applied),
+  ///         @ref kRiccatiBlockCount for the single norm cap, −1 for none
+  ///         (the factor is 1, or `Δx` was refused).
+  [[nodiscard]] int LastCapBlock() const noexcept { return last_cap_block_; }
+
   [[nodiscard]] bool HasGain() const noexcept { return nu_ > 0 && ndx_ > 0; }
 
  private:
@@ -217,8 +229,8 @@ class RiccatiFeedback {
   bool Apply(Eigen::Ref<Eigen::VectorXd> u_fb_out) noexcept;
 
   /// The cap and fade factor for `dx_` (≤ 1), or a negative value when it is
-  /// not finite.
-  [[nodiscard]] double CapScale() const noexcept;
+  /// not finite. @p block gets what set it (@ref LastCapBlock).
+  [[nodiscard]] double CapScale(int& block) const noexcept;
 
   Eigen::MatrixXd K_;            // nu × ndx (allocated max_nu × max_ndx)
   const double* view_{nullptr};  // UseGain: row-major nu × ndx, not owned
@@ -241,6 +253,8 @@ class RiccatiFeedback {
   RiccatiBlockCaps caps_{};
   std::array<int, kRiccatiBlockCount + 1> block_start_{};  // block b is [start_b, start_{b+1})
   double last_scale_{0.0};
+  double last_cap_scale_{0.0};
+  int last_cap_block_{-1};
 };
 
 }  // namespace rtc::mpc
