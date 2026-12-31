@@ -59,6 +59,10 @@
    ```bash
    cd <repo> && ./build.sh robot
    ```
+   `source-built dependencies are …` 로 멈추면 bring-up 이 꺼져 있는지 보고 아래를 한 번 돌린다 (인터넷 필요, 오래 걸린다).
+   ```bash
+   ./repo_scripts/scripts/build_deps.sh && ./build.sh robot
+   ```
 2. 손 전원이 켜져 있는지 확인하고 tmux 를 연다.
    ```bash
    tmux new -s demo

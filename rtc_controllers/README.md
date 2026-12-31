@@ -59,6 +59,7 @@ compliance 3종(임피던스·어드미턴스·캐스케이드)의 법칙·부�
 소비 패키지의 `CMakeLists.txt` / `package.xml`:
 
 ```cmake
+include(<rtc-framework>/repo_scripts/cmake/rtc_deps.cmake)   # 첫 find_package 앞: 같은 옵션으로 컴파일
 find_package(rtc_controllers REQUIRED)
 ament_target_dependencies(my_binding rtc_controllers)
 ```

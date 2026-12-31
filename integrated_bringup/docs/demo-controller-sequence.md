@@ -13,7 +13,7 @@ ros2 run integrated_bringup demo_controller_sequence --robot p2_left --mode loop
 
 ## 매일의 절차
 
-0. 코드를 받고 빌드한다. repo 루트에서 `git pull --ff-only` 뒤 `./build.sh robot` 을 실행한다. posture 가 바뀌지 않은 날 해도 해가 없다. bring-up 은 그 **뒤에** 띄운다 — 드라이버는 보정을 시작할 때 한 번 읽는다.
+0. 코드를 받고 빌드한다. repo 루트에서 `git pull --ff-only` 뒤 `./build.sh robot` 을 실행한다. 빌드가 `source-built dependencies are …` 로 멈추면 떠 있는 bring-up 을 끄고 `./repo_scripts/scripts/build_deps.sh` 를 돌린 뒤 (GitHub 접속 필요) 다시 빌드한다. posture 가 바뀌지 않은 날 해도 해가 없다. bring-up 은 그 **뒤에** 띄운다 — 드라이버는 보정을 시작할 때 한 번 읽는다.
 1. NUC 마다 `ROS_DOMAIN_ID` 를 다르게 정하고 bring-up 터미널과 CLI 터미널에 같게 둔다 (같은 네트워크의 두 손 stack 은 이름이 같아 서로를 본다 — CLI 는 둘이 보이면 시작하지 않는다).
 2. tmux 를 연다 (SSH 가 끊겨도 run 이 남는다). 한 창에서 bring-up (`enable_logging:=false`, 아래 로그와 디스크), 다른 창에서 CLI.
 3. CLI 는 stack 을 기다렸다가 (기본 60 s, `--startup-timeout`) 계획을 보여 준다: posture 코드, commit, 정본 파일의 실제 경로, 보정 확인, 속도 상한, 손 link 감시 여부, 로그 증가율과 디스크 여유, step 목록 (일찍 넘어가는 step 은 `next at NN %`), `--servo-reset-every` 를 줬으면 `servo reset after every N loop(s)`. **posture 코드가 그 손에 공지된 코드와 같으면** `start` 를 친다 (`--yes` 는 묻지 않음). 다르면 Ctrl-C 로 끝내고 0단계를 확인한다.

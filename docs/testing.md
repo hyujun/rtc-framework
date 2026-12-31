@@ -84,7 +84,7 @@ timing CSV 는 `ros2 run rtc_tools plot_rtc_log <csv> --stats` 로 읽는다.
 | 방금 넣은 test 가 목록에 없다, 실패 줄 번호가 소스와 어긋난다, `cmake --build build/<pkg> --target <test>` 가 출력 없이 끝난다 | `--cmake-args` 없는 plain `colcon build` 가 `BUILD_TESTING=OFF` 로 재구성해 test 타깃을 없앴고, `build/<pkg>/` 의 **옛 test 바이너리**가 새로 설치된 라이브러리에 링크된 채 돈다. `grep BUILD_TESTING build/<pkg>/CMakeCache.txt` 로 확인하고 `./build.sh -p <pkg> --tests` 로 다시 짓는다 — test 결과는 test 수 · 바이너리 mtime 으로 새것인지 본다 |
 | env 미source 로 전 바이너리 일괄 실패 | 회귀가 아니다. [Test Commands](#test-commands) 의 서브셸 형태로 다시 실행한다 |
 | 지운 config · launch 를 테스트나 `ros2 launch` 가 아직 찾는다 | `--symlink-install` 이 끊긴 링크를 남긴다. `./build.sh -p <pkg>` 는 빌드 뒤 지운다 (`find install/<pkg> -xtype l` 로 확인) |
-| `No rule to make target '/opt/ros/<distro>/lib/lib<X>.so.<옛 버전>'` | ROS apt 업그레이드 뒤 옛 경로가 남은 것. `colcon build --cmake-force-configure` ([repo_scripts/README.md](../repo_scripts/README.md)) |
+| `No rule to make target '/opt/ros/<distro>/lib/lib<X>.so.<옛 버전>'` | ROS apt 업그레이드 뒤 옛 경로가 남은 것. [README.md](../README.md#문제-해결) 의 같은 증상 행 |
 | sim 을 다시 띄웠는데 옛 씬이 응답한다 | launch 프로세스만 죽이면 `mujoco_simulator_node` · `integrated_rt_controller` 가 남아 계속 발행한다. 재기동은 세 단계다: launch 를 죽이고 → 남은 노드를 `pidof` 로 찾아 PID 로 죽이고 → SIGKILL 이 남긴 `/dev/shm/fastrtps_*` 를 지운다 (Fast DDS 는 정상 종료할 때만 자기 세그먼트를 지운다) |
 | 세션 CSV 의 끝이 잘렸다, 스크립트에서 `ros2 launch` 에 보낸 SIGINT 가 아무 일도 안 한다 | SIGINT 로 끝낸다 — `-9` 는 CSV flush 를 날린다. 스크립트가 `&` 로 띄운 job 은 SIGINT 를 무시하도록 물려받고 `ros2 launch` 는 그대로 둔다. 노드는 자기 핸들러를 설치하므로 노드에 직접 `kill -INT $(pidof integrated_rt_controller mujoco_simulator_node)` (손 SIL: `udp_hand_node fake_hand_firmware` 둘 다) — launch 는 자식이 끝나면 따라 끝난다. 또는 스크립트에서 `set -m` 으로 띄우고 `kill -INT -- -<launch pid>` |
 | 한 세션 CSV 안에서 열 수가 중간에 바뀐다 (pandas `Expected N fields … saw M`) | 세션 이름은 `YYMMDD_HHMMSS` 라 **같은 초에 띄운 두 기동은 한 세션 폴더를 공유**하고, 로거는 있던 CSV 에 헤더 없이 이어 쓴다 (다른 로봇이면 λ 열 수가 다르다). 그 세션이면 기동 시각을 확인하고, 끝난 세션은 다음 기동 전에 복사해 둔다 |
@@ -138,7 +138,7 @@ grep -rE "rc=22|setaffinity failed|Thread config failed" ~/.ros/log/<run>/   # �
 thread 별 core 사용이나 callback 소요 시간은 CSV 로 알 수 없다. LTTng 트레이스를 캡처해 본다. 명령 전체는 [tracing.md](tracing.md).
 
 ```bash
-./install.sh --tracing                                                       # 1회 설정
+./install.sh --tracing                                                       # 1회 설정 (전체 설치 · 빌드 포함)
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py enable_tracing:=true   # 캡처
 ./repo_scripts/scripts/timeline.sh                                           # Perfetto JSON 변환
 ```

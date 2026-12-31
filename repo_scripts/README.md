@@ -63,7 +63,7 @@ mkdir -p ~/ros2_ws/rtc_ws/src
 cd ~/ros2_ws/rtc_ws
 git clone <repo-url> src/rtc-framework
 
-# 2. apt 의존성 + deps/install + .venv 생성·sync (빌드 제외)
+# 2. apt 의존성 + deps/stack + .venv 생성·sync (빌드 제외)
 #    venv 를 손으로 만들 때: README.md "Python 의존성 sync"
 ./src/rtc-framework/install.sh --skip-build
 
@@ -75,7 +75,7 @@ git clone <repo-url> src/rtc-framework
 
 **빌드가 기대는 시스템 패키지** — 없으면 해당 장치만 꺼지고 빌드는 된다. 메모리 상한은 `systemd-run` + user session (`systemd` · `libpam-systemd` · `dbus-user-session`) 이 필요하고 없으면 `Memory cap: unavailable` 경고 후 상한 없이 빌드한다. ccache 와 `python3-pytest-xdist` 는 `install.sh` 가 설치한다.
 
-**실 RT 제어 PC** 는 커널이 `linux-image-rt-generic` (`-rt` 접미사 필수) 이고 위 RT 설정 전부가 필요하며, 지터 기준이 개발 PC 의 수~수십 us 에서 수 us (cyclictest 99.99 %ile) 로 올라간다. Python 은 GPU 휠 대신 `+cpu` 휠로 다시 컴파일한다 (`requirements.in` 에 `--extra-index-url https://download.pytorch.org/whl/cpu` 추가 후 `uv pip compile` 재실행). 준비가 끝나면 `cyclictest -p 90 -t 1 -n -i 1000 -D 300s` 로 지터 기준선을 잡는다.
+**실 RT 제어 PC** 는 커널이 `linux-image-rt-generic` 이고 위 RT 설정 전부가 필요하다. Python 은 GPU 휠 대신 `+cpu` 휠로 다시 컴파일한다 (`requirements.in` 에 `--extra-index-url https://download.pytorch.org/whl/cpu` 추가 후 `uv pip compile` 재실행). 준비가 끝나면 `cyclictest -p 90 -t 1 -n -i 1000 -D 300s` 로 지터 기준선을 잡는다.
 
 ## 인터페이스
 
@@ -198,7 +198,6 @@ CLI 의 `--cmake-args` 는 defaults 의 `cmake-args` 목록에 덧붙지 않고 
 ### build_deps.sh · verify_isolation.sh
 
 ```bash
-source setup_env.sh
 ./build_deps.sh          # deps.repos -> <rtc_ws>/deps/stack/
 ./build_deps.sh --variant base   # AVX2 를 쓰지 않는 빌드 (그 뒤 ./build.sh 로 전부 다시)
 ./verify_isolation.sh    # install/ 의 ELF RPATH/ldd 누수 검사 (0 통과 · 1 누수)
@@ -206,7 +205,7 @@ source setup_env.sh
 
 - `build_deps.sh` 는 소스를 `deps.repos` 의 버전에 맞춰 받고 (고친 소스가 있으면 멈춘다) `build.sh` 와 같은 job 수로 빌드한다. 모든 C++ 패키지가 이 prefix 로 빌드되므로, 없거나 `deps.repos` 와 다르면 configure 가 멈춘다. ROS 의 pinocchio · coal 은 Python 만 쓴다.
 - 기본 variant 는 AVX2 가 있는 CPU 에서 `avx2`, 없으면 `base` 다. `--variant` 로 고른 값은 다음 실행에도 남는다. 패키지는 prefix 와 같은 옵션으로 컴파일되고 두 variant 는 섞이지 않는다 (configure 나 링크가 멈춘다).
-- `verify_isolation.sh` 는 ROS · `deps/stack` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖을 참조하면 누수로 본다.
+- `verify_isolation.sh` 는 ROS · `deps/stack` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖이나 ROS 의 pinocchio · coal 을 참조하면 누수로 본다.
 
 ### rt_common.sh
 
@@ -282,12 +281,12 @@ CPU 레이아웃의 선언형 manifest ([config/thread_layout.yaml](config/threa
 
 ### 빌드 시간 줄이기
 
-**테스트는 기본으로 빌드하지 않는다.** 컴파일 시간의 절반 이상이 테스트라서 `./build.sh` · `./install.sh` · plain `colcon build` 모두 `-DBUILD_TESTING=OFF` 가 기본이다 (6C/12T 클린 빌드 18분 49초 → 9분 44초). 켜는 법은 다음과 같다.
+**테스트는 기본으로 빌드하지 않는다.** 오래 걸려서 `./build.sh` · `./install.sh` · plain `colcon build` 모두 `-DBUILD_TESTING=OFF` 가 기본이다. 켜는 법은 다음과 같다.
 
 - `build.sh` · `install.sh` — `--tests` (한 번), 또는 개발 셸에서 `export RTC_BUILD_TESTS=on`
 - plain `colcon` — `--cmake-args … -DBUILD_TESTING=ON`. defaults 목록을 대체하므로 "Plain `colcon build` 호환성" 의 목록을 함께 적는다
 
-**`colcon test` 전에는 `--tests` 로 빌드한다.** 테스트 없이 빌드한 패키지의 `colcon test` 는 실패가 아니라 **테스트 0개**를 보고해 통과처럼 읽힌다 (증상이 이것이면 `./build.sh --tests` 로 다시 빌드한다). `build.sh` 는 매 빌드 `Tests:` 줄로 선택을 알리고 `-DBUILD_TESTING` 을 `ON`/`OFF` 로 명시한다 (`RTC_BUILD_TESTS` 는 `on`·`1`·`true` / `off`·`0`·`false`).
+**`colcon test` 전에는 `--tests` 로 빌드한다.** 테스트 없이 빌드한 패키지의 `colcon test` 는 실패가 아니라 **테스트 0개**를 보고해 통과처럼 읽힌다. `build.sh` 는 매 빌드 `Tests:` 줄로 선택을 알리고 `-DBUILD_TESTING` 을 `ON`/`OFF` 로 명시한다 (`RTC_BUILD_TESTS` 는 `on`·`1`·`true` / `off`·`0`·`false`).
 
 **ccache.** 깔려 있으면 `build.sh` 가 자동으로 쓴다 (`--no-ccache` · `RTC_CCACHE=off` 로 끈다). 이득은 `build.sh -c` · 브랜치 전환처럼 같은 TU 를 다시 컴파일할 때뿐이다.
 
@@ -295,6 +294,7 @@ CPU 레이아웃의 선언형 manifest ([config/thread_layout.yaml](config/threa
 
 ```
 repo_scripts/
+├── cmake/     소스 빌드 의존성의 CMake 진입점 · 환경 hook
 ├── config/    레이아웃 manifest · 문서 예산 · 독자
 ├── scripts/   실행 스크립트 (위 목록) · 검증기 · 생성기
 │   └── lib/   source 전용 라이브러리 · install.sh helper
@@ -318,6 +318,7 @@ repo_scripts/
 | configure 가 `No module named 'catkin_pkg'` 로 죽는다 | `FindPython` 이 venv 나 PATH 앞의 다른 `python3.X` 를 잡았다 | `-DPython3_EXECUTABLE=/usr/bin/python3` 로 고정 ("Plain `colcon build` 호환성"). `build.sh` 는 자동 |
 | venv 에서 `colcon test` / `ros2 run` / `ros2 launch` 가 실패한다 | `.venv` 의 sys.path · shebang · 의존성 해석 문제 | 근본 원인을 고친다. `deactivate` · gtest 직접 실행 · `PYTHONPATH` 우회는 금지 (예외는 configure 단계뿐) |
 | `Build stopped: it needed more than the memory cap (…)`. 상한 없는 빌드 (plain `colcon`) 라면 화면이 멈추거나 `Killed signal terminated program cc1plus` | 빌드가 메모리 상한에 닿았다 (또는 상한 없이 메모리가 바닥났다) | 다른 프로그램의 메모리를 비우거나 `-j N` 을 낮춘다. `Memory cap:` 줄이 평소보다 작으면 호스트가 이미 차 있다. `echo $MAKEFLAGS` 가 비면 `setup_env.sh` 를 source 하지 않은 셸이다 |
+| 링크가 `multiple definition of rtc_eigen_abi_align` 로 멈춘다 | Eigen 정렬이 다른 코드가 섞였다 (타깃이 따로 준 `-march` 등) | 그 옵션을 뺀다 |
 | Intel CPU 인데 `check_rt_setup.sh` 가 hybrid 오검출을 경고한다 | `cpuid` 미설치로 CPUID 감지 경로가 막혔다 | `sudo apt install -y cpuid`. 다른 경로는 [rt-optimization.md §6](../docs/rt-optimization.md#6-hybrid-cpu-nuc) |
 
 ## 더 읽기
