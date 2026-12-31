@@ -2,7 +2,7 @@
 # verify_isolation.sh — RPATH + ldd 격리 검증.
 #
 # 워크스페이스 install/ 의 모든 공유 라이브러리와 실행 바이너리가 격리된
-# 경로만 (ROS / deps/install / workspace / libc / 승인된 /opt/* drop) 에서
+# 경로만 (ROS / deps/stack / workspace / libc / 승인된 /opt/* drop) 에서
 # 의존성을 해결하는지 검사.
 
 # NOTE: setup_env.sh 가 source 하는 ROS / colcon scripts 에 unbound var 가 있어서
@@ -32,12 +32,15 @@ _is_leak_line() {
   # ldd 한 줄이 격리 외부 경로를 가리키면 0, 아니면 1 반환
   local line="$1"
   case "$line" in
+    # ROS 배포판의 pinocchio · coal 은 다른 옵션으로 빌드된 것이다 — 이 워크스페이스의 C++
+    # 는 deps/stack 의 `_rtc_<variant>` 만 쓴다 (build_deps.sh 헤더)
+    *" => ${WS}/deps/stack/"*)           return 1 ;;
+    *libpinocchio_*|*libcoal*|*libaligator*) return 0 ;;
     *" => ${ROS_PREFIX}/"*)              return 1 ;;
-    *" => ${WS}/deps/install/"*)         return 1 ;;
     *" => ${WS}/install/"*)              return 1 ;;
-    *" => /lib/x86_64-linux-gnu/"*)      return 1 ;;
+    *" => /lib/$(uname -m)-linux-gnu/"*) return 1 ;;
     *" => /lib64/"*)                     return 1 ;;
-    *" => /usr/lib/x86_64-linux-gnu/"*)  return 1 ;;
+    *" => /usr/lib/$(uname -m)-linux-gnu/"*) return 1 ;;
     *" => /opt/onnxruntime"*)            return 1 ;;
     *" => /opt/mujoco-"*)                return 1 ;;
     *"linux-vdso"*|*"ld-linux"*)         return 1 ;;
@@ -83,7 +86,7 @@ echo ""
 echo "=== 대표 바이너리 — integrated_rt_controller ==="
 rt_bin="${WS}/install/integrated_bringup/lib/integrated_bringup/integrated_rt_controller"
 if [[ -f "$rt_bin" ]]; then
-  ldd "$rt_bin" 2>/dev/null | grep -E 'aligator|fmt|mimalloc|pinocchio|hpp-fcl|proxsuite|mujoco' | sed 's/^/  /'
+  ldd "$rt_bin" 2>/dev/null | grep -E 'aligator|fmt|mimalloc|pinocchio|coal|proxsuite|mujoco' | sed 's/^/  /'
 else
   echo "  (not built yet)"
 fi

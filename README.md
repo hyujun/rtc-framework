@@ -56,14 +56,15 @@ git submodule update --init --recursive
 ./install.sh robot --rt   # 실기 PC 의 RT 설정까지 (GRUB · CPU shield · IRQ · 권한)
 ```
 
-apt · rosdep 에 없는 의존성 (ONNX Runtime · MuJoCo · `fmt` / `mimalloc` / `aligator`) 은 `install.sh` 가 핀 버전으로 설치한다 — 버전과 경로는 [install_deps.sh](repo_scripts/scripts/lib/install_deps.sh) · [build_deps.sh](repo_scripts/scripts/build_deps.sh) 가 갖는다.
+apt · rosdep 에 없는 의존성 (ONNX Runtime · MuJoCo · MPC 라이브러리) 은 `install.sh` 가 핀 버전으로 설치한다 — 버전과 경로는 [install_deps.sh](repo_scripts/scripts/lib/install_deps.sh) · [build_deps.sh](repo_scripts/scripts/build_deps.sh) 가 갖는다.
 
-표준 `rosdep` → `colcon` 흐름도 된다. 이 경우 `setup_env.sh` 의 병렬도 제한이 걸리지 않으므로 job 수를 직접 준다:
+표준 `rosdep` → `colcon` 흐름도 된다. MPC 라이브러리를 먼저 빌드하고, job 수를 직접 준다:
 
 ```bash
 cd ~/ros2_ws/rtc_ws
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro=jazzy -y
+src/rtc-framework/repo_scripts/scripts/build_deps.sh
 MAKEFLAGS=-j6 colcon build --symlink-install --parallel-workers 1 --cmake-args -DBUILD_TESTING=ON
 ```
 

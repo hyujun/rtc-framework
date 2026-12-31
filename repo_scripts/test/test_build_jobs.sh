@@ -46,6 +46,8 @@ source "${LIB_DIR}/rt_common.sh"
 
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/assert.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib/fake_deps.sh"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
@@ -203,8 +205,7 @@ make_fake_workspace() {
   ln -s "$REPO_DIR/repo_scripts/scripts/lib" "$FAKE_REPO/repo_scripts/scripts/lib"
   ln -s "$REPO_DIR/repo_scripts/scripts/setup_env.sh" "$FAKE_REPO/repo_scripts/scripts/setup_env.sh"
   ln -s "$REPO_DIR/repo_scripts/scripts/build_deps.sh" "$FAKE_REPO/repo_scripts/scripts/build_deps.sh"
-  # build_deps.sh: 소스가 이미 import 된 것처럼 보이게 해 vcs 를 타지 않게 한다.
-  mkdir -p "$FAKE_WS/deps/src/fmt" "$FAKE_WS/deps/src/mimalloc" "$FAKE_WS/deps/src/aligator/.git"
+  make_fake_deps "$TMP" "$TMP/remotes" "$FAKE_REPO/deps.repos"
 
   # cmake (build_deps.sh): configure / build / install 호출을 한 줄씩 남긴다.
   printf '#!/bin/bash\necho "cmake $*" >>"%s"\n' "$CMAKE_LOG" >"$STUB_BIN/cmake"
@@ -571,7 +572,7 @@ run_deps() {  # $@ = `VAR=value` 들. rc 를 출력.
   run_clean "$@" -- bash "$FAKE_REPO/repo_scripts/scripts/build_deps.sh" >"$TMP/deps.out" 2>&1 || rc=$?
   echo "$rc"
 }
-# 세 dep (fmt · mimalloc · aligator) 의 `cmake --build … --parallel N` 에서 N 들.
+# 다섯 dep 의 `cmake --build … --parallel N` 에서 N 들.
 logged_deps_jobs() {
   sed -n 's/^cmake --build .* --parallel \([0-9]*\)$/\1/p' "$CMAKE_LOG" | tr '\n' ' '
 }
@@ -580,13 +581,13 @@ test_build_deps_uses_the_same_knob() {
   local want
   want="$(expected_default_jobs)"
   expect_eq "rc" 0 "$(run_deps)"
-  expect_eq "default (was nproc)" "$want $want $want " "$(logged_deps_jobs)"
+  expect_eq "default (was nproc)" "$want $want $want $want $want " "$(logged_deps_jobs)"
   expect_eq "rc" 0 "$(run_deps RTC_BUILD_JOBS=5 MAKEFLAGS=-j3)"
-  expect_eq "RTC_BUILD_JOBS" "5 5 5 " "$(logged_deps_jobs)"
+  expect_eq "RTC_BUILD_JOBS" "5 5 5 5 5 " "$(logged_deps_jobs)"
   expect_eq "rc" 0 "$(run_deps MAKEFLAGS=-j3)"
-  expect_eq "user MAKEFLAGS" "3 3 3 " "$(logged_deps_jobs)"
+  expect_eq "user MAKEFLAGS" "3 3 3 3 3 " "$(logged_deps_jobs)"
   expect_eq "rc" 0 "$(run_deps PARALLEL_JOBS=4 RTC_BUILD_JOBS=5)"
-  expect_eq "legacy PARALLEL_JOBS still wins" "4 4 4 " "$(logged_deps_jobs)"
+  expect_eq "legacy PARALLEL_JOBS still wins" "4 4 4 4 4 " "$(logged_deps_jobs)"
 }
 
 test_build_deps_rejects_bad_jobs_before_cmake() {
@@ -842,9 +843,9 @@ test_build_silences_unused_variable_warnings() {
 test_build_deps_runs_each_dep_inside_a_memory_scope() {
   rm -f "$SDRUN_LOG"
   expect_eq "rc" 0 "$(run_deps)"
-  expect_eq "three capped builds" 3 \
+  expect_eq "five capped builds" 5 \
     "$(grep -c -- "-p MemoryMax=${FAKE_WS_CAP} -p MemorySwapMax=${FAKE_WS_SWAP} -- sh -c .* cmake --build" "$SDRUN_LOG")"
-  expect_eq "builds still ran" 3 "$(grep -c '^cmake --build' "$CMAKE_LOG")"
+  expect_eq "builds still ran" 5 "$(grep -c '^cmake --build' "$CMAKE_LOG")"
   rm -f "$SDRUN_LOG"
   expect_eq "bad cap" 1 "$(run_deps RTC_BUILD_MEM_MAX=banana)"
   if [[ -e "$CMAKE_LOG" ]]; then fail "[deps bad cap] cmake was invoked"; else pass; fi

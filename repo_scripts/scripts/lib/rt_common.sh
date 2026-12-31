@@ -647,6 +647,16 @@ append_cmake_python_args() {
   CMAKE_ARGS+=("-DPython3_EXECUTABLE=${CMAKE_PYTHON}" "-DPython3_FIND_VIRTUALENV=STANDARD")
 }
 
+# ── deps.repos 읽기 (build_deps.sh / install_deps.sh 공유) ───────────────────
+# deps_repo_field <deps.repos> <이름> <필드> — 없으면 빈 문자열. 이 repo 의 deps.repos
+# 형식 (이름 2칸 · 필드 4칸 들여쓰기) 만 읽는다: vcstool · PyYAML 없이 돌아야 한다.
+deps_repo_field() {
+  awk -v name="$2" -v field="$3" '
+    /^  [^ ]/ { hit = ($1 == name ":") }
+    hit && /^    / && $1 == field ":" { print $2; exit }
+  ' "$1"
+}
+
 # ── 빌드 병렬도 (build.sh / setup_env.sh / build_deps.sh 공유) ───────────────
 # colcon 의 병렬도는 두 층이다: 동시에 빌드하는 패키지 수 (--parallel-workers) 와
 # 패키지 안의 make job 수. colcon-cmake 는 MAKEFLAGS 에 -j/-l 이 없으면
