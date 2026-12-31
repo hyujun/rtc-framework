@@ -66,11 +66,17 @@
 #                     joint_delta_rad from the measured angle, at no velocity
 #                     and acceleration (the range still refuses).
 #
-# solver: the tolerances the OCP's tests solve to, and the one budget every
+# solver: the tolerances the OCP's tests solve to, and the budget every
 # solve runs on — the first after the build, a rebuild or a rejected solve
 # (cold-seeded) as much as a warm one. The budget is fixed so a solve fits
-# the period: six iterations and one AL iteration, whose solve time is
-# bounded, where the AL loop's is not. Such a solve never reports
+# the period: two iterations and one AL iteration, whose solve time is
+# bounded, where the AL loop's is not. A warm solve whose first nodes are
+# still over publish_prim_tol after those two is continued for at most
+# refine_iters more (#1367: on the sim two iterations walk on flat ground —
+# no solve of 5134 was continued — but lose the plan after a push; with the
+# continuation all 18 push cells survived, 17 on six fixed iterations, and
+# the walking solve's p50 / p99 fell from 55 / 72 ms to 21 / 24 ms, 50 ms at
+# most after a push). Such a solve never reports
 # convergence, so the publish rules are what hold it: a cold solve is not
 # published until it converges (the next solve warm-starts from it), a solve
 # whose tick ran past publish_deadline_ms (one period) is not published, nor
@@ -317,8 +323,9 @@ locomotion_controller:
       prim_tol: 1.0e-4
       dual_tol: 1.0e-4
       mu_init: 1.0e-2
-      max_iters: 6
+      max_iters: 2
       max_al_iters: 1
+      refine_iters: 2                 # more iterations for a solve over publish_prim_tol (#1367)
       publish_deadline_ms: 70.0       # [ms] one period
       publish_prim_tol: 0.05
       require_fresh_state: true       # one solve per state snapshot
