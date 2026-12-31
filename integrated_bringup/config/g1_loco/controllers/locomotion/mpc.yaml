@@ -17,7 +17,8 @@
 #                     five periods. At 3 node intervals + one period (0.175 s)
 #                     the plan was lost on the sim when the online solves just
 #                     after a contact switch were withheld two to four periods
-#                     in a row (their first nodes over publish_prim_tol).
+#                     in a row (their first nodes over publish_prim_tol, which
+#                     this profile has since turned off — below).
 #   riccati.enabled   the plan's feedback gain added to the acceleration
 #                     reference — on (the manager reads an absent key as on),
 #                     scaled by gain_scale 0.5 (#1367, paired sim walks
@@ -70,17 +71,21 @@
 # (cold-seeded) as much as a warm one. The budget is fixed so a solve fits
 # the period: two iterations and one AL iteration, whose solve time is
 # bounded, where the AL loop's is not. A warm solve whose first nodes are
-# still over publish_prim_tol after those two is continued for at most
+# still over refine_prim_tol after those two is continued for at most
 # refine_iters more (#1367: on the sim two iterations walk on flat ground —
 # no solve of 5134 was continued — but lose the plan after a push; with the
 # continuation all 18 push cells survived, 17 on six fixed iterations, and
 # the walking solve's p50 / p99 fell from 55 / 72 ms to 21 / 24 ms, 50 ms at
 # most after a push). Such a solve never reports
 # convergence, so the publish rules are what hold it: a cold solve is not
-# published until it converges (the next solve warm-starts from it), a solve
-# whose tick ran past publish_deadline_ms (one period) is not published, nor
-# is one whose first nodes — those read before the next plan — have a primal
-# residual above publish_prim_tol. rtc_mpc's receding test holds this budget
+# published until it converges (the next solve warm-starts from it), and a
+# solve whose tick ran past publish_deadline_ms (one period) is not published.
+# The residual rule is off (publish_prim_tol 0): a warm solve is published
+# whatever the primal residual of its first nodes. On flat ground the rule
+# never fired (the largest residual 0.048 against 0.05); after a push it
+# withheld solves in a row until the plan aged out (#1367: 18 of 18 push
+# cells survived with it off, 17 with it on; 22 flat cells unchanged).
+# rtc_mpc's receding test holds this budget
 # to its registered bounds from a cold start (stance, a moving base, the walk
 # window, a mid-walk re-seed: the plan after the cold one is publishable). The
 # budget was chosen in real-time sim on a development PC with two solver
@@ -322,9 +327,10 @@ locomotion_controller:
       mu_init: 1.0e-2
       max_iters: 2
       max_al_iters: 1
-      refine_iters: 2                 # more iterations for a solve over publish_prim_tol (#1367)
+      refine_iters: 2                 # more iterations for a solve over refine_prim_tol (#1367)
+      refine_prim_tol: 0.05           # first nodes' primal residual that continues a solve
       publish_deadline_ms: 70.0       # [ms] one period
-      publish_prim_tol: 0.05
+      publish_prim_tol: 0.0           # off: every finite warm solve is published (above)
       require_fresh_state: true       # one solve per state snapshot
       step_acceptance: "filter"       # the line search stalls on this problem (MPCStepAcceptance)
       num_threads: 1                  # > 1 needs a worker layout profile (launch mpc_threads)

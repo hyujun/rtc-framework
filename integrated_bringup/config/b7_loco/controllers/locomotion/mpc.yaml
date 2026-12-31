@@ -66,6 +66,7 @@ locomotion_controller:
       max_iters: 6
       max_al_iters: 1
       refine_iters: 0                 # off: g1_loco's 2 + 2 budget is not evaluated on this model
+      refine_prim_tol: 0.0            # 0 = the continuation's trigger is publish_prim_tol
       publish_deadline_ms: 70.0       # [ms] one period
       publish_prim_tol: 0.05
       require_fresh_state: true       # one solve per state snapshot

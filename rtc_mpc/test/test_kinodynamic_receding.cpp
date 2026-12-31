@@ -705,14 +705,14 @@ TEST_P(KinodynamicReceding, TheShippedBudgetKeepsTheStanceWindowPublishable) {
     worst = std::max(worst, ticks[n].consumed);
     horizon_worst = std::max(horizon_worst, ticks[n].prim);
     most = std::max(most, ticks[n].iterations);
-    EXPECT_LE(ticks[n].consumed, tu::kShippedPublishPrimTol)
+    EXPECT_LE(ticks[n].consumed, tu::kShippedRefinePrimTol)
         << "tick " << n << ": " << ticks[n].iterations << " iterations";
   }
   std::printf(
       "[report] %s stance window, budget %d / %d every %d nodes: consumed max %.3g (rule %.3g), "
       "whole horizon max %.3g, last %.3g, most %d iterations\n",
       GetParam(), solver.max_iters, solver.max_al_iters, tu::kShippedPeriodNodes, worst,
-      tu::kShippedPublishPrimTol, horizon_worst, ticks.back().prim, most);
+      tu::kShippedRefinePrimTol, horizon_worst, ticks.back().prim, most);
 }
 
 // ── Receding walk window ────────────────────────────────────────────────────
@@ -1197,8 +1197,7 @@ TEST_P(KinodynamicReceding, OneBudgetReachesAPublishablePlanFromColdWithinTheReg
           "[report] P0 %s solve %2zu: cold %d conv %d it %d prim %.3g dual %.3g consumed %.3g %s "
           "%.1f ms\n",
           sc.name, n, t.cold ? 1 : 0, t.converged ? 1 : 0, t.iterations, t.prim, t.dual, t.consumed,
-          !(t.cold && !t.converged) && t.consumed <= tu::kShippedPublishPrimTol ? "PUB"
-                                                                                : "withheld",
+          !(t.cold && !t.converged) && t.consumed <= tu::kShippedRefinePrimTol ? "PUB" : "withheld",
           t.ms);
     }
 
@@ -1209,7 +1208,7 @@ TEST_P(KinodynamicReceding, OneBudgetReachesAPublishablePlanFromColdWithinTheReg
     std::vector<bool> published(one.size(), false);
     for (std::size_t n = 0; n < one.size(); ++n) {
       published[n] =
-          !(one[n].cold && !one[n].converged) && one[n].consumed <= tu::kShippedPublishPrimTol;
+          !(one[n].cold && !one[n].converged) && one[n].consumed <= tu::kShippedRefinePrimTol;
       if (k_star < 0 && n >= origin && published[n]) {
         k_star = static_cast<int>(n - origin);
       }

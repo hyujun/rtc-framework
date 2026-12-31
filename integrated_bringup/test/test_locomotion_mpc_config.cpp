@@ -361,13 +361,14 @@ TEST_F(LocomotionMpcConfig, TheInstalledSolverSectionIsUsable) {
   EXPECT_FALSE(s.verbose) << "a shipped solve does not print per iteration";
 }
 
-// The deadline is one period; the consumed-segment tolerance is a usable gate.
+// The deadline is one period; the residual publish rule is off and the
+// consumed-segment tolerance triggers the continuation.
 TEST_F(LocomotionMpcConfig, TheInstalledPublishRulesFollowThePeriod) {
   rtc::mpc::MPCSolverConfig s;
   ASSERT_TRUE(rtc::mpc::MPCFactory::LoadSolverConfig(root_["mpc"]["solver"], s));
-  EXPECT_TRUE(std::isfinite(s.publish_prim_tol));
-  EXPECT_GT(s.publish_prim_tol, 0.0);
-  EXPECT_EQ(s.publish_prim_tol, rtc::mpc::test_utils::kShippedPublishPrimTol)
+  EXPECT_EQ(s.publish_prim_tol, 0.0) << "every finite warm solve is published";
+  EXPECT_GT(s.refine_iters, 0);
+  EXPECT_EQ(s.refine_prim_tol, rtc::mpc::test_utils::kShippedRefinePrimTol)
       << "the copy rtc_mpc tests on";
   const int period_nodes = root_["mpc"]["period_nodes"].as<int>();
   EXPECT_GE(period_nodes, 1);
