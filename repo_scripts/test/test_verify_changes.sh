@@ -2085,6 +2085,20 @@ expect_contains "the PROC-3 block says the whole workspace is owed" "$out" "buil
 if [ "$(calls "$bcount")" = 0 ]; then pass "the turn end does not start the PROC-3 build"; else fail "the turn end started the PROC-3 build"; fi
 rm -rf "$dir" "$bstub" "$tstub" "$bcount"
 
+# 63b. So are the files every C++ package is built with; deps.repos is in no
+#      package, so routing by owning package would owe nothing for it.
+for f in deps.repos repo_scripts/cmake/rtc_deps.cmake repo_scripts/scripts/build_deps.sh; do
+  dir=$(make_fixture)
+  mkdir -p "$dir/$(dirname "$f")"
+  echo '# old' >"$dir/$f"
+  git -C "$dir" add -A && git -C "$dir" commit -qm "shared build file"
+  echo '# new' >"$dir/$f"
+  out=$(run_stop "$dir" /bin/false /bin/false); rc=$?
+  expect_exit "63b: a change to $f blocks the turn end" "$rc" 2
+  expect_contains "63b: ...and owes the whole workspace" "$out" "build/test verdict missing for: every package (PROC-3"
+  rm -rf "$dir"
+done
+
 # 64. A held host: --run refuses to build and remembers nothing; the turn end
 #     defers while the hold lasts and asks for --run once it is over.
 dir=$(make_nested_fixture)
@@ -2421,6 +2435,11 @@ out=$(run_hook_colcon "$dir" "$bstub" "$fake" FAKE_COLCON_MODE=green); rc=$?
 expect_exit "a green PROC-3 run passes --run" "$rc" 0
 out=$( cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOK" <<<'{"stop_hook_active": false}' 2>&1 >/dev/null ); rc=$?
 expect_exit "...and the turn end after it" "$rc" 0
+# The same tree over another build of the source dependencies: owed again.
+mkdir -p "$ws/deps/stack"
+echo 'set(RTC_DEPS_VARIANT "avx2")' >"$ws/deps/stack/rtc_deps_stamp.cmake"
+out=$( cd "$dir" && CLAUDE_PROJECT_DIR="$dir" bash "$HOOK" <<<'{"stop_hook_active": false}' 2>&1 >/dev/null ); rc=$?
+expect_exit "a verdict from other source-built dependencies is not honoured" "$rc" 2
 rm -rf "$ws" "$bstub" "$fake" "$ccalls"
 
 # A second package beside rtc_demo, committed. $1 = repo dir.

@@ -52,7 +52,8 @@
 #       at the turn end ("Turn end: evidence, not execution"). Routing: a
 #       package's source, build metadata, shell scripts in its source dirs and
 #       other tracked non-Markdown files (CHANGED_*_BUILD; owning package
-#       only); rtc_base / rtc_msgs -> ./build.sh full --tests + colcon test all
+#       only); rtc_base / rtc_msgs and the shared build files (deps.repos,
+#       build_deps.sh, repo_scripts/cmake) -> ./build.sh full --tests + colcon test all
 #       (PROC-3); a changed header also routes the packages that compile
 #       against it (PROC-2, header_dependents), a .cpp edit does not; else
 #       ./build.sh -p <pkg> --tests + colcon test <pkg>, one at a time in
@@ -178,10 +179,10 @@ cd "$PROJECT_DIR" 2>/dev/null || exit 0
 # Resolve the colcon workspace root (sibling-of-src) and source setup_env.sh so
 # bare `colcon` calls below find ROS, deps, venv and COLCON_DEFAULTS_FILE
 # without a pre-sourced parent shell. The RTC_DEPS_PREFIX guard mirrors
-# bootstrap.sh, so a re-source is a no-op.
+# bootstrap.sh: skipped only in a shell set up for this workspace's prefix.
 WORKSPACE="$(cd "$PROJECT_DIR/../.." 2>/dev/null && pwd)"
 SETUP_ENV="$PROJECT_DIR/repo_scripts/scripts/setup_env.sh"
-if [ -z "${RTC_DEPS_PREFIX:-}" ] && [ -f "$SETUP_ENV" ]; then
+if [ "${RTC_DEPS_PREFIX:-}" != "$WORKSPACE/deps/stack" ] && [ -f "$SETUP_ENV" ]; then
   # ROS setup.bash reads unbound vars (AMENT_TRACE_SETUP_FILES); setup_env.sh
   # lifts -u for its own duration and restores it, so this `set -u` hook survives.
   # shellcheck source=/dev/null
@@ -499,8 +500,13 @@ stale_source_pkgs() {
 # Both pass files carry this tag in front of what they record: it names the
 # test reading the verdict came from. Untagged entries predate the exit-code
 # verdict (see run_colcon_test), when a failing package could be recorded
-# green, and are not honoured.
+# green, and are not honoured. The tag also names the source-built dependencies
+# (their stamp, written by build_deps.sh): a verdict earned on another build of
+# them says nothing about this one, though no file of the repository differs.
 VERDICT_TAG="t2:"
+if [ -f "$WORKSPACE/deps/stack/rtc_deps_stamp.cmake" ]; then
+  VERDICT_TAG="${VERDICT_TAG}$(sha256sum "$WORKSPACE/deps/stack/rtc_deps_stamp.cmake" | cut -c1-12):"
+fi
 
 # One --run per checkout, and a turn end that can see it.
 # --run holds this lock ("<pid> <start time>", start time = field 22 of
@@ -682,7 +688,11 @@ CHANGED_TEST_DATA=$(echo "$CHANGED_UNTRACKED" | awk -F/ "$AWK_ROUTE"'NF >= 3 && 
   | while IFS= read -r f; do
       if [ -f "${f%%/*}/package.xml" ]; then printf '%s\n' "$f"; fi
     done || true)
-if [ -z "$CHANGED_SRC" ] && [ -z "$CHANGED_SH" ] && [ -z "$CHANGED_DOCS" ] \
+# What every C++ package is compiled with -- the dependency versions, how they
+# are built, the CMake file each package includes -- is a change to all of them.
+SHARED_BUILD=$(echo "$CHANGED" \
+  | grep -xE 'deps\.repos|repo_scripts/cmake/.+|repo_scripts/scripts/build_deps\.sh' || true)
+if [ -z "$SHARED_BUILD" ] && [ -z "$CHANGED_SRC" ] && [ -z "$CHANGED_SH" ] && [ -z "$CHANGED_DOCS" ] \
    && [ -z "$CHANGED_YAML" ] && [ -z "$CHANGED_META" ] && [ -z "$CHANGED_TESTCFG" ] \
    && [ -z "$CHANGED_PKG_FILES" ] && [ -z "$CHANGED_TEST_DATA" ] \
    && [ -z "$STALE_ARTIFACT_PKGS" ]; then
@@ -832,7 +842,8 @@ is_pure_format() {
   # the CMake / docs gates would be skipped with the cosmetic half.
   [ -n "$CHANGED_SRC" ] || return 1
   if [ -n "$CHANGED_DOCS" ] || [ -n "$CHANGED_YAML" ] || [ -n "$CHANGED_META" ] \
-     || [ -n "$CHANGED_SH" ] || [ -n "$CHANGED_TESTCFG" ]; then
+     || [ -n "$CHANGED_SH" ] || [ -n "$CHANGED_TESTCFG" ] \
+     || [ -n "$SHARED_BUILD" ]; then
     return 1
   fi
   # An untracked file has no HEAD blob to compare against.
@@ -949,6 +960,12 @@ if [ -n "$HEADER_FANOUT" ]; then
   echo "verify-changes: a header changed in a package others compile against (PROC-2) -- routed to build/test with it:${HEADER_FANOUT}" >&2
   # shellcheck disable=SC2046,SC2086  # a space-separated list of names
   BUILD_PKGS=$(printf ' %s' $(printf '%s\n' $BUILD_PKGS | sort -u))
+fi
+if [ -n "$SHARED_BUILD" ]; then
+  case " $BUILD_PKGS " in
+    *" repo_scripts "*) ;;
+    *) BUILD_PKGS="${BUILD_PKGS} repo_scripts" ;;  # deps.repos is in no package
+  esac
 fi
 # --run: a package whose installed binaries were rebuilt since its verdict is
 # owed a build and a test run whether or not its source changed.
@@ -1967,6 +1984,7 @@ BUILD_SWITCHED_OFF=""
 PROC3_KEY=""
 
 PROC3=$(echo "$BUILD_PKGS" | tr ' ' '\n' | grep -E '^(rtc_base|rtc_msgs)$' || true)
+PROC3="${PROC3:-$SHARED_BUILD}"
 if [ -n "${RTC_VERIFY_SKIP_BUILD:-}" ]; then
   # Emit the routing decision before discarding it: blanking BUILD_PKGS lets
   # the suite run without a colcon workspace, and this probe line is the seam
@@ -2024,7 +2042,7 @@ FULL_BUILD_BOUND_S="${RTC_VERIFY_FULL_BUILD_BOUND_S:-2400}"
 FULL_TEST_BOUND_S="${RTC_VERIFY_FULL_TEST_BOUND_S:-1200}"
 RUN_CMD=".claude/hooks/verify-changes.sh --run"
 if [ -n "$PROC3" ]; then
-  OWED="every package (PROC-3: rtc_base / rtc_msgs touched)"
+  OWED="every package (PROC-3: rtc_base / rtc_msgs or the shared build files touched)"
 else
   OWED="${BUILD_PKGS# }"
 fi
