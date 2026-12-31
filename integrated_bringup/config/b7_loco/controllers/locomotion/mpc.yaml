@@ -67,6 +67,7 @@ locomotion_controller:
       mu_init: 1.0e-2
       max_iters: 6
       max_al_iters: 1
+      refine_iters: 0                 # off: g1_loco's 2 + 2 budget is not evaluated on this model
       publish_deadline_ms: 70.0       # [ms] one period
       publish_prim_tol: 0.05
       require_fresh_state: true       # one solve per state snapshot
