@@ -124,8 +124,11 @@ enum class MPCLinearSolver {
 /// segment's residual is over `publish_prim_tol` is continued once from its
 /// own iterates for at most `refine_iters` more Newton iterations
 /// (`MPCHandlerBase::Refine`), and the publish rules judge the continued
-/// result. It needs `publish_prim_tol > 0` (the trigger) and never applies
-/// to a cold-seeded solve. The continuation is a new solver run from the
+/// result. The trigger is `refine_prim_tol` when that is > 0 and
+/// `publish_prim_tol` otherwise — so the continuation can run with the
+/// residual rule off (`publish_prim_tol` 0: every finite solve is published,
+/// continued or not). With both 0 nothing is continued. It never applies to a
+/// cold-seeded solve. The continuation is a new solver run from the
 /// first one's iterates and multipliers, not the same run with a larger
 /// ceiling: `max_iters + refine_iters` at once gives other iterates.
 ///
@@ -176,11 +179,12 @@ struct MPCSolverConfig {
   /// that knows the profile sets it (`MPCFactory::Create`'s argument). 0 —
   /// the default, and every profile without workers — admits only 1 thread.
   int worker_capacity{0};
-  bool force_initial_condition{true};       ///< false is refused: node 0 is the measured state
-  bool verbose{false};                      ///< route Aligator's own stdout log
-  double publish_deadline_ms{0.0};          ///< [ms] ≥ 0; 0 = no deadline
-  double publish_prim_tol{0.0};             ///< ≥ 0; 0 = publish every finite solve
-  bool require_fresh_state{false};          ///< skip a snapshot already attempted
+  bool force_initial_condition{true};  ///< false is refused: node 0 is the measured state
+  bool verbose{false};                 ///< route Aligator's own stdout log
+  double publish_deadline_ms{0.0};     ///< [ms] ≥ 0; 0 = no deadline
+  double publish_prim_tol{0.0};        ///< ≥ 0; 0 = publish every finite solve
+  double refine_prim_tol{0.0};         ///< ≥ 0; 0 = `refine_iters` triggers on publish_prim_tol
+  bool require_fresh_state{false};     ///< skip a snapshot already attempted
   bool enforce_deadline_on_trigger{false};  ///< withhold a late solve under a waiting trigger
   bool reset_line_search{false};            ///< clear the line search before each solve
   MPCStepAcceptance step_acceptance{MPCStepAcceptance::kLineSearch};
