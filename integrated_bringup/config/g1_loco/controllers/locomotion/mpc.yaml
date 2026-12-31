@@ -57,10 +57,9 @@
 #                     stand pose, which reference.q_default's legs are.
 #   sanity            the plausibility check of a sampled plan (a plan that fails
 #                     is dropped, never followed): |q_ref − q| per joint and the
-#                     joint range widened by joint_delta_rad [rad]; base speed
-#                     [m/s]; the total normal force at most wrench_scale × the
-#                     weight. The plan's accelerations are not judged (why:
-#                     LocomotionController::Plausible). joint_gap says what
+#                     joint range widened by joint_delta_rad [rad]. The plan's
+#                     base motion, contact forces and accelerations are not
+#                     judged (why: LocomotionController::Plausible). joint_gap says what
 #                     |q_ref − q| past joint_delta_rad does: refuse drops the
 #                     plan; saturate follows it with that joint held
 #                     joint_delta_rad from the measured angle, at no velocity
@@ -316,8 +315,6 @@ locomotion_controller:
     sanity:
       joint_delta_rad: 0.5            # [rad]
       joint_gap: saturate             # refuse | saturate (past joint_delta_rad from the measurement)
-      base_speed: 3.0                 # [m/s] (above command.v_max)
-      wrench_scale: 3.0               # × m·g
     ocp_type: "kinodynamic"
     solver:
       prim_tol: 1.0e-4
