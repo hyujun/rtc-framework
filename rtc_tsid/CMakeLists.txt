@@ -31,7 +31,7 @@ find_package(rtc_math REQUIRED)
 find_package(rtc_urdf_bridge REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
-# ProxSuite (installed at /usr/local via robotpkg)
+# ProxSuite (the ROS distribution's package)
 find_package(proxsuite REQUIRED)
 
 # ── Library ──

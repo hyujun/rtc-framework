@@ -50,8 +50,7 @@ install_pinocchio() {
   if sudo apt-get install -y ${ROS_PKG_PREFIX}-pinocchio >/dev/null 2>&1; then
     success "Pinocchio installed via ${ROS_PKG_PREFIX}-pinocchio"
   else
-    error "${ROS_PKG_PREFIX}-pinocchio not found — isolation plan requires ROS distribution pinocchio. \
-There is no robotpkg fallback: the isolation plan takes pinocchio/proxsuite from the ROS distribution only."
+    error "${ROS_PKG_PREFIX}-pinocchio not found — Python imports the ROS distribution's pinocchio (C++ uses the one in deps/stack)."
   fi
 }
 

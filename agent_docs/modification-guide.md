@@ -65,6 +65,8 @@ Out of scope: <명시적으로 하지 않을 것 — drift 방지>
 
 새 `<pkg>/package.xml` 디렉토리를 추가하면 build SSoT ([rt_common.sh](../repo_scripts/scripts/lib/rt_common.sh) 의 `get_base_packages()` 또는 `get_robot_packages()`) 를 갱신한다 — 누락하면 downstream 의 클린 빌드가 `find_package` 에서 실패한다. README 패키지 표와 [architecture.md](architecture.md) dependency graph 는 PROC-1 을 따른다.
 
+C++ 패키지는 `project()` 바로 뒤, 첫 `find_package` 앞에서 `repo_scripts/cmake/rtc_deps.cmake` 를 include 한다 — 빠지면 Eigen 정렬이 다른 코드가 오류 없이 섞인다.
+
 ## Updating an Existing Package
 
 코드 변경은 대응 문서·메타데이터 동기화를 포함해야 완료다 (PROC-1). 동기화 대상:
@@ -75,7 +77,7 @@ Out of scope: <명시적으로 하지 않을 것 — drift 방지>
 - **YAML config** — 추가 / 제거 / 이름변경된 parameter, `topics:` 섹션, valid range · unit 주석. robot-specific 값은 integration 패키지에, 기본값은 agnostic 패키지에
 - **Doc** — package README 의 사용자 표면 (conventions.md §README), inline Doxygen, cross-package 면 root README + `docs/*.md`
 
-`rtc_base` / `rtc_msgs` 변경은 전체 downstream 빌드·테스트다 (PROC-3). `ControllerOutput` 에 필드를 늘리면 크기 tripwire 가 정상 발화한다 — 필드별 비교 목록을 먼저 늘리고 상수는 PROC-6 commit 쌍으로 다시 고정한다.
+PROC-3 대상의 변경은 전체 빌드·테스트다. `ControllerOutput` 에 필드를 늘리면 크기 tripwire 가 정상 발화한다 — 필드별 비교 목록을 먼저 늘리고 상수는 PROC-6 commit 쌍으로 다시 고정한다.
 
 ## Completion Checklist
 

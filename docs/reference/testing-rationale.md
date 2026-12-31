@@ -51,6 +51,6 @@
 
 명령은 [docs/testing.md](../testing.md), 빌드 트리 분리는 [testing-debug.md](../../agent_docs/testing-debug.md) §Coverage · sanitizer 빌드.
 
-- **`rtc_mpc` 는 Debug 로 재면 안 된다.** Debug 가 proxsuite all-zero-C assert 를 표면화하고, aligator 0.19.0 의 contact_rich MPC 는 `LD_PRELOAD=$DEPS/install/lib/libmimalloc.so` 없이 `free(): invalid pointer` 로 죽는다 ([rtc_mpc/README.md](../../rtc_mpc/README.md) §문제 해결).
+- **`rtc_mpc` 는 Debug 로 재면 안 된다.** Debug 가 proxsuite all-zero-C assert 를 표면화하고, aligator 0.19.0 의 contact_rich MPC 는 `LD_PRELOAD=deps/stack/lib/libmimalloc.so` 없이 `free(): invalid pointer` 로 죽는다 ([rtc_mpc/README.md](../../rtc_mpc/README.md) §문제 해결).
 - **`integrated_bringup` 은 Debug 에서 `test_demo_task_controller` 가 abort 한다.** non-finite Jacobian 주입 케이스가 pinocchio 의 `assert(R.isUnitary())` 에 걸리는 것이라 회귀가 아니다 — 판정은 Release 재실행으로 한다.
 - **LifecycleNode 유닛 커버리지** 는 friend accessor `rtc::ControllerLifecycleTestAccess` 로 실 robot / RT 권한 없이 낸다.

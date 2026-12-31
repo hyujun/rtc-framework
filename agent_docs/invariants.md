@@ -220,7 +220,7 @@ RT controller 가 운영·배포 모드로 돌 때 host 가 만족시켜야 하�
 |---|---|------|
 | PROC-1 | Warning | 코드 변경 시 대응 문서·YAML·CMakeLists·package.xml 을 동기화한다 ([modification-guide.md](modification-guide.md) Completion Checklist) |
 | PROC-2 | **Critical** | 공개 API 변경 시 downstream 패키지를 재빌드·재테스트한다 |
-| PROC-3 | **Critical** | `rtc_base` / `rtc_msgs` 변경 시 전체 빌드·전체 테스트 |
+| PROC-3 | **Critical** | `rtc_base` / `rtc_msgs` · 공유 빌드 파일 (`deps.repos` · `build_deps.sh` · `repo_scripts/cmake/**`) 변경 시 전체 빌드·전체 테스트 |
 | PROC-4 | **Critical** | E-STOP trigger 는 idempotent 다 (`compare_exchange_strong`) |
 | PROC-5 | Warning | C++ ↔ Python 미러 쌍 ("동일 로직" 을 표방하는 두 구현) 은 한쪽만 고치지 않는다 — 동시 수정 + 동등성 테스트 통과 |
 | PROC-6 | **Critical** | 기존 test assertion 을 통과시키려 **약화·수정 금지** (회귀 은폐). assertion 이 진짜 틀렸거나 spec 이 바뀐 경우는 정당한 변경이다 — 착수 전 E-6 로 escalate 하고, 새 코드 fix 와 **별도 commit** 으로 근거 제시 + 대응 regression test 갱신 — 지키는 것은 *assertion 변경의 감사 가능성* 이다. 앞 commit 은 red 일 수 있으나 red 로 멈추지 않는다 (순서 · 멈출 때 · squash: [commit 쌍](procedures/modification.md#테스트-단언을-바꾸는-commit-쌍-proc-6)). 탐지: `git diff test/` 의 `EXPECT_*` / `ASSERT_*` 상수 변경 |

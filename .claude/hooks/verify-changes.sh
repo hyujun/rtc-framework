@@ -1589,7 +1589,7 @@ if [ -n "$FORMAT_UNGRADED" ]; then
   CHECKLIST="${CHECKLIST}  - formatter drift NOT graded (${SECONDS}s of the Stop budget spent before Phase 5):${FORMAT_UNGRADED} -- run the formatter on these yourself\n"
 fi
 
-# --- Phase 2: Build + test, with PROC-3 fallback for rtc_base / rtc_msgs ---
+# --- Phase 2: Build + test, with the PROC-3 fallback ---
 # Test seams, never set in normal operation: RTC_VERIFY_SKIP_BUILD lets
 # repo_scripts/test/test_verify_changes.sh exercise the routing without a
 # colcon workspace; RTC_VERIFY_BUILD_CMD replaces the build call (an executable
@@ -2116,7 +2116,7 @@ elif [ -n "$PROC3" ]; then
     TEST_FAILURES="${TEST_FAILURES}  - PROC-3 broad build (build.sh full) TIMED OUT after ${FULL_BUILD_BOUND_S}s — UNVERIFIED, not necessarily broken code ($(build_contention_evidence)). Re-run './build.sh full --tests' on an idle box before debugging the change; if the build is legitimately this long, raise RTC_VERIFY_FULL_BUILD_BOUND_S.\n"
     rm -f "$BUILD_LOG"
   elif [ "$BUILD_RC" -ne 0 ]; then
-    TEST_FAILURES="${TEST_FAILURES}  - PROC-3 broad build (build.sh full) FAILED (exit ${BUILD_RC}, rtc_base / rtc_msgs touched):\n$(build_log_tail)\n"
+    TEST_FAILURES="${TEST_FAILURES}  - PROC-3 broad build (build.sh full) FAILED (exit ${BUILD_RC}, rtc_base / rtc_msgs or the shared build files touched):\n$(build_log_tail)\n"
     rm -f "$BUILD_LOG"
   elif NO_TESTS_PKGS=$(repo_pkgs_built_without_tests); [ -n "$NO_TESTS_PKGS" ]; then
     rm -f "$BUILD_LOG"

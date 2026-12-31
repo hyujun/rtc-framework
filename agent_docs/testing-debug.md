@@ -6,7 +6,7 @@
 
 - 변경한 위치의 행을 [Sensor Matrix](sensor-matrix.md) 에서 찾아 **필수 sensor + 추가 sensor** 를 모두 실행한다 ([AGENTS.md](../AGENTS.md) §5). 패키지나 테스트 구성을 바꾸면 그 행을 같은 변경에서 갱신한다 (PROC-1).
 - 테스트는 기본으로 빌드되지 않는다 — `./build.sh --tests [-p <pkg>]` 가 먼저다. 테스트 없이 빌드한 패키지는 실패가 아니라 "0 tests" 를 보고한다.
-- `rtc_base` / `rtc_msgs` 변경은 전체 downstream 이다 (PROC-3).
+- PROC-3 대상 (`rtc_base` · `rtc_msgs` · 공유 빌드 파일) 의 변경은 전체 workspace 다.
 - **skip 은 통과가 아니라 미검증이다.** 정책 파일 · optional dep · HW 가 있어야 도는 테스트가 skip 됐으면 그 사실을 보고한다.
 - `robot_descriptions/` 의 MJCF / URDF 를 고쳤으면 `rtc_tools` 의 `test_real_model_pairs.py` 가 실제 게이트다 — colcon 은 이를 skip 하므로 (§테스트 격리) `.venv` python 으로 직접 돌린다. 모델 하나의 내용 계약을 다른 패키지의 gtest 가 박았으면 (sensor matrix 의 `robot_descriptions/` 행) 그것도 돌린다.
 - launch 를 고쳤으면 평가 센서 (`test_launch_description_evaluates`) 를 돌린다 — import 스모크로는 `OpaqueFunction` 본문이 실행되지 않는다.
@@ -122,7 +122,7 @@ RT tick 이 heap 을 안 만진다는 주장을 재는 sensor 는 셋이고, 선
 - **Pinocchio · ProxQP 같은 라이브러리를 부르는 코드** → `ScopedAllocGate` + `ScopedMallocGate`. positive control 은 **라이브러리 안** 할당이어야 한다.
 - **게이트는 RAII 로 무장한다** — 맨 대입은 측정 구역에 `ASSERT_*` 가 들어오는 순간 disarm 이 실행되지 않는다.
 - **추가한 게이트는 mutation 으로 fail-closed 를 확인한다.** `new` + 즉시 `delete` 는 컴파일러가 지우고, 포인터를 외부 sink 로 흘리는 것만으로도 부족하다 — 크기를 volatile 로 두고 `asm volatile("" ::: "memory")` 를 건 뒤 `nm -D <binary>` 로 호출이 바이너리에 남았는지 확인한다.
-- `alloc_gate.hpp` 는 교체 `operator new` 를 정의하므로 바이너리당 정확히 한 TU 에서만 include 한다.
+- `alloc_gate.hpp` 는 교체 `operator new` 를 정의하므로 바이너리당 정확히 한 TU 에서만 include 한다. 그것을 쓰지 않고 `operator new` 를 직접 교체하는 게이트는 `RTC_TESTING_DEFINE_ALIGNED_NEW` (`aligned_new_overrides.hpp`) 도 정의한다 — 없으면 AVX2 빌드의 32 byte 정렬 할당을 세지 못한다.
 
 ## Test 측정
 
