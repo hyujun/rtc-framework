@@ -143,20 +143,14 @@ TEST_F(LocomotionMpcTest, AnUnconvergedOnlinePlanKeepsTheStand) {
   EXPECT_EQ(ctrl_->LastDiag().fault_count, latched_before);
 }
 
-// A plan that is finite but implausible is never followed: idle, re-latched,
-// counted — and it is not a fault.
+// A plan that is finite but unusable as data is never followed: idle,
+// re-latched, counted — and it is not a fault.
 TEST_F(LocomotionMpcTest, AnImplausiblePlanFallsBackToIdleWithoutAFault) {
   const std::pair<const char*, std::function<void(StandingStub&)>> spoils[] = {
       {"joint far from the measurement", [](StandingStub& s) { s.joint_offset = 1e3; }},
       {"zero quaternion", [](StandingStub& s) { s.zero_quaternion = true; }},
-      {"three times the weight", [](StandingStub& s) { s.fz_scale = 3.5; }},
       {"a contact the model does not have", [](StandingStub& s) { s.mask = 0b111U; }},
       {"no support at all", [](StandingStub& s) { s.mask = 0U; }},
-      {"a third of the weight", [](StandingStub& s) { s.fz_scale = 0.3; }},
-      {"the base rolled past the bound", [](StandingStub& s) { s.base_tilt = 0.6; }},
-      {"the base above the height range", [](StandingStub& s) { s.base_dz = 0.5; }},
-      {"the base faster than the bound", [](StandingStub& s) { s.base_vx = 4.0; }},
-      {"a sole pulling on the floor", [](StandingStub& s) { s.pull = 200.0; }},
   };
   for (const auto& [what, spoil] : spoils) {
     SCOPED_TRACE(what);
@@ -177,6 +171,58 @@ TEST_F(LocomotionMpcTest, AnImplausiblePlanFallsBackToIdleWithoutAFault) {
     }
     ctrl_.reset();
   }
+}
+
+// What a plan asks for is not judged (Plausible): its base pose, height and
+// speed and the size of its contact forces refuse nothing.
+TEST_F(LocomotionMpcTest, APlanIsNotRefusedForWhatItAsksFor) {
+  BringUpWithStub();
+  ReachStand();
+  const rtc::mpc::WbcReference good = ctrl_->LastPlanSample();
+  ASSERT_TRUE(good.valid);
+  const auto check = [this](const rtc::mpc::WbcReference& r) {
+    return static_cast<int>(LocomotionControllerTestAccess::Check(*ctrl_, r, nullptr));
+  };
+  ASSERT_EQ(check(good), 0);
+  rtc::mpc::WbcReference r = good;
+  r.q_ref[3] = std::sin(0.5);  // the base rolled 1 rad from the measured one
+  r.q_ref[4] = r.q_ref[5] = 0.0;
+  r.q_ref[6] = std::cos(0.5);
+  EXPECT_EQ(check(r), 0) << "base orientation";
+  r = good;
+  r.q_ref[2] += 0.5;
+  EXPECT_EQ(check(r), 0) << "base height";
+  r = good;
+  r.v_ref[0] = 10.0;
+  EXPECT_EQ(check(r), 0) << "base speed";
+  for (const double scale : {0.0, 0.05, 10.0}) {
+    r = good;
+    for (auto& w : r.wrench_ref) {
+      w *= scale;
+    }
+    EXPECT_EQ(check(r), 0) << "contact forces x " << scale;
+  }
+  r = good;
+  r.wrench_ref[2] = -200.0;
+  EXPECT_EQ(check(r), 0) << "a pulling contact";
+}
+
+// A contact pushes: a normal force the plan has pulling is followed as zero,
+// and the plan is followed.
+TEST_F(LocomotionMpcTest, APullingNormalForceIsFollowedAsZero) {
+  BringUpWithStub();
+  ReachStand();
+  const auto rejects = ctrl_->LastDiag().plausibility_rejects;
+  stub_->pull = 1e4;  // more than the sole carries
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->LastPlanSample().wrench_ref[2] < 0.0; }))
+      << "the stub's plan pulls on the first contact";
+  const auto& plan = ctrl_->LastPlanSample();
+  const auto& ref = ctrl_->Reference();
+  EXPECT_EQ(ctrl_->Source(), Source::kStand) << SourceName();
+  EXPECT_EQ(ctrl_->LastDiag().plausibility_rejects, rejects);
+  EXPECT_EQ(ref.lambda_des(2), 0.0);
+  EXPECT_EQ(ref.lambda_des(8), plan.wrench_ref[8]) << "the pushing contact is the plan's";
+  EXPECT_EQ(ref.lambda_des(0), plan.wrench_ref[0]);
 }
 
 // A plan's joint accelerations are not judged (Plausible): a plan whose joint
@@ -286,8 +332,7 @@ TEST_F(LocomotionMpcHoldTest, ARefusedFreshPlanKeepsThePlanBeforeItAndTheNextPla
     EXPECT_EQ(d.sample.dq_joint, 0);
     EXPECT_NEAR(d.sample.dq_max, std::abs(k.reject_q - q_now), 1e-12);
     EXPECT_NEAR(d.sample.dq_max, 1e3, 1e-9);
-    EXPECT_NEAR(k.quat_dist, 0.0, 1e-9) << "check 4 was reached";
-    EXPECT_TRUE(std::isnan(k.height)) << "check 7 was not";
+    EXPECT_NEAR(k.quat_dist, 0.0, 1e-9) << "logged once the quaternion is a unit one";
     EXPECT_EQ(d.sample.hold_check, 0) << "the plan before it was checked again and held";
     EXPECT_EQ(d.sample.hold_joint, -1);
     EXPECT_NEAR(d.sample.hold_dq_max, 0.0, 1e-9);
@@ -298,7 +343,7 @@ TEST_F(LocomotionMpcHoldTest, ARefusedFreshPlanKeepsThePlanBeforeItAndTheNextPla
   EXPECT_FALSE(ctrl_->HasLatchedFault());
   {
     // The held plan is sampled and passes: no refusal, no second check, and
-    // check 7's height is the base's over the soles (the stub plans the
+    // the logged height is the base's over the soles (the stub plans the
     // measured state).
     const auto& s = ctrl_->LastDiag().sample;
     EXPECT_EQ(s.check, 0U);
@@ -460,8 +505,8 @@ TEST_F(LocomotionMpcSaturateTest, AFarJointIsPulledToTheBoundAndTheRestIsThePlan
 }
 
 // What saturation does not cover is refused as before: a joint past its widened
-// range (also when another joint is only far), a rolled base, a non-finite angle.
-TEST_F(LocomotionMpcSaturateTest, TheRangeTheBaseAndANonFiniteAngleStillRefuse) {
+// range (also when another joint is only far), a non-finite angle.
+TEST_F(LocomotionMpcSaturateTest, TheRangeAndANonFiniteAngleStillRefuse) {
   StandSaturating();
   const rtc::mpc::WbcReference good = ctrl_->LastPlanSample();
   ASSERT_TRUE(good.valid);
@@ -490,16 +535,6 @@ TEST_F(LocomotionMpcSaturateTest, TheRangeTheBaseAndANonFiniteAngleStillRefuse) 
     out.q_ref[7] = bad;
     EXPECT_EQ(check(out), 5) << bad;
   }
-  rtc::mpc::WbcReference rolled = good;
-  const auto roll = [&rolled](double a) {
-    rolled.q_ref[3] = std::sin(0.5 * a);
-    rolled.q_ref[4] = rolled.q_ref[5] = 0.0;
-    rolled.q_ref[6] = std::cos(0.5 * a);
-  };
-  roll(kDelta - 0.01);
-  EXPECT_EQ(check(rolled), 0);
-  roll(kDelta + 0.01);
-  EXPECT_EQ(check(rolled), 4) << "the base orientation is not saturated";
 }
 
 // A refused plan gives way to the one before it, and that one is saturated too.
@@ -890,14 +925,15 @@ TEST(LocomotionMpcConfig, TheConsumerKeysAreRequiredAndChecked) {
   refused([](YAML::Node& c) { c["mpc"]["riccati"].remove("enabled"); }, "no riccati.enabled");
   refused([](YAML::Node& c) { c["mpc"].remove("max_policy_age_s"); }, "no max_policy_age_s");
   refused([](YAML::Node& c) { c["mpc"].remove("period_nodes"); }, "no period_nodes");
-  refused([](YAML::Node& c) { c["mpc"]["sanity"].remove("wrench_scale"); }, "no wrench_scale");
+  refused([](YAML::Node& c) { c["mpc"]["sanity"].remove("joint_delta_rad"); },
+          "no joint_delta_rad");
   refused([](YAML::Node& c) { c["mpc"]["sanity"].remove("joint_gap"); }, "no joint_gap");
   refused([](YAML::Node& c) { c["mpc"]["sanity"]["joint_gap"] = "clamp"; }, "unknown joint_gap");
   refused([](YAML::Node& c) { c["mpc"]["sanity"]["joint_gap"] = YAML::Load("[refuse]"); },
           "joint_gap not a string");
   refused([](YAML::Node& c) { c["mpc"]["period_nodes"] = 0; }, "period 0");
   refused([](YAML::Node& c) { c["mpc"]["max_policy_age_s"] = -0.1; }, "negative age");
-  refused([](YAML::Node& c) { c["mpc"]["sanity"]["base_speed"] = 0.0; }, "zero bound");
+  refused([](YAML::Node& c) { c["mpc"]["sanity"]["joint_delta_rad"] = 0.0; }, "zero bound");
   refused([](YAML::Node& c) { c["mpc"]["enabled"] = "maybe"; }, "not a bool");
   refused([](YAML::Node& c) { c["mpc"]["enable"] = true; }, "misspelt key");
   refused([](YAML::Node& c) { c["mpc"]["riccati"]["gain"] = 1.0; }, "unknown riccati key");

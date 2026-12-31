@@ -44,18 +44,10 @@ namespace {
 
 constexpr const char* kContext = "locomotion_controller";
 
-// A contact's normal force may dip this far below zero (× the robot's weight).
-// The plan's soft cone barrier keeps a stance foot's force positive; an
-// unconverged plan may dip slightly below.
-constexpr double kPullTolerance = 0.02;
 // A unit quaternion to this tolerance on its squared norm.
 constexpr double kQuaternionTolerance = 1e-6;
 // The command filter's timer period stays at least a millisecond.
 constexpr double kMaxCommandRateHz = 1000.0;
-
-double Norm3(const double* v) noexcept {
-  return Eigen::Map<const Eigen::Vector3d>(v).norm();
-}
 
 [[noreturn]] void Fail(const std::string& what) {
   throw std::invalid_argument(std::string(kContext) + ".mpc: " + what);
@@ -820,13 +812,13 @@ bool LocomotionController::HoldEarlierPlan() noexcept {
 std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
                                              LocomotionPlanCheckDiag* detail) const noexcept {
   // 0 = plausible; otherwise the number of the check that failed (logged).
-  // Every comparison is written so that a NaN fails it. The plan's
-  // accelerations are not judged: neither the original whole-body MPC's joint
-  // controller nor simple-mpc's inverse dynamics bounds them (a sample is
-  // finite by the manager's rule), and on the sim walk a bound refused the
-  // swing knee's lift-off demand of every first step. Numbers 6 and 11 (the
-  // two acceleration bounds) are retired so that a logged number keeps its
-  // meaning.
+  // Only what makes a plan unusable as data is refused: every comparison is
+  // written so that a NaN fails it. What a plan asks for — how far the base is
+  // from the measured one, its height and speed, the size of its contact
+  // forces, its accelerations — is not judged: the QP bounds what the robot is
+  // asked to do, and a bound on the plan refused the plans of a pushed robot
+  // that was still upright. The numbers 4, 6, 7, 8, 9, 10 and 11 are retired
+  // so that a logged number keeps its meaning.
   const auto& s = cfg_.mpc;
   if (r.nq != info_.nq || r.nv != info_.nv) {
     return 1;
@@ -834,18 +826,21 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
   if (r.contact_mask == 0 || (r.contact_mask & ~all_contacts_mask_) != 0) {
     return 2;  // no support, or a contact the model does not have
   }
-  // The base orientation: a unit quaternion within joint_delta_rad of the measured one.
   const Eigen::Quaterniond q_ref(r.q_ref[6], r.q_ref[3], r.q_ref[4], r.q_ref[5]);
   if (!(std::abs(q_ref.squaredNorm() - 1.0) < kQuaternionTolerance)) {
     return 3;
   }
-  const Eigen::Quaterniond q_meas(qp_state_.q(6), qp_state_.q(3), qp_state_.q(4), qp_state_.q(5));
-  const double quat_dist = q_ref.angularDistance(q_meas);
   if (detail != nullptr) {
-    detail->quat_dist = quat_dist;
-  }
-  if (!(quat_dist <= s.sanity_joint_delta_rad)) {
-    return 4;
+    // Logged, not judged.
+    const Eigen::Quaterniond q_meas(qp_state_.q(6), qp_state_.q(3), qp_state_.q(4), qp_state_.q(5));
+    detail->quat_dist = q_ref.angularDistance(q_meas);
+    std::array<double, LocomotionDiagLogPod::kMaxContacts> z{};
+    const std::size_t nc = ContactHeights(z);
+    // Over the plan's own stance contacts, as the reference states the height
+    // (rtc_mpc SupportLevel); check 2 above left the mask with one at least.
+    double support = 0.0;
+    static_cast<void>(mpc::SupportLevel(z.data(), nc, r.contact_mask, support));
+    detail->height = r.q_ref[2] - support;
   }
   for (std::size_t j = 0; j < nb_; ++j) {
     const double q = r.q_ref[7 + j];
@@ -858,38 +853,6 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
       }
       return 5;
     }
-  }
-  const auto& cmd = command_filter_.config();
-  std::array<double, LocomotionDiagLogPod::kMaxContacts> z{};
-  const std::size_t nc = ContactHeights(z);
-  // Over the plan's own stance contacts, as the reference states the height
-  // (rtc_mpc SupportLevel); check 2 above left the mask with one at least.
-  double support = 0.0;
-  static_cast<void>(mpc::SupportLevel(z.data(), nc, r.contact_mask, support));
-  const double height = r.q_ref[2] - support;
-  if (detail != nullptr) {
-    detail->height = height;
-  }
-  if (!(height >= cmd.h_min && height <= cmd.h_max)) {
-    return 7;
-  }
-  if (!(Norm3(r.v_ref.data()) <= s.sanity_base_speed)) {
-    return 8;
-  }
-  const double weight = weight_;
-  double fz_sum = 0.0;
-  std::size_t offset = 0;
-  for (const auto& c : cfg_.model.contacts) {
-    const double fz = r.wrench_ref[offset + 2];
-    if (!(fz >= -kPullTolerance * weight)) {
-      return 9;
-    }
-    fz_sum += fz;
-    offset += static_cast<std::size_t>(c.dim);
-  }
-  // The plan carries the robot: between 1 / wrench_scale and wrench_scale of its weight.
-  if (!(fz_sum <= s.sanity_wrench_scale * weight && fz_sum >= weight / s.sanity_wrench_scale)) {
-    return 10;
   }
   return 0;
 }
@@ -914,6 +877,15 @@ void LocomotionController::CopyPlan() noexcept {
   ref_.lambda_des.setZero();
   const Eigen::Index nl = std::min<Eigen::Index>(ref_.lambda_des.size(), r.n_contact_vars);
   ref_.lambda_des.head(nl) = ConstMap(r.wrench_ref.data(), nl);
+  // A contact pushes: a normal force the plan has pulling is followed as none.
+  Eigen::Index offset = 0;
+  for (const auto& c : cfg_.model.contacts) {
+    const Eigen::Index iz = offset + 2;
+    if (iz < nl && ref_.lambda_des(iz) < 0.0) {
+      ref_.lambda_des(iz) = 0.0;
+    }
+    offset += static_cast<Eigen::Index>(c.dim);
+  }
 }
 
 void LocomotionController::SaturateJointGap() noexcept {

@@ -212,8 +212,8 @@
 //                               # to one tick before its state (horizon_offset_ns)
 //     max_policy_age_s: s (≥ 0) # a plan older than this is dropped (0 = the horizon only)
 //     riccati: {enabled: bool, ...}   # rtc_mpc MPCSolutionManager
-//     sanity: {joint_delta_rad, base_speed, wrench_scale,   # all > 0, below
-//              joint_gap: refuse | saturate}                # below
+//     sanity: {joint_delta_rad,                # > 0, below
+//              joint_gap: refuse | saturate}   # below
 //     activation_height: config | measured   # optional; absent = config (below)
 //     ocp_type / solver / kinodynamic / max_stale_solutions   # rtc_mpc MPCFactory · manager
 //     sync:         # optional; absent = free_run
@@ -247,22 +247,19 @@
 // hand joints; the hands are held at their q_default values, and the body
 // joints go to the MPC's stage reference).
 // The plausibility check of a sampled plan: a contact mask of at least one of
-// the model's contacts; a unit base quaternion within sanity.joint_delta_rad
-// of the measured orientation; every joint inside its model range widened by
-// joint_delta_rad and within joint_delta_rad of its measured value (see
-// sanity.joint_gap below); the base
-// height above the lowest contact frame inside [command.h_min, command.h_max];
-// the base speed at most sanity.base_speed [m/s]; no contact pulling by more
-// than 2 % of the weight, and the total normal force between
-// 1 / sanity.wrench_scale and sanity.wrench_scale × the robot's weight. The
-// plan's accelerations are not judged; the logged check numbers 6 and 11 are
-// retired (Plausible).
+// the model's contacts; a unit base quaternion; every joint inside its model
+// range widened by sanity.joint_delta_rad and within joint_delta_rad of its
+// measured value (see sanity.joint_gap below). Nothing else of the plan is
+// judged — not its base pose, height or speed, its contact forces or its
+// accelerations: the QP bounds what the robot is asked to do. A normal force
+// the plan has pulling is followed as zero. The logged check numbers 4, 6, 7,
+// 8, 9, 10 and 11 are retired (Plausible).
 // sanity.joint_gap: what a joint farther than joint_delta_rad from its measured
 // value does. refuse: the plan is refused. saturate: the plan is followed, that
 // joint's reference pulled to joint_delta_rad from the measured angle with no
 // velocity and no acceleration (the Riccati feedback's included) — before the
-// QP's foot, torso and CoM references are computed from it. The range, the base
-// orientation and every other check refuse as under refuse.
+// QP's foot, torso and CoM references are computed from it. The range and
+// every other check refuse as under refuse.
 // The MPC thread runs on the `mpc` layout role: activation is refused under a
 // launch profile that dropped it (enable_mpc:=false) while mpc.enabled is true.
 //
@@ -424,8 +421,6 @@ struct LocomotionMpcConfig {
   bool activation_height_measured{false};  ///< `activation_height: measured` (header comment)
   double sanity_joint_delta_rad{0.0};      ///< [rad]
   bool sanity_joint_gap_saturate{false};   ///< `sanity.joint_gap: saturate` (header comment)
-  double sanity_base_speed{0.0};           ///< [m/s]
-  double sanity_wrench_scale{0.0};         ///< × the robot's weight
   bool lockstep{false};                    ///< `sync.mode: lockstep` (header comment)
   int delivery_ticks{0};                   ///< `sync.delivery_ticks`; 0 = one period
   double wait_timeout_s{2.0};              ///< `sync.wait_timeout_s`

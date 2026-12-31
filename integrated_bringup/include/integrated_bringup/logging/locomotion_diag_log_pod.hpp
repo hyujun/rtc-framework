@@ -36,7 +36,7 @@ inline constexpr std::string_view kLocomotionDiagLogInstance = "locomotion_diag"
 /// one plan, as far as it got: a quantity of a check not reached stays at its
 /// "none" value. The check's verdict does not read these.
 struct LocomotionPlanCheckDiag {
-  /// Check 4's quantity: the plan's base orientation from the measured one [rad]; NaN = not reached
+  /// The plan's base orientation from the measured one [rad] (not judged); NaN = not reached
   double quat_dist{std::numeric_limits<double>::quiet_NaN()};
   /// Check 5 refused: of the joints it refuses, the one past its bound by the most
   /// (each joint's excess over its three bounds, in units of sanity.joint_delta_rad) —
@@ -48,7 +48,7 @@ struct LocomotionPlanCheckDiag {
   /// joint_delta_rad from the measured angle; 0 = none.
   std::uint8_t reject_kind{0};
   std::int32_t reject_n{0};  ///< the joints check 5 refuses
-  /// Check 7's quantity: the plan's base height over its stance contacts' support [m];
+  /// The plan's base height over its stance contacts' support [m] (not judged);
   /// NaN = not reached
   double height{std::numeric_limits<double>::quiet_NaN()};
 };
