@@ -1,7 +1,7 @@
 #!/bin/bash
 # install.sh — RTC (Real-Time Controller) Installation
 #
-# Requires: GCC 10+ or Clang 13+ (C++20 support).
+# Requires: GCC 11+ or Clang 13+ (C++20 support).
 # All C++ packages use CMAKE_CXX_STANDARD 20 with strict compiler warnings.
 #
 # Usage:
