@@ -6,15 +6,15 @@
 #   install_pinocchio         — apt: pinocchio + tinyxml2 + yaml-cpp
 #   install_proxsuite         — apt: proxsuite (TSID QP)
 #   install_mpc_deps          — repo_scripts/scripts/build_deps.sh
-#                               (fmt + mimalloc + aligator → <ws>/deps/install)
+#                               (deps.repos → <ws>/deps/stack)
 #   verify_mpc_deps           — MPC artifact presence check
 #   install_behaviortree      — apt: behaviortree-cpp
 #   install_onnxruntime       — apt 또는 GitHub release tarball
 #   install_mujoco            — MuJoCo 3.x tarball
 #
 # Caller scope 의존:
-#   ROS_PKG_PREFIX, MJ_DIR, MJ_VERSION, FMT_VERSION, MIMALLOC_VERSION,
-#   ALIGATOR_VERSION, ONNXRT_VERSION, SKIP_MPC, INSTALL_SCRIPT_DIR, 로거
+#   ROS_PKG_PREFIX, MJ_DIR, MJ_VERSION, ONNXRT_VERSION, SKIP_MPC,
+#   INSTALL_SCRIPT_DIR, 로거, deps_repo_field (rt_common.sh)
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "ERROR: This file should be sourced, not executed." >&2
@@ -38,8 +38,8 @@ install_ur_driver() {
 }
 
 # ── Pinocchio + rtc_urdf_bridge deps ────────────────────────────────────
-# Pinocchio: needed by rtc_urdf_bridge, rtc_controllers' model-based laws, and
-#            the integrated_bringup bindings (DemoJoint / DemoTask / DemoWbc)
+# Pinocchio: the distribution's package is what Python imports. The C++ packages
+#            build against the one in deps/stack (install_mpc_deps).
 # tinyxml2, yaml-cpp: needed by rtc_urdf_bridge
 install_pinocchio() {
   info "Installing Pinocchio and rtc_urdf_bridge dependencies..."
@@ -68,71 +68,52 @@ There is no robotpkg fallback: the isolation plan takes pinocchio/proxsuite from
   fi
 }
 
-# ── MPC deps: fmt / mimalloc / aligator ────────────────────────────────────────
-# Isolation landed 2026-04-21: source build lives in
-# repo_scripts/scripts/build_deps.sh with install prefix = $WS_ROOT/deps/install.
-# No more /usr/local or ~/libs/. Usage: repo_scripts/README.md (build_deps.sh).
+# ── MPC deps: fmt / mimalloc / coal / pinocchio / aligator ───────────────────
+# 모든 C++ 패키지가 이 prefix 로 빌드된다 (repo_scripts/cmake/rtc_deps.cmake) — 실패를
+# 넘기면 바로 뒤의 colcon build 가 첫 패키지에서 멈추므로 여기서 멈춘다.
 install_mpc_deps() {
   if [[ "$SKIP_MPC" -eq 1 ]]; then
-    info "Skipping MPC source-built deps (--skip-mpc)"
+    info "Not building the MPC deps (--skip-mpc) — the build uses the ones already in deps/stack"
     return
   fi
-  info "Building MPC deps via repo_scripts/scripts/build_deps.sh (fmt + mimalloc + aligator → deps/install)"
-
-  # Ensure sources are present (vcs import if missing).
-  # deps.repos 는 repo 내부 (src/rtc-framework/), deps/src|install 은 workspace 루트 (../../).
-  # COLCON_IGNORE 는 deps/ 가 ws-root 의 src/ 처럼 colcon 에 picked up 되는 것을
-  # 차단 (aligator/package.xml 가 ROS 패키지로 보이면 duplicate package name error).
-  local deps_root="${INSTALL_SCRIPT_DIR}/../../deps"
-  mkdir -p "${deps_root}"
-  touch "${deps_root}/COLCON_IGNORE"
-  if [[ ! -d "${deps_root}/src/aligator/.git" ]]; then
-    info "  Importing deps sources (deps.repos)..."
-    mkdir -p "${deps_root}/src"
-    (cd "${deps_root}/src" \
-        && vcs import . < "${INSTALL_SCRIPT_DIR}/deps.repos" > /dev/null 2>&1 \
-        && (cd aligator && git submodule update --init --recursive --depth 1 >/dev/null 2>&1)) \
-      || { warn "vcs import failed — check deps.repos"; return; }
-  fi
-
+  info "Building MPC deps via repo_scripts/scripts/build_deps.sh (deps.repos → deps/stack)"
   if ! bash "${INSTALL_SCRIPT_DIR}/repo_scripts/scripts/build_deps.sh"; then
-    warn "repo_scripts/scripts/build_deps.sh failed — see output above"
-    return
+    error "repo_scripts/scripts/build_deps.sh failed — see output above. No package builds without them."
   fi
-  success "MPC deps built → $(cd "${INSTALL_SCRIPT_DIR}/../../deps/install" && pwd)"
+  success "MPC deps built → $(cd "${INSTALL_SCRIPT_DIR}/../../deps/stack" && pwd)"
 }
 
 # ── Verify MPC install artifacts (verify mode + post-install check) ──────────
 verify_mpc_deps() {
-  local failed=0
-  local deps_prefix="${INSTALL_SCRIPT_DIR}/../../deps/install"
+  local failed=0 name version variant soname
+  local deps_prefix="${INSTALL_SCRIPT_DIR}/../../deps/stack"
+  local stamp="${deps_prefix}/rtc_deps_stamp.cmake"
   echo ""
   info "━━━ MPC Dependency Check (${deps_prefix}) ━━━"
 
-  if [[ -f "${deps_prefix}/lib/libfmt.so.${FMT_VERSION}" ]]; then
-    success "fmt ${FMT_VERSION}      → ${deps_prefix}/lib/libfmt.so.${FMT_VERSION}"
-  else
-    warn "fmt ${FMT_VERSION} MISSING (expected ${deps_prefix}/lib/libfmt.so.${FMT_VERSION})"
-    failed=1
+  if [[ ! -f "$stamp" ]]; then
+    warn "MPC deps MISSING or incomplete (no ${stamp}) — run repo_scripts/scripts/build_deps.sh"
+    return 1
   fi
+  variant="$(sed -n 's/^set(RTC_DEPS_VARIANT "\(.*\)")$/\1/p' "$stamp")"
+  for name in fmt mimalloc coal pinocchio aligator; do
+    version="$(deps_repo_field "${INSTALL_SCRIPT_DIR}/deps.repos" "$name" version)"
+    version="${version#v}"
+    case "$name" in
+      fmt) soname="libfmt.so.${version}" ;;
+      mimalloc) soname="libmimalloc.so.${version%.*}" ;;  # soname 은 major.minor
+      pinocchio) soname="libpinocchio_default_rtc_${variant}.so.${version}" ;;
+      *) soname="lib${name}_rtc_${variant}.so.${version}" ;;
+    esac
+    if [[ -f "${deps_prefix}/lib/${soname}" ]]; then
+      success "${name} ${version} (${variant}) → ${deps_prefix}/lib/${soname}"
+    else
+      warn "${name} ${version} MISSING (expected ${deps_prefix}/lib/${soname})"
+      failed=1
+    fi
+  done
 
-  # mimalloc soname is major.minor (e.g. 2.1.7 → libmimalloc.so.2.1).
-  local mimalloc_soname="libmimalloc.so.${MIMALLOC_VERSION%.*}"
-  if [[ -f "${deps_prefix}/lib/${mimalloc_soname}" ]]; then
-    success "mimalloc ${MIMALLOC_VERSION} → ${deps_prefix}/lib/${mimalloc_soname}"
-  else
-    warn "mimalloc ${MIMALLOC_VERSION} MISSING (expected ${deps_prefix}/lib/${mimalloc_soname})"
-    failed=1
-  fi
-
-  if [[ -f "${deps_prefix}/lib/libaligator.so.${ALIGATOR_VERSION}" ]]; then
-    success "Aligator ${ALIGATOR_VERSION}  → ${deps_prefix}/lib/libaligator.so.${ALIGATOR_VERSION}"
-  else
-    warn "Aligator ${ALIGATOR_VERSION} MISSING (run: $0 --skip-rt --skip-build to rebuild deps)"
-    failed=1
-  fi
-
-  [[ $failed -eq 1 ]] && warn "MPC dependency check: one or more artifacts missing"
+  [[ $failed -eq 1 ]] && warn "MPC dependency check: one or more artifacts missing — run repo_scripts/scripts/build_deps.sh"
   return $failed
 }
 

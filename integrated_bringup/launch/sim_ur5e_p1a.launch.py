@@ -249,7 +249,7 @@ def launch_setup(context, *args, **kwargs):
         # libmimalloc is otherwise only *partially* adopted (transitive link
         # overrides C++ new/delete but not C malloc/free + Eigen) → cross-
         # allocator free. Preload it so the allocator is uniform. Bare soname
-        # resolves via LD_LIBRARY_PATH (deps/install/lib).
+        # resolves via LD_LIBRARY_PATH (deps/stack/lib).
         # TODO(rt-validate): confirm no RT-loop jitter regression on real
         # hardware before relying on this in production.
         additional_env={"LD_PRELOAD": "libmimalloc.so.2"},

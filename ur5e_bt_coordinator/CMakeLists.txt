@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(ur5e_bt_coordinator VERSION 5.17.0 LANGUAGES CXX)
 
+# Source-built dependencies: one build for every package (before find_package).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../repo_scripts/cmake/rtc_deps.cmake")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

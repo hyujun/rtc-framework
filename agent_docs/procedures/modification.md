@@ -61,7 +61,7 @@ group 이름은 config YAML 밖에도 박혀 있어서 `devices:` 만 고치면 
 
 동기화 대상 (Tests · CMakeLists.txt · package.xml · YAML config · Doc) 은 [modification-guide.md](../modification-guide.md) §Updating an Existing Package 가 갖는다. 사례:
 
-- **package.xml 예외** — rosdep 이 못 푸는 source-install 의존 (`rtc_mpc` 의 `aligator`·`fmt` 등) 은 `<depend>` 가 아니라 CMake 에서 `CMAKE_PREFIX_PATH` 로 찾고 사유를 주석으로 남긴다. `ament_python` 은 jazzy rosdep DB 에 없으므로 `<buildtool_depend>` 로 선언하지 않는다.
+- **package.xml 예외** — rosdep 이 못 푸는 source-install 의존 (`rtc_mpc` 의 `aligator`·`fmt` 등) 은 `<depend>` 가 아니라 `repo_scripts/cmake/rtc_deps.cmake` 가 찾는다 — C++ 패키지는 `project()` 바로 뒤, 첫 `find_package` 앞에서 그 파일을 include 한다. `ament_python` 은 jazzy rosdep DB 에 없으므로 `<buildtool_depend>` 로 선언하지 않는다.
 - **CMakeLists.txt** — source / install / `find_package` / `ament_add_gtest` / `rosidl_generate_interfaces` 를 맞춰 본다.
 - **robot-specific YAML 값** 은 `integrated_bringup/config/<robot>/...` 에 둔다.
 

@@ -2,8 +2,8 @@
 # setup_env.sh — rtc_ws 개발 환경 활성화.
 #
 # Source 순서:
-#   1. ROS 2 (jazzy 우선, humble fallback) — pinocchio · hpp-fcl · proxsuite · rclcpp 등
-#   2. deps/install  (fmt · mimalloc · aligator — 소스 빌드, scripts/build_deps.sh 산출물)
+#   1. ROS 2 (jazzy 우선, humble fallback) — proxsuite · rclcpp, Python binding 용 pinocchio 등
+#   2. deps/stack    (fmt · mimalloc · coal · pinocchio · aligator — 소스 빌드, build_deps.sh 산출물)
 #   3. .venv         (Python 의존성; ROS Python 모듈은 system-site-packages 로 상속)
 #   4. install/      (워크스페이스 overlay — 있을 때만)
 #
@@ -55,8 +55,8 @@ fi
 [[ -n "${_mf}" ]] && export MAKEFLAGS="${_mf}"
 unset _mf
 
-# deps/install prefix (fmt/mimalloc/aligator)
-export RTC_DEPS_PREFIX="${_WS_ROOT}/deps/install"
+# 소스 빌드 prefix (rtc_deps.cmake 가 같은 경로를 쓴다)
+export RTC_DEPS_PREFIX="${_WS_ROOT}/deps/stack"
 export CMAKE_PREFIX_PATH="${RTC_DEPS_PREFIX}:${CMAKE_PREFIX_PATH:-}"
 export LD_LIBRARY_PATH="${RTC_DEPS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 export PKG_CONFIG_PATH="${RTC_DEPS_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"

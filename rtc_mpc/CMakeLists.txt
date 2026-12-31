@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(rtc_mpc VERSION 0.1.0 LANGUAGES CXX)
 
+# Source-built dependencies: one build for every package (before find_package).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../repo_scripts/cmake/rtc_deps.cmake")
+
 # ── C++20 requirement ────────────────────────────────────────────────────────
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,16 +33,10 @@ find_package(rtc_urdf_bridge REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
-# ── MPC deps (isolated to deps/install/ via scripts/setup_env.sh) ────────────
-# pinocchio 4.0 은 충돌 라이브러리로 coal 을 사용 (hpp-fcl 폐기). coal 은 ROS
-# distribution 판만 존재하고 pinocchioConfig 가 find_dependency(coal) 로 강제하므로
-# 별도 *_DIR 강제 불필요 (구 hpp-fcl_DIR ABI-pin 코드 제거).
-# fmt: deps/install (v11.1.4) 를 CMAKE_PREFIX_PATH 에서 찾음. v10 이상 요구.
-# apt libfmt-dev (9.1.0) 가 ROS transitive 로 들어와도 HINT 는 필요 없음 —
-# scripts/setup_env.sh 가 CMAKE_PREFIX_PATH 앞에 deps/install 을 둠.
+# ── MPC deps (deps/stack, located by rtc_deps.cmake) ─────────────────────────
+# fmt: v10 이상 요구 — apt libfmt-dev (9.1.0) 가 ROS transitive 로 들어와 있다.
 find_package(fmt 10 REQUIRED)
 find_package(pinocchio REQUIRED)
-# aligator: deps/install (v0.19.0). CMAKE_PREFIX_PATH 로 찾음.
 find_package(aligator REQUIRED)
 
 # ── Library target (STATIC) ──────────────────────────────────────────────────
@@ -356,10 +353,9 @@ if(BUILD_TESTING)
   # to interpose globally, which a plain link cannot guarantee. Preload it for
   # the aligator-solve tests under ctest (the sanctioned workaround — do not
   # deactivate isolation or run gtest binaries bare instead).
-  find_library(RTC_MPC_MIMALLOC NAMES mimalloc
-    HINTS $ENV{RTC_DEPS_PREFIX}/lib "${aligator_DIR}/../.."
-    DOC "mimalloc lib for LD_PRELOAD in aligator-solve ctest runs")
-  if(RTC_MPC_MIMALLOC)
+  unset(RTC_MPC_MIMALLOC CACHE)  # an older tree cached another prefix's
+  set(RTC_MPC_MIMALLOC "${RTC_DEPS_PREFIX}/lib/libmimalloc.so")
+  if(EXISTS "${RTC_MPC_MIMALLOC}")
     foreach(_solve_test
         test_contact_light_ocp test_contact_rich_ocp test_contact_light_mpc
         test_contact_rich_mpc test_mpc_factory test_mpc_thread_integration
@@ -373,7 +369,7 @@ if(BUILD_TESTING)
   else()
     message(WARNING
       "mimalloc not found — aligator-solve tests may double-free under Pinocchio 4.0. "
-      "Set RTC_DEPS_PREFIX or build deps via repo_scripts/scripts/build_deps.sh.")
+      "Build the deps again: repo_scripts/scripts/build_deps.sh.")
   endif()
 
   # Every gtest binary logs into its own throwaway session directory (#935):

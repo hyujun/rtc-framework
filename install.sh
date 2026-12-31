@@ -48,11 +48,6 @@ apt_update_if_stale() {
   fi
 }
 
-# ── MPC dependency versions (scripts/build_deps.sh + verify_mpc_deps 에서 소비) ──
-FMT_VERSION="11.1.4"
-MIMALLOC_VERSION="2.1.7"
-ALIGATOR_VERSION="0.19.0"
-
 # ── MuJoCo version + default path (install_mujoco 에서 소비) ────────────────
 MJ_VERSION="3.7.0"
 
@@ -84,7 +79,7 @@ show_help() {
   echo ""
   echo "Modes:"
   echo "  sim    — MuJoCo simulation only"
-  echo "             Installs: ROS2 build tools, Pinocchio, ProxSuite, MPC deps (fmt/mimalloc/aligator), MuJoCo 3.x"
+  echo "             Installs: ROS2 build tools, Pinocchio, ProxSuite, MPC deps (deps.repos), MuJoCo 3.x"
   echo "             Skips:    UR robot driver, RT scheduling permissions"
   echo ""
   echo "  robot  — Real robot only"
@@ -95,7 +90,7 @@ show_help() {
   echo "             Installs: everything above"
   echo ""
   echo "  verify — Verify installation only (no deps, no build, no RT setup)"
-  echo "             Checks: MPC libraries under deps/install, Panda URDF, workspace install/"
+  echo "             Checks: MPC libraries under deps/stack, Panda URDF, workspace install/"
   echo ""
   echo "Scope:"
   echo "  --all             Install everything: deps + build + RT system setup"
@@ -115,7 +110,7 @@ show_help() {
   echo "  --skip-deps       Skip installing apt system dependencies"
   echo "  --skip-build      Skip compiling the packages (only download/setup)"
   echo "  --skip-rt         Skip RT system setup (overrides --all)"
-  echo "  --skip-mpc        Skip MPC source-built deps (fmt/mimalloc/aligator)"
+  echo "  --skip-mpc        Do not build the source deps (deps.repos); deps/stack must already hold them"
   echo "  --skip-debug      Skip developer tooling (GDB/debugger + clangd/libomp-dev)"
   echo "  --ptrace-scope    Set ptrace_scope=0 for VS Code Attach debugger"
   echo "                    (Required for 'Attach to Node' launch configuration)"
@@ -142,7 +137,7 @@ MODE="$_COMMON_MODE"
 BUILD_TYPE="$_COMMON_BUILD_TYPE"
 CLEAN_BUILD="$_COMMON_CLEAN_BUILD"
 PARALLEL_JOBS="$_COMMON_PARALLEL_JOBS"
-# -j 는 build.sh 뿐 아니라 build_deps.sh (aligator) 에도 걸려야 한다 — 둘 다
+# -j 는 build.sh 뿐 아니라 build_deps.sh 에도 걸려야 한다 — 둘 다
 # RTC_BUILD_JOBS 를 읽는다 (rt_common.sh resolve_build_makeflags).
 [[ -n "$PARALLEL_JOBS" ]] && export RTC_BUILD_JOBS="$PARALLEL_JOBS"
 MJ_DIR="$_COMMON_MJ_DIR"

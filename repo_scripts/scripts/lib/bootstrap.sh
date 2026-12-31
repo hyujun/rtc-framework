@@ -40,11 +40,13 @@ else
   success() { echo -e "${GREEN}✔ $*${NC}"; }
 fi
 
-# 격리 환경 자동 활성화 — RTC_DEPS_PREFIX 가 비었으면 setup_env.sh 를 source
+# 격리 환경 자동 활성화 — RTC_DEPS_PREFIX 가 이 워크스페이스의 prefix 가 아니면
+# (비었거나, prefix 가 바뀌기 전에 활성화한 셸이거나) setup_env.sh 를 source
 _SETUP_ENV="${_RT_SCRIPT_DIR}/repo_scripts/scripts/setup_env.sh"
-if [[ -z "${RTC_DEPS_PREFIX:-}" && -f "$_SETUP_ENV" ]]; then
+_DEPS_PREFIX="$(cd "${_RT_SCRIPT_DIR}/../.." && pwd)/deps/stack"
+if [[ "${RTC_DEPS_PREFIX:-}" != "$_DEPS_PREFIX" && -f "$_SETUP_ENV" ]]; then
   # shellcheck source=/dev/null
   source "$_SETUP_ENV"
 fi
 
-unset _RT_COMMON _RT_LOGGER_TAG _SETUP_ENV
+unset _RT_COMMON _RT_LOGGER_TAG _SETUP_ENV _DEPS_PREFIX

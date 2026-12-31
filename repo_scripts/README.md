@@ -4,7 +4,7 @@ RT 호스트 구성·검증, 개발 쉘 환경, 의존성 격리를 맡는 셸 �
 
 ## 개요
 
-PREEMPT_RT 커널 빌드, CPU 격리, IRQ affinity, 네트워크 최적화, NVIDIA 공존, 환경 검증, 그리고 ABI 에 민감한 C++ 의존성 (fmt · mimalloc · aligator) 의 소스 빌드·격리 검증을 로봇에 의존하지 않고 제공한다. 모든 `setup_*.sh` 는 멱등이다.
+PREEMPT_RT 커널 빌드, CPU 격리, IRQ affinity, 네트워크 최적화, NVIDIA 공존, 환경 검증, 그리고 C++ 의존성 (coal · pinocchio · aligator 등) 의 소스 빌드·격리 검증을 로봇에 의존하지 않고 제공한다. 모든 `setup_*.sh` 는 멱등이다.
 
 **대부분의 사용자는 이 폴더를 직접 만질 일이 없다. [`setup_env.sh`](scripts/setup_env.sh) 와 [`check_rt_setup.sh`](scripts/check_rt_setup.sh) 두 개만 알면 된다.** 나머지는 `install.sh` · `build.sh` · launch 가 부르거나 RT PC 를 처음 세울 때 한 번 쓴다.
 
@@ -117,8 +117,8 @@ RT 호스트 설정의 절차와 근거는 [docs/rt-optimization.md](../docs/rt-
 
 | 스크립트 | 용도 |
 |---------|------|
-| `setup_env.sh` | 쉘 활성화: ROS + `deps/install` + `.venv` + `install/` overlay + colcon defaults |
-| `build_deps.sh` | `../deps.repos` 의 fmt · mimalloc · aligator 를 `<rtc_ws>/deps/install/` 로 소스 빌드 |
+| `setup_env.sh` | 쉘 활성화: ROS + `deps/stack` + `.venv` + `install/` overlay + colcon defaults |
+| `build_deps.sh` | `../deps.repos` 의 라이브러리를 `<rtc_ws>/deps/stack/` 로 소스 빌드 |
 | `verify_isolation.sh` | `install/` 의 모든 ELF 가 격리 밖 경로를 참조하지 않는지 검사 |
 
 **트레이싱.** `timeline.sh` (LTTng CTF → Chrome Trace JSON) 와 `enroll_lttng_mok.sh` (Secure Boot 에서 lttng-modules DKMS 서명) 의 사용법은 [docs/tracing.md](../docs/tracing.md).
@@ -158,11 +158,11 @@ sudo ./cpu_shield.sh off                           # 해제
 source ~/ros2_ws/rtc_ws/src/rtc-framework/repo_scripts/scripts/setup_env.sh
 ```
 
-Source 순서는 ROS Jazzy → `deps/install` (+ ONNX Runtime) → `.venv` → workspace overlay (있을 때만) 다.
+Source 순서는 ROS Jazzy → `deps/stack` (+ ONNX Runtime) → `.venv` → workspace overlay (있을 때만) 다.
 
 | export | 값 | 용도 |
 |------|-----|-----|
-| `RTC_DEPS_PREFIX` | `<rtc_ws>/deps/install` | aligator · fmt · mimalloc 격리 prefix |
+| `RTC_DEPS_PREFIX` | `<rtc_ws>/deps/stack` | 소스 빌드 의존성 prefix |
 | `CMAKE_PREFIX_PATH` · `LD_LIBRARY_PATH` · `PKG_CONFIG_PATH` | `$RTC_DEPS_PREFIX` 하위 + `/opt/onnxruntime` | 의존성 검색 |
 | `MUJOCO_DIR` · `mujoco_ROOT` | `/opt/mujoco-3.x.x` (자동 탐색) | `find_package(mujoco)` |
 | `COLCON_DEFAULTS_FILE` | `<repo>/.colcon/defaults.yaml` | cwd 와 무관하게 colcon 기본 옵션 적용 |
@@ -199,11 +199,11 @@ CLI 의 `--cmake-args` 는 defaults 의 `cmake-args` 목록에 덧붙지 않고 
 
 ```bash
 source setup_env.sh
-./build_deps.sh          # fmt 11.1.4 · mimalloc 2.1.7 · aligator 0.19.0 -> <rtc_ws>/deps/install/
+./build_deps.sh          # deps.repos -> <rtc_ws>/deps/stack/
 ./verify_isolation.sh    # install/ 의 ELF RPATH/ldd 누수 검사 (0 통과 · 1 누수)
 ```
 
-`build_deps.sh` 는 `deps/src` 가 비어 있으면 `vcs import` 를 자동으로 하고, RPATH 는 시스템 `/usr/local` 을 보지 않게 잡는다. 처음은 15~20분 (aligator 가 병목) 이고 job 수는 `build.sh` 와 같은 knob 을 쓴다. `verify_isolation.sh` 는 ROS · `deps/install` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖을 참조하면 누수로 본다.
+`build_deps.sh` 는 소스를 `deps.repos` 의 버전에 맞춰 받고 (고친 소스가 있으면 멈춘다) `build.sh` 와 같은 job 수로 빌드한다. 모든 C++ 패키지가 이 prefix 로 빌드되므로, 없거나 `deps.repos` 와 다르면 configure 가 멈춘다. ROS 의 pinocchio · coal 은 Python 만 쓴다. `verify_isolation.sh` 는 ROS · `deps/stack` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖을 참조하면 누수로 본다.
 
 ### rt_common.sh
 

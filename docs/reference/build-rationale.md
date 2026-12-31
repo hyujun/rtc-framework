@@ -46,5 +46,6 @@ systemd 253 미만은 scope 에 `OOMPolicy` 가 없어 OOM 이 나도 unit 의 `
 
 ## 의존성 조달과 CI
 
-- fmt · mimalloc · aligator 는 `repo_scripts/scripts/build_deps.sh` 가 `<rtc_ws>/deps/install` 로 소스 빌드한다. pinocchio · proxsuite 는 ROS distribution 의 apt 패키지만 쓰고 robotpkg fallback 은 두지 않는다 — 격리 계획이 ROS distribution 의 것을 전제한다.
+- fmt · mimalloc · coal · pinocchio · aligator 는 `repo_scripts/scripts/build_deps.sh` 가 `<rtc_ws>/deps/stack` 로 소스 빌드한다. aligator 만 소스 빌드하던 것을 coal · pinocchio 까지 넓힌 이유는 컴파일 옵션이다 — 셋과 워크스페이스는 Eigen 객체를 주고받으므로 옵션이 하나여야 하고, apt 판은 그 옵션을 고를 수 없다.
+- 라이브러리 이름의 접미사 `_rtc_<variant>` 는 apt 판과 SONAME 이 같아 한 process 에 섞이는 것을 막는다. proxsuite 는 헤더뿐이라 (소비하는 TU 의 옵션으로 컴파일된다) apt 의 것을 쓴다. robotpkg fallback 은 두지 않는다.
 - 빌드·테스트 CI 는 소요 시간 대비 효용이 낮다는 사용자 판단으로 제거했다.

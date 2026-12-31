@@ -67,6 +67,13 @@ if(BUILD_TESTING)
     TIMEOUT 60
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
+  # One build of the source dependencies for every C++ package: what makes
+  # build_deps.sh start over, and what makes rtc_deps.cmake stop a configure.
+  ament_add_test(test_build_deps
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_build_deps.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
   # ensure_venv must base the workspace .venv on the distro Python — a uv-managed
   # base hides the apt catkin_pkg and fails the first ament configure (rtc_base).
   ament_add_test(test_install_python

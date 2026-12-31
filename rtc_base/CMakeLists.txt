@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(rtc_base VERSION 5.19.0 LANGUAGES CXX)
 
+# Source-built dependencies: one build for every package (before find_package).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../repo_scripts/cmake/rtc_deps.cmake")
+
 # ── C++20 requirement (concepts, jthread, numbers, etc.) ──────────────────────
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
