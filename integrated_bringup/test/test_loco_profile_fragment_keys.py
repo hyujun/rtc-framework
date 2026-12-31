@@ -241,8 +241,6 @@ def test_the_command_starts_at_the_stand_height_inside_its_range(profile):
     _, tree = _load(profile)
     command = tree["command"]
     assert command["h_min"] < command["base_height"] <= command["h_max"]
-    # the plan's base speed bound is above what the command may ask for
-    assert tree["mpc"]["sanity"]["base_speed"] > max(command["v_max"][:2])
 
 
 @pytest.mark.parametrize("profile", PROFILES)

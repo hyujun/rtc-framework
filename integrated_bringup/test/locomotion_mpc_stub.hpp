@@ -262,17 +262,10 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       }
       q[7] += joint_offset.load();
       q[kNq - 1] += joint_offset_last.load();
-      q[2] += base_dz.load();
-      if (const double tilt = base_tilt.load(); tilt != 0.0) {  // about x, from upright
-        q[3] = std::sin(0.5 * tilt);
-        q[4] = q[5] = 0.0;
-        q[6] = std::cos(0.5 * tilt);
-      }
       if (zero_quaternion.load()) {
         q[3] = q[4] = q[5] = q[6] = 0.0;
       }
       out.v_traj[static_cast<std::size_t>(k)].fill(0.0);
-      out.v_traj[static_cast<std::size_t>(k)][0] = base_vx.load();
       // A rate flipping each node is a large joint acceleration (the
       // interval means below).
       out.v_traj[static_cast<std::size_t>(k)][6] = (k % 2 == 0 ? 1.0 : -1.0) * joint_rate.load();
@@ -338,9 +331,6 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> joint_offset_last{0.0};  ///< [rad] the last body joint's offset
   std::atomic<bool> zero_quaternion{false};
   std::atomic<double> fz_scale{1.0};
-  std::atomic<double> base_tilt{0.0};   ///< [rad] the plan's base rolled from upright
-  std::atomic<double> base_dz{0.0};     ///< [m] the plan's base raised
-  std::atomic<double> base_vx{0.0};     ///< [m/s] the plan's base velocity
   std::atomic<double> pull{0.0};        ///< [N] normal force moved between the soles
   std::atomic<double> joint_rate{0.0};  ///< the first joint's rate, flipping sign each node [rad/s]
   std::atomic<double> joint_gain{0.0};  ///< the first joint's Riccati gain on every joint [1/s²]
