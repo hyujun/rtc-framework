@@ -6,6 +6,7 @@
 // visible here (rtc_base ScopedNoMalloc sees Eigen only).
 
 #include "integrated_bringup/controllers/fingertip_force_guard.hpp"
+#include "rtc_base/testing/aligned_new_overrides.hpp"
 
 #include <gtest/gtest.h>
 
@@ -51,6 +52,9 @@ void operator delete(void* p, std::size_t) noexcept {
 void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(g_alloc_count.fetch_add(1, std::memory_order_relaxed),
+                               static_cast<void>(0));
 
 namespace {
 

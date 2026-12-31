@@ -9,6 +9,8 @@
 // binaries here link several .cpp files (add_tsid_gtest with stems in
 // CMakeLists.txt); a file that includes this header is registered as a binary
 // of its own, so each gets its own private copy of the overrides.
+#include "rtc_base/testing/aligned_new_overrides.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -77,6 +79,8 @@ inline void operator delete(void* p, std::size_t) noexcept {
 inline void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(rtc::tsid::test::AllocCounter::Record(), static_cast<void>(0));
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop

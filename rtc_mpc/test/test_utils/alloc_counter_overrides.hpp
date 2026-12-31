@@ -6,6 +6,7 @@
 ///        translation unit per test binary (it may share that TU with
 ///        rtc_base/testing/malloc_gate.hpp).
 
+#include "rtc_base/testing/aligned_new_overrides.hpp"
 #include "test_utils/alloc_counter.hpp"
 
 #include <cstdlib>
@@ -65,6 +66,9 @@ void operator delete[](void* p, std::size_t) noexcept {
   rtc::mpc::test_utils::AllocCounter::RecordFree();
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(rtc::mpc::test_utils::AllocCounter::RecordAlloc(),
+                               rtc::mpc::test_utils::AllocCounter::RecordFree());
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop

@@ -124,6 +124,10 @@ if(BUILD_TESTING)
   # Free-flyer fixtures (test/g1_fixture.hpp) look the public G1 URDF up
   # through ament at run time — robot_descriptions is a <test_depend> only.
   find_package(ament_index_cpp REQUIRED)
+  # rtc_base's never-installed test headers (test_depend only; rtc_base does not
+  # depend on rtc_tsid, so no cycle): the malloc gate and the aligned operator
+  # new overloads of the allocation counters.
+  find_package(rtc_base REQUIRED)
 
   # add_tsid_gtest(<target> [<stem>...]): one test binary linked to rtc_tsid and
   # given the Panda path (test/panda_fixture.hpp) and the fixture directory. Without stems it builds
@@ -144,6 +148,7 @@ if(BUILD_TESTING)
     list(TRANSFORM _stems APPEND .cpp)
     ament_add_gtest(${name} ${_stems} TIMEOUT ${_timeout})
     target_link_libraries(${name} rtc_tsid ament_index_cpp::ament_index_cpp)
+    rtc_base_add_test_includes(${name})
     target_compile_definitions(${name} PRIVATE
       RTC_PANDA_URDF_PATH="${RTC_PANDA_URDF_PATH}"
       RTC_TSID_TEST_URDF_DIR="${RTC_TSID_TEST_URDF_DIR}")
@@ -273,22 +278,16 @@ if(BUILD_TESTING)
 
   # RT-1 for the multi-frame Compute(): the C-level malloc gate, which sees
   # allocations made inside librtc_tsid / libpinocchio / ProxQP — an
-  # operator-new counter does not (Eigen has its own allocator). The gate is
-  # rtc_base's never-installed test header (test_depend only; rtc_base does
-  # not depend on rtc_tsid, so no cycle). It defines malloc in the executable,
-  # hence a binary of its own.
-  find_package(rtc_base REQUIRED)
+  # operator-new counter does not (Eigen has its own allocator). It defines
+  # malloc in the executable, hence a binary of its own.
   add_tsid_gtest(test_clik_multiframe_malloc)
-  rtc_base_add_test_includes(test_clik_multiframe_malloc)
 
   # RT-1 for QPSolverWrapper::Solve with clear_slack_duals (#1271) — same gate.
   add_tsid_gtest(test_qp_solver_wrapper_malloc)
-  rtc_base_add_test_includes(test_qp_solver_wrapper_malloc)
 
   # RT-1 for TSIDController::Compute on a free-flyer (assembly and τ recovery;
   # ProxQP's own allocations are recorded, not asserted) — same gate.
   add_tsid_gtest(test_tsid_compute_malloc)
-  rtc_base_add_test_includes(test_tsid_compute_malloc)
 
   # The two-frame CLIK against pink's recorded solutions of the same problems
   # (test/golden/clik_pink_reference.inc; recorded by gen_pink_reference.py,

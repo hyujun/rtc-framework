@@ -9,6 +9,7 @@
 // verdict untouched while failing the velocity one.
 
 #include "integrated_bringup/backends/joint_state_reorder.hpp"
+#include "rtc_base/testing/aligned_new_overrides.hpp"
 #include "rtc_controller_interface/device_readability.hpp"
 #include "rtc_controller_manager/device_state_cache.hpp"
 
@@ -74,6 +75,9 @@ void operator delete(void* p, std::size_t) noexcept {
 void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(g_alloc_count.fetch_add(1, std::memory_order_relaxed),
+                               static_cast<void>(0));
 
 namespace {
 

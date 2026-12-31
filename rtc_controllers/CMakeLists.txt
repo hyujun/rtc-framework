@@ -256,7 +256,10 @@ if(BUILD_TESTING)
   # source-tree-path idiom as the sibling-package includes above: ament's
   # symlink install ignores install(PATTERN EXCLUDE), so a test header placed
   # under include/ would ship.
-  set(rtc_controllers_test_include "${CMAKE_CURRENT_SOURCE_DIR}/test/include")
+  # rtc_base's dir comes along: testing/alloc_gate.hpp includes its aligned
+  # operator new overloads.
+  set(rtc_controllers_test_include
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/include" "${rtc_base_test_include}")
 
   ament_add_gtest(test_compliance_core test/test_compliance_core.cpp)
   target_link_libraries(test_compliance_core rtc_controllers)
