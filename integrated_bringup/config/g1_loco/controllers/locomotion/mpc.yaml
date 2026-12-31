@@ -33,9 +33,9 @@
 #                     the other riccati keys are the manager's (rtc_mpc
 #                     manager/mpc_solution_manager.hpp).
 #   sync              optional. Either mode: the RT tick writes the MPC state
-#                     every period_nodes · dt / tick ticks (whole, else
-#                     configure is refused), so each solve starts from a state
-#                     on a node. mode free_run — the real robot: the MPC
+#                     every period_nodes · dt (at least one tick), on the first
+#                     tick at or after each period, so each solve starts from
+#                     a state on a node or less than a tick after it. mode free_run — the real robot: the MPC
 #                     thread is a timer thread of its own. It wakes every
 #                     poll_period_s (at most the MPC period; absent = the
 #                     control tick) and solves a state it has not solved; the
