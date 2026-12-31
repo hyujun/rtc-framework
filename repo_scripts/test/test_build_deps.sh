@@ -247,6 +247,23 @@ EOF
   expect_eq "the linker names the reason" yes "$(out_has rtc_eigen_abi_align)"
 }
 
+test_the_overlay_alone_reaches_the_prefix() {
+  # launch 는 mimalloc 을 이름만으로 LD_PRELOAD 한다 — setup_env.sh 없이 install/setup.bash
+  # 만 source 한 셸에서도 찾아야 한다. ament 가 있는 셸 (colcon test) 에서만 잴 수 있다.
+  [[ -n "${AMENT_PREFIX_PATH:-}" ]] || return 0
+  local prefix="$TMP/install/repo_scripts" env_dir want got
+  want="$(cd "$REPO_DIR/../.." && pwd)/deps/stack/lib"
+  env_dir="$prefix/share/repo_scripts/environment"
+  cmake -S "$REPO_DIR/repo_scripts" -B "$TMP/build/repo_scripts" -DBUILD_TESTING=OFF \
+    -DCMAKE_INSTALL_PREFIX="$prefix" >"$TMP/deps.out" 2>&1
+  cmake --install "$TMP/build/repo_scripts" >/dev/null
+  # colcon 은 .dsv 를, ament 의 local_setup 은 .sh 를 읽는다.
+  expect_eq "dsv" "prepend-non-duplicate;LD_LIBRARY_PATH;$want" "$(cat "$env_dir/deps_library_path.dsv")"
+  # shellcheck disable=SC2016  # 자식 bash 가 펼친다
+  got="$(env -i PATH=/usr/bin:/bin bash -c 'source "$1/share/repo_scripts/local_setup.bash"; echo "$LD_LIBRARY_PATH"' _ "$prefix")"
+  expect_eq "local_setup" "$want" "$got"
+}
+
 test_every_cxx_package_goes_through_it() {
   # include 를 빠뜨린 새 패키지는 배포판의 pinocchio 를 다른 정렬로 섞는다.
   local f line count=0
@@ -273,6 +290,7 @@ test_cmake_uses_the_prefix_over_what_an_older_tree_cached
 test_cmake_refuses_a_missing_or_foreign_prefix
 test_cmake_refuses_an_upstream_of_another_variant
 test_units_of_different_alignment_do_not_link
+test_the_overlay_alone_reaches_the_prefix
 test_every_cxx_package_goes_through_it
 
 summary_and_exit test_build_deps.sh

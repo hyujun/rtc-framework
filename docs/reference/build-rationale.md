@@ -48,6 +48,6 @@ systemd 253 미만은 scope 에 `OOMPolicy` 가 없어 OOM 이 나도 unit 의 `
 
 - fmt · mimalloc · coal · pinocchio · aligator 는 `repo_scripts/scripts/build_deps.sh` 가 `<rtc_ws>/deps/stack` 로 소스 빌드한다. aligator 만 소스 빌드하던 것을 coal · pinocchio 까지 넓힌 이유는 컴파일 옵션이다 — 셋과 워크스페이스는 Eigen 객체를 주고받으므로 옵션이 하나여야 하고, apt 판은 그 옵션을 고를 수 없다.
 - 라이브러리 이름의 접미사 `_rtc_<variant>` 는 apt 판과 SONAME 이 같아 한 process 에 섞이는 것을 막는다. proxsuite 는 헤더뿐이라 (소비하는 TU 의 옵션으로 컴파일된다) apt 의 것을 쓴다. robotpkg fallback 은 두지 않는다.
-- x86_64 의 기본 variant `avx2` 는 `-march=x86-64-v3 -mno-fma -ffp-contract=off` 다. AVX2 는 MPC solve 를 줄인다 (수치는 #1370). FMA 를 더하면 중앙값이 조금 더 줄지만 답이 실행마다 바뀌었다: AVX2 와 함께 켜면 같은 process 가 같은 문제를 두 번 풀어도 결과가 갈리고 실패하는 테스트의 집합이 매번 달라졌으며, `-mno-fma` 로 사라졌다. Eigen 이 대입의 앞부분을 scalar 로, 나머지를 packet 으로 계산하고 그 경계가 버퍼 주소에 달려 있어 packet 쪽만 융합되기 때문으로 본다 (연산 단위로 추적하지는 않았다).
+- 기본 variant `avx2` (CPU 가 x86-64-v3 를 지원할 때, 아니면 `base`) 는 `-march=x86-64-v3 -mno-fma -ffp-contract=off` 다. AVX2 는 MPC solve 를 줄인다 (수치는 #1370). FMA 를 더하면 중앙값이 조금 더 줄지만 답이 실행마다 바뀌었다: AVX2 와 함께 켜면 같은 process 가 같은 문제를 두 번 풀어도 결과가 갈리고 실패하는 테스트의 집합이 매번 달라졌으며, `-mno-fma` 로 사라졌다. Eigen 이 대입의 앞부분을 scalar 로, 나머지를 packet 으로 계산하고 그 경계가 버퍼 주소에 달려 있어 packet 쪽만 융합되기 때문으로 본다 (연산 단위로 추적하지는 않았다).
 - 섞인 빌드는 컴파일 · 링크를 통과하고 실행 중에 깨지므로 (AVX 는 Eigen 고정 크기 타입의 정렬을 16 → 32 로 바꾼다) 길마다 막는다: 패키지 사이는 configure 의 variant 대조, 한 바이너리 안은 링커 (`repo_scripts/cmake/rtc_eigen_abi.h`), shared library 는 SONAME, 없는 CPU 는 `-z x86-64-v3` 표식을 읽은 loader 가 막는다.
 - 빌드·테스트 CI 는 소요 시간 대비 효용이 낮다는 사용자 판단으로 제거했다.

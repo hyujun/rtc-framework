@@ -657,6 +657,19 @@ deps_repo_field() {
   ' "$1"
 }
 
+# deps_stack_problem <deps/stack> <deps.repos> — 이 prefix 로 패키지를 빌드할 수 없는
+# 이유. 쓸 수 있으면 아무것도 쓰지 않는다. rtc_deps.cmake 가 configure 에서 하는 판정과 같다.
+deps_stack_problem() {
+  local stamp="$1/rtc_deps_stamp.cmake" sha
+  if [[ ! -f "$stamp" ]]; then
+    echo "missing or incomplete (no ${stamp})"
+    return
+  fi
+  sha="$(sha256sum "$2" | cut -d' ' -f1)"
+  grep -qF "set(RTC_DEPS_REPOS_SHA256 \"${sha}\")" "$stamp" \
+    || echo "built from another deps.repos than this checkout's"
+}
+
 # ── 빌드 병렬도 (build.sh / setup_env.sh / build_deps.sh 공유) ───────────────
 # colcon 의 병렬도는 두 층이다: 동시에 빌드하는 패키지 수 (--parallel-workers) 와
 # 패키지 안의 make job 수. colcon-cmake 는 MAKEFLAGS 에 -j/-l 이 없으면

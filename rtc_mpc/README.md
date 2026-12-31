@@ -93,7 +93,6 @@ CSV 는 MPC tick 마다 한 행이고 CM RT loop 와 같은 8열 스키마다: `
 | 증상 | 원인 | 조치 |
 |---|---|---|
 | `contact_rich` solve 테스트가 `free(): invalid pointer` 로 죽는다 | pinocchio/aligator ABI 경계에서 mimalloc 이 할당한 것을 glibc 가 해제한다 (Pinocchio 4.x) | `CMakeLists.txt` 가 aligator solve gtest 마다 `LD_PRELOAD` 로 mimalloc 을 건다. 이 설정을 끄거나 gtest 바이너리를 직접 실행하지 않고 `colcon test` 로 돌린다 |
-| mimalloc 을 못 찾는다는 configure 경고 | `deps/stack/lib` 에 없다 | `repo_scripts/scripts/build_deps.sh` 로 deps 를 다시 빌드한다 |
 | Debug 빌드에서 proxsuite assert | all-zero C assert 가 Debug 에서 표면화 | 이 패키지의 coverage·측정은 Release 로 한다 ([testing-rationale.md](../docs/reference/testing-rationale.md) §Coverage 함정) |
 
 ## 더 읽기

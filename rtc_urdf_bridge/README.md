@@ -21,6 +21,7 @@ YAML → PinocchioModelBuilder → UrdfAnalyzer (파싱 · 토폴로지)
 빌드는 [루트 README](../README.md#빠른-시작) 를 따른다. 소비 패키지에서:
 
 ```cmake
+include(<rtc-framework>/repo_scripts/cmake/rtc_deps.cmake)   # 첫 find_package 앞에
 find_package(rtc_urdf_bridge REQUIRED)
 ament_target_dependencies(my_target rtc_urdf_bridge)   # package.xml 에 <depend>rtc_urdf_bridge</depend>
 ```

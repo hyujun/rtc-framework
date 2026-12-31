@@ -26,13 +26,12 @@ CI ([docs-validate](.github/workflows/docs-validate.yml)) 는 문서 · 생성�
 
 ## 빠른 시작
 
-sim 하나를 띄우기까지 — 클론 → 설치 → 빌드 → 실행.
+sim 하나를 띄우기까지 — 클론 → 설치 (빌드 포함) → 실행.
 
 ```bash
 git clone --recursive https://github.com/hyujun/rtc-framework.git ~/ros2_ws/rtc_ws/src/rtc-framework
 cd ~/ros2_ws/rtc_ws/src/rtc-framework
 ./install.sh sim
-./build.sh sim
 source ~/ros2_ws/rtc_ws/src/rtc-framework/repo_scripts/scripts/setup_env.sh
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py
 ```
@@ -53,19 +52,20 @@ git submodule update --init --recursive
 ./install.sh sim          # 시뮬레이션 (MuJoCo 포함, RT 권한 없음)
 ./install.sh robot        # 실제 로봇 (UR 드라이버, MuJoCo 제외)
 ./install.sh full         # 전부
-./install.sh robot --rt   # 실기 PC 의 RT 설정까지 (GRUB · CPU shield · IRQ · 권한)
+./install.sh robot --all  # 실기 PC 의 RT 설정까지 (GRUB · CPU shield · IRQ · 권한). 설치된 PC 에 RT 설정만: --rt
 ```
 
-apt · rosdep 에 없는 의존성 (ONNX Runtime · MuJoCo · MPC 라이브러리) 은 `install.sh` 가 핀 버전으로 설치한다 — 버전과 경로는 [install_deps.sh](repo_scripts/scripts/lib/install_deps.sh) · [build_deps.sh](repo_scripts/scripts/build_deps.sh) 가 갖는다.
+ONNX Runtime · MuJoCo 는 `install.sh` 가 핀 버전으로 받고 ([install_deps.sh](repo_scripts/scripts/lib/install_deps.sh)), MPC 라이브러리 (pinocchio · coal · aligator 등) 는 [deps.repos](deps.repos) 의 버전을 소스 빌드한다. C++ 는 apt 의 pinocchio · coal 을 쓰지 않는다.
 
-표준 `rosdep` → `colcon` 흐름도 된다. MPC 라이브러리를 먼저 빌드하고, job 수를 직접 준다:
+표준 `rosdep` → `colcon` 흐름도 된다 (MuJoCo · ONNX Runtime · `.venv` 는 따로 설치한다):
 
 ```bash
 cd ~/ros2_ws/rtc_ws
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro=jazzy -y
 src/rtc-framework/repo_scripts/scripts/build_deps.sh
-MAKEFLAGS=-j6 colcon build --symlink-install --parallel-workers 1 --cmake-args -DBUILD_TESTING=ON
+source src/rtc-framework/repo_scripts/scripts/setup_env.sh
+colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DPython3_EXECUTABLE=/usr/bin/python3
 ```
 
 ### 빌드
@@ -88,21 +88,30 @@ MAKEFLAGS=-j6 colcon build --symlink-install --parallel-workers 1 --cmake-args -
 - 다른 저장소와 한 workspace 를 쓸 때: [repo_scripts/README.md](repo_scripts/README.md) "workspace 에 다른 저장소가 함께 있을 때"
 - 테스트는 `--tests` 로 빌드한 뒤 돌린다. 그러지 않으면 실패가 아니라 테스트 0개가 보고된다 — 명령은 [docs/testing.md](docs/testing.md)
 
+### 업데이트
+
+`git pull` 뒤 `./build.sh <모드>` 를 돌린다. `build.sh` 가 `source-built dependencies are …` 로 멈추면 실행 중인 stack 을 끄고 의존성부터 다시 빌드한다 (새 버전을 받을 때 GitHub 접속이 필요하다):
+
+```bash
+./repo_scripts/scripts/build_deps.sh && ./build.sh sim
+```
+
 ### Python 의존성 sync
 
 `install.sh` 가 `uv` 로 `.venv` 를 만들고 `requirements.lock` 과 정확히 맞춘다. ROS 2 Python (`rclpy` 등) 은 `--system-site-packages` 로 시스템 것을 쓴다.
 
 ```bash
+# repo root 에서. .venv 는 workspace root 에 있다
 uv pip compile requirements.in --universal --generate-hashes -o requirements.lock   # 의존성을 바꿨을 때 (기존 lock 위에 in-place)
-uv venv --python /usr/bin/python3.12 --system-site-packages .venv       # 새 머신 (install.sh 가 한다)
-source .venv/bin/activate && uv pip sync requirements.lock
+uv venv --python /usr/bin/python3.12 --system-site-packages ../../.venv   # 새 머신 (install.sh 가 한다)
+source ../../.venv/bin/activate && uv pip sync requirements.lock
 ```
 
 venv 의 base 는 배포판 python **경로**로 고정한다 — `--python 3.12` 로 만들면 uv-managed python 이 잡혀 apt 의 `catkin_pkg` 를 못 본다 (아래 문제 해결).
 
 ### 실행
 
-새 쉘마다 `setup_env.sh` 를 먼저 source 한다 — `install/setup.bash` 만으로는 의존성 경로가 빠져 컨트롤러가 configure 에서 거부된다 (`libmimalloc … cannot be preloaded`, URDF `XML 파싱 실패`).
+새 쉘마다 `setup_env.sh` 를 먼저 source 한다 — `install/setup.bash` 에 더해 `.venv` 와 colcon 기본값까지 켠다.
 
 ```bash
 source ~/ros2_ws/rtc_ws/src/rtc-framework/repo_scripts/scripts/setup_env.sh
@@ -205,7 +214,7 @@ PID=$(pidof -s integrated_rt_controller) && ps -eLo pid,tid,cls,rtprio,psr,comm 
 | 증상 | 원인 | 조치 |
 |---|---|---|
 | `robot_descriptions` mesh 로드 실패 | submodule 이 비어 있다 | `git submodule update --init --recursive` |
-| `…so.<옛 버전>: cannot open shared object` · `No rule to make target '…so.<옛 버전>'` | `install.sh` 재실행이 apt 패키지를 올렸다 (되돌릴 수 없다, 같은 PC 의 다른 프로젝트도 영향) | `colcon build --cmake-force-configure --cmake-args -DBUILD_TESTING=ON` 로 전체를 다시 구성 · 빌드 |
+| `…so.<옛 버전>: cannot open shared object` · `No rule to make target '…so.<옛 버전>'` | apt 패키지가 올라갔다 (`install.sh` 재실행 포함) | `rm build/*/CMakeCache.txt` (workspace root) 뒤 `./build.sh`. `deps/stack` 의 라이브러리가 그러면 `deps/build` 를 지우고 `build_deps.sh` 부터 |
 | configure 가 `No module named 'catkin_pkg'` | CMake 가 venv 나 uv-managed python 을 잡았다 | `./build.sh` 를 쓰거나 [repo_scripts/README.md](repo_scripts/README.md) 의 plain colcon 형태를 따른다 |
 | `colcon test` 가 테스트 0개 | 테스트를 빌드하지 않았다 | `./build.sh --tests -p <pkg>` 후 다시 |
 | repo 안에 `build/` · `install/` · `log/` 가 생겼다 | workspace root 가 아닌 곳에서 `colcon` 을 쳤다 | 지우고 workspace root 에서 다시 |

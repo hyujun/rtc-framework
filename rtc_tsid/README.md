@@ -20,7 +20,7 @@ rtc::tsid::TSIDController::Compute(...)
 
 ## 빠른 시작
 
-빌드·테스트는 [루트 README](../README.md#빠른-시작) 를 따른다. 이 패키지만 빌드하려면 다음과 같다 (ProxSuite 는 `install.sh` 가 설치한다).
+빌드·테스트는 [루트 README](../README.md#빠른-시작) 를 따른다. 이 패키지만 빌드하려면:
 
 ```bash
 ./build.sh --tests -p rtc_tsid
@@ -29,6 +29,7 @@ rtc::tsid::TSIDController::Compute(...)
 다른 패키지에서 쓰려면:
 
 ```cmake
+include(<rtc-framework>/repo_scripts/cmake/rtc_deps.cmake)
 find_package(rtc_tsid REQUIRED)
 ament_target_dependencies(my_target rtc_tsid)
 ```

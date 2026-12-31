@@ -1,0 +1,4 @@
+# deps_library_path.sh — the source-built dependencies' lib directory (build_deps.sh)
+# on the loader path of every shell that sources install/setup.bash. Linked libraries
+# are found by RPATH; the launch files' LD_PRELOAD=libmimalloc.so.2 is found only here.
+ament_prepend_unique_value LD_LIBRARY_PATH "@RTC_DEPS_LIB_DIR@"

@@ -29,7 +29,7 @@
 - **ARCH-1 ~ ARCH-7** — robot-agnostic·의존 방향·interface·QoS. 탐지 패턴은 `.claude/hooks/verify-changes.sh` 가 갖는다 (RT 와 반대 방향)
 - **PROC · NUM · AP** — 프로세스·수치·재발 패턴. 다음 셋은 여기에도 적는다:
   - 기존 test assertion 을 통과시키려고 **약화하지 않는다** — 새 코드를 고친다. test 가 틀렸거나 spec 이 바뀌었으면 착수 전 E-6, 별도 commit + 근거 (PROC-6)
-  - `rtc_base` / `rtc_msgs` 를 고치면 전체 빌드·테스트 (PROC-3)
+  - `rtc_base` / `rtc_msgs` · 공유 빌드 파일을 고치면 전체 빌드·테스트 (PROC-3)
   - E-STOP 경로 · safety publisher · lifecycle 콜백 수정은 착수 전 E-8, 끝나면 security review (§5.5)
 - 새 utility 를 쓰기 전에 기존 `rtc_*` 에서 유사 기능을 찾는다 — 맞지 않으면 fork 대신 일반화 ([design-principles.md](agent_docs/design-principles.md) P5)
 
@@ -45,7 +45,7 @@
 Edit·Build·Test 단계의 최소 집합이다. **Stop hook 이 없는 도구에서는 전부 직접 수행한다** (Claude Code 의 hook 이 대신하는 범위: hook 헤더).
 
 - **포매팅** — 변경한 파일에 C/C++ 는 `clang-format`, Python 은 `ruff format` + `ruff check` (설정은 루트)
-- **빌드·테스트** — 변경한 패키지를 빌드 (`--tests` 필수)·테스트한다 (§9). `rtc_base`/`rtc_msgs` 는 전체 downstream (PROC-3), 다른 패키지의 헤더를 바꿨으면 그것으로 컴파일하는 패키지도 (PROC-2)
+- **빌드·테스트** — 변경한 패키지를 빌드 (`--tests` 필수)·테스트한다 (§9). PROC-3 대상은 전체, 다른 패키지의 헤더를 바꿨으면 그것으로 컴파일하는 패키지도 (PROC-2)
 - **문서·메타데이터** — 고친 `.md` 는 `python3 repo_scripts/scripts/validate_docs.py --files <파일들>`; 고친 YAML 의 parse·default·범위·단위; public header 의 Doxygen; public surface 변경 시 README; `CMakeLists.txt`·`package.xml` 동기화 (PROC-1)
 - **여러 commit 의 브랜치** — commit 마다 전체를 반복하지 않는다. 각 commit 은 자기가 고친 패키지의 빌드·테스트를 통과하거나 동등성 (주석·기계적 rename) 을 보인다 (PROC-6 commit 쌍의 앞 commit 은 예외). 전체 집합은 **최종 HEAD 에서**, turn 종료와 push 전에 돌리고 그 뒤 고치면 다시 돌린다
 - CI 는 `docs-validate` 하나이고 ROS 없이 도는 검사만 한다 — **패키지 빌드·테스트·포매팅의 게이트는 위 로컬 검증뿐이다**

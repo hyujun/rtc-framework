@@ -50,7 +50,7 @@ colcon test --packages-select <pkg> --ctest-args -R '^(<test 타깃들>)$'      
 
 부모 commit 대 변경처럼 바이너리가 다른 두 arm 을 sim 으로 비교할 때는 대조 arm 을 **overlay workspace** 로 세운다.
 
-1. `git archive <sha> | tar -x` 로 별도 workspace 의 `src` 에 풀고, 본 workspace 환경을 source 한 채 그 workspace root 에서 바뀐 패키지와 그것을 정적으로 링크하는 패키지를 함께 빌드한다 (두 arm 의 빌드 타입을 맞춘다)
+1. `git archive <sha> | tar -x` 로 별도 workspace 에 풀고, 본 workspace 환경을 source 한 채 그 workspace root 에서 바뀐 패키지와 그것을 정적으로 링크하는 패키지를 함께 빌드한다 (두 arm 의 빌드 타입을 맞춘다). `src/<repo dir>/` 아래에 풀고, `deps.repos` 가 같으면 `<overlay>/deps` 를 본 workspace 의 `deps` 로 symlink 한다 — **그 링크로 `build_deps.sh` 를 돌리지 않는다** (본 workspace 의 `deps/stack` 을 지운다). 다르면 overlay 에서 따로 빌드한다
 2. 로그 루트는 `COLCON_PREFIX_PATH` 첫 항목의 parent 로 정해지므로 overlay 를 source 하면 세션이 overlay 쪽 `logging_data` 로 간다 — overlay workspace 에 본 workspace `logging_data` 로 가는 symlink 를 먼저 만든다
 3. run 마다 overlay 의 `install/local_setup.bash` 를 source 하고, 드라이버가 `ros2 pkg prefix <pkg>` 로 overlay 인지 검사한다
 4. batch 전에 두 arm 의 실행 파일 해시가 **다른지** 확인한다 (본 workspace 의 설치본은 build 트리로의 symlink 라 `find -type f` 로는 안 잡힌다)

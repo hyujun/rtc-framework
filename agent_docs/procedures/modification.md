@@ -57,11 +57,17 @@ group 이름은 config YAML 밖에도 박혀 있어서 `devices:` 만 고치면 
 
 새 `<pkg>/package.xml` 디렉토리를 추가하면 [repo_scripts/scripts/lib/rt_common.sh](../../repo_scripts/scripts/lib/rt_common.sh) 의 `get_base_packages()` (또는 `get_robot_packages()`) 에 패키지를 넣는다. `build.sh` / `install.sh` 가 이 목록을 `--packages-select` (비전이) 로 소비하므로, 누락하면 이 패키지에 의존하는 downstream 의 클린 `./build.sh` 가 `find_package(<pkg>)` 에서 실패한다. README 패키지 표와 [architecture.md](../architecture.md) dependency graph 는 아래 절의 문서 동기화를 따른다.
 
+## Updating a Source-built Dependency
+
+1. [deps.repos](../../deps.repos) 의 버전을 고친다. 새 라이브러리면 `build_deps.sh` 의 `DEPS` · `build_one` 과 `rtc_deps.cmake` 의 `foreach` 목록에도 넣는다.
+2. 이 workspace 의 stack · sim 을 끄고 `build_deps.sh` 를 돌린다 (`deps/stack` 을 새로 만든다).
+3. 전체를 빌드·테스트한다 (PROC-3).
+
 ## Updating an Existing Package
 
 동기화 대상 (Tests · CMakeLists.txt · package.xml · YAML config · Doc) 은 [modification-guide.md](../modification-guide.md) §Updating an Existing Package 가 갖는다. 사례:
 
-- **package.xml 예외** — rosdep 이 못 푸는 source-install 의존 (`rtc_mpc` 의 `aligator`·`fmt` 등) 은 `<depend>` 가 아니라 `repo_scripts/cmake/rtc_deps.cmake` 가 찾는다 — C++ 패키지는 `project()` 바로 뒤, 첫 `find_package` 앞에서 그 파일을 include 한다. `ament_python` 은 jazzy rosdep DB 에 없으므로 `<buildtool_depend>` 로 선언하지 않는다.
+- **package.xml 예외** — rosdep 이 못 푸는 source-install 의존 (`rtc_mpc` 의 `aligator`·`fmt` 등) 은 `<depend>` 가 아니라 `repo_scripts/cmake/rtc_deps.cmake` 가 찾는다 (include 위치: modification-guide.md §Adding a New Package). `ament_python` 은 jazzy rosdep DB 에 없으므로 `<buildtool_depend>` 로 선언하지 않는다.
 - **CMakeLists.txt** — source / install / `find_package` / `ament_add_gtest` / `rosidl_generate_interfaces` 를 맞춰 본다.
 - **robot-specific YAML 값** 은 `integrated_bringup/config/<robot>/...` 에 둔다.
 
@@ -73,7 +79,7 @@ colcon test --packages-select <package> [<deps>...] --event-handlers console_dir
 colcon test-result --verbose
 ```
 
-`colcon` 은 colcon workspace root (`~/ros2_ws/rtc_ws`) 에서 실행한다 ([AGENTS.md](../../AGENTS.md) §9.1). `rtc_base` / `rtc_msgs` 를 바꿨으면 downstream 전체를 빌드·테스트한다 (PROC-3).
+`colcon` 은 colcon workspace root (`~/ros2_ws/rtc_ws`) 에서 실행한다 ([AGENTS.md](../../AGENTS.md) §9.1). PROC-3 대상을 바꿨으면 전체를 빌드·테스트한다.
 
 결과를 읽는 명령 (판정 기준은 [testing-debug.md](../testing-debug.md) §Test 측정):
 

@@ -422,6 +422,32 @@ test_build_propagates_colcon_failure() {
   expect_eq "colcon rc 3 -> build.sh fails" 1 "$(run_build STUB_COLCON_RC=3 --)"
 }
 
+# ── 소스 빌드 의존성 (deps/stack) ───────────────────────────────────────────
+# rtc_deps.cmake 를 include 하는 패키지는 deps/stack 없이 configure 되지 않는다. 그것을
+# colcon 이 알아내면 -c 가 이미 설치본을 지운 뒤다 — build.sh 가 먼저 멈춰야 한다.
+test_build_refuses_missing_or_outdated_deps_before_cleaning() {
+  local stamp="$FAKE_WS/deps/stack/rtc_deps_stamp.cmake" sha
+  mkdir -p "$FAKE_REPO/pkg_b" "$FAKE_WS/install" "$(dirname "$stamp")"
+  touch "$FAKE_WS/install/keep"
+  rm -f "$stamp"
+  expect_eq "no package needs them: rc" 0 "$(run_build --)"
+
+  echo 'include("../repo_scripts/cmake/rtc_deps.cmake")' >"$FAKE_REPO/pkg_b/CMakeLists.txt"
+  expect_eq "missing: rc" 1 "$(run_build -- -c)"
+  expect_eq "missing: names the command" 1 "$(grep -c "build_deps.sh" "$TMP/build.out")"
+  expect_eq "missing: install kept" yes "$([[ -e "$FAKE_WS/install/keep" ]] && echo yes || echo no)"
+  if [[ -e "$COLCON_LOG" ]]; then fail "[missing deps] colcon was invoked"; else pass; fi
+
+  echo 'set(RTC_DEPS_REPOS_SHA256 "of-another-file")' >"$stamp"
+  expect_eq "outdated: rc" 1 "$(run_build -- -c)"
+  expect_eq "outdated: install kept" yes "$([[ -e "$FAKE_WS/install/keep" ]] && echo yes || echo no)"
+
+  sha="$(sha256sum "$FAKE_REPO/deps.repos" | cut -d' ' -f1)"
+  echo "set(RTC_DEPS_REPOS_SHA256 \"$sha\")" >"$stamp"
+  expect_eq "current: rc" 0 "$(run_build -- -c)"
+  rm -rf -- "$FAKE_WS/install" "$FAKE_WS/deps/stack" "$FAKE_REPO/pkg_b"
+}
+
 # ── 지운 소스 파일의 install 링크 ──────────────────────────────────────────
 # colcon --symlink-install 은 소스에서 지운 파일의 링크를 install 에 남기고, 다시
 # 빌드해도 지우지 않는다 (2026-10-12: 지운 config 둘의 링크가 share 를 훑는 테스트를
@@ -977,6 +1003,7 @@ test_build_jobs_flag_sets_make_jobs_not_workers
 test_build_knob_precedence
 test_build_rejects_bad_jobs_before_colcon
 test_build_propagates_colcon_failure
+test_build_refuses_missing_or_outdated_deps_before_cleaning
 test_build_removes_install_links_whose_source_file_is_gone
 test_build_leaves_install_links_alone_when_the_build_fails_or_copies
 test_prune_matches_the_source_root_through_a_symlinked_checkout

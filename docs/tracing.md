@@ -15,14 +15,14 @@ CSV timing log 는 tick 의 총 시간만 알려 준다. 어느 thread 가 어�
 ## 한눈에 시작
 
 ```bash
-./install.sh --tracing                                                  # 1회: 도구·커널 모듈 설치
+./install.sh --tracing                                                  # 1회: 전체 설치 + 도구·커널 모듈
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py enable_tracing:=true   # 캡처 (Ctrl+C 로 종료)
 ./repo_scripts/scripts/timeline.sh                                      # 최신 trace → trace.json, 그 뒤 ui.perfetto.dev 에 drag-drop
 ```
 
 ## 설치·권한
 
-`./install.sh --tracing` 이 필요한 패키지 (lttng-tools, lttng-modules-dkms, babeltrace2, python3-bt2, ros2trace 등) 를 설치한다. 목록의 SSoT 는 `repo_scripts/scripts/lib/install_dev.sh` 의 `install_tracing_tools` 다. 그룹 멤버십만 필요하면 다음을 실행하고, 적용은 logout/login 또는 `newgrp tracing`.
+`./install.sh --tracing` 이 필요한 패키지 (lttng-tools, lttng-modules-dkms, babeltrace2, python3-bt2, ros2trace 등) 를 설치한다. 옵션 하나만 줘도 전체 설치와 빌드가 함께 돈다 — 이미 설치된 PC 는 자기 모드와 `--skip-build` 를 함께 준다 (`./install.sh sim --tracing --skip-mpc --skip-build`). 목록의 SSoT 는 `repo_scripts/scripts/lib/install_dev.sh` 의 `install_tracing_tools` 다. 그룹 멤버십만 필요하면 다음을 실행하고, 적용은 logout/login 또는 `newgrp tracing`.
 
 ```bash
 sudo usermod -a -G tracing "$USER"
@@ -70,7 +70,7 @@ ros2_tracing 은 rclcpp 콜백만 본다. RT 제어 루프와 그 안의 WBC sub
 
 ```bash
 ./build.sh sim --tracing                      # liblttng-ust-dev 필요 (install.sh --tracing 이 설치)
-colcon build --cmake-args -DRTC_ENABLE_TRACING=ON   # 직접 빌드할 때 (colcon 은 ws root 에서)
+colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DRTC_ENABLE_TRACING=ON   # 직접 빌드할 때 (colcon 은 ws root 에서)
 ```
 
 빌드 후 `enable_tracing:=true` 로 캡처하면 `timeline.sh` 가 span 을 스레드 레인의 **중첩 flame 스택**으로 그린다. 계측된 주기 스레드는 다음과 같다.

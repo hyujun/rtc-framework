@@ -44,7 +44,7 @@
 
 ## 빠른 시작
 
-빌드와 환경 설정은 [루트 README](../README.md#빠른-시작) 를 따릅니다. 빌드한 터미널에서 sim 을 띄웁니다.
+빌드와 환경 설정은 [루트 README](../README.md#빠른-시작) 를 따릅니다. `setup_env.sh` 를 source 한 터미널에서 sim 을 띄웁니다.
 
 ```bash
 ros2 launch integrated_bringup sim_ur5e_p1a.launch.py

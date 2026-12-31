@@ -15,6 +15,7 @@
 빌드는 [루트 README](../README.md#빠른-시작) 를 따른다. 소비하는 패키지의 `CMakeLists.txt`:
 
 ```cmake
+include(<rtc-framework>/repo_scripts/cmake/rtc_deps.cmake)   # 첫 find_package 앞: 같은 옵션으로 컴파일
 find_package(rtc_controller_interface REQUIRED)
 ament_target_dependencies(my_bindings rtc_controller_interface)
 ```

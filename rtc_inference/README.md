@@ -127,4 +127,4 @@ ros2 run rtc_inference rtc_inference_check policy.onnx --input obs:1x34
 
 ## 의존성
 
-[package.xml](package.xml) · `rtc_base` · `libonnxruntime-dev` (선택) · C++20 · MIT ([LICENSE](../LICENSE))
+[package.xml](package.xml) · `rtc_base` · ONNX Runtime (선택, `install.sh` 가 설치) · C++20 · MIT ([LICENSE](../LICENSE))

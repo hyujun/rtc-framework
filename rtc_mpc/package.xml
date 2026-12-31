@@ -20,8 +20,7 @@
   <depend>eigen</depend>
   <depend>yaml-cpp</depend>
   <depend>pinocchio</depend>
-  <!-- aligator: source-installed to /usr/local; linked via CMake, not rosdep -->
-  <!-- fmt: source-built 11.1.4 at /usr/local; linked via CMake hint, not rosdep -->
+  <!-- aligator, fmt: source-built in deps/stack (deps.repos); found by rtc_deps.cmake, not rosdep -->
   <!-- mimalloc: transitive via aligator; linked implicitly -->
 
 
