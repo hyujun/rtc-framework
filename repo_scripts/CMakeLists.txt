@@ -46,6 +46,14 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}/lib
 )
 
+# install/setup.bash puts <rtc_ws>/deps/stack/lib on LD_LIBRARY_PATH. colcon reads
+# the .dsv ament writes from this description, ament's own local_setup the .sh.
+get_filename_component(RTC_DEPS_LIB_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../deps/stack/lib" ABSOLUTE)
+set(AMENT_CMAKE_ENVIRONMENT_HOOKS_DESC_deps_library_path
+  "prepend-non-duplicate;LD_LIBRARY_PATH;${RTC_DEPS_LIB_DIR}")
+ament_environment_hooks(cmake/deps_library_path.sh.in)
+
 if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)
   # About 40 s alone on a desktop; other packages' tests run beside it.

@@ -273,6 +273,18 @@ else
   esac
 fi
 
+# ── Source-built dependencies ──────────────────────────────────────────────────
+# Every C++ package stops its configure without them (rtc_deps.cmake). Refused here,
+# before -c deletes the install tree. Not built from here: it needs the network and
+# removes the libraries a running stack has loaded.
+for _pkg in "${PACKAGES[@]}"; do
+  if grep -qs 'rtc_deps\.cmake' "${_SCRIPT_DIR_BUILD}/${_pkg}/CMakeLists.txt"; then
+    _problem="$(deps_stack_problem "${WORKSPACE}/deps/stack" "${_SCRIPT_DIR_BUILD}/deps.repos")"
+    [[ -z "$_problem" ]] || error "The source-built dependencies are ${_problem}. Stop any running stack, run ./repo_scripts/scripts/build_deps.sh, then build again."
+    break
+  fi
+done
+
 # ── CPU shield auto-release (빌드 전 격리 해제) ────────────────────────────────
 auto_release_cpu_shield "${_SCRIPT_DIR_BUILD}/repo_scripts/scripts/cpu_shield.sh"
 
