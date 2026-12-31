@@ -104,26 +104,26 @@ void LocomotionController::BuildMpc(const YAML::Node& cfg) {
     Fail("kinodynamic.horizon_nodes must be in [1, " + std::to_string(mpc::kMaxHorizon) +
          "] and dt > 0");
   }
-  // The tick counts: the RT tick writes every solve's state on its grid, so
-  // the MPC period in ticks must be whole (either mode); the lock-step's
-  // delivery lies within it (header). Whether this CM is a simulation's is the
-  // node's to say (on_configure).
+  // The tick counts: the RT tick writes solve k's state on the first tick at
+  // or after k periods (MpcGridTick, either mode), so the period need not be
+  // whole ticks but spans at least one; the lock-step's delivery lies within
+  // the shortest trigger interval (header). Whether this CM is a simulation's
+  // is the node's to say (on_configure).
   mpc_lockstep_ = cfg_.mpc.lockstep;
   mpc_delivery_ticks_ = 0;
   mpc_wait_timeout_ns_ = 0;
-  const double period_ticks =
-      static_cast<double>(cfg_.mpc.period_nodes) * mpc_dt_ * 1e9 / static_cast<double>(tick_dt_ns_);
-  const double whole = std::round(period_ticks);
-  if (!(whole >= 1.0) || std::abs(period_ticks - whole) > 1e-6) {
-    Fail("mpc.period_nodes * dt must be a whole number of control ticks (" +
-         std::to_string(period_ticks) + "): the RT tick writes each solve's state on that grid");
+  const double period_ns = static_cast<double>(cfg_.mpc.period_nodes) * mpc_dt_ * 1e9;
+  if (!(std::isfinite(period_ns) && period_ns < 9.0e18) || std::llround(period_ns) < tick_dt_ns_) {
+    Fail("mpc.period_nodes * dt must be at least one control tick (" +
+         std::to_string(period_ns / static_cast<double>(tick_dt_ns_)) + " ticks)");
   }
-  mpc_grid_ticks_ = static_cast<std::int64_t>(whole);
+  mpc_period_ns_ = std::llround(period_ns);
+  mpc_grid_ticks_ = mpc_period_ns_ / tick_dt_ns_;
   if (mpc_lockstep_) {
     mpc_delivery_ticks_ = cfg_.mpc.delivery_ticks == 0 ? mpc_grid_ticks_ : cfg_.mpc.delivery_ticks;
     if (mpc_delivery_ticks_ < 1 || mpc_delivery_ticks_ > mpc_grid_ticks_) {
       Fail("sync.delivery_ticks must be in [1, " + std::to_string(mpc_grid_ticks_) +
-           "] (the period in ticks), got " + std::to_string(mpc_delivery_ticks_));
+           "] (the period in whole ticks), got " + std::to_string(mpc_delivery_ticks_));
     }
     mpc_wait_timeout_ns_ = std::llround(cfg_.mpc.wait_timeout_s * 1e9);
   }
@@ -598,7 +598,8 @@ void LocomotionController::LockstepTick(const ControllerState& state) noexcept {
     mpc_grid_known_ = true;
     mpc_grid_origin_ = it;
   }
-  if ((it - mpc_grid_origin_) % static_cast<std::uint64_t>(mpc_grid_ticks_) != 0) {
+  if (!MpcGridTick(it - mpc_grid_origin_, static_cast<std::uint64_t>(mpc_period_ns_),
+                   static_cast<std::uint64_t>(tick_dt_ns_))) {
     return;
   }
   if (mpc_trigger_outstanding_) {
@@ -637,7 +638,8 @@ void LocomotionController::FreeRunTick(const ControllerState& state) noexcept {
     mpc_grid_known_ = true;
     mpc_grid_origin_ = it;
   }
-  if ((it - mpc_grid_origin_) % static_cast<std::uint64_t>(mpc_grid_ticks_) != 0) {
+  if (!MpcGridTick(it - mpc_grid_origin_, static_cast<std::uint64_t>(mpc_period_ns_),
+                   static_cast<std::uint64_t>(tick_dt_ns_))) {
     return;
   }
   WriteMpcState();

@@ -205,8 +205,11 @@
 //                 # LocomotionTruthLog (the T tier — locomotion-controller.md "Log tiers")
 //   mpc:          # optional; absent = no MPC (the idle reference only)
 //     enabled: bool             # false = as if absent
-//     period_nodes: N (≥ 1)     # the MPC period, in OCP node intervals; period_nodes·dt
-//                               # must be a whole number of control ticks (either mode)
+//     period_nodes: N (≥ 1)     # the MPC period, in OCP node intervals; period_nodes·dt is
+//                               # at least one control tick. It need not be a whole number
+//                               # of ticks: solve k is triggered on the first tick at or
+//                               # after k periods (MpcGridTick), so the plan's node 0 is up
+//                               # to one tick before its state (horizon_offset_ns)
 //     max_policy_age_s: s (≥ 0) # a plan older than this is dropped (0 = the horizon only)
 //     riccati: {enabled: bool, ...}   # rtc_mpc MPCSolutionManager
 //     sanity: {joint_delta_rad, base_speed, wrench_scale,   # all > 0, below
@@ -564,6 +567,22 @@ static_assert(std::is_trivially_copyable_v<LocomotionCommandLogSample>,
 ///         model / estimator section its own parser refuses.
 [[nodiscard]] LocomotionControllerConfig ParseLocomotionControllerConfig(const YAML::Node& cfg);
 
+/// @brief Whether control tick @p elapsed (ticks since the MPC grid's origin)
+///        triggers a solve: the first tick at or after a whole number of MPC
+///        periods — some k has (elapsed − 1)·tick < k·period ≤ elapsed·tick.
+///        With a period of N whole ticks that is `elapsed % N == 0`; otherwise
+///        the triggers are ⌊N⌋ or ⌈N⌉ ticks apart and trigger k is less than one
+///        tick after k periods (no drift). Integer arithmetic, RT-safe.
+/// @param period_ns the MPC period [ns], ≥ @p tick_ns
+/// @param tick_ns   the control tick [ns], > 0
+[[nodiscard]] constexpr bool MpcGridTick(std::uint64_t elapsed, std::uint64_t period_ns,
+                                         std::uint64_t tick_ns) noexcept {
+  if (elapsed == 0) {
+    return true;
+  }
+  return (elapsed * tick_ns) / period_ns > ((elapsed - 1) * tick_ns) / period_ns;
+}
+
 /// @brief The residual observer's settings from `contact_observation.residual`
 ///        at the control tick `dt` [s] — everything but the channel map
 ///        (joint_channel, body_channels), which is the caller's device layout.
@@ -697,7 +716,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// control tick when absent); 0 under lock-step.
   [[nodiscard]] double MpcPollPeriodS() const noexcept { return mpc_poll_period_s_; }
 
-  /// The grid period (either mode) and the lock-step's delivery delay, in ticks.
+  /// The shortest trigger interval (either mode: the MPC period in ticks,
+  /// rounded down) and the lock-step's delivery delay, in ticks.
   [[nodiscard]] std::int64_t MpcGridTicks() const noexcept { return mpc_grid_ticks_; }
 
   [[nodiscard]] std::int64_t MpcDeliveryTicks() const noexcept { return mpc_delivery_ticks_; }
@@ -1034,7 +1054,8 @@ class LocomotionController final : public rtc::RTControllerInterface {
   std::int64_t tick_dt_ns_{0};
   // ── The solve trigger (mpc.sync; header) ──
   bool mpc_lockstep_{false};
-  std::int64_t mpc_grid_ticks_{0};             ///< N: the trigger period in ticks (either mode)
+  std::int64_t mpc_grid_ticks_{0};             ///< ⌊N⌋: the shortest trigger interval in ticks
+  std::int64_t mpc_period_ns_{0};              ///< the MPC period (either mode), ≥ one tick
   double mpc_poll_period_s_{0.0};              ///< free_run: the MPC thread's poll period
   std::int64_t mpc_delivery_ticks_{0};         ///< L: the delivery delay in ticks
   std::int64_t mpc_wait_timeout_ns_{0};        ///< the tick's wait for a solve

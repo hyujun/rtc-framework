@@ -134,7 +134,7 @@ IMU site 는 위치로 읽으므로 `model.imu.sites` 는 본체 군 backend 의
 
 `b7_loco` 는 같은 조각 구성이고 값은 **잠정**이다: planner 조각 (`command` · `gait` · `swing` · `reference` · `mpc`) 은 `g1_loco` 의 값에 로봇 치수에서 오는 것 (높이, sole 사각형, 충돌 구, 관절 구성, gait 지속 시간의 진자 시간 비) 만 바꿨고 그 profile 의 sim 에서 평가하지 않았다 — 근거는 각 파일 머리말. `estimator.inekf` 절은 `g1_loco` 에만 있다 (b7_loco 는 truth source). 두 profile 의 키가 어긋나면 `test_loco_profile_fragment_keys` 가 잡는다 (허용한 차이는 그 test 의 목록).
 
-**MPC 격자** (두 모드 공통): RT tick 이 stream 의 첫 latch tick 부터 N = `period_nodes`·dt / tick tick 마다 (N 은 정수여야 하고, 아니면 configure 거부) MPC 상태를 쓴다. 그래서 모든 solve 의 관측 시각이 노드 위에 있다 (plan 시간 원점 offset 0, #1228). 격자 밖 tick 은 상태를 쓰지 않는다.
+**MPC 격자** (두 모드 공통): RT tick 이 stream 의 첫 latch tick 부터 주기 `period_nodes`·dt 마다 — k 번째는 k 주기 이상인 첫 tick 에 — MPC 상태를 쓴다 (주기는 1 tick 이상). 주기가 tick 의 정수배면 모든 solve 의 관측 시각이 노드 위에 있고 (plan 시간 원점 offset 0, #1228), 아니면 노드에서 1 tick 미만 뒤다 (그만큼이 offset 으로 plan 에 실린다). 격자 밖 tick 은 상태를 쓰지 않는다.
 
 **free_run** (출하 YAML, 실기): MPC thread 는 자기 timer 로 도는 주기 thread 다 (#1267). `sync.poll_period_s` (MPC 주기 이하, 없으면 제어 tick 주기) 마다 깨어나 아직 풀지 않은 상태가 있으면 한 번 풀고, 없으면 그 tick 은 아무것도 하지 않는다 (timing 행도 없다). RT tick 은 요청하지도 기다리지도 않고 도착해 있는 plan 을 따른다. poll 주기는 새 상태를 얼마나 늦게 알아채는가만 정하고 solve 주기는 격자가 정한다. publish deadline 은 지금처럼 늦은 solve 를 막는다. solve 가 MPC 주기를 넘겨 격자 상태가 풀리기 전에 덮어쓰이면 thread 는 끝나는 대로 가장 새 상태를 풀고, 놓친 상태 수를 컨트롤러 카운터의 overrun 으로 센다 (timer schedule 자체의 overrun 은 solve 마다 하나라 세지 않는다).
 

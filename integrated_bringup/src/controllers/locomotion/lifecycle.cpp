@@ -97,17 +97,18 @@ rtc::RTControllerInterface::CallbackReturn LocomotionController::on_configure(
     if (mpc_enabled_ && mpc_lockstep_) {
       mpc_manager_.SetDeliveryDelayNs(mpc_delivery_ticks_ * tick_dt_ns_);
       RCLCPP_INFO(logger_,
-                  "[locomotion] MPC lock-step: a solve every %ld ticks, delivered %ld ticks after "
+                  "[locomotion] MPC lock-step: a solve every %.1f ticks, delivered %ld ticks after "
                   "its state, wait timeout %.2f s",
-                  static_cast<long>(mpc_grid_ticks_), static_cast<long>(mpc_delivery_ticks_),
-                  cfg_.mpc.wait_timeout_s);
+                  static_cast<double>(mpc_period_ns_) / static_cast<double>(tick_dt_ns_),
+                  static_cast<long>(mpc_delivery_ticks_), cfg_.mpc.wait_timeout_s);
     } else {
       mpc_manager_.SetDeliveryDelayNs(0);
       if (mpc_enabled_) {
         RCLCPP_INFO(logger_,
-                    "[locomotion] MPC free run: a state every %ld ticks, the MPC thread polls "
+                    "[locomotion] MPC free run: a state every %.1f ticks, the MPC thread polls "
                     "every %.4f s",
-                    static_cast<long>(mpc_grid_ticks_), mpc_poll_period_s_);
+                    static_cast<double>(mpc_period_ns_) / static_cast<double>(tick_dt_ns_),
+                    mpc_poll_period_s_);
       }
     }
 

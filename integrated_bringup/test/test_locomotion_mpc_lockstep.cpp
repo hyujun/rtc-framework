@@ -193,8 +193,19 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
   };
   pass1_refused([](YAML::Node& c) { c["mpc"]["sync"]["delivery_ticks"] = 36; },
                 "delivery past the period (35 ticks)");
-  pass1_refused([](YAML::Node& c) { c["mpc"]["period_nodes"] = 1; },
-                "a period of 17.5 ticks is not whole");
+  // A period that is no whole number of ticks is accepted (MpcGridTick); the
+  // delivery is bounded by its whole ticks.
+  YAML::Node half_tick = LockstepConfig();
+  half_tick["mpc"]["period_nodes"] = 1;
+  {
+    auto ctrl = MakeController();
+    EXPECT_NO_THROW(ctrl->LoadConfig(half_tick)) << "a period of 17.5 ticks";
+    EXPECT_EQ(ctrl->MpcGridTicks(), 17);
+    EXPECT_EQ(ctrl->MpcDeliveryTicks(), 17) << "L = 0 means the period's whole ticks";
+  }
+  half_tick["mpc"]["sync"]["delivery_ticks"] = 18;
+  EXPECT_THROW(MakeController()->LoadConfig(half_tick), std::invalid_argument)
+      << "delivery past the shortest trigger interval (17 ticks)";
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = 0.0; }, "zero poll period");
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = -0.002; }, "negative poll");
   refused([](YAML::Node& c) { c["mpc"]["sync"]["poll_period_s"] = "fast"; }, "poll not a number");
@@ -209,11 +220,10 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
   YAML::Node lockstep_poll = LockstepConfig();
   lockstep_poll["mpc"]["sync"]["poll_period_s"] = 0.071;
   EXPECT_NO_THROW(MakeController()->LoadConfig(lockstep_poll)) << "not read under lockstep";
-  // free_run writes on the same grid: the whole-tick period holds there too.
+  // free_run writes on the same grid: a period off the tick grid is accepted there too.
   YAML::Node free_run = FreeRunConfig();
   free_run["mpc"]["period_nodes"] = 1;
-  EXPECT_THROW(MakeController()->LoadConfig(free_run), std::invalid_argument)
-      << "a free-run period of 17.5 ticks is not whole";
+  EXPECT_NO_THROW(MakeController()->LoadConfig(free_run)) << "a free-run period of 17.5 ticks";
   // Pass control: the shipped values parse, and L = 0 means the period.
   const auto parsed = ParseLocomotionControllerConfig(LockstepConfig());
   EXPECT_TRUE(parsed.mpc.lockstep);
@@ -225,6 +235,82 @@ TEST_F(LocomotionMpcLockstepTest, TheSyncKeysAreChecked) {
 }
 
 // ── The tick ────────────────────────────────────────────────────────────────
+
+// MpcGridTick: with a period of N whole ticks the grid is every N-th tick.
+TEST(MpcGridTick, AWholeTickPeriodIsEveryNthTick) {
+  for (const std::uint64_t n : {1U, 2U, 17U, 35U}) {
+    for (std::uint64_t e = 0; e < 4 * n + 3; ++e) {
+      EXPECT_EQ(integrated_bringup::MpcGridTick(e, n * 2'000'000U, 2'000'000U), e % n == 0)
+          << "N " << n << " tick " << e;
+    }
+  }
+}
+
+// Off the tick grid, trigger k is the first tick at or after k periods: the
+// intervals are ⌊N⌋ or ⌈N⌉ ticks and the lateness stays under one tick.
+TEST(MpcGridTick, AFractionalPeriodTriggersOnTheFirstTickAtOrAfterEachPeriod) {
+  constexpr std::uint64_t kTick = 2'000'000U;
+  for (const std::uint64_t period : {35'000'000U, 3'000'000U, 33'333'333U, 2'000'001U}) {
+    std::uint64_t k = 0;
+    std::uint64_t last = 0;
+    for (std::uint64_t e = 0; e < 5000; ++e) {
+      if (!integrated_bringup::MpcGridTick(e, period, kTick)) {
+        continue;
+      }
+      ASSERT_GE(e * kTick, k * period) << "period " << period << " trigger " << k;
+      EXPECT_LT(e * kTick - k * period, kTick) << "period " << period << " trigger " << k;
+      if (k > 0) {
+        const std::uint64_t gap = e - last;
+        EXPECT_TRUE(gap == period / kTick || gap == period / kTick + 1)
+            << "period " << period << " gap " << gap;
+      }
+      last = e;
+      ++k;
+    }
+    EXPECT_GE(k, 100U);
+  }
+}
+
+// A lock-step period of 17.5 ticks: triggers 17 or 18 ticks apart, 35 ticks
+// over any two, each plan delivered L ticks after its state.
+TEST_F(LocomotionMpcLockstepTest, APeriodOffTheTickGridTriggersOnAlternatingIntervals) {
+  YAML::Node cfg = LockstepConfig();
+  cfg["mpc"]["period_nodes"] = 1;
+  Configure(cfg, SimSyncedNode(), "test_locomotion_mpc_lockstep");
+  stub_ = SpawnStandingStub(*ctrl_);
+  ASSERT_NE(stub_, nullptr);
+  Activate();
+  MakeStanding();
+  n_ = ctrl_->MpcGridTicks();
+  l_ = ctrl_->MpcDeliveryTicks();
+  ASSERT_EQ(n_, 17);
+  ASSERT_TRUE(TickUntil([this] { return ctrl_->Source() == Source::kStand; }));
+  plan_before_ = ctrl_->LastDiag().plan_id;
+  std::vector<std::uint64_t> triggers;
+  std::uint64_t last_plan = plan_before_;
+  int plans = 0;
+  for (int i = 0; i < 200; ++i) {
+    const Row r = Record();
+    if (r.trigger_tick != 0 && (triggers.empty() || triggers.back() != r.trigger_tick)) {
+      triggers.push_back(r.trigger_tick);
+    }
+    if (r.plan_id != 0 && r.plan_id != last_plan) {
+      EXPECT_EQ(r.policy_age_us, static_cast<double>(l_ * kTickUs)) << "tick " << r.tick;
+      last_plan = r.plan_id;
+      ++plans;
+    }
+  }
+  ASSERT_GE(triggers.size(), 6U);
+  for (std::size_t i = 1; i < triggers.size(); ++i) {
+    const std::uint64_t gap = triggers[i] - triggers[i - 1];
+    EXPECT_TRUE(gap == 17U || gap == 18U) << "trigger " << i << " gap " << gap;
+    if (i >= 2) {
+      EXPECT_EQ(triggers[i] - triggers[i - 2], 35U) << "two periods are 35 ticks";
+    }
+  }
+  EXPECT_GE(plans, 4);
+  EXPECT_EQ(ctrl_->LastDiag().fault_count, 0U);
+}
 
 TEST_F(LocomotionMpcLockstepTest, APlanArrivesExactlyLTicksAfterItsStateAndTriggersAreNTicksApart) {
   BringUpLockstep();
