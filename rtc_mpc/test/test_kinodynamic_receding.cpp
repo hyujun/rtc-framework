@@ -696,7 +696,8 @@ TEST_P(KinodynamicReceding, TheShippedBudgetKeepsTheStanceWindowPublishable) {
               KinodynamicOCP::StageKinematics::kShared, tu::kShippedPeriodNodes);
   ASSERT_EQ(ticks.size(), static_cast<std::size_t>(kTicks + 1));
   ReportGrid(GetParam(), "stance window, shipped online budget", ticks);
-  EXPECT_TRUE(ticks[0].cold) << "the first solve is cold-seeded (unconverged on 6 / 1)";
+  EXPECT_TRUE(ticks[0].cold)
+      << "the first solve is cold-seeded (unconverged on the shipped budget)";
   double worst = 0.0;
   double horizon_worst = 0.0;
   int most = 0;
@@ -1042,7 +1043,7 @@ TEST_P(KinodynamicReceding, AGridIndexThatGoesBackOrJumpsColdSeeds) {
 
 // ── One budget for every solve (P0 of #1168) ─────────────────────────────────
 
-/// The shipped budget: every solve on the one pair (6 iterations, 1 AL
+/// The shipped budget: every solve on the one pair (2 iterations, 1 AL
 /// iteration). One AL iteration never reports convergence.
 MPCSolverConfig SingleBudget() {
   MPCSolverConfig s = RegisteredSolver();

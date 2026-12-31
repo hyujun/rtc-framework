@@ -89,7 +89,7 @@ impact_proximity:
 /// to the installed profile like the sections above: `mpc.solver.max_iters`,
 /// `mpc.solver.max_al_iters`, `mpc.period_nodes`,
 /// `mpc.solver.publish_prim_tol` and `mpc.max_policy_age_s`.
-inline constexpr int kShippedOnlineMaxIters = 6;
+inline constexpr int kShippedOnlineMaxIters = 2;
 inline constexpr int kShippedOnlineAlIters = 1;
 inline constexpr int kShippedPeriodNodes = 2;
 inline constexpr double kShippedPublishPrimTol = 0.05;
