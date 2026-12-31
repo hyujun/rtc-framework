@@ -11,7 +11,8 @@
 # 그래서 여기서 만든 것은 파일 이름과 SONAME 에 `_rtc_<variant>` 를 달아, 이름이 같아서
 # 다른 쪽이 load 되는 일을 막는다.
 #
-# variant: 컴파일 옵션의 이름 (아래 표). 고른 값은 deps/variant 에 남아 다음 실행에도 쓴다.
+# variant: 컴파일 옵션의 이름 (아래 표). 기본값은 x86_64 면 avx2, 아니면 base 다. 직접 고른
+# 값은 deps/variant 에 남아 다음 실행에도 쓴다.
 #
 # 산출물: deps/stack/{lib,include,...} 와 마지막에 쓰는 rtc_deps_stamp.cmake. 패키지는
 # repo_scripts/cmake/rtc_deps.cmake 로 그 stamp 를 읽어 같은 옵션으로 빌드하고, stamp 가
@@ -84,7 +85,9 @@ while [[ $# -gt 0 ]]; do
 done
 _chosen="$VARIANT"
 [[ -z "$VARIANT" && -f "${WS}/deps/variant" ]] && VARIANT="$(<"${WS}/deps/variant")"
-VARIANT="${VARIANT:-base}"
+if [[ -z "$VARIANT" ]]; then
+  if [[ "${RTC_HOST_ARCH:-$(uname -m)}" == x86_64 ]]; then VARIANT=avx2; else VARIANT=base; fi
+fi
 
 case "$VARIANT" in
   base) CXX_ISA_FLAGS="" LINK_ISA_FLAGS="" ;;

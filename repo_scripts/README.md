@@ -200,10 +200,11 @@ CLI 의 `--cmake-args` 는 defaults 의 `cmake-args` 목록에 덧붙지 않고 
 ```bash
 source setup_env.sh
 ./build_deps.sh          # deps.repos -> <rtc_ws>/deps/stack/
+./build_deps.sh --variant base   # AVX2 를 쓰지 않는 빌드 (그 뒤 ./build.sh 로 전부 다시)
 ./verify_isolation.sh    # install/ 의 ELF RPATH/ldd 누수 검사 (0 통과 · 1 누수)
 ```
 
-`build_deps.sh` 는 소스를 `deps.repos` 의 버전에 맞춰 받고 (고친 소스가 있으면 멈춘다) `build.sh` 와 같은 job 수로 빌드한다. 모든 C++ 패키지가 이 prefix 로 빌드되므로, 없거나 `deps.repos` 와 다르면 configure 가 멈춘다. ROS 의 pinocchio · coal 은 Python 만 쓴다. `verify_isolation.sh` 는 ROS · `deps/stack` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖을 참조하면 누수로 본다.
+`build_deps.sh` 는 소스를 `deps.repos` 의 버전에 맞춰 받고 (고친 소스가 있으면 멈춘다) `build.sh` 와 같은 job 수로 빌드한다. 모든 C++ 패키지가 이 prefix 로 빌드되므로, 없거나 `deps.repos` 와 다르면 configure 가 멈춘다. ROS 의 pinocchio · coal 은 Python 만 쓴다. x86_64 의 기본 variant 는 `avx2` 라 AVX2 가 없는 CPU 에서는 `base` 를 골라야 하고, 고른 값은 다음 실행에도 남는다. 패키지는 prefix 와 같은 옵션으로 컴파일되고 두 variant 는 섞이지 않는다 (configure 나 링크가 멈춘다). `verify_isolation.sh` 는 ROS · `deps/stack` · `install/` · 시스템 lib · `/opt/onnxruntime*` · `/opt/mujoco-*` 밖을 참조하면 누수로 본다.
 
 ### rt_common.sh
 

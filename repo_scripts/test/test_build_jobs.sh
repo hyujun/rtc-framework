@@ -569,7 +569,8 @@ test_build_ccache_can_be_turned_off() {
 run_deps() {  # $@ = `VAR=value` 들. rc 를 출력.
   local rc=0
   rm -f "$CMAKE_LOG"
-  run_clean "$@" -- bash "$FAKE_REPO/repo_scripts/scripts/build_deps.sh" >"$TMP/deps.out" 2>&1 || rc=$?
+  # aarch64: 기본 variant 가 이 호스트의 CPU 에 걸리지 않게 (test_build_deps.sh 가 본다).
+  run_clean RTC_HOST_ARCH=aarch64 "$@" -- bash "$FAKE_REPO/repo_scripts/scripts/build_deps.sh" >"$TMP/deps.out" 2>&1 || rc=$?
   echo "$rc"
 }
 # 다섯 dep 의 `cmake --build … --parallel N` 에서 N 들.

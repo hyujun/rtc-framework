@@ -61,7 +61,10 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 separate_arguments(_rtc_deps_cxx UNIX_COMMAND "${RTC_DEPS_CXX_FLAGS}")
 separate_arguments(_rtc_deps_link UNIX_COMMAND "${RTC_DEPS_LINK_FLAGS}")
 add_compile_options(${_rtc_deps_cxx})
+# A unit compiled for another Eigen alignment does not link (see the header).
+add_compile_options("SHELL:-include \"${CMAKE_CURRENT_LIST_DIR}/rtc_eigen_abi.h\"")
 add_link_options(${_rtc_deps_link})
+message(STATUS "Source-built dependencies: ${RTC_DEPS_VARIANT} (${RTC_DEPS_PREFIX})")
 
 # The variant this package is built for, next to its CMake config.
 set(_rtc_deps_marker "${CMAKE_CURRENT_BINARY_DIR}/rtc_deps_variant.cmake")
