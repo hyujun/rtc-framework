@@ -230,12 +230,15 @@ bool HandlerMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out) {
   {
     RTC_TRACE_SCOPE("mpc_handler_solve");
     err = handler_->Solve(ctx, state, out);
-    // A warm solve that used its budget and would be withheld by the residual
-    // rule is continued once (`refine_iters`); the rules below judge that.
+    // A warm solve that used its budget with its consumed segment's residual
+    // over the trigger is continued once (`refine_iters`); the rules below
+    // judge that.
     const MPCSolverConfig& budget = handler_->solver_config();
+    const double trigger =
+        budget.refine_prim_tol > 0.0 ? budget.refine_prim_tol : budget.publish_prim_tol;
     if (err == MPCSolveError::kNoError && budget.refine_iters > 0 && !out.converged &&
-        !out.cold_start && budget.publish_prim_tol > 0.0 &&
-        !(ConsumedPrimInf(out, SolvePeriodNs(), consumed_offset_ns_) <= budget.publish_prim_tol)) {
+        !out.cold_start && trigger > 0.0 &&
+        !(ConsumedPrimInf(out, SolvePeriodNs(), consumed_offset_ns_) <= trigger)) {
       refined_.fetch_add(1, std::memory_order_relaxed);
       err = handler_->Refine(ctx, state, out);
     }

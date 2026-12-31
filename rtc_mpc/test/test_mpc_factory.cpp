@@ -227,6 +227,7 @@ force_initial_condition: true
 verbose: false
 publish_deadline_ms: 12.5
 publish_prim_tol: 0.05
+refine_prim_tol: 0.02
 require_fresh_state: true
 enforce_deadline_on_trigger: true
 reset_line_search: true
@@ -241,6 +242,7 @@ step_acceptance: filter
   EXPECT_EQ(cfg.refine_iters, 4);
   EXPECT_EQ(cfg.publish_deadline_ms, 12.5);
   EXPECT_EQ(cfg.publish_prim_tol, 0.05);
+  EXPECT_EQ(cfg.refine_prim_tol, 0.02);
   EXPECT_TRUE(cfg.require_fresh_state);
   EXPECT_TRUE(cfg.enforce_deadline_on_trigger);
   EXPECT_TRUE(cfg.reset_line_search);
@@ -505,7 +507,8 @@ mpc:
 INSTANTIATE_TEST_SUITE_P(PublishRules, MPCSolverConfigRefusal,
                          ::testing::Values("publish_deadline_ms: -1.0", "publish_deadline_ms: .nan",
                                            "publish_deadline_ms: .inf", "publish_prim_tol: -0.1",
-                                           "publish_prim_tol: .nan"));
+                                           "publish_prim_tol: .nan", "refine_prim_tol: -0.1",
+                                           "refine_prim_tol: .nan"));
 
 TEST_F(MPCFactoryTest, RejectsULimitsDimMismatch) {
   // u_min with wrong size.

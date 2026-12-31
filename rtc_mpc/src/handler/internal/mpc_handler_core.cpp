@@ -71,7 +71,8 @@ using Solver = aligator::SolverProxDDPTpl<double>;
     return false;
   }
   if (!std::isfinite(cfg.publish_deadline_ms) || cfg.publish_deadline_ms < 0.0 ||
-      !std::isfinite(cfg.publish_prim_tol) || cfg.publish_prim_tol < 0.0) {
+      !std::isfinite(cfg.publish_prim_tol) || cfg.publish_prim_tol < 0.0 ||
+      !std::isfinite(cfg.refine_prim_tol) || cfg.refine_prim_tol < 0.0) {
     return false;
   }
   if (cfg.linear_solver != MPCLinearSolver::kSerial || !cfg.force_initial_condition ||

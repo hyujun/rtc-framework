@@ -444,6 +444,25 @@ TEST_F(MpcThreadPublishTest, ASolveOverTheToleranceIsContinuedAndJudgedByTheResu
   EXPECT_EQ(thread.FailedSolves(), 0U);
 }
 
+// `refine_prim_tol`: the continuation's own trigger. With the residual rule
+// off every solve is published, and the ones over the trigger are continued.
+TEST_F(MpcThreadPublishTest, TheContinuationRunsOnItsOwnTriggerWithTheResidualRuleOff) {
+  MPCSolverConfig cfg;
+  cfg.publish_prim_tol = 0.0;
+  cfg.refine_prim_tol = 0.05;
+  cfg.refine_iters = 4;
+  HandlerMPCThread thread;
+  StubHandler* stub = Start(thread, cfg, 20.0);
+  stub->big_from = 3;          // node 3 over the trigger
+  stub->refine_fixes = false;  // the continuation does not help: published all the same
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return Published() >= 3U; }));
+  thread.StopAndJoin();
+  EXPECT_GE(thread.RefinedCount(), 3U);
+  EXPECT_EQ(thread.WithheldCount(), 0U);
+  EXPECT_EQ(stub->refines.load(), thread.RefinedCount());
+}
+
 // Not continued: a solve within the tolerance, a converged one, a cold one
 // (withheld by its own rule) — and none at all with `refine_iters` 0.
 TEST_F(MpcThreadPublishTest, OnlyAWarmSolveOverTheToleranceIsContinued) {

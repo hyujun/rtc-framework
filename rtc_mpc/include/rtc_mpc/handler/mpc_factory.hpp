@@ -22,6 +22,7 @@
 ///     slots (Create's arg) force_initial_condition: true   # false is refused at Init verbose:
 ///     false publish_deadline_ms: 0.0  # >= 0; 0 = off — the MPC thread's publish rules
 ///     publish_prim_tol: 0.0     # >= 0; 0 = off   (MPCSolverConfig)
+///     refine_prim_tol: 0.0      # >= 0; 0 = refine_iters triggers on publish_prim_tol
 ///     require_fresh_state: false  # solve each state snapshot once
 ///     enforce_deadline_on_trigger: false  # withhold a late solve in the lock-step too
 ///     reset_line_search: false    # clear the line search before each solve
