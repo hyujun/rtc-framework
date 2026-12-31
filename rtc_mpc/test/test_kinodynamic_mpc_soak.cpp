@@ -179,7 +179,7 @@ struct Settings {
   bool reset_line_search{false};
   double deadline_ms{kDeadlinePerNodeMs};
   double age_limit_ms{tu::kShippedMaxPolicyAgeS * 1e3};
-  double prim_tol{tu::kShippedPublishPrimTol};
+  double prim_tol{tu::kShippedRefinePrimTol};
   int period_nodes{1};  ///< the 1/dt combinations' period, in node intervals
   bool period_nodes_malformed{false};
 };
@@ -226,7 +226,7 @@ Settings ReadSettings() {
   // first plan the window opens on. Timing is judged on the control PCs.
   s.deadline_ms =
       EnvDouble("RTC_MPC_SOAK_DEADLINE_MS", s.armed ? kDeadlinePerNodeMs * s.period_nodes : 0.0);
-  s.prim_tol = EnvDouble("RTC_MPC_SOAK_PRIM_TOL", tu::kShippedPublishPrimTol);
+  s.prim_tol = EnvDouble("RTC_MPC_SOAK_PRIM_TOL", tu::kShippedRefinePrimTol);
   s.age_limit_ms = EnvDouble("RTC_MPC_SOAK_AGE_LIMIT_MS", s.age_limit_ms);
   return s;
 }

@@ -88,11 +88,12 @@ impact_proximity:
 /// The g1_loco profile's solve budget and period, as shipped — copies, held
 /// to the installed profile like the sections above: `mpc.solver.max_iters`,
 /// `mpc.solver.max_al_iters`, `mpc.period_nodes`,
-/// `mpc.solver.publish_prim_tol` and `mpc.max_policy_age_s`.
+/// `mpc.solver.refine_prim_tol` (the consumed-segment residual the receding
+/// tests bound a plan by) and `mpc.max_policy_age_s`.
 inline constexpr int kShippedOnlineMaxIters = 2;
 inline constexpr int kShippedOnlineAlIters = 1;
 inline constexpr int kShippedPeriodNodes = 2;
-inline constexpr double kShippedPublishPrimTol = 0.05;
+inline constexpr double kShippedRefinePrimTol = 0.05;
 inline constexpr double kShippedMaxPolicyAgeS = 0.35;
 
 }  // namespace rtc::mpc::test_utils
