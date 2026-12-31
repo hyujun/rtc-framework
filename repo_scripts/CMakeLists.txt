@@ -48,9 +48,10 @@ install(PROGRAMS
 
 if(BUILD_TESTING)
   find_package(ament_cmake_test REQUIRED)
+  # About 40 s alone on a desktop; other packages' tests run beside it.
   ament_add_test(test_rt_common
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_rt_common.sh
-    TIMEOUT 60
+    TIMEOUT 180
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
   ament_add_test(test_install_deps
