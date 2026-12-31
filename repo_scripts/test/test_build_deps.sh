@@ -138,6 +138,16 @@ test_bad_variant_or_cpu_is_refused_before_anything_changes() {
   expect_eq "choice untouched" base "$(cat "$WS/deps/variant")"
 }
 
+test_default_variant_is_the_hosts() {
+  rm -f "$WS/deps/variant"
+  expect_eq "x86_64: rc" 0 "$(run_deps RTC_HOST_ARCH=x86_64 --)"
+  expect_eq "x86_64" avx2 "$(variant_of_stamp)"
+  expect_eq "aarch64: rc" 0 "$(run_deps RTC_HOST_ARCH=aarch64 --)"
+  expect_eq "aarch64" base "$(variant_of_stamp)"
+  # 기본값은 고른 것이 아니다 — 남기면 기본값이 바뀌어도 이 호스트는 따라오지 않는다.
+  expect_eq "a default is not remembered" no "$(exists "$WS/deps/variant")"
+}
+
 # ── rtc_deps.cmake ──────────────────────────────────────────────────────────
 make_package() {  # <이름> [상류 패키지]
   local dir="$REPO/$1"
@@ -168,7 +178,7 @@ test_cmake_uses_the_prefix_over_what_an_older_tree_cached() {
   expect_eq "configure" 0 "$(configure up -Dpinocchio_DIR=/opt/ros/jazzy/lib/cmake/pinocchio)"
   expect_eq "pinocchio_DIR" yes "$(out_has "pinocchio_DIR=$STACK/lib/cmake/pinocchio")"
   expect_eq "the variant's flags" yes \
-    "$(out_has "options=-march=x86-64-v3;-mno-fma;-ffp-contract=off")"
+    "$(out_has "options=-march=x86-64-v3;-mno-fma;-ffp-contract=off;")"
 }
 
 test_cmake_refuses_a_missing_or_foreign_prefix() {
@@ -200,6 +210,34 @@ test_cmake_refuses_an_upstream_of_another_variant() {
   expect_eq "up rebuilt" 0 "$(configure down)"
 }
 
+test_units_of_different_alignment_do_not_link() {
+  # 표식은 폭이 같으면 몇 개든 링크되고 다르면 거부된다. 벡터 폭을 켜고 끌 수 있는
+  # x86_64 에서만 두 값을 만들 수 있다.
+  [[ "$(uname -m)" == x86_64 ]] || return 0
+  local dir="$REPO/abi" rc=0
+  mkdir -p "$dir"
+  cat >"$dir/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.16)
+project(abi LANGUAGES CXX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../repo_scripts/cmake/rtc_deps.cmake")
+file(WRITE ${CMAKE_BINARY_DIR}/f.cpp "int f() { return 0; }\n")
+file(WRITE ${CMAKE_BINARY_DIR}/m.cpp "int f(); int main() { return f(); }\n")
+add_library(f STATIC ${CMAKE_BINARY_DIR}/f.cpp)
+target_compile_options(f PRIVATE ${F_OPTIONS})
+add_executable(m ${CMAKE_BINARY_DIR}/m.cpp)
+target_link_libraries(m f)
+EOF
+  expect_eq "rc" 0 "$(run_deps -- --variant avx2)"
+  expect_eq "configure" 0 "$(configure abi)"
+  cmake --build "$TMP/build/abi" >"$TMP/deps.out" 2>&1 || rc=$?
+  expect_eq "one alignment links" 0 "$rc"
+  expect_eq "configure" 0 "$(configure abi -DF_OPTIONS=-mno-avx)"
+  rc=0
+  cmake --build "$TMP/build/abi" >"$TMP/deps.out" 2>&1 || rc=$?
+  if [[ "$rc" -ne 0 ]]; then pass; else fail "[two alignments] linked"; fi
+  expect_eq "the linker names the reason" yes "$(out_has rtc_eigen_abi_align)"
+}
+
 test_every_cxx_package_goes_through_it() {
   # include 를 빠뜨린 새 패키지는 배포판의 pinocchio 를 다른 정렬로 섞는다.
   local f line count=0
@@ -221,9 +259,11 @@ test_stamp_exists_only_after_a_complete_build
 test_same_request_keeps_the_prefix_and_another_empties_it
 test_variant_reaches_every_dependency
 test_bad_variant_or_cpu_is_refused_before_anything_changes
+test_default_variant_is_the_hosts
 test_cmake_uses_the_prefix_over_what_an_older_tree_cached
 test_cmake_refuses_a_missing_or_foreign_prefix
 test_cmake_refuses_an_upstream_of_another_variant
+test_units_of_different_alignment_do_not_link
 test_every_cxx_package_goes_through_it
 
 summary_and_exit test_build_deps.sh
