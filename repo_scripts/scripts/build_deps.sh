@@ -11,8 +11,8 @@
 # 그래서 여기서 만든 것은 파일 이름과 SONAME 에 `_rtc_<variant>` 를 달아, 이름이 같아서
 # 다른 쪽이 load 되는 일을 막는다.
 #
-# variant: 컴파일 옵션의 이름 (아래 표). 기본값은 x86_64 면 avx2, 아니면 base 다. 직접 고른
-# 값은 deps/variant 에 남아 다음 실행에도 쓴다.
+# variant: 컴파일 옵션의 이름 (아래 표). 기본값은 CPU 가 x86-64-v3 를 지원하면 avx2, 아니면
+# base 다. 직접 고른 값은 deps/variant 에 남아 다음 실행에도 쓴다.
 #
 # 산출물: deps/stack/{lib,include,...} 와 마지막에 쓰는 rtc_deps_stamp.cmake. 패키지는
 # repo_scripts/cmake/rtc_deps.cmake 로 그 stamp 를 읽어 같은 옵션으로 빌드하고, stamp 가
@@ -83,10 +83,27 @@ while [[ $# -gt 0 ]]; do
     *) echo "ERROR: unknown argument '$1' (usage: $0 [--variant base|avx2])" >&2; exit 1 ;;
   esac
 done
+# x86-64-v3 에 필요한데 이 CPU 에 없는 첫 flag. 다 있으면 아무것도 쓰지 않는다.
+missing_v3_flag() {
+  local cpu f
+  cpu=" $(awk -F: '/^flags/ { print $2; exit }' "${RTC_PROC_CPUINFO:-/proc/cpuinfo}") "
+  for f in avx avx2 bmi1 bmi2 f16c fma abm movbe; do
+    if [[ "$cpu" != *" $f "* ]]; then echo "$f"; return; fi
+  done
+}
+
 _chosen="$VARIANT"
 [[ -z "$VARIANT" && -f "${WS}/deps/variant" ]] && VARIANT="$(<"${WS}/deps/variant")"
 if [[ -z "$VARIANT" ]]; then
-  if [[ "${RTC_HOST_ARCH:-$(uname -m)}" == x86_64 ]]; then VARIANT=avx2; else VARIANT=base; fi
+  VARIANT=base
+  if [[ "${RTC_HOST_ARCH:-$(uname -m)}" == x86_64 ]]; then
+    _missing="$(missing_v3_flag)"
+    if [[ -z "$_missing" ]]; then
+      VARIANT=avx2
+    else
+      echo "NOTE: this CPU does not support x86-64-v3 (no '$_missing') — building the 'base' variant"
+    fi
+  fi
 fi
 
 case "$VARIANT" in
@@ -97,13 +114,11 @@ case "$VARIANT" in
     CXX_ISA_FLAGS="-march=x86-64-v3 -mno-fma -ffp-contract=off"
     # 이 CPU 수준이 없는 호스트에서는 loader 가 SIGILL 대신 이유를 말하고 멈춘다.
     LINK_ISA_FLAGS="-Wl,-z,x86-64-v3"
-    _cpu=" $(awk -F: '/^flags/ { print $2; exit }' "${RTC_PROC_CPUINFO:-/proc/cpuinfo}") "
-    for _f in avx avx2 bmi1 bmi2 f16c fma abm movbe; do
-      if [[ "$_cpu" != *" $_f "* ]]; then
-        echo "ERROR: this CPU does not support x86-64-v3 (no '$_f') — use: $0 --variant base" >&2
-        exit 1
-      fi
-    done
+    _missing="$(missing_v3_flag)"
+    if [[ -n "$_missing" ]]; then
+      echo "ERROR: this CPU does not support x86-64-v3 (no '$_missing') — use: $0 --variant base" >&2
+      exit 1
+    fi
     ;;
   *) echo "ERROR: unknown variant '$VARIANT' (base | avx2)" >&2; exit 1 ;;
 esac

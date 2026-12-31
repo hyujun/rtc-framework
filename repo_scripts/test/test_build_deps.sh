@@ -136,6 +136,10 @@ test_bad_variant_or_cpu_is_refused_before_anything_changes() {
   expect_eq "says what to run" yes "$(out_has "--variant base")"
   expect_eq "prefix untouched" base "$(variant_of_stamp)"
   expect_eq "choice untouched" base "$(cat "$WS/deps/variant")"
+  # 전에 고른 avx2 도 고른 것이다 — 조용히 base 로 바꾸지 않는다.
+  expect_eq "rc" 0 "$(run_deps -- --variant avx2)"
+  expect_eq "remembered avx2, CPU without it" 1 "$(run_deps RTC_PROC_CPUINFO="$TMP/cpu_old" --)"
+  expect_eq "prefix still avx2" avx2 "$(variant_of_stamp)"
 }
 
 test_default_variant_is_the_hosts() {
@@ -144,6 +148,11 @@ test_default_variant_is_the_hosts() {
   expect_eq "x86_64" avx2 "$(variant_of_stamp)"
   expect_eq "aarch64: rc" 0 "$(run_deps RTC_HOST_ARCH=aarch64 --)"
   expect_eq "aarch64" base "$(variant_of_stamp)"
+  # AVX2 가 없는 CPU 에서도 인자 없는 실행 (install.sh 가 부르는 형태) 은 빌드된다.
+  expect_eq "x86_64 without AVX2: rc" 0 \
+    "$(run_deps RTC_HOST_ARCH=x86_64 RTC_PROC_CPUINFO="$TMP/cpu_old" --)"
+  expect_eq "x86_64 without AVX2" base "$(variant_of_stamp)"
+  expect_eq "says why it is not avx2" yes "$(out_has "no 'avx2'")"
   # 기본값은 고른 것이 아니다 — 남기면 기본값이 바뀌어도 이 호스트는 따라오지 않는다.
   expect_eq "a default is not remembered" no "$(exists "$WS/deps/variant")"
 }
