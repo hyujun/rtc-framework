@@ -11,7 +11,7 @@ RTC 프레임워크의 헤더 전용 실시간 인프라 라이브러리. **유�
 - 헤더 전용 -- 링크 타임 의존성 없음 (예외: 트레이싱 opt-in 시 `rtc_tracing` 공유 라이브러리)
 - RT 경로에서 힙 할당·시스템 콜 금지, RT-safe 함수는 `noexcept`
 - 캐시 라인 정렬 (`kCacheLineSize`) 로 false sharing 방지
-- C++20 필수 (GCC 10+, Clang 13+)
+- C++20 필수 (GCC 11+, Clang 13+)
 
 ## 빠른 시작
 

@@ -47,7 +47,7 @@ git submodule update --init --recursive
 
 ### 설치
 
-전제: Ubuntu 24.04 (Jazzy) 또는 22.04 (Humble), `sudo` 권한, C++20 컴파일러 (GCC 10+ / Clang 13+). ROS 2 가 없으면 `install.sh` 가 설치한다.
+전제: Ubuntu 24.04 (Jazzy) 또는 22.04 (Humble), `sudo` 권한, C++20 컴파일러 (GCC 11+ / Clang 13+). ROS 2 가 없으면 `install.sh` 가 설치한다.
 
 ```bash
 ./install.sh sim          # 시뮬레이션 (MuJoCo 포함, RT 권한 없음)
