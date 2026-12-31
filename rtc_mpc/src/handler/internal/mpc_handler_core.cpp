@@ -67,7 +67,7 @@ using Solver = aligator::SolverProxDDPTpl<double>;
 ///        tolerance fails the `> 0` tests.
 [[nodiscard]] bool SolverConfigValid(const MPCSolverConfig& cfg) noexcept {
   if (!(cfg.prim_tol > 0.0) || !(cfg.dual_tol > 0.0) || !(cfg.mu_init > 0.0) ||
-      cfg.max_iters <= 0 || cfg.max_al_iters <= 0) {
+      cfg.max_iters <= 0 || cfg.max_al_iters <= 0 || cfg.refine_iters < 0) {
     return false;
   }
   if (!std::isfinite(cfg.publish_deadline_ms) || cfg.publish_deadline_ms < 0.0 ||
@@ -194,7 +194,9 @@ MPCInitError MPCHandlerCore::Init(const MPCSolverConfig& solver_cfg, const Robot
       solver_->sa_strategy_ = aligator::StepAcceptanceStrategy::FILTER;
       // The filter keeps at most one pair an accepted step: sized here so a
       // solve does not grow it.
-      solver_->filter_.filter_pairs_.reserve(static_cast<std::size_t>(solver_cfg.max_iters) + 1U);
+      // (a continued run starts from an emptied filter).
+      solver_->filter_.filter_pairs_.reserve(
+          static_cast<std::size_t>(std::max(solver_cfg.max_iters, solver_cfg.refine_iters)) + 1U);
     }
   } catch (...) {
     solver_.reset();
@@ -304,6 +306,7 @@ MPCSolveError MPCHandlerCore::Solve(const PhaseContext& ctx, const MPCStateSnaps
 
 MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateSnapshot& state,
                                         OCPHandlerBase& ocp, MPCSolution& out) noexcept {
+  refinable_ = false;
   if (!initialised_ || solver_ == nullptr || model_ == nullptr) {
     return MPCSolveError::kNotInitialised;
   }
@@ -489,6 +492,67 @@ MPCSolveError MPCHandlerCore::SolveImpl(const PhaseContext& ctx, const MPCStateS
   out.cold_start = cold_seeded;
   out.horizon_offset_ns =
       ctx.on_node_grid ? static_cast<std::int64_t>(std::llround(ctx.horizon_offset * 1e9)) : 0;
+  refinable_ = true;
+  refinable_sequence_ = state.sequence;
+  return MPCSolveError::kNoError;
+}
+
+MPCSolveError MPCHandlerCore::Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                     OCPHandlerBase& ocp, MPCSolution& out) noexcept {
+  if (!initialised_ || solver_ == nullptr) {
+    return MPCSolveError::kNotInitialised;
+  }
+  if (solver_cfg_.refine_iters <= 0 || !refinable_ || state.sequence != refinable_sequence_) {
+    return MPCSolveError::kNoError;  // nothing to continue: `out` stays the Solve's
+  }
+  refinable_ = false;
+  // The problem still holds this snapshot's initial state and references;
+  // only the starting iterates move, staged as in SolveImpl (no aliasing).
+  {
+    const auto& xs_r = solver_->results_.xs;
+    const auto& us_r = solver_->results_.us;
+    for (std::size_t i = 0; i < xs_warm_.size() && i < xs_r.size(); ++i) {
+      if (xs_warm_[i].size() == xs_r[i].size())
+        xs_warm_[i] = xs_r[i];
+    }
+    for (std::size_t i = 0; i < us_warm_.size() && i < us_r.size(); ++i) {
+      if (us_warm_[i].size() == us_r[i].size())
+        us_warm_[i] = us_r[i];
+    }
+  }
+  if (solver_cfg_.step_acceptance == MPCStepAcceptance::kFilter) {
+    solver_->filter_.resetFilter(0.0, solver_->ls_params.alpha_min,
+                                 solver_->ls_params.max_num_steps);  // clear(): no allocation
+  }
+  const int first_iterations = out.iterations;
+  const std::uint64_t first_ns = out.solve_duration_ns;
+  const bool cold_start = out.cold_start;
+  const std::int64_t horizon_offset_ns = out.horizon_offset_ns;
+  const std::size_t base_iters = solver_->max_iters;
+  solver_->max_iters = static_cast<std::size_t>(solver_cfg_.refine_iters);
+  const auto t0 = std::chrono::steady_clock::now();
+  bool converged = false;
+  try {
+    converged = solver_->run(ocp.problem(), xs_warm_, us_warm_);
+  } catch (...) {
+    solver_->max_iters = base_iters;
+    DiscardIterates();
+    out.status = StatusForError(MPCSolveError::kSolverException);
+    return MPCSolveError::kSolverException;
+  }
+  solver_->max_iters = base_iters;
+  const auto dur_ns = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
+          .count());
+  if (!SolutionFinite()) {
+    DiscardIterates();
+    out.status = StatusForError(MPCSolveError::kSolverDiverged);
+    return MPCSolveError::kSolverDiverged;
+  }
+  PackSolution(ocp, ctx, state, out, converged, first_ns + dur_ns);
+  out.iterations += first_iterations;
+  out.cold_start = cold_start;
+  out.horizon_offset_ns = horizon_offset_ns;
   return MPCSolveError::kNoError;
 }
 

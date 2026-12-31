@@ -34,7 +34,9 @@
 /// (@ref ColdWithheldCount). None is a failed solve, and none touches the
 /// handler: its iterates warm-start the next tick. Every solve runs on the
 /// handler's one budget — the first after a build, a rebuild or a rejection
-/// is cold-seeded, not differently budgeted or exempted.
+/// is cold-seeded, not differently budgeted or exempted. With `refine_iters`
+/// a warm solve the residual rule would withhold is first continued on that
+/// second budget (@ref RefinedCount), and the rules judge the continued one.
 ///
 /// Phase time — the `t` handed to the phase manager is the snapshot's
 /// `timestamp_ns` (the consumer's clock) since the first snapshot, in
@@ -204,6 +206,13 @@ class HandlerMPCThread final : public MPCThread {
     return withheld_.load(std::memory_order_relaxed);
   }
 
+  /// @return solves continued on `refine_iters` (`MPCHandlerBase::Refine`):
+  ///         warm, budget-exhausted, their consumed segment's residual over
+  ///         `publish_prim_tol`. Each is still one solve in the other counts.
+  [[nodiscard]] std::uint64_t RefinedCount() const noexcept {
+    return refined_.load(std::memory_order_relaxed);
+  }
+
   /// @return solves started from a cold seed (`MPCSolution::cold_start`: the
   ///         first after a build, a rebuild, a rejection or a node-grid jump)
   ///         that were not published because they had not converged — a plan
@@ -320,6 +329,7 @@ class HandlerMPCThread final : public MPCThread {
   std::atomic<std::uint64_t> deadline_misses_{0};
   std::atomic<std::uint64_t> unenforced_deadlines_{0};
   std::atomic<std::uint64_t> withheld_{0};
+  std::atomic<std::uint64_t> refined_{0};
   std::atomic<std::uint64_t> cold_withheld_{0};
   std::atomic<std::uint64_t> repeated_skips_{0};
   std::atomic<bool> null_handler_hit_{false};

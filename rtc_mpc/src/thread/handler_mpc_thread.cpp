@@ -71,6 +71,7 @@ void HandlerMPCThread::Configure(const RobotModelHandler& model_handler,
   deadline_misses_.store(0, std::memory_order_relaxed);
   unenforced_deadlines_.store(0, std::memory_order_relaxed);
   withheld_.store(0, std::memory_order_relaxed);
+  refined_.store(0, std::memory_order_relaxed);
   cold_withheld_.store(0, std::memory_order_relaxed);
   repeated_skips_.store(0, std::memory_order_relaxed);
   null_handler_hit_.store(false, std::memory_order_relaxed);
@@ -229,6 +230,15 @@ bool HandlerMPCThread::Solve(const MPCStateSnapshot& state, MPCSolution& out) {
   {
     RTC_TRACE_SCOPE("mpc_handler_solve");
     err = handler_->Solve(ctx, state, out);
+    // A warm solve that used its budget and would be withheld by the residual
+    // rule is continued once (`refine_iters`); the rules below judge that.
+    const MPCSolverConfig& budget = handler_->solver_config();
+    if (err == MPCSolveError::kNoError && budget.refine_iters > 0 && !out.converged &&
+        !out.cold_start && budget.publish_prim_tol > 0.0 &&
+        !(ConsumedPrimInf(out, SolvePeriodNs(), consumed_offset_ns_) <= budget.publish_prim_tol)) {
+      refined_.fetch_add(1, std::memory_order_relaxed);
+      err = handler_->Refine(ctx, state, out);
+    }
   }
   total_solves_.fetch_add(1, std::memory_order_relaxed);
   last_err_.store(static_cast<int>(err), std::memory_order_relaxed);

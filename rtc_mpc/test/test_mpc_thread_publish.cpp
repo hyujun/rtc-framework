@@ -102,6 +102,20 @@ class StubHandler final : public rtc::mpc::MPCHandlerBase {
     return MPCSolveError::kNoError;
   }
 
+  /// The continuation: counted; `refine_fixes` brings every residual under
+  /// the tolerance, `refine_error` fails it.
+  MPCSolveError Refine(const PhaseContext&, const MPCStateSnapshot&,
+                       MPCSolution& out) noexcept override {
+    refines.fetch_add(1);
+    if (refine_error.load() != 0) {
+      return static_cast<MPCSolveError>(refine_error.load());
+    }
+    if (refine_fixes.load()) {
+      out.node_prim_inf.fill(small_residual.load());
+    }
+    return MPCSolveError::kNoError;
+  }
+
   [[nodiscard]] bool Initialised() const noexcept override { return true; }
 
   [[nodiscard]] const MPCSolverConfig& solver_config() const noexcept override { return cfg_; }
@@ -128,6 +142,9 @@ class StubHandler final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> small_residual{0.01};
   std::atomic<std::uint64_t> calls{0};
   std::atomic<std::uint64_t> seeds{0};
+  std::atomic<std::uint64_t> refines{0};        ///< `Refine` calls
+  std::atomic<bool> refine_fixes{false};        ///< a `Refine` leaves every residual small
+  std::atomic<int> refine_error{0};             ///< an MPCSolveError a `Refine` returns
   std::atomic<bool> hold{false};                ///< a solve stays inside until cleared
   std::atomic<std::uint64_t> entered{0};        ///< solves begun (calls counts the ended)
   std::atomic<std::uint64_t> last_sequence{0};  ///< the state the last begun solve read
@@ -400,6 +417,84 @@ TEST_F(MpcThreadPublishTest, ABudgetExhaustedSolveNeedsItsConsumedSegmentWithinT
   EXPECT_LE(thread.WithheldCount(), withheld + 1U);
   EXPECT_EQ(thread.FailedSolves(), 0U);
   EXPECT_EQ(thread.DeadlineMissCount(), 0U);
+}
+
+// `refine_iters`: a warm, budget-exhausted solve the residual rule would
+// withhold is continued once, and the rule judges what the continuation left.
+TEST_F(MpcThreadPublishTest, ASolveOverTheToleranceIsContinuedAndJudgedByTheResult) {
+  MPCSolverConfig cfg;
+  cfg.publish_prim_tol = 0.05;
+  cfg.refine_iters = 4;
+  HandlerMPCThread thread;
+  StubHandler* stub = Start(thread, cfg, 20.0);
+  stub->big_from = 3;  // node 3 over the tolerance
+  stub->refine_fixes = true;
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return Published() >= 3U; }));
+  EXPECT_EQ(thread.WithheldCount(), 0U) << "the continued solve is within the tolerance";
+  EXPECT_GE(thread.RefinedCount(), 3U);
+
+  stub->refine_fixes = false;  // the continuation no longer helps: withheld as before
+  const std::uint64_t published = Published();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.WithheldCount() >= 3U; }));
+  thread.StopAndJoin();
+  EXPECT_LE(Published(), published + 1U) << "at most the tick in flight";
+  EXPECT_EQ(stub->refines.load(), thread.RefinedCount());
+  EXPECT_EQ(stub->refines.load(), stub->calls.load()) << "one continuation a solve, never two";
+  EXPECT_EQ(thread.FailedSolves(), 0U);
+}
+
+// Not continued: a solve within the tolerance, a converged one, a cold one
+// (withheld by its own rule) — and none at all with `refine_iters` 0.
+TEST_F(MpcThreadPublishTest, OnlyAWarmSolveOverTheToleranceIsContinued) {
+  MPCSolverConfig cfg;
+  cfg.publish_prim_tol = 0.05;
+  cfg.refine_iters = 4;
+  {
+    HandlerMPCThread thread;
+    StubHandler* stub = Start(thread, cfg, 20.0);
+    stub->big_from = 4;  // the consumed nodes 0-3 within the tolerance
+    thread.Start();
+    EXPECT_TRUE(rtc::testing::WaitUntil([&] { return Published() >= 3U; }));
+    stub->big_from = 0;
+    stub->converged = true;
+    const std::uint64_t published = Published();
+    EXPECT_TRUE(rtc::testing::WaitUntil([&] { return Published() >= published + 3U; }));
+    stub->cold = true;
+    stub->converged = false;
+    const std::uint64_t cold_withheld = thread.ColdWithheldCount();
+    EXPECT_TRUE(
+        rtc::testing::WaitUntil([&] { return thread.ColdWithheldCount() >= cold_withheld + 3U; }));
+    thread.StopAndJoin();
+    EXPECT_EQ(thread.RefinedCount(), 0U);
+    EXPECT_EQ(stub->refines.load(), 0U);
+  }
+  cfg.refine_iters = 0;
+  HandlerMPCThread thread;
+  StubHandler* stub = Start(thread, cfg, 20.0);
+  stub->big_from = 3;
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.WithheldCount() >= 3U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(thread.RefinedCount(), 0U);
+  EXPECT_EQ(stub->refines.load(), 0U);
+}
+
+// A continuation that fails is a failed solve: nothing is published.
+TEST_F(MpcThreadPublishTest, AFailedContinuationIsAFailedSolve) {
+  MPCSolverConfig cfg;
+  cfg.publish_prim_tol = 0.05;
+  cfg.refine_iters = 4;
+  HandlerMPCThread thread;
+  StubHandler* stub = Start(thread, cfg, 20.0);
+  stub->big_from = 3;
+  stub->refine_fixes = true;
+  stub->refine_error = static_cast<int>(MPCSolveError::kSolverDiverged);
+  thread.Start();
+  EXPECT_TRUE(rtc::testing::WaitUntil([&] { return thread.FailedSolves() >= 3U; }));
+  thread.StopAndJoin();
+  EXPECT_EQ(Published(), 0U);
+  EXPECT_EQ(thread.WithheldCount(), 0U);
 }
 
 // The consumed segment: nodes 0 … ⌈period / dt⌉ + 1, a period of a whole

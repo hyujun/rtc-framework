@@ -219,6 +219,7 @@ dual_tol: 2.0e-4
 mu_init: 1.0e-1
 max_iters: 50
 max_al_iters: 20
+refine_iters: 4
 rollout_type: nonlinear
 linear_solver: serial
 num_threads: 1
@@ -237,6 +238,7 @@ step_acceptance: filter
   EXPECT_EQ(cfg.mu_init, 1e-1);
   EXPECT_EQ(cfg.max_iters, 50);
   EXPECT_EQ(cfg.max_al_iters, 20);
+  EXPECT_EQ(cfg.refine_iters, 4);
   EXPECT_EQ(cfg.publish_deadline_ms, 12.5);
   EXPECT_EQ(cfg.publish_prim_tol, 0.05);
   EXPECT_TRUE(cfg.require_fresh_state);
@@ -348,7 +350,8 @@ INSTANTIATE_TEST_SUITE_P(Values, MPCSolverConfigRefusal,
                          ::testing::Values("num_threads: 2", "num_threads: 0",
                                            "linear_solver: parallel",
                                            "force_initial_condition: false", "prim_tol: 0.0",
-                                           "prim_tol: .nan", "max_al_iters: 0"));
+                                           "prim_tol: .nan", "max_al_iters: 0",
+                                           "refine_iters: -1"));
 
 // ── Solver threads ──────────────────────────────────────────────────────────
 //

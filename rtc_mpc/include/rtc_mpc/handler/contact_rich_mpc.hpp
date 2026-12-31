@@ -37,6 +37,9 @@ class ContactRichMPC : public MPCHandlerBase {
   [[nodiscard]] MPCSolveError Solve(const PhaseContext& ctx, const MPCStateSnapshot& state,
                                     MPCSolution& out) noexcept override;
 
+  [[nodiscard]] MPCSolveError Refine(const PhaseContext& ctx, const MPCStateSnapshot& state,
+                                     MPCSolution& out) noexcept override;
+
   [[nodiscard]] bool Initialised() const noexcept override;
 
   [[nodiscard]] const MPCSolverConfig& solver_config() const noexcept override;

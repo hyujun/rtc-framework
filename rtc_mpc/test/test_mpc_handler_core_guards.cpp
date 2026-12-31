@@ -600,6 +600,51 @@ TEST_F(MPCHandlerCoreBudgetTest, EverySolveRunsOnTheOneBudget) {
   ExpectCeilings(core, 2, 3, "unconverged warm solve");
 }
 
+// `Refine` continues the last solve on `refine_iters` and leaves the first
+// budget in place; there is one continuation a solve.
+TEST_F(MPCHandlerCoreBudgetTest, AContinuedSolveRunsOnTheSecondBudgetOnce) {
+  budget_.refine_iters = 3;
+  ChaseOCP ocp(true);
+  rtc::mpc::internal::MPCHandlerCore core;
+  ASSERT_EQ(core.Init(budget_, handler_, limits_, ctx_, ocp), rtc::mpc::MPCInitError::kNoError);
+  MPCSolution out{};
+  ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+  ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+  ASSERT_FALSE(out.cold_start);
+  const int first = out.iterations;
+  ASSERT_LE(first, 2);
+
+  ASSERT_EQ(core.Refine(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+  EXPECT_GT(out.iterations, first) << "the two runs' iterations add up";
+  EXPECT_LE(out.iterations, first + 3);
+  EXPECT_FALSE(out.cold_start);
+  ExpectCeilings(core, 2, 3, "after the continuation");
+
+  const int continued = out.iterations;
+  ASSERT_EQ(core.Refine(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+  EXPECT_EQ(out.iterations, continued) << "a second continuation changes nothing";
+
+  ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+  EXPECT_LE(out.iterations, 2) << "the next solve is on the first budget";
+}
+
+// Nothing to continue: `refine_iters` 0, or a snapshot that is not the solve's.
+TEST_F(MPCHandlerCoreBudgetTest, WithoutASecondBudgetOrOnAnotherSnapshotNothingIsContinued) {
+  for (const int refine : {0, 3}) {
+    budget_.refine_iters = refine;
+    ChaseOCP ocp(true);
+    rtc::mpc::internal::MPCHandlerCore core;
+    ASSERT_EQ(core.Init(budget_, handler_, limits_, ctx_, ocp), rtc::mpc::MPCInitError::kNoError);
+    MPCSolution out{};
+    ASSERT_EQ(core.Solve(ctx_, state_, ocp, out), MPCSolveError::kNoError);
+    const int first = out.iterations;
+    rtc::mpc::MPCStateSnapshot other = state_;
+    other.sequence = state_.sequence + (refine == 0 ? 0U : 1U);
+    ASSERT_EQ(core.Refine(ctx_, other, ocp, out), MPCSolveError::kNoError);
+    EXPECT_EQ(out.iterations, first) << "refine_iters " << refine;
+  }
+}
+
 TEST_F(MPCHandlerCoreBudgetTest, ARejectedSolveOrARebuildColdSeedsOnTheSameBudget) {
   ChaseOCP ocp(true);
   rtc::mpc::internal::MPCHandlerCore core;
