@@ -30,6 +30,7 @@
 #pragma GCC diagnostic pop
 
 #include "panda_fixture.hpp"
+#include "rtc_base/testing/aligned_new_overrides.hpp"
 #include "rtc_tsid/kinematics/clik_reference.hpp"
 
 // ── TU-local alloc counter (test_clik_options.cpp pattern) ──────────────────
@@ -93,6 +94,8 @@ void operator delete(void* p, std::size_t) noexcept {
 void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(AllocCounter::Record(), static_cast<void>(0));
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop

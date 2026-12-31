@@ -103,6 +103,13 @@ if(BUILD_TESTING)
     target_link_libraries(test_no_malloc_scope Eigen3::Eigen)
   endif()
 
+  # Self-test for the aligned operator new overloads the allocation gates share.
+  # Its own binary: it replaces the global operators.
+  ament_add_gtest(test_aligned_new_overrides test/test_aligned_new_overrides.cpp)
+  if(TARGET test_aligned_new_overrides)
+    target_include_directories(test_aligned_new_overrides PRIVATE include test/include)
+  endif()
+
   # Self-test for the shared sleep-poll wait, the sibling of the gate header
   # above under test/include. No Eigen, so it needs no extra link.
   ament_add_gtest(test_wait_until test/test_wait_until.cpp)

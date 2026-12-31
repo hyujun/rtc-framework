@@ -14,6 +14,8 @@
 // inline (ill-formed, no diagnostic required). Without inline, including this
 // header in two TUs of one executable is a hard ODR link error — which is
 // exactly the enforcement we want for the one-TU rule above.
+#include "rtc_base/testing/aligned_new_overrides.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -82,6 +84,8 @@ void operator delete(void* p, std::size_t) noexcept {
 void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(rtc::urdf::test::AllocCounter::Record(), static_cast<void>(0));
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop

@@ -2,9 +2,11 @@
 // (loco_gait.hpp): the support set changes four times a cycle while the
 // kinematics stay consistent with it.
 //
-//   * the default solver settings' trace (a, λ, τ, status, iterations of every
-//     tick of six cycles) is pinned by its digest, so a change that is meant to
-//     leave the defaults alone is seen to;
+//   * leaving an option's key out is the same as writing its documented
+//     default: the two traces (a, λ, τ, status, iterations of every tick of
+//     six cycles) are the same to the bit, so an option that is opt-in stays
+//     so. Both are solved in the run that compares them — a recorded digest
+//     would tie the test to one compiler and one instruction set;
 //   * the warm start that resets the proximal step, with the released
 //     contacts' forces pinned to zero, against the defaults as the control
 //     group and a cold (equality-constrained) solve of the same QP as the
@@ -50,47 +52,31 @@ std::uint64_t Fnv1a(std::uint64_t h, const Eigen::VectorXd& v) {
   return Fnv1a(h, v.data(), static_cast<std::size_t>(v.size()) * sizeof(double));
 }
 
-// The digest of six cycles of the default settings (regularised inactive
-// forces, the previous-result warm start), pinned on GCC / x86-64 in Release.
-// Other targets (aarch64's fused multiply-add, a Debug or sanitizer build)
-// give other bits for the same source, so there it is recorded, not compared.
-// It is a number to compare against, not a claim that these torques are
-// right: a change meant to alter the default trace replaces it in a commit of
-// its own that says why.
-constexpr std::uint64_t kDefaultTraceDigest = 0x206fed7e0217ef60ULL;
-
 // Six cycles: enough for the default warm start to miss on some ticks, so the
-// ticks after a miss are pinned too.
+// ticks after a miss are compared too.
 constexpr int kTraceCycles = 6;
 
-TEST(LocomotionGaitTest, TheDefaultSettingsTraceIsUnchanged) {
-  test::LocoRig rig;
-  test::LocoGait gait(*rig.model);
-  std::uint64_t h = 14695981039346656037ULL;
-  int valid = 0;
-  for (int t = 0; t < kTraceCycles * test::LocoGait::kCycle; ++t) {
-    gait.Apply(t, rig);
-    const CommandOutput& out = rig.Solve();
-    valid += out.tau_valid ? 1 : 0;
-    h = Fnv1a(h, out.a_opt);
-    h = Fnv1a(h, out.lambda_opt);
-    h = Fnv1a(h, out.tau);
-    h = Fnv1a(h, &out.qp_status, sizeof(out.qp_status));
-    h = Fnv1a(h, &out.qp_iterations, sizeof(out.qp_iterations));
-  }
-  char hex[17];
-  std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
-  RecordProperty("default_trace_digest", hex);
-  RecordProperty("default_trace_valid_ticks", std::to_string(valid));
-#if defined(__x86_64__) && defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__)
-  EXPECT_EQ(h, kDefaultTraceDigest)
-      << "the default trace changed: digest " << hex
-      << ". If the change is meant to alter it, replace the constant in its own commit with "
-         "the reason; otherwise the defaults are not preserved.";
-#endif
-}
+struct Trace {
+  std::uint64_t digest{14695981039346656037ULL};
+  int misses{0};
+};
 
-// ── The reset-μ warm start with zero inactive forces ─────────────────────────
+Trace TraceOf(const YAML::Node& wbq) {
+  test::LocoRig rig(wbq);
+  test::LocoGait gait(*rig.model);
+  Trace t;
+  for (int k = 0; k < kTraceCycles * test::LocoGait::kCycle; ++k) {
+    gait.Apply(k, rig);
+    const CommandOutput& out = rig.Solve();
+    t.misses += out.tau_valid ? 0 : 1;
+    t.digest = Fnv1a(t.digest, out.a_opt);
+    t.digest = Fnv1a(t.digest, out.lambda_opt);
+    t.digest = Fnv1a(t.digest, out.tau);
+    t.digest = Fnv1a(t.digest, &out.qp_status, sizeof(out.qp_status));
+    t.digest = Fnv1a(t.digest, &out.qp_iterations, sizeof(out.qp_iterations));
+  }
+  return t;
+}
 
 // The shipped locomotion QP with the reset-μ warm start and zero inactive forces.
 YAML::Node TreatmentYaml() {
@@ -99,6 +85,24 @@ YAML::Node TreatmentYaml() {
   n["constraints"]["contact"]["inactive_lambda"] = "zero";
   return n;
 }
+
+TEST(LocomotionGaitTest, AnOptionLeftOutIsItsDocumentedDefault) {
+  // The documented defaults: qp_solver_wrapper.hpp (warm_start),
+  // contact_constraint.hpp (inactive_lambda), friction_cone_constraint.hpp
+  // (zero_torsion_equality).
+  YAML::Node spelled = YAML::Load(test::kLocoWbq);
+  spelled["solver"]["warm_start"] = "previous_result";
+  spelled["constraints"]["contact"]["inactive_lambda"] = "regularize";
+  spelled["constraints"]["friction_cone"]["zero_torsion_equality"] = false;
+
+  const Trace left_out = TraceOf(YAML::Load(test::kLocoWbq));
+  EXPECT_EQ(left_out.digest, TraceOf(spelled).digest);
+  EXPECT_GT(left_out.misses, 0) << "no tick follows a miss: the trace is not as telling as it was";
+  // The comparison can fail: the other modes give another trace.
+  EXPECT_NE(left_out.digest, TraceOf(TreatmentYaml()).digest);
+}
+
+// ── The reset-μ warm start with zero inactive forces ─────────────────────────
 
 const WQPFormulation& Wqp(test::LocoRig& rig) {
   return dynamic_cast<const WQPFormulation&>(rig.b.Controller().Formulation());

@@ -8,9 +8,10 @@
 // EIGEN allocation tripwire (it rides `eigen_assert` +
 // EIGEN_RUNTIME_NO_MALLOC), so it sees Eigen's allocator and nothing else. This
 // one sees `operator new` — including one from a header-inline helper or a
-// std::vector — and NOT Eigen, because Eigen's `internal::aligned_malloc` calls
-// `std::malloc` / `handmade_aligned_malloc` directly and never routes through
-// `operator new`. The two are COMPLEMENTARY, not substitutes: an Eigen-only core
+// std::vector, and the aligned overload an over-aligned type takes — and NOT
+// Eigen, because Eigen's `internal::aligned_malloc` calls `std::malloc` /
+// `handmade_aligned_malloc` directly and never routes through `operator new`.
+// The two are COMPLEMENTARY, not substitutes: an Eigen-only core
 // needs both (a regression that turns a fixed-size temporary into a
 // runtime-sized one is invisible to this gate), while an Eigen-free core needs
 // only this one.
@@ -33,6 +34,8 @@
 //     subsequent test in the binary, where nothing reads it.
 #pragma once
 
+#include "rtc_base/testing/aligned_new_overrides.hpp"
+
 #include <cstddef>
 #include <cstdlib>
 #include <new>
@@ -54,6 +57,12 @@ namespace detail {
 [[nodiscard]] inline std::size_t& AllocGateCount() noexcept {
   static thread_local std::size_t count = 0;
   return count;
+}
+
+inline void AllocGateNote() noexcept {
+  if (AllocGateDepth() > 0) {
+    ++AllocGateCount();
+  }
 }
 
 }  // namespace detail
@@ -91,8 +100,7 @@ class ScopedAllocGate {
 // ── Replacement global operators (contract item 1: one TU per binary) ────────
 
 void* operator new(std::size_t n) {
-  if (::rtc::testing::detail::AllocGateDepth() > 0)
-    ++::rtc::testing::detail::AllocGateCount();
+  ::rtc::testing::detail::AllocGateNote();
   void* p = std::malloc(n != 0 ? n : 1);
   if (p == nullptr)
     throw std::bad_alloc();
@@ -118,3 +126,5 @@ void operator delete(void* p, std::size_t) noexcept {
 void operator delete[](void* p, std::size_t) noexcept {
   std::free(p);
 }
+
+RTC_TESTING_DEFINE_ALIGNED_NEW(::rtc::testing::detail::AllocGateNote(), static_cast<void>(0));

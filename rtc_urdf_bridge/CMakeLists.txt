@@ -144,6 +144,10 @@ ament_export_include_directories(include)
 # ── Tests ────────────────────────────────────────────────────────────────────
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  # rtc_base's never-installed test headers (test_depend only; rtc_base does not
+  # depend on rtc_urdf_bridge, so no cycle): the malloc gate and the aligned
+  # operator new overloads of alloc_counter.hpp.
+  find_package(rtc_base REQUIRED)
 
   ament_add_gtest(test_urdf_analyzer test/test_urdf_analyzer.cpp)
   target_link_libraries(test_urdf_analyzer ${PROJECT_NAME})
@@ -172,6 +176,7 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_payload_regressor test/test_payload_regressor.cpp)
   target_link_libraries(test_payload_regressor ${PROJECT_NAME})
+  rtc_base_add_test_includes(test_payload_regressor)
 
   # #316 V9: GetFrameJacobian 행/열 순서를 중심차분 oracle 로 고정. 별도 TU 인
   # 이유는 test_rt_model_handle 의 자기일치 대조와 판별 대상이 다르기 때문이다
@@ -224,6 +229,7 @@ if(BUILD_TESTING)
   # RT-1 센서: Update() 힙 할당 0. alloc_counter.hpp 가 전역 new/delete 를 정의하므로 별도 TU.
   ament_add_gtest(test_rt_closed_chain_alloc test/test_rt_closed_chain_alloc.cpp)
   target_link_libraries(test_rt_closed_chain_alloc ${PROJECT_NAME})
+  rtc_base_add_test_includes(test_rt_closed_chain_alloc)
 
   # #121 Phase 1: frozen-loop FK vs closed-chain FK 실측 하네스.
   ament_add_gtest(test_closed_chain_fk_measurement test/test_closed_chain_fk_measurement.cpp)
@@ -266,10 +272,7 @@ if(BUILD_TESTING)
   # RT-1 for the per-node evaluation path (placements · ball · distances ·
   # gradients): the C-level malloc gate, which sees allocations inside coal /
   # pinocchio / Eigen — an operator-new counter does not (Eigen has its own
-  # allocator). rtc_base's never-installed test header (test_depend only;
-  # rtc_base does not depend on rtc_urdf_bridge, so no cycle). It defines
-  # malloc in the executable, hence a binary of its own.
-  find_package(rtc_base REQUIRED)
+  # allocator). It defines malloc in the executable, hence a binary of its own.
   ament_add_gtest(test_capsule_workspace_alloc test/test_capsule_workspace_alloc.cpp)
   target_link_libraries(test_capsule_workspace_alloc ${PROJECT_NAME})
   rtc_base_add_test_includes(test_capsule_workspace_alloc)
