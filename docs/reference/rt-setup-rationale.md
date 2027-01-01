@@ -36,6 +36,10 @@ cpuset 을 재설계해 arm 코어까지 보호하는 대신 **degraded 예외�
 
 `/proc/irq/*/smp_affinity` 는 재부팅하면 초기화된다. 손으로 다시 실행하는 절차는 잊히고, 그 증상은 드문 jitter 라 원인을 찾기 어렵다. mask 는 코어 배치에서 계산한 값을 생성 시점에 박는다 — 부팅 스크립트가 저장소의 계산 코드에 기대면 체크아웃을 옮기거나 지웠을 때 조용히 깨진다. 대신 CPU 수가 달라지면 틀린 mask 를 쓰지 않고 실패한다. `default_smp_affinity` 를 함께 쓰는 것은 서비스가 돈 뒤에 생기는 IRQ (USB 어댑터 등) 때문이다.
 
+## 커널 서명을 확인하지 못하면 멈추는 이유
+
+커널은 root 로 도는 코드 전부의 바탕이다. 예전에는 공개 키를 받지 못하거나 검증이 실패해도 경고만 하고 빌드했으므로, 바뀐 tarball 이 경고 한 줄과 함께 설치될 수 있었다. 공개 키는 저장소에 두고 그것만 믿는다 — key server 에서 받으면 확인하려는 대상과 같은 네트워크를 믿게 된다.
+
 ## CycloneDDS 의 affinity 제약
 
 CycloneDDS 에는 CPU affinity 설정이 없어 (`<Threads>` 는 stack 과 scheduling 만 담는다, #164) DDS 스레드는 launch 의 `taskset` 이 고정한다.

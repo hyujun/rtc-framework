@@ -77,7 +77,6 @@ PREEMPT_RT 는 Linux 6.12 부터 mainline 이라 외부 패치 없이 빌드된�
 ```bash
 sudo ./repo_scripts/scripts/build_rt_kernel.sh              # 대화형 (menuconfig 포함)
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --batch      # 비대화형
-sudo ./repo_scripts/scripts/build_rt_kernel.sh --batch --with-nvidia   # NVIDIA 모듈까지
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --dry-run    # 다운로드·설정까지만
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --status     # 진행 상태 확인
 sudo reboot
@@ -87,6 +86,8 @@ uname -v | grep PREEMPT_RT
 - `--profile auto|desktop|nuc` : 기본 `auto` 가 CPU 를 감지한다 (hybrid Intel -> `nuc`, AMD · 일반 Intel -> 데스크탑 config). `nuc` 만 hybrid 스케줄링 옵션 (SCHED_MC_PRIO · SCHED_CLUSTER · INTEL_HFI_THERMAL) 을 켠다.
 - `--kernel-version V` : 기본값은 스크립트에 pin 되어 있다. 6.12 미만은 거부한다.
 - 이미 끝난 단계는 건너뛰고, `--force-step N` 으로 N 단계부터 다시 한다.
+- 커널 소스의 kernel.org 서명을 확인하지 못하면 거기서 멈춘다. 오프라인이거나 직접 구한 소스를 쓸 때만 `--skip-verify` 로 건너뛴다.
+- RT 커널을 기본 부팅 항목으로 만들지 못하면 GRUB 설정을 되돌리고 non-zero 로 끝난다. `--force-step 7` 로 그 단계만 다시 한다.
 - Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트는 경고하고 RT 커널을 기본 부팅 항목으로 만들지 않는다).
 
 #### 구버전 커널은 외부 RT 패치가 필요

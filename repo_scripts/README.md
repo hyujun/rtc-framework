@@ -87,7 +87,7 @@ RT 호스트 설정의 절차는 [docs/rt-optimization.md](../docs/rt-optimizati
 
 | 스크립트 | 용도 |
 |---------|------|
-| `build_rt_kernel.sh` | PREEMPT_RT 커널 (6.12+) 빌드·설치. `--batch` · `--profile <auto·desktop·nuc>` · `--status` · `--force-step N` · `--with-nvidia`. [§2.2](../docs/rt-optimization.md#22-rt-커널) |
+| `build_rt_kernel.sh` | PREEMPT_RT 커널 (6.12+) 빌드·설치. `--batch` · `--profile <auto·desktop·nuc>` · `--status` · `--force-step N` · `--skip-verify`. [§2.2](../docs/rt-optimization.md#22-rt-커널) |
 | `setup_grub_rt.sh` | RT 커널 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 로 설정. 실패하면 되돌린다. [§2.3](../docs/rt-optimization.md#23-grub-옵션) |
 | `setup_irq_affinity.sh [NIC]` | 하드웨어 IRQ 를 OS 코어에 고정 (`rtc-irq-affinity.service` 가 부팅마다 적용). `irqbalance` 를 끈다. [§2.5](../docs/rt-optimization.md#25-irq-affinity) |
 | `setup_udp_optimization.sh [NIC]` | 코얼레싱 · GRO/LRO/TSO/GSO 끔, 링 버퍼 1024, `rmem_max`/`wmem_max`=2GB, `rtc-udp-optimization.service` 로 재적용. CycloneDDS `SocketReceiveBufferSize` (8MB) 는 `rmem_max` 이하여야 한다 |

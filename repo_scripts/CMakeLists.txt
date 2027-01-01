@@ -35,8 +35,11 @@ install(PROGRAMS
   # config/thread_layout.yaml by scripts/gen_thread_layout.py -- never edit it.
   scripts/lib/thread_layout_generated.sh
   scripts/lib/rt_report.sh
+  scripts/lib/kernel_verify.sh
   DESTINATION lib/${PROJECT_NAME}/lib
 )
+install(FILES scripts/lib/kernel_release_keys.gpg
+  DESTINATION lib/${PROJECT_NAME}/lib)
 
 # install/setup.bash puts <rtc_ws>/deps/stack/lib on LD_LIBRARY_PATH. colcon reads
 # the .dsv ament writes from this description, ament's own local_setup the .sh.
@@ -90,6 +93,12 @@ if(BUILD_TESTING)
   ament_add_test(test_can_setup
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_can_setup.sh
     TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # Kernel source signature gate and GRUB default: throwaway key, stubs, no root.
+  ament_add_test(test_kernel_verify
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_kernel_verify.sh
+    TIMEOUT 120
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
   # Host setup scripts (GRUB / IRQ / UDP / governor / display / NVIDIA / MOK):

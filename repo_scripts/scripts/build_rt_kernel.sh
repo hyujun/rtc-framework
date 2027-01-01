@@ -16,10 +16,17 @@
 #
 # 이전 실행에서 완료된 단계는 자동으로 감지하여 건너뛴다.
 #
+# 계약:
+#   - 서명이 확인되지 않은 tarball 로는 압축 해제 · 설정 · 빌드 · 설치를 하지 않는다
+#     (fail-closed, 키 목록: lib/kernel_verify.sh). 우회는 --skip-verify 하나다.
+#   - exit 0 = 요청한 단계가 전부 끝났다. 커널을 기본 부팅 항목으로 만들지 못하면
+#     non-zero 이고 GRUB 설정은 이전 그대로다. Secure Boot 가 켜져 있어 일부러
+#     기본 항목으로 만들지 않은 경우는 실패가 아니다.
+#   - Jetson 은 지원하지 않는다 (부트로더가 GRUB 이 아니고 커널은 BSP 가 제공한다).
+#
 # Usage:
 #   sudo ./build_rt_kernel.sh                  # 대화형 (완료 단계 자동 스킵)
 #   sudo ./build_rt_kernel.sh --batch          # 비대화형 (menuconfig 건너뜀)
-#   sudo ./build_rt_kernel.sh --batch --with-nvidia   # 데스크탑 (NVIDIA DKMS 포함)
 #   sudo ./build_rt_kernel.sh --profile nuc --batch   # Intel NUC hybrid config 강제
 #   sudo ./build_rt_kernel.sh --kernel-version 6.12.91  # 커널 버전 지정 (6.12+)
 #   sudo ./build_rt_kernel.sh --dry-run        # 다운로드·검증·압축해제·설정까지만
@@ -34,6 +41,9 @@
 #
 # 검증:
 #   uname -v | grep PREEMPT_RT   # 재부팅 후
+#
+# 테스트 훅: RTC_ETC_ROOT (/etc 앞) · RTC_BOOT_ROOT (/boot 앞) · RTC_PROC_ROOT
+# (/proc 대신) 를 셋 다 주면 root 없이 돈다. 하나만 주면 거부한다.
 
 set -euo pipefail
 
@@ -41,6 +51,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/rt_common.sh
 source "${SCRIPT_DIR}/lib/rt_common.sh"
+# shellcheck source=lib/kernel_verify.sh
+source "${SCRIPT_DIR}/lib/kernel_verify.sh"
 make_logger "RT-KERNEL"
 
 # get_physical_cores() — rt_common.sh에서 제공
@@ -49,7 +61,6 @@ make_logger "RT-KERNEL"
 BATCH_MODE=0
 DRY_RUN=0
 STATUS_ONLY=0
-VERIFY_ONLY=0
 FORCE_STEP=0
 CLEAN_BUILD=0
 BUILD_DIR="${HOME}/rt_kernel_build"
@@ -59,8 +70,11 @@ BUILD_DIR="${HOME}/rt_kernel_build"
 KERNEL_VERSION_DEFAULT="6.12.91"
 KERNEL_VERSION_OVERRIDE=""
 PROFILE="auto"          # auto | desktop | nuc
-WITH_NVIDIA=0           # NVIDIA DKMS 처리는 기본 분리 (setup_nvidia_rt.sh) — opt-in
-SKIP_VERIFY=0           # GPG .sign 검증 강제 skip
+SKIP_VERIFY=0           # 서명 검증 우회
+KERNEL_KEYRING="${SCRIPT_DIR}/lib/kernel_release_keys.gpg"
+GRUB_FILE="${RTC_ETC_ROOT:-}/etc/default/grub"
+BOOT_DIR="${RTC_BOOT_ROOT:-}/boot"
+GRUB_CFG="${BOOT_DIR}/grub/grub.cfg"
 
 show_help() {
   echo ""
@@ -71,15 +85,13 @@ show_help() {
   echo "Options:"
   echo "  --batch              비대화형 모드 (menuconfig 건너뜀)"
   echo "  --dry-run            다운로드·검증·압축 해제·설정까지만 실행 (빌드 안 함)"
-  echo "  --status             진행 상태 요약 확인 (실행하지 않음)"
-  echo "  --verify             각 단계별 세부 적용 상태 진단 (실행하지 않음)"
+  echo "  --status             진행 상태 · Secure Boot 확인 (실행하지 않음)"
   echo "  --force-step N       N단계부터 강제 재실행 (1-7)"
   echo "  --clean              빌드 소스 정리 후 처음부터 (다운로드 파일은 보존)"
   echo "  --build-dir DIR      빌드 디렉토리 지정 (기본: ~/rt_kernel_build)"
   echo "  --kernel-version V   빌드할 커널 버전 (기본: ${KERNEL_VERSION_DEFAULT}, 6.12+ 필수)"
   echo "  --profile P          auto|desktop|nuc — config 분기 (기본: auto, CPU 자동 감지)"
-  echo "  --with-nvidia        NVIDIA DKMS 모듈을 RT 커널에 직접 빌드 (기본: 분리, off)"
-  echo "  --skip-verify        커널 tarball GPG 서명 검증 건너뜀"
+  echo "  --skip-verify        커널 tarball 서명 검증을 우회 (기본: 검증 실패 시 중단)"
   echo "  --help               이 도움말 표시"
   echo ""
   echo "단계 구성:"
@@ -93,13 +105,12 @@ show_help() {
   echo ""
   echo "PREEMPT_RT 는 Linux 6.12 에서 mainline 병합 — 6.12+ 는 외부 패치 불요."
   echo "이전 실행에서 완료된 단계는 자동으로 건너뜁니다."
+  echo "NVIDIA 드라이버는 setup_nvidia_rt.sh 가 다룹니다."
   echo ""
   echo "Examples:"
   echo "  sudo ./build_rt_kernel.sh --batch                  # 전체 자동 (완료 단계 스킵)"
-  echo "  sudo ./build_rt_kernel.sh --batch --with-nvidia    # 데스크탑 (NVIDIA DKMS 포함)"
   echo "  sudo ./build_rt_kernel.sh --profile nuc --batch    # Intel NUC hybrid config 강제"
   echo "  sudo ./build_rt_kernel.sh --status                 # 상태 요약 확인"
-  echo "  sudo ./build_rt_kernel.sh --verify                 # 세부 적용 상태 진단"
   echo "  sudo ./build_rt_kernel.sh --force-step 5           # 빌드부터 강제 재실행"
   echo "  sudo ./build_rt_kernel.sh --clean --batch          # 정리 후 처음부터"
   echo ""
@@ -111,18 +122,17 @@ while [[ $# -gt 0 ]]; do
     --batch)     BATCH_MODE=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     --status)    STATUS_ONLY=1; shift ;;
-    --verify)    VERIFY_ONLY=1; shift ;;
     --force-step)
-      [[ $# -ge 2 ]] || error "--force-step requires a step number (1-6)"
+      [[ $# -ge 2 ]] || error "--force-step requires a step number (1-7)"
       FORCE_STEP="$2"
-      if [[ "$FORCE_STEP" -lt 1 || "$FORCE_STEP" -gt 7 ]]; then
+      if [[ ! "$FORCE_STEP" =~ ^[1-7]$ ]]; then
         error "--force-step must be 1-7 (given: ${FORCE_STEP})"
       fi
       shift 2 ;;
     --clean)     CLEAN_BUILD=1; shift ;;
     --build-dir)
       [[ $# -ge 2 ]] || error "--build-dir requires a value"
-      BUILD_DIR="$2"; shift 2 ;;
+      BUILD_DIR="$(realpath -m -- "$2")"; shift 2 ;;
     --kernel-version)
       [[ $# -ge 2 ]] || error "--kernel-version requires a value (e.g. 6.12.91)"
       KERNEL_VERSION_OVERRIDE="$2"; shift 2 ;;
@@ -134,16 +144,22 @@ while [[ $# -gt 0 ]]; do
         *) error "--profile must be auto|desktop|nuc (given: ${PROFILE})" ;;
       esac
       shift 2 ;;
-    --with-nvidia)  WITH_NVIDIA=1; shift ;;
     --skip-verify)  SKIP_VERIFY=1; shift ;;
     -h|--help)   show_help ;;
     *)           error "Unknown option: '$1'  (run $0 --help)" ;;
   esac
 done
 
+if is_jetson; then
+  error "Jetson 은 지원하지 않습니다 — L4T BSP 가 제공하는 RT 커널을 쓰세요"
+fi
+
 # ── Root check ───────────────────────────────────────────────────────────────
-if [[ "$EUID" -ne 0 ]]; then
-  error "Root privileges required. Run: sudo $0 $*"
+if [[ -n "${RTC_ETC_ROOT:-}${RTC_BOOT_ROOT:-}${RTC_PROC_ROOT:-}" ]]; then
+  [[ -n "${RTC_ETC_ROOT:-}" && -n "${RTC_BOOT_ROOT:-}" && -n "${RTC_PROC_ROOT:-}" ]] \
+    || error "RTC_ETC_ROOT · RTC_BOOT_ROOT · RTC_PROC_ROOT 는 함께 지정해야 합니다"
+elif [[ "$EUID" -ne 0 ]]; then
+  error "Root privileges required. Run: sudo $0"
 fi
 
 # ── Banner ───────────────────────────────────────────────────────────────────
@@ -181,9 +197,12 @@ fi
 KERNEL_URL="https://mirrors.edge.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/linux-${KERNEL_VERSION}.tar.xz"
 SIGN_URL="https://mirrors.edge.kernel.org/pub/linux/kernel/v${KERNEL_MAJOR}.x/linux-${KERNEL_VERSION}.tar.sign"
 
-# RT 커널 버전 문자열 (설치 확인용) — LOCALVERSION "-rt-custom" 와 일치.
-# mainline RT 는 별도 rtNN 태그가 없으므로 make kernelrelease == "${KERNEL_VERSION}-rt-custom".
-RT_KERNEL_FULL="${KERNEL_VERSION}-rt-custom"
+# make kernelrelease 와 같아야 한다: X.Y 릴리스의 release 는 X.Y.0 이고, 뒤에
+# LOCALVERSION 이 붙는다. 5 · 6 · 7단계는 이 문자열과 정확히 일치하는 것만 본다.
+RT_LOCALVERSION="-rt-custom"
+RT_KERNEL_FULL="${KERNEL_VERSION}"
+[[ "$RT_KERNEL_FULL" == *.*.* ]] || RT_KERNEL_FULL+=".0"
+RT_KERNEL_FULL+="$RT_LOCALVERSION"
 
 # ── CPU 벤더 / hybrid 감지 → effective profile 결정 ────────────────────────────
 # rt_common.sh 의 기존 감지 로직을 재사용 (재구현 금지). detect_hybrid_capability 가
@@ -229,6 +248,13 @@ PHYSICAL_CORES=$(get_physical_cores)
 BUILD_THREADS="${LOGICAL_CORES}"
 
 KERNEL_SRC_DIR="${BUILD_DIR}/linux-${KERNEL_VERSION}"
+KERNEL_TARBALL="${BUILD_DIR}/linux-${KERNEL_VERSION}.tar.xz"
+
+# gawk: 6.12 의 modules.builtin.ranges 생성이 gawk 를 부른다 — Ubuntu 기본은
+# mawk 뿐이라 없으면 vmlinux 링크 직후 Error 127 로 bindeb-pkg 가 죽는다.
+# gpgv · xz-utils: 서명 검증.
+BUILD_PKGS=(build-essential bc curl wget gawk libncurses-dev libssl-dev libelf-dev
+            flex bison debhelper cpio python3 gpgv xz-utils)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Step completion detection functions
@@ -236,22 +262,19 @@ KERNEL_SRC_DIR="${BUILD_DIR}/linux-${KERNEL_VERSION}"
 
 # [1/7] 패키지 설치 완료 여부
 # 실제 설치 목록과 일치시켜 (Step1 install 블록) 일부만 깔린 상태를 done 으로 오판하지 않는다.
-# dkms 는 --with-nvidia 일 때만 필수.
 is_step1_done() {
-  local required_pkgs=("build-essential" "bc" "curl" "wget" "gawk" "libncurses-dev" "libssl-dev" \
-                       "libelf-dev" "flex" "bison" "debhelper" "cpio" "python3")
-  [[ "$WITH_NVIDIA" -eq 1 ]] && required_pkgs+=("dkms")
-  for pkg in "${required_pkgs[@]}"; do
-    if ! dpkg -s "$pkg" &>/dev/null; then
-      return 1
-    fi
+  local pkg
+  for pkg in "${BUILD_PKGS[@]}"; do
+    dpkg -s "$pkg" &>/dev/null || return 1
   done
-  return 0
 }
 
-# [2/7] 다운로드 완료 여부 (커널 tarball — mainline RT 는 별도 패치 불요)
+# [2/7] 다운로드 + 검증 완료 여부. 커널이 이미 설치돼 있으면 tarball 을 쓸 일이
+# 없으므로 검증을 요구하지 않는다 (오프라인 재실행).
 is_step2_done() {
-  [[ -f "${BUILD_DIR}/linux-${KERNEL_VERSION}.tar.xz" ]]
+  [[ -f "$KERNEL_TARBALL" ]] || return 1
+  [[ "$SKIP_VERIFY" -eq 1 ]] && return 0
+  kernel_tarball_is_verified "$KERNEL_TARBALL" || is_step6_done
 }
 
 # [3/7] 압축 해제 완료 여부
@@ -261,49 +284,79 @@ is_step3_done() {
 
 # [4/7] 커널 설정 완료 여부
 is_step4_done() {
-  [[ -f "${KERNEL_SRC_DIR}/.config" ]] && \
-  grep -q "CONFIG_PREEMPT_RT=y" "${KERNEL_SRC_DIR}/.config" 2>/dev/null
+  kernel_config_is_rt "${KERNEL_SRC_DIR}/.config"
 }
 
-# [5/7] 빌드 완료 여부
+# RT 이고 release 이름이 우리 것인 .config 인가. 둘 중 하나라도 어긋나면
+# "-rt-custom 인데 RT 가 아닌 커널" 이나 6 · 7단계가 찾지 못하는 커널이 된다.
+kernel_config_is_rt() {
+  grep -qx 'CONFIG_PREEMPT_RT=y' "$1" 2>/dev/null &&
+    grep -qxF "CONFIG_LOCALVERSION=\"${RT_LOCALVERSION}\"" "$1"
+}
+
+# 이번 release 의 .deb 중 가장 최근 것. $1 = image | headers. 재빌드
+# (--force-step 4/5) 는 이전 revision 의 .deb 를 옆에 남긴다.
+rt_deb() {
+  newest_file_matching "$BUILD_DIR" "linux-$1-${RT_KERNEL_FULL}_*.deb"
+}
+
+# [5/7] 빌드 완료 여부 (image · headers .deb). 소스를 다시 풀었으면 그보다 오래된
+# .deb 는 다른 소스에서 나온 것이다.
 is_step5_done() {
-  # linux-image .deb 존재 (dbg 제외)
-  local found
-  found=$(newest_file_matching "${BUILD_DIR}" "linux-image-${KERNEL_VERSION}*.deb" "*dbg*")
-  [[ -n "$found" ]]
+  local image extracted="${KERNEL_SRC_DIR}/.rt_extracted"
+  image=$(rt_deb image)
+  [[ -n "$image" && -n "$(rt_deb headers)" ]] || return 1
+  [[ ! -d "$KERNEL_SRC_DIR" ]] && return 0
+  [[ -f "$extracted" && ! "$extracted" -nt "${BUILD_DIR}/${image}" ]]
 }
 
-# [6/7] 설치 완료 여부
+# [6/7] 설치 완료 여부: image 와 headers (DKMS · IXXAT 빌드에 필요) 가 ii 이고
+# 부팅할 이미지가 있다.
 is_step6_done() {
-  # dpkg -l에서 RT 커널 이미지가 ii (installed) 상태인지 확인
-  dpkg -l "linux-image-${RT_KERNEL_FULL}" 2>/dev/null | grep -q "^ii" 2>/dev/null
+  local pkg
+  for pkg in image headers; do
+    dpkg -l "linux-${pkg}-${RT_KERNEL_FULL}" 2>/dev/null | grep -q '^ii' || return 1
+  done
+  [[ -f "${BOOT_DIR}/vmlinuz-${RT_KERNEL_FULL}" ]]
+}
+
+# 미서명 커널은 Secure Boot 가 켜져 있으면 부팅되지 않는다.
+secure_boot_active() {
+  command -v mokutil &>/dev/null && mokutil --sb-state 2>/dev/null | grep -qi 'enabled'
+}
+
+# grub.cfg 에서 이 release 의 부팅 항목을 GRUB_DEFAULT 에 쓸 형태
+# ("<submenu>><entry>") 로 출력한다. 없으면 아무것도 출력하지 않는다.
+rt_grub_entry() {
+  [[ -f "$GRUB_CFG" ]] || return 0
+  awk -v rel="$RT_KERNEL_FULL" '
+    function title(line) { sub(/^[^\047]*\047/, "", line); sub(/\047.*/, "", line); return line }
+    # release 가 더 긴 버전 이름의 일부로 걸리지 않게 앞뒤 글자를 본다.
+    function names_release(t,   i, b, a) {
+      i = index(t, rel); if (!i) return 0
+      b = i > 1 ? substr(t, i - 1, 1) : ""
+      a = substr(t, i + length(rel), 1)
+      return b !~ /[0-9A-Za-z.+_-]/ && a !~ /[0-9A-Za-z.+_-]/
+    }
+    /^submenu /              { submenu = title($0); next }
+    /^[ \t]*menuentry / && !/recovery/ {
+      t = title($0)
+      if (names_release(t)) { print (/^[ \t]/ ? submenu ">" : "") t; exit }
+    }' "$GRUB_CFG"
+}
+
+# grub.cfg 가 실제로 $1 을 기본으로 부팅하는가 (/etc/default/grub.d 의 drop-in 이
+# GRUB_DEFAULT 를 덮었으면 아니다).
+grub_boots_by_default() {
+  grep -qF "set default=\"$1\"" "$GRUB_CFG" 2>/dev/null
 }
 
 # [7/7] GRUB 등록 완료 여부
 is_step7_done() {
-  # 조건 1: /boot/grub/grub.cfg에 RT 커널 항목이 존재하는가
-  if [[ ! -f /boot/grub/grub.cfg ]]; then
-    return 1
-  fi
-  if ! grep -q "${RT_KERNEL_FULL}" /boot/grub/grub.cfg 2>/dev/null; then
-    # RT_KERNEL_FULL이 없으면 .deb에서 추출한 버전으로도 확인
-    # (LOCALVERSION 차이로 인한 버전 문자열 변형 대응)
-    if ! grep -q "${KERNEL_VERSION}.*rt.*custom" /boot/grub/grub.cfg 2>/dev/null; then
-      return 1
-    fi
-  fi
-
-  # 조건 2: /etc/default/grub의 GRUB_DEFAULT가 RT 커널을 가리키는가
-  if [[ -f /etc/default/grub ]]; then
-    local grub_default
-    grub_default=$(grep '^GRUB_DEFAULT=' /etc/default/grub 2>/dev/null | head -1)
-    if [[ -n "$grub_default" ]] && echo "$grub_default" | grep -q "rt.*custom\|${KERNEL_VERSION}.*rt"; then
-      return 0
-    fi
-    # GRUB_DEFAULT=0 이면서 첫 번째 항목이 RT 커널인 경우도 OK
-    # 그러나 이 경우 확신할 수 없으므로 false 반환 (안전하게 재설정)
-  fi
-  return 1
+  local entry
+  entry=$(rt_grub_entry)
+  [[ -n "$entry" ]] || return 1
+  grub_boots_by_default "$entry" || secure_boot_active
 }
 
 # ── 진행 상태 표시 ────────────────────────────────────────────────────────────
@@ -327,7 +380,7 @@ show_status() {
   info "Ubuntu: ${UBUNTU_VER}  |  커널: ${KERNEL_VERSION}  |  RT: mainline (6.12+ no patch)"
   info "빌드 디렉토리: ${BUILD_DIR}"
   info "CPU: ${PLATFORM_LABEL} (${CPU_VENDOR:-unknown})  |  profile: ${EFFECTIVE_PROFILE}"
-  info "코어: 물리 ${PHYSICAL_CORES} / 논리 ${LOGICAL_CORES}  |  NVIDIA: ${HAS_NVIDIA} (--with-nvidia: $([[ "$WITH_NVIDIA" -eq 1 ]] && echo on || echo off))"
+  info "코어: 물리 ${PHYSICAL_CORES} / 논리 ${LOGICAL_CORES}  |  NVIDIA: ${HAS_NVIDIA}  |  Secure Boot: $(secure_boot_active && echo on || echo off/unknown)"
   echo ""
 
   for i in "${!labels[@]}"; do
@@ -374,318 +427,6 @@ show_status() {
   echo ""
 }
 
-# ── 세부 적용 상태 진단 (--verify) ──────────────────────────────────────────
-# 각 단계별로 구체적으로 무엇이 적용되어 있고 무엇이 누락되어 있는지 표시한다.
-show_verify() {
-  local pass_icon="${GREEN}✔${NC}"
-  local fail_icon="${RED}✘${NC}"
-  local total_pass=0
-  local total_fail=0
-
-  echo -e "${BOLD}━━━ RT 커널 빌드 상태 진단 ━━━${NC}"
-  echo ""
-  info "Ubuntu: ${UBUNTU_VER}  |  대상 커널: ${KERNEL_VERSION}  |  RT: mainline (6.12+ no patch)"
-  info "빌드 디렉토리: ${BUILD_DIR}"
-  info "CPU: ${PLATFORM_LABEL} (${CPU_VENDOR:-unknown})  |  profile: ${EFFECTIVE_PROFILE}"
-  info "코어: 물리 ${PHYSICAL_CORES} / 논리 ${LOGICAL_CORES}  |  NVIDIA: ${HAS_NVIDIA} (--with-nvidia: $([[ "$WITH_NVIDIA" -eq 1 ]] && echo on || echo off))"
-  if command -v mokutil &>/dev/null; then
-    info "Secure Boot: $(mokutil --sb-state 2>/dev/null | head -1 || echo unknown)"
-  fi
-  echo ""
-
-  # ── [1/7] 필수 패키지 ────────────────────────────────────────────────────
-  echo -e "${BOLD}[1/7] 필수 빌드 패키지${NC}"
-  local required_pkgs=("build-essential" "bc" "curl" "wget" "libncurses-dev" "libssl-dev"
-                       "libelf-dev" "flex" "bison" "debhelper" "cpio" "python3")
-  [[ "$WITH_NVIDIA" -eq 1 ]] && required_pkgs+=("dkms")
-  for pkg in "${required_pkgs[@]}"; do
-    if dpkg -s "$pkg" &>/dev/null; then
-      local ver
-      ver=$(dpkg -s "$pkg" 2>/dev/null | grep '^Version:' | awk '{print $2}')
-      echo -e "  ${pass_icon} ${pkg}  ${DIM}(${ver})${NC}"
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} ${pkg}  ${DIM}— 미설치${NC}"
-      total_fail=$((total_fail+1))
-    fi
-  done
-  if [[ "$WITH_NVIDIA" -eq 1 && "$HAS_NVIDIA" == "yes" ]]; then
-    local nvidia_dkms
-    nvidia_dkms=$(dpkg -l 'nvidia-dkms-*' 2>/dev/null | grep '^ii' | awk '{print $2, $3}' | head -1)
-    if [[ -n "$nvidia_dkms" ]]; then
-      echo -e "  ${pass_icon} ${nvidia_dkms}"
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} nvidia-dkms-*  ${DIM}— NVIDIA DKMS 드라이버 미설치${NC}"
-      total_fail=$((total_fail+1))
-    fi
-  fi
-  echo ""
-
-  # ── [2/7] 다운로드 ──────────────────────────────────────────────────────
-  echo -e "${BOLD}[2/7] 커널 소스 다운로드${NC}"
-  local kernel_tar="${BUILD_DIR}/linux-${KERNEL_VERSION}.tar.xz"
-  if [[ -f "$kernel_tar" ]]; then
-    local sz
-    sz=$(du -h "$kernel_tar" 2>/dev/null | awk '{print $1}')
-    echo -e "  ${pass_icon} linux-${KERNEL_VERSION}.tar.xz  ${DIM}(${sz})${NC}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} linux-${KERNEL_VERSION}.tar.xz  ${DIM}— 파일 없음${NC}"
-    total_fail=$((total_fail+1))
-  fi
-  if [[ -f "${BUILD_DIR}/linux-${KERNEL_VERSION}.tar.sign" ]]; then
-    echo -e "  ${pass_icon} GPG 서명 파일 존재 (linux-${KERNEL_VERSION}.tar.sign)"
-  else
-    echo -e "  ${DIM}· GPG 서명 파일 없음 (검증 생략됐거나 --skip-verify)${NC}"
-  fi
-  echo ""
-
-  # ── [3/7] 압축 해제 ────────────────────────────────────────────────────
-  echo -e "${BOLD}[3/7] 압축 해제${NC}"
-  if [[ -d "${KERNEL_SRC_DIR}" ]]; then
-    echo -e "  ${pass_icon} 소스 디렉토리 존재: ${KERNEL_SRC_DIR}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} 소스 디렉토리 없음: ${KERNEL_SRC_DIR}"
-    total_fail=$((total_fail+1))
-  fi
-  if [[ -f "${KERNEL_SRC_DIR}/.rt_extracted" ]]; then
-    echo -e "  ${pass_icon} 압축 해제됨 (.rt_extracted 마커 존재)"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} 압축 미해제 (.rt_extracted 마커 없음)"
-    total_fail=$((total_fail+1))
-  fi
-  echo ""
-
-  # ── [4/7] 커널 설정 ────────────────────────────────────────────────────
-  echo -e "${BOLD}[4/7] 커널 설정 (PREEMPT_RT, profile: ${EFFECTIVE_PROFILE})${NC}"
-  local kconfig="${KERNEL_SRC_DIR}/.config"
-  if [[ -f "$kconfig" ]]; then
-    echo -e "  ${pass_icon} .config 파일 존재"
-    total_pass=$((total_pass+1))
-
-    # 주요 설정값 확인 — 공통 + profile별 (profile 무관 옵션을 FAIL 로 오인하지 않도록 분기)
-    local config_checks=(
-      "CONFIG_PREEMPT_RT=y:PREEMPT_RT 활성화"
-      "CONFIG_PREEMPT_NONE=:PREEMPT_NONE 비활성화"
-      "CONFIG_PREEMPT_VOLUNTARY=:PREEMPT_VOLUNTARY 비활성화"
-      "CONFIG_IKCONFIG_PROC=y:/proc/config.gz 노출 (진단용)"
-      "CONFIG_CPUSETS_V1=y:legacy cpuset fs (cset shield 필수)"
-    )
-    case "$EFFECTIVE_PROFILE" in
-      nuc)
-        config_checks+=(
-          "CONFIG_SCHED_MC_PRIO=y:ITMT (P-core 우선 스케줄링)"
-          "CONFIG_SCHED_CLUSTER=y:LP E-core cluster 인식"
-          "CONFIG_INTEL_HFI_THERMAL=y:Intel HFI / Thread Director"
-          "CONFIG_X86_INTEL_PSTATE=y:Intel pstate"
-        ) ;;
-      desktop-intel)
-        config_checks+=("CONFIG_X86_INTEL_PSTATE=y:Intel pstate") ;;
-      desktop-amd)
-        config_checks+=(
-          "CONFIG_X86_AMD_PSTATE=y:AMD pstate (Zen)"
-          "CONFIG_SCHED_CLUSTER=y:Zen CCX/L3 cluster 인식"
-        ) ;;
-    esac
-    for check in "${config_checks[@]}"; do
-      local key="${check%%:*}"
-      local desc="${check#*:}"
-      local config_key="${key%%=*}"
-      local config_val="${key#*=}"
-
-      if [[ -n "$config_val" ]]; then
-        # key=value 형태: 해당 값이 있어야 pass
-        if grep -q "^${key}$" "$kconfig" 2>/dev/null; then
-          echo -e "  ${pass_icon} ${desc}  ${DIM}(${key})${NC}"
-          total_pass=$((total_pass+1))
-        else
-          local actual
-          actual=$(grep "^${config_key}=" "$kconfig" 2>/dev/null | head -1)
-          echo -e "  ${fail_icon} ${desc}  ${DIM}(기대: ${key}, 실제: ${actual:-미설정})${NC}"
-          total_fail=$((total_fail+1))
-        fi
-      else
-        # key= 형태 (빈 값): 해당 키가 'is not set' 이거나 없어야 pass
-        if grep -q "^${config_key}=y" "$kconfig" 2>/dev/null; then
-          echo -e "  ${fail_icon} ${desc}  ${DIM}(${config_key}=y 가 아직 활성화됨)${NC}"
-          total_fail=$((total_fail+1))
-        else
-          echo -e "  ${pass_icon} ${desc}  ${DIM}(${config_key} 비활성화 확인)${NC}"
-          total_pass=$((total_pass+1))
-        fi
-      fi
-    done
-
-    # LOCALVERSION 확인
-    local localver
-    localver=$(grep '^CONFIG_LOCALVERSION=' "$kconfig" 2>/dev/null | sed 's/CONFIG_LOCALVERSION="\(.*\)"/\1/')
-    if [[ -n "$localver" ]]; then
-      echo -e "  ${pass_icon} LOCALVERSION = \"${localver}\""
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} LOCALVERSION 미설정"
-      total_fail=$((total_fail+1))
-    fi
-  else
-    echo -e "  ${fail_icon} .config 파일 없음"
-    total_fail=$((total_fail+1))
-  fi
-  echo ""
-
-  # ── [5/7] 빌드 결과 ────────────────────────────────────────────────────
-  echo -e "${BOLD}[5/7] 커널 빌드 (make bindeb-pkg)${NC}"
-  local deb_image
-  deb_image=$(newest_file_matching "${BUILD_DIR}" "linux-image-${KERNEL_VERSION}*.deb" "*dbg*")
-  [[ -n "$deb_image" ]] && deb_image="${BUILD_DIR}/${deb_image}"
-  local deb_headers
-  deb_headers=$(newest_file_matching "${BUILD_DIR}" "linux-headers-${KERNEL_VERSION}*.deb")
-  [[ -n "$deb_headers" ]] && deb_headers="${BUILD_DIR}/${deb_headers}"
-  if [[ -n "$deb_image" ]]; then
-    local sz
-    sz=$(du -h "$deb_image" 2>/dev/null | awk '{print $1}')
-    echo -e "  ${pass_icon} linux-image .deb  ${DIM}($(basename "$deb_image"), ${sz})${NC}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} linux-image .deb  ${DIM}— 빌드 산출물 없음${NC}"
-    total_fail=$((total_fail+1))
-  fi
-  if [[ -n "$deb_headers" ]]; then
-    local sz
-    sz=$(du -h "$deb_headers" 2>/dev/null | awk '{print $1}')
-    echo -e "  ${pass_icon} linux-headers .deb  ${DIM}($(basename "$deb_headers"), ${sz})${NC}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} linux-headers .deb  ${DIM}— 빌드 산출물 없음${NC}"
-    total_fail=$((total_fail+1))
-  fi
-  echo ""
-
-  # ── [6/7] 패키지 설치 상태 ─────────────────────────────────────────────
-  echo -e "${BOLD}[6/7] .deb 패키지 설치${NC}"
-  if dpkg -l "linux-image-${RT_KERNEL_FULL}" 2>/dev/null | grep -q "^ii"; then
-    local installed_ver
-    installed_ver=$(dpkg -l "linux-image-${RT_KERNEL_FULL}" 2>/dev/null | grep "^ii" | awk '{print $3}')
-    echo -e "  ${pass_icon} linux-image-${RT_KERNEL_FULL}  ${DIM}(${installed_ver})${NC}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} linux-image-${RT_KERNEL_FULL}  ${DIM}— dpkg 미설치${NC}"
-    total_fail=$((total_fail+1))
-  fi
-  if dpkg -l "linux-headers-${RT_KERNEL_FULL}" 2>/dev/null | grep -q "^ii"; then
-    echo -e "  ${pass_icon} linux-headers-${RT_KERNEL_FULL}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} linux-headers-${RT_KERNEL_FULL}  ${DIM}— dpkg 미설치${NC}"
-    total_fail=$((total_fail+1))
-  fi
-  # /boot에 커널 이미지 존재 확인
-  local vmlinuz="/boot/vmlinuz-${RT_KERNEL_FULL}"
-  if [[ -f "$vmlinuz" ]]; then
-    local sz
-    sz=$(du -h "$vmlinuz" 2>/dev/null | awk '{print $1}')
-    echo -e "  ${pass_icon} ${vmlinuz}  ${DIM}(${sz})${NC}"
-    total_pass=$((total_pass+1))
-  else
-    # 와일드카드로 rt-custom 패턴 검색
-    local found_vmlinuz
-    found_vmlinuz=$(ls /boot/vmlinuz-*rt*custom* 2>/dev/null | head -1)
-    if [[ -n "$found_vmlinuz" ]]; then
-      echo -e "  ${pass_icon} ${found_vmlinuz}  ${DIM}(이름 다를 수 있음)${NC}"
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} /boot/vmlinuz-*rt*custom*  ${DIM}— 커널 이미지 없음${NC}"
-      total_fail=$((total_fail+1))
-    fi
-  fi
-  echo ""
-
-  # ── [7/7] GRUB 등록 상태 ───────────────────────────────────────────────
-  echo -e "${BOLD}[7/7] GRUB 등록 및 기본 부팅 설정${NC}"
-
-  # grub.cfg에 RT 커널 항목 존재 확인
-  if [[ -f /boot/grub/grub.cfg ]]; then
-    echo -e "  ${pass_icon} /boot/grub/grub.cfg 존재"
-    total_pass=$((total_pass+1))
-
-    local grub_rt_entry
-    grub_rt_entry=$(grep -v recovery /boot/grub/grub.cfg 2>/dev/null \
-      | grep -oP "menuentry\s+'\K[^']*(?:${RT_KERNEL_FULL}|${KERNEL_VERSION}[^']*rt[^']*custom)[^']*(?=')" \
-      | head -1)
-    if [[ -n "$grub_rt_entry" ]]; then
-      echo -e "  ${pass_icon} GRUB 메뉴에 RT 커널 등록됨"
-      echo -e "      ${DIM}→ ${grub_rt_entry}${NC}"
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} GRUB 메뉴에 RT 커널 항목 없음"
-      total_fail=$((total_fail+1))
-    fi
-  else
-    echo -e "  ${fail_icon} /boot/grub/grub.cfg 없음"
-    total_fail=$((total_fail+1))
-  fi
-
-  # GRUB_DEFAULT 확인
-  if [[ -f /etc/default/grub ]]; then
-    local grub_default
-    grub_default=$(grep '^GRUB_DEFAULT=' /etc/default/grub 2>/dev/null | head -1 \
-      | sed 's/GRUB_DEFAULT=//' | tr -d '"'"'")
-    if [[ -n "$grub_default" ]]; then
-      if echo "$grub_default" | grep -q "rt.*custom\|${KERNEL_VERSION}.*rt"; then
-        echo -e "  ${pass_icon} GRUB_DEFAULT → RT 커널"
-        echo -e "      ${DIM}→ ${grub_default}${NC}"
-        total_pass=$((total_pass+1))
-      else
-        echo -e "  ${fail_icon} GRUB_DEFAULT → RT 커널이 아님"
-        echo -e "      ${DIM}→ 현재: ${grub_default}${NC}"
-        total_fail=$((total_fail+1))
-      fi
-    else
-      echo -e "  ${fail_icon} GRUB_DEFAULT 설정 없음"
-      total_fail=$((total_fail+1))
-    fi
-  fi
-
-  # NVIDIA GRUB 파라미터
-  if [[ "$HAS_NVIDIA" == "yes" && -f /etc/default/grub ]]; then
-    if grep -q "nvidia.NVreg_EnableMSI=1" /etc/default/grub 2>/dev/null; then
-      echo -e "  ${pass_icon} NVIDIA MSI 활성화  ${DIM}(nvidia.NVreg_EnableMSI=1)${NC}"
-      total_pass=$((total_pass+1))
-    else
-      echo -e "  ${fail_icon} NVIDIA MSI 미설정  ${DIM}(nvidia.NVreg_EnableMSI=1 없음)${NC}"
-      total_fail=$((total_fail+1))
-    fi
-  fi
-
-  # 현재 부팅 커널 상태
-  echo ""
-  echo -e "${BOLD}현재 실행 중인 커널${NC}"
-  echo -e "  커널 버전: $(uname -r)"
-  if uname -v 2>/dev/null | grep -q PREEMPT_RT; then
-    echo -e "  ${pass_icon} PREEMPT_RT 활성  ${DIM}($(uname -v))${NC}"
-    total_pass=$((total_pass+1))
-  else
-    echo -e "  ${fail_icon} PREEMPT_RT 비활성 — 재부팅 필요"
-    echo -e "      ${DIM}현재: $(uname -v)${NC}"
-    total_fail=$((total_fail+1))
-  fi
-
-  # ── 요약 ────────────────────────────────────────────────────────────────
-  echo ""
-  echo -e "${BOLD}━━━ 진단 결과 ━━━${NC}"
-  echo -e "  ${GREEN}통과: ${total_pass}${NC}  |  ${RED}실패: ${total_fail}${NC}"
-  echo ""
-  if [[ "$total_fail" -eq 0 ]]; then
-    echo -e "  ${GREEN}${BOLD}모든 항목이 정상 적용되어 있습니다!${NC}"
-  else
-    echo -e "  ${YELLOW}${total_fail}개 항목이 미적용 상태입니다.${NC}"
-    echo -e "  ${DIM}실행: sudo $0 --batch  (미완료 단계만 자동 실행)${NC}"
-  fi
-  echo ""
-}
-
 # ── --clean 처리 ──────────────────────────────────────────────────────────────
 if [[ "$CLEAN_BUILD" -eq 1 ]]; then
   info "빌드 소스 정리 중... (다운로드 파일은 보존)"
@@ -697,17 +438,11 @@ if [[ "$CLEAN_BUILD" -eq 1 ]]; then
   find "${BUILD_DIR}" -maxdepth 1 -name "linux-*.deb" -delete 2>/dev/null || true
   find "${BUILD_DIR}" -maxdepth 1 -name "linux-*.buildinfo" -delete 2>/dev/null || true
   find "${BUILD_DIR}" -maxdepth 1 -name "linux-*.changes" -delete 2>/dev/null || true
-  success "빌드 산출물 정리 완료 (tar.xz, patch.xz는 보존됨)"
+  success "빌드 산출물 정리 완료 (tar.xz 는 보존됨)"
   echo ""
 fi
 
 # ── --status 처리 ─────────────────────────────────────────────────────────────
-# ── --verify 처리 ────────────────────────────────────────────────────────────
-if [[ "$VERIFY_ONLY" -eq 1 ]]; then
-  show_verify
-  exit 0
-fi
-
 show_status
 
 if [[ "$STATUS_ONLY" -eq 1 ]]; then
@@ -735,6 +470,38 @@ should_skip() {
   return 1    # 스킵하지 않음 (미완료 → 실행)
 }
 
+# download URL DEST: 끝까지 받은 파일만 DEST 에 나타난다.
+download() {
+  curl -fL -o "$2.part" "$1" && mv -f "$2.part" "$2"
+}
+
+# tarball 의 서명이 확인됐을 때만 돌아온다. 아니면 중단한다.
+require_verified_tarball() {
+  local sign="${BUILD_DIR}/linux-${KERNEL_VERSION}.tar.sign" rc=0
+
+  if [[ "$SKIP_VERIFY" -eq 1 ]]; then
+    warn "커널 서명 검증 건너뜀 (--skip-verify)"
+    return 0
+  fi
+  [[ -f "$KERNEL_TARBALL" ]] || error "커널 tarball 이 없습니다: ${KERNEL_TARBALL} — 먼저: $0 --force-step 2"
+  kernel_tarball_is_verified "$KERNEL_TARBALL" && return 0
+
+  info "서명 파일 다운로드: ${SIGN_URL}"
+  download "$SIGN_URL" "$sign" \
+    || error "서명 파일을 받지 못해 커널을 검증할 수 없습니다: ${SIGN_URL} (우회: --skip-verify)"
+  verify_kernel_tarball "$KERNEL_TARBALL" "$sign" "$KERNEL_KEYRING" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) # 다음 실행이 새로 받고, 이 tarball 에서 푼 소스도 다시 풀게 한다.
+      mv -f "$KERNEL_TARBALL" "${KERNEL_TARBALL}.rejected"
+      rm -f "${KERNEL_SRC_DIR}/.rt_extracted"
+      error "커널 서명 검증 실패 (위변조 · 손상 · 모르는 키) — ${KERNEL_TARBALL}.rejected 로 옮겼습니다. 다시 실행하면 새로 받습니다" ;;
+    *) error "커널 서명을 검증할 수 없습니다 — gpgv · xz · ${KERNEL_KEYRING} 를 확인하세요 (우회: --skip-verify)" ;;
+  esac
+  mark_kernel_tarball_verified "$KERNEL_TARBALL" || error "검증 마커 기록 실패: ${KERNEL_TARBALL}.verified"
+  success "커널 서명 검증 성공 (linux-${KERNEL_VERSION})"
+}
+
 # ══════════════════════════════════════════════════════════════════════════════
 # [1/7] 필수 빌드 패키지 설치
 # ══════════════════════════════════════════════════════════════════════════════
@@ -751,32 +518,8 @@ else
     apt-get install -f -y > /dev/null 2>&1 || true
   fi
 
-  # GPG 서명 검증용 gpg 도 포함 (--skip-verify 가 아니면 Step2 에서 사용)
-  # gawk: 6.12 의 modules.builtin.ranges 생성이 gawk 를 부른다 — Ubuntu 기본은
-  # mawk 뿐이라 없으면 vmlinux 링크 직후 Error 127 로 bindeb-pkg 가 죽는다.
   apt-get update -qq
-  apt-get install -y \
-      build-essential bc curl wget gawk \
-      libncurses-dev libssl-dev libelf-dev \
-      flex bison debhelper \
-      python3 cpio gpg \
-      > /dev/null
-
-  # NVIDIA DKMS 드라이버 설치는 --with-nvidia 일 때만 (기본 분리 — setup_nvidia_rt.sh).
-  if [[ "$WITH_NVIDIA" -eq 1 ]]; then
-    apt-get install -y dkms > /dev/null
-    if [[ "$HAS_NVIDIA" == "yes" ]]; then
-      info "NVIDIA DKMS 드라이버 설치 중 (--with-nvidia)..."
-      if ! apt-get install -y nvidia-dkms-550 > /dev/null 2>&1; then
-        warn "nvidia-dkms-550 실패, nvidia-dkms-535 시도..."
-        if ! apt-get install -y nvidia-dkms-535 > /dev/null 2>&1; then
-          warn "NVIDIA DKMS 자동 설치 실패 — 수동 설치가 필요할 수 있습니다"
-        fi
-      fi
-    else
-      warn "--with-nvidia 지정됐으나 NVIDIA GPU 가 감지되지 않았습니다"
-    fi
-  fi
+  apt-get install -y "${BUILD_PKGS[@]}" > /dev/null
   success "필수 패키지 설치 완료"
 fi
 
@@ -790,45 +533,32 @@ if should_skip 2 is_step2_done; then
   success "커널 소스가 이미 다운로드되어 있습니다 — 건너뜀"
 else
   mkdir -p "${BUILD_DIR}"
-  cd "${BUILD_DIR}"
 
-  if [[ ! -f "linux-${KERNEL_VERSION}.tar.xz" ]]; then
+  if [[ ! -f "$KERNEL_TARBALL" ]]; then
     info "커널 소스 다운로드: ${KERNEL_URL}"
-    if ! curl -fLO "${KERNEL_URL}"; then
-      error "커널 소스 다운로드 실패: ${KERNEL_URL} (버전 확인: --kernel-version)"
-    fi
+    download "$KERNEL_URL" "$KERNEL_TARBALL" \
+      || error "커널 소스 다운로드 실패: ${KERNEL_URL} (버전 확인: --kernel-version)"
   else
-    info "커널 소스 이미 존재: linux-${KERNEL_VERSION}.tar.xz"
+    info "커널 소스 이미 존재: ${KERNEL_TARBALL}"
   fi
-
-  # ── GPG 서명 검증 (kernel.org 공식 방식) ─────────────────────────────────────
-  # .sign 은 *압축 해제된* tar 에 대한 서명 → `xz -cd | gpg --verify <sign> -`.
-  # 키 fetch 실패 / gpg 부재 / offline 은 warn 후 진행, 명백한 위변조(BADSIG)는 차단.
-  if [[ "$SKIP_VERIFY" -eq 1 ]]; then
-    warn "GPG 서명 검증 건너뜀 (--skip-verify)"
-  elif ! command -v gpg &>/dev/null; then
-    warn "gpg 미설치 — 서명 검증 생략 (apt-get install -y gpg 권장)"
-  else
-    info "서명 파일 다운로드: ${SIGN_URL}"
-    if ! curl -fLO "${SIGN_URL}"; then
-      warn "서명 파일 다운로드 실패 — 검증 생략하고 진행"
-    else
-      # kernel.org 릴리스 서명 키 (Linus Torvalds / Greg KH) best-effort import
-      gpg --quiet --locate-keys torvalds@kernel.org gregkh@kernel.org >/dev/null 2>&1 || \
-        warn "kernel.org 서명 키 수신 실패 (offline/proxy?) — 검증이 UNKNOWN 일 수 있음"
-      _gpg_out=$(xz -cd "linux-${KERNEL_VERSION}.tar.xz" 2>/dev/null \
-        | gpg --status-fd 1 --verify "linux-${KERNEL_VERSION}.tar.sign" - 2>/dev/null) || true
-      if echo "$_gpg_out" | grep -q "GOODSIG"; then
-        success "GPG 서명 검증 성공 (GOODSIG)"
-      elif echo "$_gpg_out" | grep -qE "BADSIG|ERRSIG"; then
-        error "GPG 서명 검증 실패 (위변조 의심): linux-${KERNEL_VERSION}.tar.xz — 재다운로드 또는 --skip-verify"
-      else
-        warn "GPG 서명을 신뢰 경로로 확인 불가 (키 미수신 등) — 진행 (--skip-verify 로 무시 가능)"
-      fi
-    fi
-  fi
+  require_verified_tarball
   success "다운로드 완료"
 fi
+
+# ── 검증 게이트 ──────────────────────────────────────────────────────────────
+# 3-6단계 중 하나라도 실행될 때만 본다. --force-step 은 2단계를 건너뛰므로 여기서
+# 다시 막아야 한다.
+for _step in 3 4 5 6; do
+  if ! should_skip "$_step" "is_step${_step}_done"; then
+    require_verified_tarball
+    break
+  fi
+done
+# 건너뛴 앞 단계의 산출물이 없으면 (검증 실패로 무효가 된 소스 포함) 이어갈 수 없다.
+case "$FORCE_STEP" in
+  4|5) is_step3_done || error "압축 해제된 소스가 없습니다 — 먼저: $0 --force-step 3" ;;
+  6)   is_step5_done || error "이 소스로 빌드한 .deb (image · headers) 가 없습니다 — 먼저: $0 --force-step 5" ;;
+esac
 
 # ══════════════════════════════════════════════════════════════════════════════
 # [3/7] 압축 해제
@@ -847,7 +577,7 @@ else
   fi
 
   info "커널 소스 압축 해제 중..."
-  tar -xf "linux-${KERNEL_VERSION}.tar.xz"
+  tar -xf "$KERNEL_TARBALL"
 
   # 마커 파일 생성 (재실행 시 스킵하기 위함)
   touch "${KERNEL_SRC_DIR}/.rt_extracted"
@@ -866,12 +596,12 @@ else
   cd "${KERNEL_SRC_DIR}"
 
   # 현재 실행 중인 커널 설정을 기반으로 시작
-  RUNNING_CONFIG="/boot/config-$(uname -r)"
+  RUNNING_CONFIG="${BOOT_DIR}/config-$(uname -r)"
   if [[ -f "$RUNNING_CONFIG" ]]; then
     cp "$RUNNING_CONFIG" .config
     info "기존 설정 복사: ${RUNNING_CONFIG}"
   else
-    warn "/boot/config-$(uname -r) 없음 — make defconfig 사용"
+    warn "${RUNNING_CONFIG} 없음 — make defconfig 사용"
     make defconfig
   fi
 
@@ -933,22 +663,31 @@ else
   esac
 
   # RT 커널 식별을 위한 LOCALVERSION 설정
-  scripts/config --set-str LOCALVERSION "-rt-custom"
+  scripts/config --set-str LOCALVERSION "$RT_LOCALVERSION"
 
   # 새 옵션에 대한 기본값 적용
   make olddefconfig
 
-  # PREEMPT_RT 는 절대 조건 — olddefconfig 가 드롭했으면 hard-fail 한다. 그대로
-  # 진행하면 LOCALVERSION="-rt-custom" 라벨을 단 *비-RT* 커널이 빌드/설치되어
-  # 부팅 후 RT 로 오인된다 (batch 모드에서 특히 위험). 다른 profile 옵션은 성능
-  # fallback 이라 fail-soft 로 두되, RT 활성만은 여기서 막는다.
-  if ! grep -q "^CONFIG_PREEMPT_RT=y$" .config 2>/dev/null; then
-    error "CONFIG_PREEMPT_RT 가 .config 에 반영되지 않았습니다 (olddefconfig 가 드롭 — EXPERT 의존성/아키텍처 미지원 가능). -rt-custom 라벨의 비-RT 커널 빌드를 막기 위해 중단합니다. menuconfig 에서 'General setup → Preemption Model → Fully Preemptible Kernel (Real-Time)' 를 확인하세요."
+  if [[ "$BATCH_MODE" -eq 0 ]]; then
+    echo ""
+    info "menuconfig를 실행합니다."
+    info "'General setup' → 'Preemption Model'이 'Fully Preemptible Kernel (Real-Time)'인지 확인하세요."
+    echo ""
+    make menuconfig
+  else
+    info "배치 모드: menuconfig 건너뜀 (scripts/config으로 설정 완료)"
+  fi
+
+  # menuconfig 가 끝난 *최종* .config 를 본다. RT 와 release 이름은 절대 조건이다 —
+  # 어긋난 채 진행하면 "-rt-custom" 라벨의 비-RT 커널이 설치되거나 6 · 7단계가
+  # 설치된 커널을 찾지 못한다. 다른 profile 옵션은 성능 fallback 이라 경고만 한다.
+  if ! kernel_config_is_rt .config; then
+    error "최종 .config 에 CONFIG_PREEMPT_RT=y 와 CONFIG_LOCALVERSION=\"${RT_LOCALVERSION}\" 가 모두 있어야 합니다 (olddefconfig 가 드롭했거나 menuconfig 에서 바뀜). 'General setup → Preemption Model → Fully Preemptible Kernel (Real-Time)' 를 확인하세요."
   fi
 
   # Post-verify: profile별 필수 옵션이 실제로 = y 인지 점검 (olddefconfig 가
   # 의존성 불만족으로 드롭시킬 수 있음 — 그 경우 사용자에게 알림, fail-soft).
-  _required_keys=("CONFIG_PREEMPT_RT" "CONFIG_IKCONFIG_PROC" "CONFIG_CPUSETS_V1")
+  _required_keys=("CONFIG_IKCONFIG_PROC" "CONFIG_CPUSETS_V1")
   case "$EFFECTIVE_PROFILE" in
     nuc)           _required_keys+=("CONFIG_SCHED_MC_PRIO" "CONFIG_SCHED_CLUSTER" "CONFIG_INTEL_HFI_THERMAL" "CONFIG_X86_INTEL_PSTATE") ;;
     desktop-intel) _required_keys+=("CONFIG_X86_INTEL_PSTATE") ;;
@@ -965,16 +704,6 @@ else
     warn "다음 옵션이 .config 에 =y 로 반영되지 않았습니다 (profile ${EFFECTIVE_PROFILE}):${_missing_cfg}"
     warn "해당 HW/커널에서 미지원이거나 의존성 불만족일 수 있습니다 (감지/성능 fallback)."
     warn "menuconfig 에서 수동 활성화하거나 다른 --profile 을 검토하세요."
-  fi
-
-  if [[ "$BATCH_MODE" -eq 0 ]]; then
-    echo ""
-    info "menuconfig를 실행합니다."
-    info "'General setup' → 'Preemption Model'이 'Fully Preemptible Kernel (Real-Time)'인지 확인하세요."
-    echo ""
-    make menuconfig
-  else
-    info "배치 모드: menuconfig 건너뜀 (scripts/config으로 설정 완료)"
   fi
 
   success "커널 설정 완료"
@@ -996,8 +725,7 @@ info "━━━ [5/7] 커널 빌드 ━━━"
 
 if should_skip 5 is_step5_done; then
   success "커널이 이미 빌드되어 있습니다 (.deb 존재) — 건너뜀"
-  DEB_IMAGE=$(newest_file_matching "${BUILD_DIR}" "linux-image-${KERNEL_VERSION}*.deb" "*dbg*")
-  info "기존 빌드: ${DEB_IMAGE}"
+  info "기존 빌드: $(rt_deb image)"
 else
   cd "${KERNEL_SRC_DIR}"
   if [[ "$LOGICAL_CORES" -ne "$PHYSICAL_CORES" ]]; then
@@ -1005,6 +733,7 @@ else
   fi
   info "빌드 스레드: ${BUILD_THREADS} (논리 코어 수)  |  시작: $(date '+%H:%M:%S')"
   make -j"${BUILD_THREADS}" bindeb-pkg
+  is_step5_done || error "빌드는 끝났지만 ${RT_KERNEL_FULL} 의 image · headers .deb 가 ${BUILD_DIR} 에 없습니다"
   success "커널 빌드 완료  |  종료: $(date '+%H:%M:%S')"
 fi
 
@@ -1019,91 +748,35 @@ if should_skip 6 is_step6_done; then
 else
   cd "${BUILD_DIR}"
 
-  # 가장 최근에 빌드된 .deb 만 설치한다. 재빌드 (--force-step 4/5) 는 이전
-  # revision 의 .deb 를 옆에 남기는데, 그것을 집으면 방금 고친 config 가 빠진
-  # 커널이 "설치 완료" 로 다시 깔린다.
-  DEB_IMAGE=$(newest_file_matching . "linux-image-${KERNEL_VERSION}*.deb" "*dbg*")
-  DEB_HEADERS=$(newest_file_matching . "linux-headers-${KERNEL_VERSION}*.deb")
-
-  if [[ -z "$DEB_IMAGE" ]]; then
-    error "linux-image .deb 패키지를 찾을 수 없습니다. 빌드를 먼저 실행하세요: $0 --force-step 5"
+  # 가장 최근에 빌드된 .deb 만 설치한다 — 이전 revision 을 집으면 방금 고친
+  # config 가 빠진 커널이 "설치 완료" 로 다시 깔린다.
+  DEB_IMAGE=$(rt_deb image)
+  DEB_HEADERS=$(rt_deb headers)
+  if [[ -z "$DEB_IMAGE" || -z "$DEB_HEADERS" ]]; then
+    error "${RT_KERNEL_FULL} 의 image · headers .deb 를 찾을 수 없습니다. 빌드를 먼저 실행하세요: $0 --force-step 5"
   fi
 
   info "설치할 패키지:"
   info "  Image:   ${DEB_IMAGE}"
-  [[ -n "$DEB_HEADERS" ]] && info "  Headers: ${DEB_HEADERS}"
+  info "  Headers: ${DEB_HEADERS}"
 
   # NVIDIA DKMS는 커스텀 RT 커널 헤더 이름을 인식하지 못해 빌드 실패할 수 있음.
   # dpkg post-install 트리거에서 DKMS autoinstall이 실패하면 dpkg 전체가 실패하므로,
   # 커널 설치 중 DKMS autoinstall 훅을 일시 비활성화한 뒤 복원한다.
   # with_temporary_disable 가 trap EXIT 으로 dpkg 실패 시에도 hook 복원을 보장한다.
-  DKMS_POSTINST="/etc/kernel/postinst.d/dkms"
+  DKMS_POSTINST="${RTC_ETC_ROOT:-}/etc/kernel/postinst.d/dkms"
   [[ -f "$DKMS_POSTINST" ]] && info "DKMS autoinstall 훅 일시 비활성화 (자동 복원)..."
 
   # headers를 먼저 설치하여 이후 DKMS 빌드 시 헤더가 존재하도록 함
-  DEBS_TO_INSTALL=()
-  [[ -n "$DEB_HEADERS" ]] && DEBS_TO_INSTALL+=("${DEB_HEADERS}")
-  DEBS_TO_INSTALL+=("${DEB_IMAGE}")
-
-  with_temporary_disable "$DKMS_POSTINST" -- dpkg -i "${DEBS_TO_INSTALL[@]}"
+  with_temporary_disable "$DKMS_POSTINST" -- dpkg -i "$DEB_HEADERS" "$DEB_IMAGE"
   [[ -f "$DKMS_POSTINST" ]] && info "DKMS autoinstall 훅 복원 완료"
+  is_step6_done || error "dpkg 는 끝났지만 ${RT_KERNEL_FULL} 의 image · headers · vmlinuz 가 모두 설치되지 않았습니다"
 
-  # NVIDIA DKMS 처리는 기본 분리 (커널 빌드와 드라이버 대응 분리 — 데스크탑 패키지
-  # 소유 파일 변경/버전 충돌 위험 회피). --with-nvidia 일 때만 여기서 직접 빌드한다.
-  # 주의: `dkms autoinstall`은 커스텀 RT 커널에서 apport 검증 실패.
-  # `dkms build -m nvidia -v VERSION -k KERNEL`으로 직접 빌드한다.
-  if [[ "$WITH_NVIDIA" -ne 1 ]]; then
-    if [[ "$HAS_NVIDIA" == "yes" ]]; then
-      info "NVIDIA 처리는 분리됨 (기본) — 재부팅 후 setup_nvidia_rt.sh 실행"
-      info "  (이 스크립트에서 바로 빌드하려면 --with-nvidia)"
-    fi
-  elif [[ "$HAS_NVIDIA" == "yes" ]]; then
-    NVIDIA_DKMS_VER=""
-    if [[ -d /var/lib/dkms/nvidia ]]; then
-      NVIDIA_DKMS_VER=$(
-        for _dkms_dir in /var/lib/dkms/nvidia/[0-9]*.*/; do
-          [[ -d "$_dkms_dir" ]] && basename "$_dkms_dir"
-        done | sort -V | tail -1
-      )
-    fi
-
-    if [[ -n "$NVIDIA_DKMS_VER" ]]; then
-      info "NVIDIA DKMS 모듈 빌드 시도 (nvidia/${NVIDIA_DKMS_VER}, 커널: ${RT_KERNEL_FULL})..."
-
-      # RT 커널에서 NVIDIA 빌드 차단 우회:
-      # 1. IGNORE_PREEMPT_RT_PRESENCE=1 → conftest.sh RT 감지 우회
-      # 2. BUILD_EXCLUSIVE_CONFIG 주석 처리 → dkms.conf RT 제외 우회
-      export IGNORE_PREEMPT_RT_PRESENCE=1
-      export IGNORE_CC_MISMATCH=1
-
-      NVIDIA_DKMS_CONF="/usr/src/nvidia-${NVIDIA_DKMS_VER}/dkms.conf"
-      if [[ -f "$NVIDIA_DKMS_CONF" ]] && grep -q 'BUILD_EXCLUSIVE_CONFIG.*PREEMPT_RT' "$NVIDIA_DKMS_CONF" 2>/dev/null; then
-        sed -i 's/^\(BUILD_EXCLUSIVE_CONFIG=.*PREEMPT_RT\)/#\1  # Disabled for RT kernel/' "$NVIDIA_DKMS_CONF"
-        info "NVIDIA dkms.conf BUILD_EXCLUSIVE_CONFIG 비활성화"
-      fi
-
-      set +e
-      dkms build -m nvidia -v "${NVIDIA_DKMS_VER}" -k "${RT_KERNEL_FULL}" 2>&1
-      BUILD_RC=$?
-      if [[ $BUILD_RC -eq 0 ]]; then
-        dkms install -m nvidia -v "${NVIDIA_DKMS_VER}" -k "${RT_KERNEL_FULL}" 2>&1
-        INSTALL_RC=$?
-      fi
-      set -e
-
-      if [[ $BUILD_RC -eq 0 && ${INSTALL_RC:-1} -eq 0 ]]; then
-        success "NVIDIA DKMS 모듈 빌드/설치 성공"
-      else
-        warn "NVIDIA DKMS 모듈 빌드 실패 — RT 커널 자체는 정상 설치됨"
-        warn "재부팅 후 setup_nvidia_rt.sh를 실행하여 NVIDIA 모듈을 빌드하세요"
-        MAKE_LOG="/var/lib/dkms/nvidia/${NVIDIA_DKMS_VER}/build/make.log"
-        [[ -f "$MAKE_LOG" ]] && warn "빌드 로그: ${MAKE_LOG}"
-      fi
-    else
-      info "NVIDIA DKMS 소스 없음 — 건너뜀 (재부팅 후 setup_nvidia_rt.sh로 설정)"
-    fi
-  else
-    warn "--with-nvidia 지정됐으나 NVIDIA GPU 미감지 — NVIDIA 단계 건너뜀"
+  # 훅이 꺼져 있던 동안 빠진 DKMS 모듈을 여기서 채운다. 실패해도 커널은 쓸 수 있다.
+  if command -v dkms &>/dev/null; then
+    info "DKMS 모듈 빌드 (커널: ${RT_KERNEL_FULL})..."
+    dkms autoinstall -k "$RT_KERNEL_FULL" \
+      || warn "일부 DKMS 모듈을 빌드하지 못했습니다 — 확인: dkms status -k ${RT_KERNEL_FULL} (NVIDIA 는 setup_nvidia_rt.sh)"
   fi
 
   success "커널 패키지 설치 완료"
@@ -1116,13 +789,9 @@ echo ""
 info "━━━ [7/7] GRUB 등록 확인 및 기본 부팅 설정 ━━━"
 
 if should_skip 7 is_step7_done; then
-  success "RT 커널이 이미 GRUB에 등록되어 기본 부팅으로 설정되어 있습니다 — 건너뜀"
-
-  # 현재 GRUB 설정 표시
-  if [[ -f /etc/default/grub ]]; then
-    info "현재 GRUB_DEFAULT:"
-    grep '^GRUB_DEFAULT=' /etc/default/grub | sed 's/^/  /'
-  fi
+  success "RT 커널이 이미 GRUB 에 등록되어 있습니다 — 건너뜀"
+  info "항목: $(rt_grub_entry)"
+  secure_boot_active && warn "Secure Boot 활성 — 미서명 RT 커널은 부팅이 차단될 수 있습니다"
 
   # 현재 부팅 중인 커널이 RT인지 확인
   if uname -v 2>/dev/null | grep -q PREEMPT_RT; then
@@ -1131,119 +800,44 @@ if should_skip 7 is_step7_done; then
     info "현재 실행 중인 커널: $(uname -r) (비-RT — 재부팅 필요)"
   fi
 else
-  # .deb 파일명에서 RT 커널 버전 추출 — 파일명은 linux-image-<release>_<revision>_<arch>.deb
-  # 라 첫 `_` 앞까지만 잡는다 (탐욕적 `.*` 는 revision 까지 삼켜 grub.cfg 와 안 맞는다).
-  DEB_IMAGE=$(newest_file_matching "${BUILD_DIR}" "linux-image-${KERNEL_VERSION}*.deb" "*dbg*")
-  RT_KERNEL_VER=$(basename "$DEB_IMAGE" | sed -n 's/^linux-image-\([^_]*\)_.*\.deb$/\1/p')
+  info "RT 커널 버전: ${RT_KERNEL_FULL}"
 
-  # .deb에서 추출 실패 시 RT_KERNEL_FULL 사용
-  if [[ -z "$RT_KERNEL_VER" ]]; then
-    RT_KERNEL_VER="${RT_KERNEL_FULL}"
-  fi
+  # initrd 가 없는 커널을 기본으로 만들면 다음 부팅이 멈춘다.
+  for _boot_file in "vmlinuz-${RT_KERNEL_FULL}" "initrd.img-${RT_KERNEL_FULL}"; do
+    [[ -s "${BOOT_DIR}/${_boot_file}" ]] \
+      || error "${BOOT_DIR}/${_boot_file} 가 없습니다 — GRUB 을 바꾸지 않았습니다. 커널 재설치: $0 --force-step 6"
+  done
+  [[ -f "$GRUB_FILE" ]] || error "${GRUB_FILE} 이 없습니다 — GRUB 이 설치돼 있는지 확인하세요"
 
-  info "RT 커널 버전: ${RT_KERNEL_VER}"
-
-  # ── Secure Boot 감지 ──────────────────────────────────────────────────────
-  # 미서명 custom 커널 / DKMS 모듈은 Secure Boot 활성 시 부팅·로드가 차단된다.
-  SECURE_BOOT_ACTIVE=0
-  if command -v mokutil &>/dev/null && mokutil --sb-state 2>/dev/null | grep -qi "enabled"; then
-    SECURE_BOOT_ACTIVE=1
-    warn "Secure Boot 가 활성 상태입니다 — 미서명 custom RT 커널은 부팅이 차단될 수 있습니다."
-    warn "  대응: BIOS 에서 Secure Boot 비활성화, 또는 MOK 서명 후 enroll (enroll_lttng_mok.sh 참고)."
-  fi
-
-  # ── GRUB 메뉴 항목 검색 ──────────────────────────────────────────────────
-  # grub.cfg를 갱신하여 새로 설치된 커널이 반영되도록 함
   info "GRUB 설정 갱신 중..."
-  if ! update-grub >/dev/null 2>&1; then
-    warn "update-grub 실패 — GRUB 설정 갱신이 적용되지 않았을 수 있습니다 (수동: sudo update-grub)"
-  fi
+  update-grub || error "update-grub 실패 — 기본 부팅 항목을 바꾸지 않았습니다"
 
-  # /boot/grub/grub.cfg에서 RT 커널 존재 여부 확인
-  if [[ ! -f /boot/grub/grub.cfg ]]; then
-    warn "/boot/grub/grub.cfg가 존재하지 않습니다"
-    warn "GRUB가 설치되어 있는지 확인하세요: dpkg -l grub-pc grub-efi-amd64"
-  elif ! grep -q "${RT_KERNEL_VER}" /boot/grub/grub.cfg 2>/dev/null; then
-    warn "GRUB 메뉴에 RT 커널(${RT_KERNEL_VER})이 등록되지 않았습니다"
-    warn "커널 이미지가 /boot에 있는지 확인하세요:"
-    warn "  ls /boot/vmlinuz-*rt*"
-    warn "없다면 커널 재설치가 필요합니다: $0 --force-step 6"
+  GRUB_ENTRY=$(rt_grub_entry)
+  [[ -n "$GRUB_ENTRY" ]] \
+    || error "${GRUB_CFG} 에 ${RT_KERNEL_FULL} 항목이 없습니다 — 기본 부팅 항목을 바꾸지 않았습니다"
+  info "GRUB 메뉴 항목: ${GRUB_ENTRY}"
+
+  if secure_boot_active; then
+    # shim 이 미서명 커널을 거부하면 기본 부팅 자체가 실패한다 (원격 복구가 어렵다).
+    # 부팅되는 커널을 기본으로 남겨 둔다.
+    warn "Secure Boot 활성 — 미서명 RT 커널은 부팅이 차단될 수 있어 기본 부팅으로 설정하지 않습니다."
+    warn "  대응: BIOS 에서 Secure Boot 를 끄고 다시 실행: sudo $0 --force-step 7"
   else
-    success "RT 커널이 GRUB 메뉴에 등록되어 있습니다"
+    GRUB_BACKUP="${GRUB_FILE}.bak.rt.$(date +%Y%m%d%H%M%S)"
+    cp -p "$GRUB_FILE" "$GRUB_BACKUP"
 
-    # ── 기본 부팅 항목 설정 ────────────────────────────────────────────────
-    GRUB_ENTRY=""
-    SUBMENU_TITLE=$(grep -oP "submenu\s+'\K[^']+" /boot/grub/grub.cfg | head -1)
-    ENTRY_TITLE=$(grep -v recovery /boot/grub/grub.cfg \
-      | grep -oP "menuentry\s+'\K[^']*${RT_KERNEL_VER}[^']*(?=')" \
-      | head -1)
-
-    if [[ -n "$SUBMENU_TITLE" && -n "$ENTRY_TITLE" ]]; then
-      GRUB_ENTRY="${SUBMENU_TITLE}>${ENTRY_TITLE}"
-    elif [[ -n "$ENTRY_TITLE" ]]; then
-      GRUB_ENTRY="$ENTRY_TITLE"
-    fi
-
-    if [[ -n "$GRUB_ENTRY" ]]; then
-      info "GRUB 메뉴 항목: ${GRUB_ENTRY}"
-
-      if [[ "$SECURE_BOOT_ACTIVE" -eq 1 ]]; then
-        # Secure Boot 활성 + 미서명 커널을 기본 부팅으로 지정하면, shim 이 로드를
-        # 거부해 기본 부팅 자체가 실패한다 (headless/짧은 timeout 에서 원격 복구
-        # 난이도 급상승). known-good 커널을 기본으로 남겨두고 수동 전환만 안내한다.
-        warn "Secure Boot 활성 — 미서명 RT 커널을 기본 부팅으로 설정하지 않습니다 (기본 부팅 실패 방지)."
-        warn "  RT 커널로 부팅: GRUB 메뉴에서 수동 선택, 또는 MOK 서명·enroll 후 아래로 기본 설정:"
-        warn "    sudo grub-set-default '${GRUB_ENTRY}' && sudo update-grub"
-      else
-        GRUB_FILE="/etc/default/grub"
-        cp "$GRUB_FILE" "${GRUB_FILE}.bak.rt.$(date +%Y%m%d%H%M%S)"
-
-        if grep -q '^GRUB_DEFAULT=' "$GRUB_FILE"; then
-          sed -i "s|^GRUB_DEFAULT=.*|GRUB_DEFAULT=\"${GRUB_ENTRY}\"|" "$GRUB_FILE"
-        else
-          echo "GRUB_DEFAULT=\"${GRUB_ENTRY}\"" >> "$GRUB_FILE"
-        fi
-
-        if update-grub >/dev/null 2>&1; then
-          success "GRUB 기본 부팅이 RT 커널(${RT_KERNEL_VER})로 설정되었습니다"
-        else
-          warn "update-grub 실패 — GRUB_DEFAULT 는 기록됐으나 grub.cfg 재생성 실패. 수동: sudo update-grub"
-        fi
-
-        info "검증 — /etc/default/grub 의 GRUB_DEFAULT:"
-        grep '^GRUB_DEFAULT=' "$GRUB_FILE" | sed 's/^/  /'
-      fi
+    if grep -q '^GRUB_DEFAULT=' "$GRUB_FILE"; then
+      sed -i "s|^GRUB_DEFAULT=.*|GRUB_DEFAULT=\"${GRUB_ENTRY}\"|" "$GRUB_FILE"
     else
-      warn "GRUB 메뉴에서 RT 커널 항목을 찾을 수 없습니다"
-      warn "수동 설정 방법:"
-      warn "  1. grep menuentry /boot/grub/grub.cfg | grep '${RT_KERNEL_VER}'"
-      warn "  2. sudo grub-set-default 'Advanced options for Ubuntu>Ubuntu, with Linux ${RT_KERNEL_VER}'"
-      warn "  3. sudo update-grub"
+      echo "GRUB_DEFAULT=\"${GRUB_ENTRY}\"" >> "$GRUB_FILE"
     fi
-  fi
 
-  # ── NVIDIA GRUB 최적화 (--with-nvidia 일 때만 — 그 외 setup_nvidia_rt.sh 소관) ──
-  if [[ "$WITH_NVIDIA" -eq 1 && "$HAS_NVIDIA" == "yes" ]]; then
-    echo ""
-    info "NVIDIA MSI 최적화 적용 중..."
-    GRUB_FILE="/etc/default/grub"
-
-    if grep -q "nvidia.NVreg_EnableMSI=1" "$GRUB_FILE" 2>/dev/null; then
-      info "NVIDIA MSI 설정이 이미 존재합니다 — 건너뜀"
-    else
-      cp "$GRUB_FILE" "${GRUB_FILE}.bak.$(date +%Y%m%d%H%M%S)"
-      if grep -q '^GRUB_CMDLINE_LINUX_DEFAULT=' "$GRUB_FILE"; then
-        sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 nvidia.NVreg_EnableMSI=1"/' "$GRUB_FILE"
-      else
-        warn "GRUB_CMDLINE_LINUX_DEFAULT not found in ${GRUB_FILE} — adding new entry"
-        echo 'GRUB_CMDLINE_LINUX_DEFAULT="nvidia.NVreg_EnableMSI=1"' >> "$GRUB_FILE"
-      fi
-      if update-grub >/dev/null 2>&1; then
-        success "NVIDIA MSI 설정 추가 완료"
-      else
-        warn "update-grub 실패 — NVIDIA MSI 파라미터가 grub.cfg 에 반영되지 않았을 수 있습니다"
-      fi
+    if ! update-grub || ! grub_boots_by_default "$GRUB_ENTRY"; then
+      cp -p "$GRUB_BACKUP" "$GRUB_FILE"
+      update-grub || warn "되돌린 설정으로도 update-grub 이 실패했습니다 — 재부팅 전에 확인하세요: sudo update-grub"
+      error "RT 커널을 기본 부팅으로 설정하지 못해 ${GRUB_FILE} 을 되돌렸습니다 (/etc/default/grub.d 의 GRUB_DEFAULT 도 확인)"
     fi
+    success "GRUB 기본 부팅이 RT 커널(${RT_KERNEL_FULL})로 설정되었습니다"
   fi
 fi
 
@@ -1266,9 +860,11 @@ info "문제 해결:"
 info "  재부팅 후 RT 커널이 아닌 경우:"
 info "    1. 재부팅 시 GRUB 메뉴에서 'Advanced options' → RT 커널 선택"
 info "    2. 또는: sudo grep menuentry /boot/grub/grub.cfg  (RT 항목 확인)"
-info "    3. sudo grub-set-default '<RT 커널 항목>'  →  sudo update-grub"
+info "    3. sudo $0 --force-step 7"
 echo ""
 info "RT 최적화 가이드: docs/rt-optimization.md"
 info "IRQ affinity:     sudo ./setup_irq_affinity.sh"
 info "UDP 최적화:       sudo ./setup_udp_optimization.sh"
+info "IXXAT CAN FD:     재부팅 후 ./install_ixxat_socketcan.sh build, sudo ./install_ixxat_socketcan.sh install (DKMS 가 아니라 커널마다 다시)"
+[[ "$HAS_NVIDIA" == "yes" ]] && info "NVIDIA:           sudo ./setup_nvidia_rt.sh"
 echo ""
