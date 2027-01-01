@@ -1209,7 +1209,63 @@ get_robot_packages() {
 # cpu_shield.sh writes "<mode> <profile>" here on `on`, and removes it on `off`.
 # The path lives here rather than in cpu_shield.sh because verify_rt_runtime.sh
 # has to read it too, and sourcing cpu_shield.sh would run its CLI dispatch.
-RTC_SHIELD_MARKER_FILE="${RTC_SHIELD_MARKER_FILE:-/tmp/cpu_shield_mode}"
+# Root writes it, so it lives in a directory only root can write.
+RTC_SHIELD_MARKER_FILE="${RTC_SHIELD_MARKER_FILE:-/run/rtc/cpu_shield_mode}"
+
+# ── Root-owned copy of cpu_shield.sh ────────────────────────────────────────
+# The launch runs cpu_shield.sh as root without a password. The file it runs must not be
+# writable by the user, so `install.sh --rt` puts a copy here and sudoers names only it.
+RTC_SHIELD_COPY_DIR="${RTC_SHIELD_COPY_DIR:-/usr/local/libexec/rtc}"
+
+# "<profile> <cpus>" for every declared profile: what `cpu_shield.sh on` would shield here.
+shield_cores_table() {
+  local profile cpus
+  for profile in $(rtc_layout_profiles); do
+    cpus=$(get_cm_shield_cpus "$profile") && [[ -n "$cpus" ]] || return 1
+    echo "$profile $cpus"
+  done
+}
+
+# State of the copy in $1 (default: the installed one). Never fails.
+#   missing — there is none
+#   stale   — it shields other cores than this checkout would, or a user can write it
+#   current — otherwise
+# RTC_SHIELD_COPY_UID is a test seam.
+shield_copy_state() {
+  local dir="${1:-$RTC_SHIELD_COPY_DIR}" path uid mode want have
+  [[ -e "$dir/cpu_shield.sh" ]] || { echo missing; return 0; }
+  for path in "$dir" "$dir/lib" "$dir/cpu_shield.sh" "$dir/lib/rt_common.sh" \
+    "$dir/lib/thread_layout_generated.sh"; do
+    read -r uid mode <<<"$(stat -c '%u %a' -- "$path" 2>/dev/null)"
+    if [[ "$uid" != "${RTC_SHIELD_COPY_UID:-0}" || -z "$mode" ]] || (( 8#$mode & 8#022 )); then
+      echo stale
+      return 0
+    fi
+  done
+  want=$(shield_cores_table) || want=""
+  have=$("$dir/cpu_shield.sh" cores 2>/dev/null) || have=""
+  if [[ -n "$want" && "$want" == "$have" ]]; then echo current; else echo stale; fi
+}
+
+# Is a cset shield up? The cpuset mount is asked too, because cset can be missing or fail
+# while the shield it built still holds the cores.
+shield_is_up() {
+  [[ "$(cset shield -s 2>/dev/null)" == *user* ]] && return 0
+  local mount
+  mount=$(awk '$3 == "cpuset" || ($3 == "cgroup" && $4 ~ /(^|,)cpuset(,|$)/) { print $2; exit }' \
+    "${RTC_PROC_ROOT:-/proc}/mounts" 2>/dev/null)
+  [[ -n "$mount" && -e "$mount/user" ]]
+}
+
+# PIDs inside the shield, one per line, except $1.
+shield_member_pids() {
+  local dir cpuset
+  for dir in "${RTC_PROC_ROOT:-/proc}"/[0-9]*; do
+    { read -r cpuset <"$dir/cpuset"; } 2>/dev/null || continue
+    [[ "$cpuset" == "/user" && "${dir##*/}" != "${1:-}" ]] && echo "${dir##*/}"
+  done
+  return 0
+}
 
 # Layout profile of the ACTIVE shield, plus WHERE that answer came from:
 # echoes "<profile> <source>". Never fails.

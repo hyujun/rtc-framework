@@ -111,8 +111,13 @@ compute_shield_cores() {
 # cannot source this file (its CLI dispatch would run).
 SHIELD_MODE_FILE="$RTC_SHIELD_MARKER_FILE"
 
+# Older versions kept the marker in /tmp, where any user could replace it.
+OLD_SHIELD_MODE_FILE="/tmp/cpu_shield_mode"
+
 shield_marker_write() {
-  printf '%s %s\n' "$1" "$2" >"$SHIELD_MODE_FILE"
+  # World-readable whatever root's umask is: the checkers read it without root.
+  (umask 022 && mkdir -p "$(dirname "$SHIELD_MODE_FILE")" &&
+    printf '%s %s\n' "$1" "$2" >"$SHIELD_MODE_FILE")
 }
 
 # Echo "<mode> <profile>" for the active marker, or "" when there is none.
@@ -176,9 +181,10 @@ shield_matches_desired() {
 do_on() {
   local mode="${1:-robot}" profile="${2:-$(rtc_default_profile)}"
 
-  if [[ "$EUID" -ne 0 ]]; then
+  if [[ "$RTC_EUID" -ne 0 ]]; then
     fatal "Root privileges required. Run: sudo $0 on --${mode}"
   fi
+  rm -f "$OLD_SHIELD_MODE_FILE" 2>/dev/null || true
 
   local phys_cores
   phys_cores=$(get_physical_cores)
@@ -208,6 +214,12 @@ do_on() {
       info "Shield cores already correct (${shield_cores}); refreshing marker → ${mode} ${profile}"
       shield_marker_write "$mode" "$profile"
       return 0
+    fi
+    # A reset would throw a running controller's RT threads out of their cores.
+    local members
+    members=$(shield_member_pids | xargs)
+    if [[ -n "$members" ]]; then
+      fatal "The active shield has other cores than ${shield_cores} (profile ${profile}) and PID ${members} is running inside it. Stop that process first."
     fi
     local actual
     actual=$(shield_actual_user_cpus || true)
@@ -277,21 +289,28 @@ do_adopt() {
   if [[ -z "$pid" || ! "$pid" =~ ^[0-9]+$ ]]; then
     fatal "adopt requires a numeric PID. Usage: sudo $0 adopt <pid>"
   fi
-  if [[ "$EUID" -ne 0 ]]; then
+  if [[ "$RTC_EUID" -ne 0 ]]; then
     fatal "Root privileges required. Run: sudo $0 adopt ${pid}"
   fi
-  if ! command -v cset &>/dev/null; then
-    warn "cset 미설치 — PID ${pid} 를 user cpuset 으로 이동할 수 없음 (adopt skip)"
-    return 0
-  fi
-  if [[ ! -d "/proc/${pid}" ]]; then
+  if [[ ! -d "${RTC_PROC_ROOT:-/proc}/${pid}" ]]; then
     warn "PID ${pid} 없음 — adopt skip (프로세스가 이미 종료?)"
     return 0
   fi
   # Shield must be active (a "user" cpuset must exist) to adopt into it.
-  if ! cset shield -s 2>/dev/null | grep -q "user"; then
+  if ! shield_is_up; then
     warn "활성 shield 없음 — PID ${pid} adopt skip (shield off 상태에서는 CM 이 full affinity 로 self-pin)"
     return 0
+  fi
+  if ! command -v cset &>/dev/null; then
+    warn "shield 가 떠 있는데 cset 이 없다 — PID ${pid} 를 옮길 수 없다"
+    return 1
+  fi
+  # Two controllers on the same RT cores starve each other under SCHED_FIFO.
+  local members
+  members=$(shield_member_pids "$pid" | xargs)
+  if [[ -n "$members" ]]; then
+    warn "shield 안에 이미 다른 프로세스가 있다 (PID ${members}) — PID ${pid} 를 넣지 않는다. 먼저 그것을 끝낸다"
+    return 1
   fi
 
   # Diagnostic + guard: report what we are about to move. The caller resolves
@@ -300,7 +319,7 @@ do_adopt() {
   # was handed in — moving it is a no-op that leaves the node in "system", so
   # warn loudly rather than silently reporting success.
   local pcomm
-  pcomm=$(cat "/proc/${pid}/comm" 2>/dev/null || echo "?")
+  pcomm=$(cat "${RTC_PROC_ROOT:-/proc}/${pid}/comm" 2>/dev/null || echo "?")
   info "adopt target PID ${pid}: comm='${pcomm}'"
   if [[ "$pcomm" == "bash" || "$pcomm" == "sh" || "$pcomm" == "cpu_shield.sh" ]]; then
     warn "adopt target comm='${pcomm}' 는 launch wrapper 로 보인다 — RT 노드가 아님. PID 해석 오류(pgrep self-match?) 로 실제 노드는 system 에 남아 EINVAL 가능. 이동은 진행하되 검증 필요."
@@ -328,6 +347,7 @@ do_off() {
   if [[ "$RTC_EUID" -ne 0 ]]; then
     fatal "Root privileges required. Run: sudo $0 off"
   fi
+  rm -f "$OLD_SHIELD_MODE_FILE" 2>/dev/null || true
 
   # Restore default RT throttling (950000µs per 1000000µs period = 95%)
   local current_rt_runtime
@@ -432,6 +452,12 @@ usage() {
   echo "  adopt <pid>         Move a running process (+threads) into the user cpuset"
   echo "  off                 Deactivate CPU isolation (exit 1 if a shield is still up)"
   echo "  status              Show current isolation status"
+  echo "  cores               \"<profile> <cpus>\" for every layout profile on this host"
+  echo "  copy-state          State (current|stale|missing) and path of the root-owned copy"
+  echo "                      that the launch files run (installed by ./install.sh robot --rt)"
+  echo ""
+  echo "on refuses to change the cores, and adopt refuses to add a process, while another"
+  echo "process is running inside the shield."
   echo ""
   echo "Examples:"
   echo "  sudo cpu_shield.sh on --robot    # Full RT isolation"
@@ -501,6 +527,12 @@ case "$COMMAND" in
     ;;
   status)
     do_status
+    ;;
+  cores)
+    shield_cores_table
+    ;;
+  copy-state)
+    echo "$(shield_copy_state) ${RTC_SHIELD_COPY_DIR}/cpu_shield.sh"
     ;;
   -h|--help|help)
     usage

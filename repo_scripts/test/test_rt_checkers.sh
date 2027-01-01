@@ -173,4 +173,13 @@ expect_eq "kernel: -rt17" PASS "$(kernel_case 5.15.0-rt17)"
 expect_eq "kernel: -realtime" PASS "$(kernel_case 6.8.1-1015-realtime)"
 expect_eq "kernel: rt inside another word" FAIL "$(kernel_case 6.8.0-51-virtual)"
 
+# ── shield 사본 상태 줄 ─────────────────────────────────────────────────────
+# PC 별 이행 여부를 이 줄로 판단한다.
+for state in current stale missing; do
+  expect_eq "summary: shield copy $state" 1 "$(in_script "$CHECKER" '
+    shield_copy_state() { echo '"$state"'; }
+    OUTPUT_MODE=summary
+    print_summary' | grep -c "shield copy: $state")"
+done
+
 summary_and_exit "test_rt_checkers.sh"

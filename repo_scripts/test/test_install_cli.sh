@@ -7,7 +7,7 @@
 #
 # 격리: 임시 가짜 워크스페이스 (<tmp>/ws/src/repo) 에서 돈다 — install.sh 와 lib 은 실물의
 # symlink, build.sh 와 시스템을 바꾸는 명령은 stub 이다. stub sudo 는 받은 줄만 남기고
-# 아무것도 실행하지 않는다. 의존성 설치 단계 (apt · uv · MuJoCo) 는 여기서 돌리지 않는다.
+# 실행하지 않는다 (shield 사본을 만드는 파일 명령만 임시 디렉토리에서 실행한다). 의존성 설치 단계 (apt · uv · MuJoCo) 는 여기서 돌리지 않는다.
 #
 # 실행: ./test_install_cli.sh   (exit 0 = PASS)
 set -eu -o pipefail
@@ -20,10 +20,12 @@ source "${SCRIPT_DIR}/lib/assert.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 WS="$TMP/ws" REPO="$TMP/ws/src/repo" BIN="$TMP/bin" LOG="$TMP/cmd.log" OUT="$TMP/out"
-mkdir -p "$REPO/repo_scripts/scripts" "$BIN" "$WS/deps/stack"
+mkdir -p "$REPO/repo_scripts/scripts" "$BIN" "$WS/deps/stack" "$TMP/root/etc/"{sudoers.d,security}
+touch "$TMP/root/etc/security/limits.conf"
 ln -s "$REPO_DIR/install.sh" "$REPO/install.sh"
 ln -s "$REPO_DIR/repo_scripts/scripts/lib" "$REPO/repo_scripts/scripts/lib"
 ln -s "$REPO_DIR/repo_scripts/scripts/setup_env.sh" "$REPO/repo_scripts/scripts/setup_env.sh"
+ln -s "$REPO_DIR/repo_scripts/scripts/cpu_shield.sh" "$REPO/repo_scripts/scripts/cpu_shield.sh"
 for s in setup_grub_rt setup_irq_affinity setup_udp_optimization setup_nvidia_rt setup_cpu_governor; do
   echo 'exit 99' >"$REPO/repo_scripts/scripts/$s.sh"
 done
@@ -40,7 +42,15 @@ cat >"$BIN/sudo" <<'STUB'
 #!/bin/bash
 echo "sudo $*" >>"$LOG"
 [[ "$1" != tee ]] || cat >/dev/null
-[[ -z "${SUDO_FAIL:-}" || ! "$*" =~ $SUDO_FAIL ]]
+[[ -z "${SUDO_FAIL:-}" || ! "$*" =~ $SUDO_FAIL ]] || exit 1
+# cpu_shield.sh 의 사본은 설치 뒤 읽어서 확인하므로 실제로 만든다 (소유자 지정만 뺀다).
+if [[ "$1" =~ ^(install|mv|rm|rmdir)$ ]]; then
+  args=()
+  while (($#)); do
+    case "$1" in -o | -g) shift 2 ;; *) args+=("$1"); shift ;; esac
+  done
+  exec "${args[@]}"
+fi
 STUB
 for c in apt-get wget uv rosdep dpkg; do
   printf '#!/bin/bash\necho "%s $*" >>"$LOG"\nexit 1\n' "$c" >"$BIN/$c"
@@ -62,6 +72,7 @@ run() {
   local rc=0
   : >"$LOG"
   env -i PATH="$BIN:/usr/bin:/bin" HOME="$TMP" LOG="$LOG" WS_DIR="$WS" ROS_DISTRO=test RTC_EUID=1000 \
+    RTC_ETC_ROOT="$TMP/root" RTC_SHIELD_COPY_DIR="$TMP/libexec/rtc" RTC_SHIELD_COPY_UID="$(id -u)" \
     "${envs[@]}" bash "$REPO/install.sh" "$@" >"$OUT" 2>&1 </dev/null || rc=$?
   echo "$rc"
 }
@@ -79,7 +90,7 @@ test_rt_steps_run_to_the_end_and_failures_reach_the_exit_code() {
   expect_eq "all steps worked" 0 "$(run -- robot --rt)"
   expect_eq "says complete" yes "$(says 'Installation Complete')"
   local step
-  for step in setup_grub_rt 'groupadd' 'usermod' 'visudo'; do
+  for step in setup_grub_rt 'groupadd' 'usermod' 'visudo' 'install -m 0755'; do
     expect_eq "$step failed" 1 "$(run SUDO_FAIL="$step" -- robot --rt)"
     expect_eq "$step failed: later steps still run" yes "$(called 'sudo bash .*setup_cpu_governor.sh')"
     expect_eq "$step failed: not complete" no "$(says 'Installation Complete')"

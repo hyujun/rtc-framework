@@ -108,6 +108,12 @@ if(BUILD_TESTING)
     TIMEOUT 120
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
+  # The root-owned cpu_shield.sh copy: its sudoers rules, a failed install, an occupied shield.
+  ament_add_test(test_shield_copy
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_shield_copy.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
   # RT checkers: exit codes, SKIP, GRUB / IRQ judgement on fake /proc trees.
   ament_add_test(test_rt_checkers
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_rt_checkers.sh

@@ -126,6 +126,8 @@ sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제 (안에 프로�
 
 보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). 빌드 전에는 `build.sh` / `install.sh` 가 자동 해제한다.
 
+`on` 은 프로세스가 도는 격리 영역의 코어를 바꾸지 않고, 컨트롤러는 다른 프로세스가 든 영역에 들어가지 않는다 — 앞의 컨트롤러를 먼저 끝낸다.
+
 ### 2.5 IRQ affinity
 
 ```bash
@@ -200,6 +202,7 @@ RT 커널 · CPU isolation · scheduler/메모리 · GRUB · 권한 · IRQ · �
 - CPU isolation 은 shield 를 켠 profile 의 코어와 대조한다.
 - GRUB 은 이번 부팅의 값과 대조한다. 설정은 됐고 재부팅만 남았으면 `reboot pending` 이라고 알린다.
 - 커널이 이동을 막는 IRQ 는 세지 않는다. `rtc-irq-affinity.service` 가 꺼져 있으면 WARN 이다 (재부팅하면 설정이 사라진다).
+- `--summary` 끝의 `shield copy` 는 root 소유 `cpu_shield.sh` 사본 ([2.4](#24-cpu_shield-런타임-격리)) 의 상태다. `stale` · `missing` 이면 `./install.sh robot --rt` 를 다시 실행한다.
 
 ### 4.2 실행 중 상태: verify_rt_runtime.sh
 

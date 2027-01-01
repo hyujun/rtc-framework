@@ -108,7 +108,7 @@ RT 호스트 설정의 절차는 [docs/rt-optimization.md](../docs/rt-optimizati
 
 | 스크립트 | 용도 | sudo |
 |---------|------|------|
-| `cpu_shield.sh` | 런타임 CPU 격리 (`on` · `off` · `status` · `adopt <pid>`) | `status` 외 필수 |
+| `cpu_shield.sh` | 런타임 CPU 격리 (`on` · `off` · `adopt <pid>` · `status` · `cores` · `copy-state`) | 앞의 셋만 필수 |
 | `check_rt_setup.sh` | 정적 RT 환경 검증 (9개 카테고리, read-only) | `--benchmark` 만 |
 | `verify_rt_runtime.sh` | 실행 중 스레드의 스케줄링 · affinity · 메모리 잠금 검증 (7개 카테고리) | 선택 |
 | `with_verify_hold.sh <명령> [인자…]` | 명령이 도는 동안 Stop hook 의 빌드·테스트 요구를 미룬다 (Claude Code 전용 보조, install 대상 아님) | 불필요 |
@@ -135,8 +135,8 @@ sudo ./cpu_shield.sh off                           # 해제
 ```
 
 - 범위는 `get_cm_shield_cpus()` (RT ∪ nrt, OS 코어 제외) 이고 non-SMT 는 전 tier `1-3` 이다. `arm_driver` · `hand_driver` 는 shield 밖 전용 코어의 별도 프로세스다.
-- `integrated_bringup` 의 launch 10개 (`robot_ur5e_p1a` · `robot_ur5e_p1b` · `robot_p2` · `sim_ur5e_p1a` · `sim_ur5e_p1b` · `sim_iiwa7_leap` · `sim_g1_p1b` · `sim_g1_loco` · `sim_b7_loco` · `sim_p2`) 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다 (정상). `rtc_mujoco_sim` 단독 launch 는 호출하지 않고, `build.sh` · `install.sh` 는 빌드 전에 shield 를 푼다.
-- `adopt <pid>` (launch 가 CM 을 shield 안으로 옮길 때) 의 종료 코드가 계약이다: 양성 no-op (cset 미설치 · shield 비활성 · PID 부재) 은 0, 필요했는데 실패하면 non-zero 이며 launch 는 ACTIVATE 를 거부한다.
+- `integrated_bringup` 의 모든 launch 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다 (정상). `rtc_mujoco_sim` 단독 launch 는 호출하지 않고, `build.sh` · `install.sh` 는 빌드 전에 shield 를 푼다.
+- `adopt <pid>` (launch 가 CM 을 shield 안으로 옮길 때) 의 종료 코드가 계약이다: 양성 no-op (shield 비활성 · PID 부재) 은 0, 필요했는데 실패하거나 shield 안에 이미 다른 프로세스가 있으면 non-zero 이며 launch 는 ACTIVATE 를 거부한다. 같은 이유로 `on` 은 프로세스가 도는 shield 의 코어를 바꾸지 않는다.
 
 ### check_rt_setup.sh · verify_rt_runtime.sh
 

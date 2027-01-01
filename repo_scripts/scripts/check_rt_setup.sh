@@ -1314,6 +1314,15 @@ check_benchmark() {
 # ══════════════════════════════════════════════════════════════════════════════
 # Summary output
 # ══════════════════════════════════════════════════════════════════════════════
+# launch 가 sudo 로 부르는 root 소유 cpu_shield 사본의 상태: current | stale | missing.
+# 카운터 · 종료 코드에는 영향이 없다.
+print_shield_copy_line() {
+  local state hint=""
+  state=$(shield_copy_state) || true
+  [[ "$state" == "current" ]] || hint="  ${DIM}(./install.sh robot --rt)${NC}"
+  echo -e "  shield copy: ${state:-unknown}${hint}"
+}
+
 print_summary() {
   local categories=("rt_kernel" "cpu_isolation" "hybrid_cpu" "scheduler_memory" "grub_params"
                     "rt_permissions" "irq_affinity" "network_udp" "nvidia" "cpu_frequency"
@@ -1332,6 +1341,7 @@ print_summary() {
     for i in "${!categories[@]}"; do
       print_category_row "${categories[$i]}" "${labels[$i]}" 16
     done
+    print_shield_copy_line
   fi
 
   if [[ "$OUTPUT_MODE" != "json" ]]; then

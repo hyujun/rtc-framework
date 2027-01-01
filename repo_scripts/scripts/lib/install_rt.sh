@@ -6,7 +6,7 @@
 #       repo_scripts/scripts/<SCRIPT_BASENAME> 을 sudo bash 로 실행하는
 #       공통 wrapper. 7개 setup_* 함수가 같은 패턴을 공유한다.
 #   install_rt_permissions   — /etc/security/limits.conf @realtime 그룹
-#   setup_rt_sudoers         — /etc/sudoers.d/ur5e-rt-controller
+#   setup_rt_sudoers         — root 소유 cpu_shield.sh 사본 + /etc/sudoers.d/ur5e-rt-controller
 #   install_cset_tools       — apt: cpuset / python3-cpuset
 #   setup_rt_kernel_params   — setup_grub_rt.sh wrapper
 #   setup_irq_affinity       — setup_irq_affinity.sh wrapper
@@ -15,7 +15,8 @@
 #   setup_cpu_governor       — 비-NVIDIA 시스템용 wrapper
 #
 # Caller scope 의존:
-#   INSTALL_SCRIPT_DIR, WORKSPACE, USER (env), 로거 (info/warn/success/error)
+#   INSTALL_SCRIPT_DIR, WORKSPACE, 로거 (info/warn/success/error), rt_common.sh 의
+#   layout profile · shield_copy_state
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "ERROR: This file should be sourced, not executed." >&2
@@ -86,7 +87,7 @@ report_rt_setup_failures() {
 # limits.conf 에 "@realtime - <item> <value>" 한 줄만 남긴다. 주석이나 다른 값인 줄은
 # 설정된 것이 아니다.
 ensure_realtime_limit() {
-  local file="/etc/security/limits.conf" item="$1" value="$2"
+  local file="${RTC_ETC_ROOT:-}/etc/security/limits.conf" item="$1" value="$2"
   grep -qE "^@realtime[[:space:]]+-[[:space:]]+${item}[[:space:]]+${value}[[:space:]]*$" "$file" && return 0
   sudo sed -i -E "/^@realtime[[:space:]].*[[:space:]]${item}[[:space:]]/d" "$file" || return 1
   echo "@realtime - ${item} ${value}" | sudo tee -a "$file" >/dev/null
@@ -109,18 +110,44 @@ install_rt_permissions() {
 # cpu_shield.sh는 launch 파일에서 비대화형으로 sudo 호출되므로
 # 비밀번호 없이 실행 가능하도록 sudoers drop-in 파일을 설정한다.
 #
-# 아래 세 줄이 이 저장소가 발급하는 권한의 전부다. launch 쪽 게이트
-# (rtc_tools/launch/cpu_shield.py · pinning.py) 는 **정확히 이것만으로 통과해야
-# 한다** — 예전에는 `sudo -n true` 로 물었고 /usr/bin/true 는 여기 없으므로,
-# 설계된 설정만 가진 머신에서 게이트가 통과할 수 없어 shield 가 조용히 안 켜졌다
-# (issue #386 B). 처방은 `/usr/bin/true` 추가가 아니라 **게이트가 실제 명령을
-# 묻게** 하는 것이었다 (`sudo -n -l "$SHIELD" ...`): 권한 표면을 안 넓히고,
-# 이미 설치된 머신도 install.sh 재실행 없이 고쳐진다. 게이트를 통과시키려고
-# 여기에 명령을 더하지 말 것 — 그 방향은 이 파일이 발급하는 권한만 넓힌다.
+# 암호 없이 root 로 도는 파일은 사용자가 고칠 수 없어야 한다. 그래서 cpu_shield.sh 의
+# root 소유 사본을 RTC_SHIELD_COPY_DIR 에 두고 그 경로와 정확한 인자만 허용한다.
+# 게이트를 통과시키려고 여기에 명령을 더하지 말 것 (issue #386 B) — 권한만 넓어진다.
+
+# 사본이 받는 명령 전부. adopt 의 `^…$` 는 sudoers 의 정규식 인자다 (sudo ≥ 1.9.10) —
+# glob 의 `*` 는 공백도 받아 인자를 더 붙일 수 있다.
+shield_sudoers_rules() {
+  local shield="%realtime ALL=(root) NOPASSWD: ${RTC_SHIELD_COPY_DIR}/cpu_shield.sh" profile
+  for profile in $(rtc_layout_profiles); do
+    rtc_layout_profile_sim_only "$profile" || echo "${shield} on --robot --profile ${profile}"
+    echo "${shield} on --sim --profile ${profile}"
+  done
+  echo "${shield} off"
+  echo "${shield} ^adopt [0-9]+\$"
+}
+
+# remove_shield_copy DIR — 이 파일이 설치하는 것만 지운다.
+remove_shield_copy() {
+  [[ -e "$1" ]] || return 0
+  sudo rm -f -- "$1/cpu_shield.sh" "$1/lib/rt_common.sh" "$1/lib/thread_layout_generated.sh"
+  sudo rmdir -- "$1/lib" "$1"
+}
+
+# install_shield_copy DIR — root 소유 사본을 만들고 이 checkout 과 같은 코어를 내는지 본다.
+install_shield_copy() {
+  local dir="$1" src="${INSTALL_SCRIPT_DIR}/repo_scripts/scripts"
+  sudo install -d -m 0755 -o root -g root "$(dirname "$dir")" "$dir" "$dir/lib" &&
+    sudo install -m 0755 -o root -g root "$src/cpu_shield.sh" "$dir/cpu_shield.sh" &&
+    sudo install -m 0644 -o root -g root "$src/lib/rt_common.sh" \
+      "$src/lib/thread_layout_generated.sh" "$dir/lib/" || return 1
+  [[ "$(shield_copy_state "$dir")" == "current" ]]
+}
+
+# 순서가 계약이다: 새 사본과 sudoers 를 둘 다 검증한 뒤에만 기존 것을 바꾼다.
 setup_rt_sudoers() {
   info "Configuring passwordless sudo for RT scripts..."
 
-  local SUDOERS_FILE="/etc/sudoers.d/ur5e-rt-controller"
+  local SUDOERS_FILE="${RTC_ETC_ROOT:-}/etc/sudoers.d/ur5e-rt-controller"
 
   # 설치된 cpu_shield.sh 경로 — repo_scripts/CMakeLists.txt 가 install (PROGRAMS) 로
   # DESTINATION lib/${PROJECT_NAME} 에 박는다. 2026-04-30 패키지 rename
@@ -139,31 +166,36 @@ setup_rt_sudoers() {
 # cpu_shield.sh: launch 파일에서 비대화형 sudo 호출에 필요
 %realtime ALL=(ALL) NOPASSWD: ${INSTALLED_SHIELD} *
 %realtime ALL=(ALL) NOPASSWD: ${SOURCE_SHIELD} *
-%realtime ALL=(ALL) NOPASSWD: ${CSET_PATH} shield *"
+%realtime ALL=(ALL) NOPASSWD: ${CSET_PATH} shield *
+$(shield_sudoers_rules)"
 
-  # 기존 파일과 동일하면 건너뜀
-  if [[ -f "$SUDOERS_FILE" ]] && echo "$SUDOERS_CONTENT" | diff -q - "$SUDOERS_FILE" &>/dev/null; then
-    success "RT sudoers already configured"
-    return
-  fi
-
-  # sudoers 파일 생성 (visudo로 문법 검증)
-  local TEMP_SUDOERS
-  TEMP_SUDOERS=$(mktemp)
+  local TEMP_SUDOERS new="${RTC_SHIELD_COPY_DIR}.new" rc=0
+  TEMP_SUDOERS=$(mktemp) || return 1
   echo "$SUDOERS_CONTENT" > "$TEMP_SUDOERS"
-  chmod 0440 "$TEMP_SUDOERS"
+  _install_shield_and_sudoers "$TEMP_SUDOERS" "$SUDOERS_FILE" "$new" || rc=1
+  rm -f "$TEMP_SUDOERS"
+  remove_shield_copy "$new" || rc=1
+  [[ "$rc" -eq 0 ]] || return 1
+  success "Passwordless sudo configured for ${RTC_SHIELD_COPY_DIR}/cpu_shield.sh"
+  info "  Sudoers file: $SUDOERS_FILE"
+}
 
-  if sudo visudo -cf "$TEMP_SUDOERS" &>/dev/null; then
-    sudo install -m 0440 -o root -g root "$TEMP_SUDOERS" "$SUDOERS_FILE" || {
-      rm -f "$TEMP_SUDOERS"
-      return 1
-    }
-    rm -f "$TEMP_SUDOERS"
-    success "Passwordless sudo configured for cpu_shield.sh"
-    info "  Sudoers file: $SUDOERS_FILE"
-  else
-    rm -f "$TEMP_SUDOERS"
-    warn "Sudoers syntax check failed — ${SUDOERS_FILE} is unchanged"
+_install_shield_and_sudoers() {
+  local tmp="$1" file="$2" new="$3"
+  if ! sudo visudo -cf "$tmp" &>/dev/null; then
+    warn "Sudoers syntax check failed — ${file} is unchanged"
+    return 1
+  fi
+  remove_shield_copy "$new" || return 1
+  if ! install_shield_copy "$new"; then
+    warn "The root-owned cpu_shield.sh could not be installed or shields other cores — nothing was changed"
+    return 1
+  fi
+  remove_shield_copy "$RTC_SHIELD_COPY_DIR" || return 1
+  sudo mv -T -- "$new" "$RTC_SHIELD_COPY_DIR" || return 1
+  if ! sudo install -m 0440 -o root -g root "$tmp" "$file"; then
+    warn "${file} could not be written — removing the copy it would have allowed"
+    remove_shield_copy "$RTC_SHIELD_COPY_DIR"
     return 1
   fi
 }
