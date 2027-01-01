@@ -38,7 +38,9 @@ cd ~/ros2_ws/rtc_ws/src/rtc-framework
 ./install.sh --all --skip-rt   # 반대로 RT 설정만 빼고 설치
 ```
 
-`--rt` 는 realtime 그룹·limits·sudoers, cset 도구, GRUB 옵션, IRQ affinity, UDP 버퍼, NVIDIA (GPU 가 있을 때), CPU governor 를 순서대로 적용한다. 단계가 실패해도 설치는 계속되고 마지막에 실패 목록을 보여준다. sim 모드는 RT 설정을 하지 않는다.
+`--rt` 는 realtime 그룹·limits·sudoers, cset 도구, GRUB 옵션, IRQ affinity, UDP 버퍼, NVIDIA (GPU 가 있을 때), CPU governor 를 순서대로 적용한다. 단계가 실패해도 다음 단계로 계속하고, 하나라도 실패했으면 마지막에 목록을 보여주고 1 로 끝난다. 고친 뒤 같은 명령을 다시 실행한다. `--all` 에서 빌드가 실패하면 RT 설정을 시작하지 않는다 — 빌드와 무관하므로 `--rt` 로 따로 해도 된다.
+
+`--skip-rt` 는 순서와 관계없이 `--all` · `--rt` 를 이긴다. sim 모드에는 RT 설정이 없어 `sim --rt` 는 거부한다.
 
 **`--rt` 가 하지 않는 것**: RT 커널 설치 ([2.2](#22-rt-커널))와 재부팅. 그룹 변경은 재로그인, GRUB 변경은 재부팅 후에 적용된다.
 

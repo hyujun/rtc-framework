@@ -213,8 +213,11 @@ make_fake_workspace() {
   # colcon: 받은 것을 그대로 남긴다. 한 줄에 하나 — 인자 경계를 잃지 않게.
   cat >"$STUB_BIN/colcon" <<EOF
 #!/bin/bash
+# build.sh asks which packages exist (read-only, not logged).
+if [[ " \$* " == *" list "* ]]; then printf 'pkg_a\npkg_b\n'; exit 0; fi
 {
   echo "MAKEFLAGS=\${MAKEFLAGS-<unset>}"
+  echo "DEFAULTS=\${COLCON_DEFAULTS_FILE-<unset>}"
   printf 'ARG=%s\n' "\$@"
 } >>"$COLCON_LOG"
 exit "\${STUB_COLCON_RC:-0}"
@@ -493,6 +496,45 @@ test_build_leaves_install_links_alone_when_the_build_fails_or_copies() {
   expect_eq "rc" 0 "$(run_build -- --no-symlink)"
   expect_eq "--no-symlink prunes nothing" link "$(link_state "$SHARE_A/deleted.yaml")"
   rm -rf -- "$FAKE_WS/install" "$FAKE_REPO/pkg_a"
+}
+
+test_build_refuses_a_misspelled_package_before_cleaning() {
+  mkdir -p "$FAKE_WS/build/keep" "$FAKE_WS/install/keep"
+  expect_eq "unknown package" 1 "$(run_build -- -c -p nosuch)"
+  expect_eq "build/ survives" yes "$([[ -d "$FAKE_WS/build/keep" ]] && echo yes)"
+  expect_eq "install/ survives" yes "$([[ -d "$FAKE_WS/install/keep" ]] && echo yes)"
+  expect_eq "known package" 0 "$(run_build -- -c)"
+  expect_eq "-c removed build/" no "$([[ -d "$FAKE_WS/build/keep" ]] && echo yes || echo no)"
+}
+
+test_build_no_symlink_really_copies() {
+  # colcon 의 defaults 파일과 ament 의 캐시가 둘 다 링크를 다시 켤 수 있다.
+  expect_eq "no links yet" 0 "$(run_build -- --no-symlink)"
+  expect_eq "ament told to copy" 1 "$(grep -c '^ARG=-DAMENT_CMAKE_SYMLINK_INSTALL=OFF$' "$COLCON_LOG")"
+  expect_eq "no --symlink-install" 0 "$(grep -c '^ARG=--symlink-install$' "$COLCON_LOG")"
+  expect_eq "defaults file off" "DEFAULTS=/dev/null" "$(grep '^DEFAULTS=' "$COLCON_LOG")"
+  make_install_links
+  expect_eq "links, with -c" 0 "$(run_build -- --no-symlink -c)"
+  rm -rf -- "$FAKE_WS/install" "$FAKE_REPO/pkg_a"
+}
+
+test_build_states_tracing_and_mujoco_every_time() {
+  # CMake 는 둘 다 캐시한다 — 말하지 않으면 직전 빌드의 값이 남는다.
+  local mj="$TMP/mj"
+  mkdir -p "$mj/lib" "$mj/include/mujoco"
+  expect_eq "mujoco without a library" 1 "$(run_build -- --mujoco "$mj")"
+  touch "$mj/lib/libmujoco.so" "$mj/include/mujoco/mujoco.h"
+  expect_eq "mujoco ok" 0 "$(run_build -- --mujoco "$mj")"
+  expect_eq "cached library dropped" 1 "$(grep -c '^ARG=-UMUJOCO_LIBRARY$' "$COLCON_LOG")"
+  expect_eq "tracing off" 1 "$(grep -c '^ARG=-DRTC_ENABLE_TRACING=OFF$' "$COLCON_LOG")"
+  mkdir -p "$FAKE_WS/build/pkg_c"
+  echo 'RTC_ENABLE_TRACING:BOOL=OFF' >"$FAKE_WS/build/pkg_c/CMakeCache.txt"
+  expect_eq "tracing on" 0 "$(run_build -- --tracing)"
+  expect_eq "tracing on reaches cmake" 1 "$(grep -c '^ARG=-DRTC_ENABLE_TRACING=ON$' "$COLCON_LOG")"
+  expect_eq "mixed tree is reported" 1 "$(grep -c 'not for: pkg_c ' "$TMP/build.out")"
+  expect_eq "same value" 0 "$(run_build --)"
+  expect_eq "no mixed tree" 0 "$(grep -c 'not for: ' "$TMP/build.out")"
+  rm -rf -- "$FAKE_WS/build"
 }
 
 test_prune_matches_the_source_root_through_a_symlinked_checkout() {
@@ -1007,6 +1049,9 @@ test_build_refuses_missing_or_outdated_deps_before_cleaning
 test_build_removes_install_links_whose_source_file_is_gone
 test_build_leaves_install_links_alone_when_the_build_fails_or_copies
 test_prune_matches_the_source_root_through_a_symlinked_checkout
+test_build_refuses_a_misspelled_package_before_cleaning
+test_build_no_symlink_really_copies
+test_build_states_tracing_and_mujoco_every_time
 test_setup_env_survives_a_host_without_mujoco
 test_build_does_not_build_tests_by_default
 test_build_tests_flag_and_env

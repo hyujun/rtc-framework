@@ -10,11 +10,11 @@
 #   verify_mpc_deps           — MPC artifact presence check
 #   install_behaviortree      — apt: behaviortree-cpp
 #   install_onnxruntime       — apt 또는 GitHub release tarball
-#   install_mujoco            — MuJoCo 3.x tarball
+#   install_mujoco            — MuJoCo 3.x tarball (실패는 1)
 #
 # Caller scope 의존:
 #   ROS_PKG_PREFIX, MJ_DIR, MJ_VERSION, ONNXRT_VERSION, SKIP_MPC,
-#   INSTALL_SCRIPT_DIR, 로거, deps_repo_field (rt_common.sh)
+#   INSTALL_SCRIPT_DIR, 로거, deps_repo_field · deps_stack_problem · mujoco_dir_ok (rt_common.sh)
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "ERROR: This file should be sourced, not executed." >&2
@@ -86,12 +86,14 @@ install_mpc_deps() {
 verify_mpc_deps() {
   local failed=0 name version variant soname
   local deps_prefix="${INSTALL_SCRIPT_DIR}/../../deps/stack"
-  local stamp="${deps_prefix}/rtc_deps_stamp.cmake"
+  local stamp="${deps_prefix}/rtc_deps_stamp.cmake" problem
   echo ""
   info "━━━ MPC Dependency Check (${deps_prefix}) ━━━"
 
-  if [[ ! -f "$stamp" ]]; then
-    warn "MPC deps MISSING or incomplete (no ${stamp}) — run repo_scripts/scripts/build_deps.sh"
+  # build.sh 가 빌드를 거부하는 조건과 같은 판정이다.
+  problem="$(deps_stack_problem "$deps_prefix" "${INSTALL_SCRIPT_DIR}/deps.repos")"
+  if [[ -n "$problem" ]]; then
+    warn "MPC deps are ${problem} — run repo_scripts/scripts/build_deps.sh"
     return 1
   fi
   variant="$(sed -n 's/^set(RTC_DEPS_VARIANT "\(.*\)")$/\1/p' "$stamp")"
@@ -255,6 +257,13 @@ install_onnxruntime() {
     info "ONNX Runtime ${installed_ver} at ${ONNXRT_DIR} differs from pinned ${ONNXRT_VER} — upgrading"
   fi
 
+  # symlink 자리에 실제 디렉토리가 있으면 ln 이 그 안에 링크를 만들고 성공한다.
+  if [[ -d "$ONNXRT_DIR" && ! -L "$ONNXRT_DIR" ]]; then
+    warn "ONNX Runtime: ${ONNXRT_DIR} is a real directory, not the link this script makes — not replaced"
+    warn "  Move it away and run again to get ${ONNXRT_VER}."
+    return
+  fi
+
   info "Installing ONNX Runtime ${ONNXRT_VER}..."
 
   # GitHub 릴리즈 다운로드 (digest 검증 대상)
@@ -328,57 +337,62 @@ install_onnxruntime() {
   success "ONNX Runtime ${ONNXRT_VER} installed at ${ONNXRT_DIR} (sha256 verified)"
 }
 
+# ── MuJoCo release digests (pin) ────────────────────────────────────────────
+# 키와 bump 절차는 ONNXRT_SHA256 과 같다 (upstream 의 .sha256 자산 == GitHub asset
+# digest 확인, 2027-01-01). 키가 없으면 설치하지 않는다.
+declare -A MUJOCO_SHA256=(
+  ["3.7.0:x86_64"]="f296190163faaa7424e8b9b09988b725bc67dba357e46da27ce9b0c96f3ed7f2"
+  ["3.7.0:aarch64"]="404b2baa6dd596712670468ea594a4d36da4095f329974327540d95f2096ea57"
+)
+
+# 계약: 0 = MJ_DIR 에 쓸 수 있는 MuJoCo 가 있다. 1 = 없다 (호출자가 기록한다).
+# 핀과 digest 가 맞는 tarball 만 설치한다.
 install_mujoco() {
-  if [[ -d "$MJ_DIR" ]]; then
-    success "MuJoCo ${MJ_VERSION} already installed at ${MJ_DIR}"
-    return
+  if mujoco_dir_ok "$MJ_DIR"; then
+    success "MuJoCo already installed at ${MJ_DIR}"
+    return 0
   fi
 
   info "Installing MuJoCo ${MJ_VERSION}..."
-
   # Additional GLFW/OpenGL deps for the viewer
-  sudo apt-get install -y \
-      libglfw3-dev \
-      libgl1-mesa-dev \
-      libglu1-mesa-dev \
-      > /dev/null
+  sudo apt-get install -y libglfw3-dev libgl1-mesa-dev libglu1-mesa-dev >/dev/null || return 1
 
-  local ARCH
-  ARCH=$(uname -m)
-  local TMP_TAR="/tmp/mujoco-${MJ_VERSION}-linux-${ARCH}.tar.gz"
-  local TMP_SHA="${TMP_TAR}.sha256"
-  local DL_URL="https://github.com/google-deepmind/mujoco/releases/download/${MJ_VERSION}/mujoco-${MJ_VERSION}-linux-${ARCH}.tar.gz"
-  local SHA_URL="${DL_URL}.sha256"
-
-  info "Downloading MuJoCo ${MJ_VERSION}..."
-  if ! wget -q --show-progress -O "$TMP_TAR" "$DL_URL"; then
-    warn "Download failed. Install MuJoCo manually:"
-    warn "  wget $DL_URL"
-    warn "  sudo tar -xzf mujoco-${MJ_VERSION}-linux-${ARCH}.tar.gz -C /opt/"
-    MJ_DIR=""
-    return
+  local arch expected
+  arch=$(uname -m)
+  expected="${MUJOCO_SHA256[${MJ_VERSION}:${arch}]:-}"
+  if [[ -z "$expected" ]]; then
+    warn "MuJoCo: no pinned SHA256 for '${MJ_VERSION}:${arch}' — refusing to install"
+    return 1
   fi
-
-  if wget -q -O "$TMP_SHA" "$SHA_URL"; then
-    if ! (cd /tmp && sha256sum -c "$(basename "$TMP_SHA")" > /dev/null 2>&1); then
-      warn "MuJoCo tarball SHA256 mismatch — refusing to install"
-      rm -f "$TMP_TAR" "$TMP_SHA"
-      MJ_DIR=""
-      return
+  local name="mujoco-${MJ_VERSION}-linux-${arch}.tar.gz"
+  local url="https://github.com/google-deepmind/mujoco/releases/download/${MJ_VERSION}/${name}"
+  # owner-only 디렉토리: 검증과 추출 사이에 파일을 바꿔치기할 수 없게.
+  # set -e 는 if 조건 안에서 꺼진다 — 단계마다 직접 exit 한다.
+  if ! (
+    tmp_dir="$(mktemp -d)" || exit 1
+    trap 'rm -rf -- "$tmp_dir"' EXIT
+    if ! wget -q --show-progress -O "${tmp_dir}/${name}" "$url"; then
+      warn "MuJoCo download failed: ${url}"
+      exit 1
     fi
-  else
-    warn "SHA256 file not available — proceeding without checksum verification"
+    if ! echo "${expected}  ${tmp_dir}/${name}" | sha256sum -c --status; then
+      warn "MuJoCo tarball SHA256 mismatch — refusing to install"
+      exit 1
+    fi
+    sudo tar --no-same-owner -xzf "${tmp_dir}/${name}" -C "$(dirname "$MJ_DIR")/"
+  ); then
+    return 1
+  fi
+  if ! mujoco_dir_ok "$MJ_DIR"; then
+    warn "MuJoCo was extracted but ${MJ_DIR} has no library or header"
+    return 1
   fi
 
-  sudo tar -xzf "$TMP_TAR" -C /opt/
-  rm -f "$TMP_TAR" "$TMP_SHA"
-
-  # Add library path for runtime
-  local MJ_LIB_CONF="/etc/ld.so.conf.d/mujoco.conf"
-  if [[ ! -f "$MJ_LIB_CONF" ]]; then
-    echo "${MJ_DIR}/lib" | sudo tee "$MJ_LIB_CONF" > /dev/null
-    sudo ldconfig
+  # Library path for runtime. 핀을 올리면 경로가 바뀌므로 내용으로 비교한다.
+  local conf="${MJ_LIB_CONF:-/etc/ld.so.conf.d/mujoco.conf}"
+  if [[ "$(cat "$conf" 2>/dev/null)" != "${MJ_DIR}/lib" ]]; then
+    echo "${MJ_DIR}/lib" | sudo tee "$conf" >/dev/null || return 1
+    sudo ldconfig || return 1
   fi
-
-  success "MuJoCo ${MJ_VERSION} installed at ${MJ_DIR}"
+  success "MuJoCo ${MJ_VERSION} installed at ${MJ_DIR} (sha256 verified)"
 }

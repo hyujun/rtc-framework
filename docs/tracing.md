@@ -22,7 +22,7 @@ ros2 launch integrated_bringup sim_ur5e_p1a.launch.py enable_tracing:=true   # �
 
 ## 설치·권한
 
-`./install.sh --tracing` 이 필요한 패키지 (lttng-tools, lttng-modules-dkms, babeltrace2, python3-bt2, ros2trace 등) 를 설치한다. 옵션 하나만 줘도 전체 설치와 빌드가 함께 돈다 — 이미 설치된 PC 는 자기 모드와 `--skip-build` 를 함께 준다 (`./install.sh sim --tracing --skip-mpc --skip-build`). 목록의 SSoT 는 `repo_scripts/scripts/lib/install_dev.sh` 의 `install_tracing_tools` 다. 그룹 멤버십만 필요하면 다음을 실행하고, 적용은 logout/login 또는 `newgrp tracing`.
+`./install.sh --tracing` 이 필요한 패키지 (lttng-tools, lttng-modules-dkms, babeltrace2, python3-bt2, ros2trace 등) 를 설치한다. 옵션 하나만 줘도 전체 설치와 빌드가 함께 돈다 — 이미 설치된 PC 는 자기 모드와 `--skip-build` 를 함께 준다 (`./install.sh sim --tracing --skip-mpc --skip-build`). `--rt` · `--skip-deps` 와는 함께 쓸 수 없다. 목록의 SSoT 는 `repo_scripts/scripts/lib/install_dev.sh` 의 `install_tracing_tools` 다. 그룹 멤버십만 필요하면 다음을 실행하고, 적용은 logout/login 또는 `newgrp tracing`.
 
 ```bash
 sudo usermod -a -G tracing "$USER"
@@ -88,7 +88,7 @@ executor 콜백 본문에도 L2 span 이 있다. 새 계측점은 함수 첫 줄
 
 `enable_tracing:=false` 로 실행하면 span 이 컴파일돼 있어도 기록되지 않는다.
 
-> **빌드 전환 주의**: `RTC_ENABLE_TRACING` 을 ON↔OFF 로 바꿀 때 colcon 이 재컴파일을 건너뛸 수 있다. 확실히 바꾸려면 `--cmake-clean-first` 또는 `./build.sh ... --clean` 을 쓴다.
+> **빌드 전환 주의**: `build.sh` 는 매번 값을 명시한다 — `--tracing` 없이 다시 빌드한 패키지는 OFF 로 돌아가고, `-p` 로 일부만 바꾸면 남은 패키지를 경고한다. `RTC_ENABLE_TRACING` 을 ON↔OFF 로 바꿀 때 colcon 이 재컴파일을 건너뛸 수 있다. 확실히 바꾸려면 `--cmake-clean-first` 또는 `./build.sh ... --clean` 을 쓴다.
 
 ## 캡처
 

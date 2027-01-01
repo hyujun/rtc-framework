@@ -1055,6 +1055,23 @@ prune_dangling_install_links() {
   return 0
 }
 
+# install_link_into_sources <install/pkg> <dir>... — <dir> 안을 가리키는 링크 하나. 없으면
+# 아무것도 쓰지 않는다. --no-symlink 빌드가 링크로 만든 트리 위에 도는 것을 막는 데 쓴다.
+install_link_into_sources() {
+  local dir="$1" root link target
+  shift
+  while IFS= read -r -d '' link; do
+    target="$(readlink -- "$link")"
+    for root in "$@"; do
+      if [[ "$target" == "${root%/}"/* || "$target" == "$(readlink -f -- "$root")"/* ]]; then
+        echo "$link"
+        return 0
+      fi
+    done
+  done < <(find "$dir" -type l -print0 2>/dev/null)
+  return 0
+}
+
 # 이 호스트에서 빌드가 어떻게 돌지 — job 수 · 메모리 상한 · ccache — 를 한 줄씩
 # 알린다. install.sh 가 설치 뒤와 `verify` 모드에서 부른다: 세 가지 모두 없어도
 # 빌드는 되므로, 빠진 것은 여기서 말하지 않으면 아무도 모른다. 항상 0 을 반환한다.
@@ -1151,6 +1168,16 @@ parse_common_args() {
         REMAINING_ARGS+=("$1"); shift ;;
     esac
   done
+}
+
+# ── MuJoCo 핀 (install.sh 가 설치하고 build.sh · setup_env.sh 가 먼저 찾는다) ──
+# 올릴 때: install_deps.sh 의 MUJOCO_SHA256 에 새 버전의 digest 를 더한다.
+# setup_env.sh 가 이 줄을 sed 로 읽는다 — 형식을 바꾸지 않는다.
+RTC_MUJOCO_VERSION="3.7.0"
+
+# mujoco_dir_ok DIR — 빌드에 쓸 수 있는 설치본인가 (라이브러리와 헤더).
+mujoco_dir_ok() {
+  [[ -f "$1/lib/libmujoco.so" && -f "$1/include/mujoco/mujoco.h" ]]
 }
 
 # ── 공통 패키지 리스트 (build.sh / install.sh 공유) ─────────────────────────

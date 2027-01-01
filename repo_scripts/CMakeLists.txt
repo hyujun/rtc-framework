@@ -108,6 +108,12 @@ if(BUILD_TESTING)
     TIMEOUT 120
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
+  # install.sh: option refusals, failure accounting, read-only verify.
+  ament_add_test(test_install_cli
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_install_cli.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
   # Host setup scripts (GRUB / IRQ / UDP / governor / display / NVIDIA / MOK):
   # fake root trees and stubs, so no root and nothing on the host changes.
   ament_add_test(test_host_setup

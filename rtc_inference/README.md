@@ -106,7 +106,7 @@ ros2 run rtc_inference rtc_inference_check policy.onnx --input obs:1x34
 
 ### 런타임 업그레이드
 
-버전의 SSoT 는 `install.sh` 의 `ONNXRT_VERSION` 이다. 설치된 머신에서도 `install_onnxruntime` 이 `/opt/onnxruntime/VERSION_NUMBER` 를 pin 과 비교해 다르면 새 tarball 로 교체한다. 그 뒤 **ORT 를 링크하는 패키지를 재구성**해야 한다 (`colcon list --packages-above rtc_inference`).
+버전의 SSoT 는 `install.sh` 의 `ONNXRT_VERSION` 이다. 설치된 머신에서도 `install_onnxruntime` 이 `/opt/onnxruntime/VERSION_NUMBER` 를 pin 과 비교해 다르면 새 tarball 로 교체한다 (실제 디렉토리면 경고만 한다). 그 뒤 **ORT 를 링크하는 패키지를 재구성**해야 한다 (`colcon list --packages-above rtc_inference`).
 
 - soname 이 버전마다 달라, 재링크되지 않은 바이너리는 `libonnxruntime.so.<옛버전>: cannot open shared object file` 로 죽는다.
 - colcon 에 `--packages-above rtc_inference --cmake-force-configure` 를 준다 — plain colcon 의 전체 형태는 [repo_scripts/README.md](../repo_scripts/README.md) "Plain `colcon build` 호환성" 이 SSoT 다.

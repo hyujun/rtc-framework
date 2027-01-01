@@ -1,5 +1,5 @@
 #!/bin/bash
-# test_install_deps.sh — install_deps.sh::install_onnxruntime 의 digest 검증 계약.
+# test_install_deps.sh — install_deps.sh::install_onnxruntime · install_mujoco 의 digest 검증 계약.
 #
 # 검증 대상 (#153 M8): GitHub 릴리즈 tarball 은 pin 된 sha256 과 일치할 때만
 # 설치된다. 미검증 tarball 은 어떤 경로로도 /opt 에 도달하지 않는다.
@@ -33,6 +33,7 @@ section() { :; }
 
 # shellcheck disable=SC1091
 source "${LIB_DIR}/install_deps.sh"
+mujoco_dir_ok() { [[ -f "$1/lib/libmujoco.so" && -f "$1/include/mujoco/mujoco.h" ]]; }
 
 # ── Command mocks ───────────────────────────────────────────────────────────
 CALL_LOG=""
@@ -509,6 +510,79 @@ test_production_pins_are_intact() {
     "$([[ -n "${ONNXRT_SHA256[${declared_ver}:aarch64]:-}" ]] && echo true || echo false)"
 }
 
+# ── MuJoCo ──────────────────────────────────────────────────────────────────
+# run_mujoco → rc. MJ_DIR 은 temp 트리의 /opt/mujoco-<ver>.
+run_mujoco() {
+  local rc=0
+  MJ_VERSION="$TEST_VER" MJ_DIR="${TEST_ROOT}/opt/mujoco-${TEST_VER}" \
+    MJ_LIB_CONF="${TEST_ROOT}/etc/mujoco.conf" TMPDIR="${TEST_ROOT}/tmp" \
+    install_mujoco || rc=$?
+  echo "$rc"
+}
+
+make_mujoco_fixture() {  # stdout: fixture 의 sha256
+  local top="${TEST_ROOT}/stage/mujoco-${TEST_VER}"
+  mkdir -p "$top/lib" "$top/include/mujoco"
+  echo so >"$top/lib/libmujoco.so"
+  echo hdr >"$top/include/mujoco/mujoco.h"
+  tar -czf "$WGET_FIXTURE" -C "${TEST_ROOT}/stage" "mujoco-${TEST_VER}"
+  sha256sum "$WGET_FIXTURE" | cut -d' ' -f1
+}
+
+test_mujoco_installs_only_the_pinned_tarball() {
+  setup_case
+  MOCK_APT_SUCCEEDS="true"
+  local sha; sha=$(make_mujoco_fixture)
+
+  expect_eq "mj.no_digest.rc" 1 "$(run_mujoco)"
+  expect_eq "mj.no_digest.no_download" "false" "$(called 'wget ')"
+
+  MUJOCO_SHA256["${TEST_VER}:x86_64"]="${sha//[0-9]/0}"
+  expect_eq "mj.mismatch.rc" 1 "$(run_mujoco)"
+  expect_eq "mj.mismatch.nothing_extracted" "0" "$(find "${TEST_ROOT}/opt" -mindepth 1 | wc -l)"
+
+  MUJOCO_SHA256["${TEST_VER}:x86_64"]="$sha"
+  WGET_SUCCEEDS="false"
+  expect_eq "mj.download_failed.rc" 1 "$(run_mujoco)"
+  WGET_SUCCEEDS="true"
+
+  # 헤더만 있는 디렉토리는 설치본이 아니다 (받다가 끊긴 옛 설치).
+  mkdir -p "${TEST_ROOT}/opt/mujoco-${TEST_VER}/include/mujoco"
+  expect_eq "mj.match.rc" 0 "$(run_mujoco)"
+  expect_eq "mj.match.installed" "so" "$(cat "${TEST_ROOT}/opt/mujoco-${TEST_VER}/lib/libmujoco.so")"
+  expect_eq "mj.match.ldconf" "${TEST_ROOT}/opt/mujoco-${TEST_VER}/lib" "$(cat "${TEST_ROOT}/etc/mujoco.conf")"
+  expect_eq "mj.temp_cleaned" "0" "$(tmp_leftover_count)"
+
+  : >"$CALL_LOG"
+  expect_eq "mj.again.rc" 0 "$(run_mujoco)"
+  expect_eq "mj.again.does_nothing" "" "$(cat "$CALL_LOG")"
+  unset 'MUJOCO_SHA256[${TEST_VER}:x86_64]'
+  teardown_case
+}
+
+test_mujoco_pin_has_a_digest() {
+  local ver; ver=$(sed -n 's/^RTC_MUJOCO_VERSION="\(.*\)"$/\1/p' "${LIB_DIR}/rt_common.sh")
+  expect_eq "mj.pin.x86_64" 64 "$(tr -d '\n' <<<"${MUJOCO_SHA256[${ver}:x86_64]:-}" | wc -c)"
+  expect_eq "mj.pin.aarch64" 64 "$(tr -d '\n' <<<"${MUJOCO_SHA256[${ver}:aarch64]:-}" | wc -c)"
+}
+
+test_onnxruntime_leaves_a_real_directory_alone() {
+  # `ln -sfn` 은 실제 디렉토리 안에 링크를 만들고 성공한다 — 옛 런타임이 그대로 쓰인다.
+  setup_case
+  local sha; sha=$(make_fixture "$TEST_ROOT" "x64")
+  ONNXRT_SHA256["${TEST_VER}:x64"]="$sha"
+  mkdir -p "${TEST_ROOT}/opt/onnxruntime"
+  echo mine >"${TEST_ROOT}/opt/onnxruntime/keep"
+
+  run_install
+
+  expect_eq "real_dir.untouched" "keep" "$(ls "${TEST_ROOT}/opt/onnxruntime")"
+  expect_eq "real_dir.warned" "true" \
+    "$(grep -q "is a real directory" "$LOG_FILE" && echo true || echo false)"
+  unset 'ONNXRT_SHA256[${TEST_VER}:x64]'
+  teardown_case
+}
+
 test_x64_digest_match_installs
 test_aarch64_digest_match_installs
 test_digest_mismatch_refuses
@@ -525,5 +599,8 @@ test_same_version_prunes_stale_trees
 test_prune_spares_trees_it_did_not_name
 test_keep_other_versions_opt_out
 test_production_pins_are_intact
+test_mujoco_installs_only_the_pinned_tarball
+test_mujoco_pin_has_a_digest
+test_onnxruntime_leaves_a_real_directory_alone
 
 summary_and_exit test_install_deps.sh

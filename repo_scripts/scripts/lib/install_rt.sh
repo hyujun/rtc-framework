@@ -61,8 +61,16 @@ run_setup_script() {
   return 1
 }
 
-# RT 구성 중 누적된 실패를 눈에 띄게 요약. 실패가 있으면 1 반환 (호출자가 exit
-# 정책 결정 — Phase 0 은 best-effort 유지, install 은 계속).
+# 이 파일의 단계 하나를 실행하고 실패를 기록한다 (다음 단계는 계속한다). `||` 문맥에서는
+# set -e 가 꺼지므로 단계 함수는 실패를 return 1 로 직접 알린다.
+run_rt_step() {
+  local desc="$1"
+  shift
+  "$@" || RT_SETUP_FAILURES+=("$desc")
+}
+
+# RT 구성 중 누적된 실패를 눈에 띄게 요약. 실패가 있으면 1 반환 — install.sh 는 모든
+# 단계를 마친 뒤 non-zero 로 끝난다.
 report_rt_setup_failures() {
   [[ ${#RT_SETUP_FAILURES[@]} -eq 0 ]] && return 0
   warn "━━━ RT host 구성이 완전하지 않습니다 (${#RT_SETUP_FAILURES[@]}개 단계 실패) ━━━"
@@ -75,21 +83,22 @@ report_rt_setup_failures() {
 }
 
 # ── RT permissions (robot + full) ──────────────────────────────────────────────
+# limits.conf 에 "@realtime - <item> <value>" 한 줄만 남긴다. 주석이나 다른 값인 줄은
+# 설정된 것이 아니다.
+ensure_realtime_limit() {
+  local file="/etc/security/limits.conf" item="$1" value="$2"
+  grep -qE "^@realtime[[:space:]]+-[[:space:]]+${item}[[:space:]]+${value}[[:space:]]*$" "$file" && return 0
+  sudo sed -i -E "/^@realtime[[:space:]].*[[:space:]]${item}[[:space:]]/d" "$file" || return 1
+  echo "@realtime - ${item} ${value}" | sudo tee -a "$file" >/dev/null
+}
+
 install_rt_permissions() {
   info "Configuring RT scheduling permissions..."
-  sudo groupadd -f realtime
-  # sudo 로 install.sh 를 실행하면 $USER 가 root 일 수 있다 — realtime 그룹은 실제
-  # 조작 사용자에게 부여해야 하므로 SUDO_USER 를 우선한다.
-  sudo usermod -aG realtime "${SUDO_USER:-$USER}"
-
-  if ! grep -q "@realtime.*rtprio" /etc/security/limits.conf; then
-    echo "@realtime - rtprio 99" | sudo tee -a /etc/security/limits.conf > /dev/null
-  fi
-  # memlock unlimited 설정 (이미 올바르면 건너뜀)
-  if ! grep -q '^@realtime - memlock unlimited$' /etc/security/limits.conf 2>/dev/null; then
-    sudo sed -i '/@realtime.*memlock/d' /etc/security/limits.conf
-    echo "@realtime - memlock unlimited" | sudo tee -a /etc/security/limits.conf > /dev/null
-  fi
+  # sudo 로 실행하면 $USER 가 root 일 수 있다 — 그룹은 실제 사용자에게 준다.
+  sudo groupadd -f realtime || return 1
+  sudo usermod -aG realtime "${SUDO_USER:-$(id -un)}" || return 1
+  ensure_realtime_limit rtprio 99 || return 1
+  ensure_realtime_limit memlock unlimited || return 1
 
   success "RT permissions configured (rtprio=99, memlock=unlimited)"
   warn "IMPORTANT: Log out and log back in for RT permissions to take effect"
@@ -145,15 +154,17 @@ setup_rt_sudoers() {
   chmod 0440 "$TEMP_SUDOERS"
 
   if sudo visudo -cf "$TEMP_SUDOERS" &>/dev/null; then
-    sudo cp "$TEMP_SUDOERS" "$SUDOERS_FILE"
-    sudo chmod 0440 "$SUDOERS_FILE"
+    sudo install -m 0440 -o root -g root "$TEMP_SUDOERS" "$SUDOERS_FILE" || {
+      rm -f "$TEMP_SUDOERS"
+      return 1
+    }
     rm -f "$TEMP_SUDOERS"
     success "Passwordless sudo configured for cpu_shield.sh"
     info "  Sudoers file: $SUDOERS_FILE"
   else
     rm -f "$TEMP_SUDOERS"
-    warn "Sudoers syntax check failed — skipping"
-    warn "Run manually: sudo visudo -f $SUDOERS_FILE"
+    warn "Sudoers syntax check failed — ${SUDOERS_FILE} is unchanged"
+    return 1
   fi
 }
 
@@ -173,6 +184,7 @@ install_cset_tools() {
   else
     warn "cset 설치 실패 — cset 없이는 CPU shield 를 켤 수 없다"
     warn "수동 설치: sudo apt-get install -y cpuset"
+    return 1
   fi
 }
 

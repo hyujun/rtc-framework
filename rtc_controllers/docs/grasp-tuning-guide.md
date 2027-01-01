@@ -670,7 +670,7 @@ pin 이 소리 없이 풀리는 것은 세 겹이 막는다: `GraspParams::K_est
 1. 해당 variant 의 `demo_shared.yaml` (`config/<variant>/controllers/`) 에서 `force_pi_grasp:`
    블록을 편집
 2. `--symlink-install` 빌드(기본값)면 재빌드 불필요. `--no-symlink` 로 빌드했다면 config 가 install
-   트리에 복사되므로 **재빌드가 필요하다**
+   트리에 복사되므로 **재빌드가 필요하다** (링크로 만든 트리에서 바꿀 때는 `-c` 를 함께 준다)
 3. 반영 시점: YAML 은 컨트롤러 `on_configure` 에서 읽는다 → 런타임 반영은 컨트롤러 재로드
    (controller switch). 단 `set_params()` / `set_target_force()` 경로로 들어오는 변경은 **다음
    tick 에 즉시 발효**한다 (`GraspParams` 전 필드)

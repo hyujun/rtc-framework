@@ -78,7 +78,10 @@ done
 
 echo ""
 echo "audit count: $audit_count ELF objects"
-if [[ "$fail" -eq 0 ]]; then
+if [[ "$audit_count" -eq 0 ]]; then
+  echo -e "${RED}✘ 검사한 ELF 가 없다${NC} — 먼저 빌드한다 (./build.sh)"
+  fail=1
+elif [[ "$fail" -eq 0 ]]; then
   echo -e "${GREEN}✓ 모든 ELF 가 격리된 경로로만 resolve${NC}"
 fi
 

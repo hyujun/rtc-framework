@@ -71,7 +71,7 @@ git clone <repo-url> src/rtc-framework
 ./src/rtc-framework/build.sh sim        # 또는 robot / full
 ```
 
-`--skip-build` 를 빼면 단계 2-3 은 `install.sh` 하나로 끝난다. `./install.sh verify` 는 이 호스트의 job 수 · 메모리 상한 · ccache 를 알린다.
+`--skip-build` 를 빼면 단계 2-3 은 `install.sh` 하나로 끝난다. `./install.sh verify` 는 확인만 하고 (빌드 상한 · ccache 포함) 빠진 것이 있으면 1 로 끝난다.
 
 **빌드가 기대는 시스템 패키지** — 없으면 해당 장치만 꺼지고 빌드는 된다. 메모리 상한은 `systemd-run` + user session (`systemd` · `libpam-systemd` · `dbus-user-session`) 이 필요하고 없으면 `Memory cap: unavailable` 경고 후 상한 없이 빌드한다. ccache 와 `python3-pytest-xdist` 는 `install.sh` 가 설치한다.
 
@@ -150,7 +150,7 @@ sudo ./cpu_shield.sh off                           # 해제
 | `check_rt_setup.sh` (정적, read-only) | 커널 · CPU 격리 · 스케줄러 · GRUB · RT 권한 · IRQ · 네트워크 · NVIDIA · 주파수 (9개) | 0 PASS · 1 경고 · 2 실패 |
 | `verify_rt_runtime.sh` (실행 중) | 프로세스 · 스케줄링 정책 · affinity · 메모리 잠금 · 컨텍스트 스위치 · 마이그레이션 · 스로틀링 (7개) | 0 · 1 · 2 · 3 컨트롤러 미실행 |
 
-`arm_driver` · `hand_driver` 는 별도 프로세스라 process comm 으로 찾아 따로 검증한다 (sim 은 driver 가 없어 SKIP). 기대값 override: `RTC_ARM_DRIVER_RT_PRIO` (기본 50) · `RTC_HAND_AUX_SLOT` · `RTC_ARM_DRIVER_COMM` / `RTC_HAND_DRIVER_COMM` (다른 드라이버의 comm 후보, 공백 구분). 판정 로직은 `rt_common.sh` 의 `rt_classify_external_*` 주석, 해석은 [rt-optimization.md §4](../docs/rt-optimization.md#4-확인).
+`arm_driver` · `hand_driver` 는 별도 프로세스라 process comm 으로 찾아 따로 검증한다 (sim 은 driver 가 없어 SKIP). 기대값 override: `RTC_ARM_DRIVER_RT_PRIO` (기본 50) · `RTC_HAND_AUX_SLOT` · `RTC_ARM_DRIVER_COMM` / `RTC_HAND_DRIVER_COMM` (다른 드라이버의 comm 후보, 공백 구분). 해석은 [rt-optimization.md §4](../docs/rt-optimization.md#4-확인).
 
 ### setup_env.sh
 
@@ -164,7 +164,7 @@ Source 순서는 ROS Jazzy → `deps/stack` (+ ONNX Runtime) → `.venv` → wor
 |------|-----|-----|
 | `RTC_DEPS_PREFIX` | `<rtc_ws>/deps/stack` | 소스 빌드 의존성 prefix |
 | `CMAKE_PREFIX_PATH` · `LD_LIBRARY_PATH` · `PKG_CONFIG_PATH` | `$RTC_DEPS_PREFIX` 하위 + `/opt/onnxruntime` | 의존성 검색 |
-| `MUJOCO_DIR` · `mujoco_ROOT` | `/opt/mujoco-3.x.x` (자동 탐색) | `find_package(mujoco)` |
+| `MUJOCO_DIR` · `mujoco_ROOT` | `/opt/mujoco-<핀>` 또는 최신 | `find_package(mujoco)` |
 | `COLCON_DEFAULTS_FILE` | `<repo>/.colcon/defaults.yaml` | cwd 와 무관하게 colcon 기본 옵션 적용 |
 | `MAKEFLAGS` | `-j<N>` (이미 `-j` 가 있으면 그대로) | plain `colcon build` 의 make job 수 — "빌드 병렬도와 메모리" |
 | `VIRTUAL_ENV` | `<rtc_ws>/.venv` | Python venv 활성화 |

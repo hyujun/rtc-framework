@@ -4,6 +4,14 @@
 # Requires: GCC 11+ or Clang 13+ (C++20 support).
 # All C++ packages use CMAKE_CXX_STANDARD 20 with strict compiler warnings.
 #
+# Contract:
+#   - exit 0 only when every requested step worked. A failed step is listed at the end; the RT
+#     steps and the optional downloads do not stop the steps after them, a failed build does.
+#   - verify changes nothing and exits non-zero when something is missing.
+#   - Options that cannot take effect together are refused (64) before anything runs.
+#   - Run it as your own user; it calls sudo itself. `sudo ./install.sh` is accepted only for
+#     --rt and verify, because deps/, .venv and build/ would end up owned by root.
+#
 # Usage:
 #   ./install.sh              # deps + build (default, no RT setup)
 #   ./install.sh sim          # MuJoCo simulation only
@@ -48,8 +56,8 @@ apt_update_if_stale() {
   fi
 }
 
-# ── MuJoCo version + default path (install_mujoco 에서 소비) ────────────────
-MJ_VERSION="3.7.0"
+# ── MuJoCo version (install_mujoco 에서 소비; pin: rt_common.sh) ───────────
+MJ_VERSION="$RTC_MUJOCO_VERSION"
 
 # ── ONNX Runtime version (install_onnxruntime 에서 소비) ────────────────────
 # ⚠ 이 값을 올리면 lib/install_deps.sh 의 ONNXRT_SHA256 에 `<새버전>:<arch>`
@@ -70,6 +78,11 @@ DO_RT=0
 SKIP_DEBUG_SETUP=0
 SET_PTRACE_SCOPE=0
 SET_TRACING_TOOLS=0
+SKIP_RT=0
+# Test seam: the effective user.
+RTC_EUID="${RTC_EUID:-$EUID}"
+# Steps that failed without stopping the installation. Any entry makes the exit non-zero.
+INSTALL_FAILURES=()
 
 show_help() {
   echo ""
@@ -89,7 +102,7 @@ show_help() {
   echo "  full   — Complete installation (default)"
   echo "             Installs: everything above"
   echo ""
-  echo "  verify — Verify installation only (no deps, no build, no RT setup)"
+  echo "  verify — Check the installation. Installs and changes nothing; exits 1 if something is missing"
   echo "             Checks: MPC libraries under deps/stack, workspace install/"
   echo ""
   echo "Scope:"
@@ -109,17 +122,22 @@ show_help() {
   echo "                    they are more than half the build time"
   echo "  --skip-deps       Skip every dependency step: apt, .venv, ONNX Runtime, MuJoCo, deps/stack"
   echo "  --skip-build      Skip compiling the packages (only download/setup)"
-  echo "  --skip-rt         Skip RT system setup (overrides --all)"
+  echo "  --skip-rt         Skip RT system setup (wins over --all and --rt, in any order)"
   echo "  --skip-mpc        Do not build the source deps (deps.repos); deps/stack must already hold them"
   echo "  --skip-debug      Skip developer tooling (GDB/debugger + clangd/libomp-dev)"
   echo "  --ptrace-scope    Set ptrace_scope=0 for VS Code Attach debugger"
   echo "                    (Required for 'Attach to Node' launch configuration)"
+  echo "                    Not with --rt, --skip-deps or --skip-debug"
   echo "  --tracing         Install ros2_tracing stack (lttng-modules-dkms + lttng-tools"
   echo "                    + ros-<distro>-ros2trace + tracetools-launch/read + python3-bt2)"
   echo "                    and add the current user to the 'tracing' group."
   echo "                    Required for 'ros2 launch ... enable_tracing:=true'."
-  echo "  --mujoco <path>   Use specific MuJoCo path"
+  echo "                    Not with --rt or --skip-deps"
+  echo "  --mujoco <path>   Use this MuJoCo instead of installing one (must exist)"
   echo "  --help            Show this help"
+  echo ""
+  echo "Exit code: 0 every step worked · 1 a step failed (listed at the end) · 64 options refused"
+  echo "Run without sudo; only --rt and verify may be run with it."
   echo ""
   echo "Examples:"
   echo "  chmod +x install.sh"
@@ -170,7 +188,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --skip-rt)
-      DO_RT=0
+      SKIP_RT=1
       shift
       ;;
     --skip-mpc)
@@ -205,8 +223,33 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# MJ_DIR default (parse_common_args 가 비워둔 경우)
-[[ -z "$MJ_DIR" ]] && MJ_DIR="/opt/mujoco-${MJ_VERSION}"
+# ── Refusals: options that would be ignored, before anything runs ─────────────
+refuse() {
+  echo -e "${RED}✘ $*${NC} (see $0 --help)" >&2
+  exit 64
+}
+RT_ONLY=$((DO_RT && SKIP_DEPS && SKIP_BUILD))
+if [[ "$SET_TRACING_TOOLS" -eq 1 && "$SKIP_DEPS" -eq 1 ]]; then
+  refuse "--tracing installs packages, which --rt, --skip-deps and verify skip. Run it on its own."
+fi
+if [[ "$SET_PTRACE_SCOPE" -eq 1 && ( "$SKIP_DEPS" -eq 1 || "$SKIP_DEBUG_SETUP" -eq 1 ) ]]; then
+  refuse "--ptrace-scope is part of the developer tooling, which --rt, --skip-deps, --skip-debug and verify skip."
+fi
+if [[ "$MODE" == "sim" && "$RT_ONLY" -eq 1 ]]; then
+  refuse "sim mode has no RT setup. For the RT setup of this host: $0 robot --rt"
+fi
+if [[ "$RTC_EUID" -eq 0 && "$RT_ONLY" -eq 0 && "$MODE_VERIFY" -eq 0 ]]; then
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    refuse "Run without sudo: deps/, .venv and build/ would be owned by root. This script calls sudo itself."
+  fi
+  warn "Running as root — deps/, .venv and build/ will be owned by root"
+fi
+[[ "$SKIP_RT" -eq 1 ]] && DO_RT=0
+if [[ -n "$MJ_DIR" ]]; then
+  mujoco_dir_ok "$MJ_DIR" || refuse "--mujoco ${MJ_DIR}: no lib/libmujoco.so and include/mujoco/mujoco.h there."
+else
+  MJ_DIR="/opt/mujoco-${MJ_VERSION}"
+fi
 
 case "$MODE" in
   sim)   MODE_DESC="Simulation  (MuJoCo + Pinocchio + ProxSuite + MPC deps, no RT perms)" ;;
@@ -246,11 +289,15 @@ build_package() {
   [[ "$BUILD_TYPE" == "Debug" ]] && BUILD_ARGS+=("--debug")
   [[ "$CLEAN_BUILD" -eq 1 ]] && BUILD_ARGS+=("--clean")
   [[ -n "$PARALLEL_JOBS" ]] && BUILD_ARGS+=("--jobs" "$PARALLEL_JOBS")
-  [[ -n "$MJ_DIR" ]] && BUILD_ARGS+=("--mujoco" "$MJ_DIR")
+  # Without one, build.sh looks for another installed version itself.
+  mujoco_dir_ok "$MJ_DIR" && BUILD_ARGS+=("--mujoco" "$MJ_DIR")
   [[ "$WITH_TESTS" -eq 1 ]] && BUILD_ARGS+=("--tests")
   [[ ${#CUSTOM_PACKAGES[@]} -gt 0 ]] && BUILD_ARGS+=("--packages" "$(IFS=','; echo "${CUSTOM_PACKAGES[*]}")")
 
-  bash "${INSTALL_SCRIPT_DIR}/build.sh" "${BUILD_ARGS[@]}" || error "Build failed!"
+  bash "${INSTALL_SCRIPT_DIR}/build.sh" "${BUILD_ARGS[@]}" || {
+    [[ "$DO_RT" -eq 1 ]] && warn "RT setup was not started. It does not need the build: $0 $MODE --rt"
+    error "Build failed!"
+  }
 
   # 빌드 후 최신 overlay 소싱 (verify_installation 등 후속 작업용)
   source "${WORKSPACE}/install/setup.bash" || true
@@ -263,7 +310,12 @@ verify_installation() {
   source "$WORKSPACE/install/setup.bash" || true
   local failed=0
   local all_pkgs
-  read -r -a all_pkgs <<< "$(get_base_packages) $(get_robot_packages)"
+  if [[ ${#CUSTOM_PACKAGES[@]} -gt 0 ]]; then
+    all_pkgs=("${CUSTOM_PACKAGES[@]}")
+  else
+    read -r -a all_pkgs <<< "$(get_base_packages) $(get_robot_packages)"
+    [[ "$MODE" == "sim" ]] && all_pkgs+=(rtc_mujoco_sim)
+  fi
   for pkg in "${all_pkgs[@]}"; do
     # Check ament index directly (more reliable than ros2 pkg list in scripts)
     if [[ -d "$WORKSPACE/install/${pkg}" ]]; then
@@ -273,7 +325,7 @@ verify_installation() {
       failed=1
     fi
   done
-  [[ $failed -eq 1 ]] && error "Installation verification failed"
+  [[ $failed -eq 1 ]] && INSTALL_FAILURES+=("colcon packages missing from ${WORKSPACE}/install")
 
   info "Available executables (rtc_controller_manager):"
   ros2 pkg executables rtc_controller_manager 2>/dev/null || true
@@ -301,6 +353,17 @@ verify_installation() {
 }
 
 # ── Quick start summary ─────────────────────────────────────────────────────────
+# Exits 1 when a step failed.
+finish() {
+  if [[ ${#INSTALL_FAILURES[@]} -gt 0 ]]; then
+    echo ""
+    warn "━━━ Not complete: ${#INSTALL_FAILURES[@]} step(s) failed ━━━"
+    local f
+    for f in "${INSTALL_FAILURES[@]}"; do warn "  ✗ ${f}"; done
+    error "Fix the above and run the same command again"
+  fi
+}
+
 print_summary() {
   echo ""
   echo -e "${BOLD}${GREEN}╔══════════════════════════════════════════════════════╗${NC}"
@@ -325,13 +388,7 @@ print_summary() {
       echo "  # Monitor RTF and steps"
       echo "  ros2 topic echo /sim/status"
       echo ""
-      if [[ -n "$MJ_DIR" && -d "$MJ_DIR" ]]; then
-        echo -e "  MuJoCo path : ${MJ_DIR}"
-        echo -e "  cmake arg   : -Dmujoco_ROOT=${MJ_DIR}"
-      else
-        echo -e "  ${YELLOW}MuJoCo was not installed automatically.${NC}"
-        echo -e "  ${YELLOW}See: https://github.com/google-deepmind/mujoco/releases${NC}"
-      fi
+      echo "  MuJoCo path : ${MJ_DIR}"
       ;;
 
     robot)
@@ -418,13 +475,20 @@ print_summary() {
 # ── Verify-only short circuit ─────────────────────────────────────────────────
 if [[ "$MODE_VERIFY" -eq 1 ]]; then
   check_workspace_structure "$INSTALL_SCRIPT_DIR"
-  check_prerequisites
-  verify_mpc_deps || true
+  # check_prerequisites would install ROS 2 when it is missing.
+  if [[ -n "${ROS_DISTRO:-}" ]] || command -v ros2 &>/dev/null; then
+    success "ROS2 detected: ${ROS_DISTRO:-on PATH}"
+  else
+    INSTALL_FAILURES+=("ROS 2 (no /opt/ros/jazzy)")
+  fi
+  verify_mpc_deps || INSTALL_FAILURES+=("source-built dependencies (repo_scripts/scripts/build_deps.sh)")
   if [[ -d "${WORKSPACE}/install" ]]; then
     verify_installation
   else
-    warn "Workspace not built yet — skipping colcon package verification"
+    INSTALL_FAILURES+=("the workspace is not built (./build.sh)")
   fi
+  finish
+  success "Everything is in place"
   exit 0
 fi
 
@@ -435,7 +499,7 @@ if [[ "$SKIP_DEPS" -eq 0 ]]; then
   setup_workspace
   # rosdep으로 풀리는 ROS apt 의존성을 일괄 설치. 기존 install_ur_driver /
   # install_pinocchio / install_proxsuite / install_behaviortree와 멱등.
-  install_rosdep_deps
+  install_rosdep_deps || INSTALL_FAILURES+=("rosdep: package.xml dependencies")
 
   install_python_base_deps
 
@@ -448,7 +512,7 @@ if [[ "$SKIP_DEPS" -eq 0 ]]; then
       install_pinocchio
       install_proxsuite
       install_mpc_deps
-      install_mujoco
+      install_mujoco || error "sim mode needs MuJoCo. Install it yourself and pass --mujoco <path>."
       ;;
     robot)
       install_ur_driver
@@ -461,7 +525,7 @@ if [[ "$SKIP_DEPS" -eq 0 ]]; then
       install_pinocchio
       install_proxsuite
       install_mpc_deps
-      install_mujoco
+      install_mujoco || INSTALL_FAILURES+=("MuJoCo ${MJ_VERSION} (rtc_mujoco_sim needs it)")
       ;;
   esac
 
@@ -492,16 +556,16 @@ fi
 if [[ "$DO_RT" -eq 1 ]]; then
   case "$MODE" in
     robot|full)
-      install_cset_tools
-      install_rt_permissions
-      setup_rt_sudoers
+      run_rt_step "cset tools" install_cset_tools
+      run_rt_step "RT permissions (limits.conf, realtime group)" install_rt_permissions
+      run_rt_step "sudoers for cpu_shield.sh" setup_rt_sudoers
       setup_rt_kernel_params
       setup_irq_affinity
       setup_udp_optimization
       setup_nvidia_rt
       setup_cpu_governor
-      # RT 구성 단계 실패를 요약 노출 (best-effort 유지, install 은 계속).
-      report_rt_setup_failures || true
+      report_rt_setup_failures \
+        || INSTALL_FAILURES+=("${#RT_SETUP_FAILURES[@]} RT setup step(s), listed above. Again: $0 ${MODE} --rt")
       ;;
     sim)
       info "Skipping RT setup (sim mode does not require RT configuration)"
@@ -520,5 +584,9 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
 else
   info "Skipping package verification (--skip-build/--rt: workspace not built this run)"
 fi
-verify_mpc_deps || true
+# --rt does not touch the deps, and a host may be set up before they are built.
+if [[ "$RT_ONLY" -eq 0 ]]; then
+  verify_mpc_deps || INSTALL_FAILURES+=("source-built dependencies (repo_scripts/scripts/build_deps.sh)")
+fi
+finish
 print_summary
