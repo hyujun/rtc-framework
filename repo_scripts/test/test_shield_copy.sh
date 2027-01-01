@@ -108,6 +108,21 @@ EOF
   fi
 }
 
+test_other_rules_for_the_shield_are_reported_and_kept() {
+  local dir="$TMP/etc/sudoers.d" out
+  out=$(warn() { echo "$*"; }; setup_rt_sudoers)
+  expect_eq "only our file: no warning" "" "$out"
+  echo 'me ALL=(ALL) NOPASSWD: /home/me/cpu_shield.sh' >"$dir/cpu-shield"
+  echo '%x ALL=(ALL) NOPASSWD: /usr/bin/cset shield *' >"$dir/old-cset"
+  echo '# me ALL=(ALL) NOPASSWD: /home/me/cpu_shield.sh' >"$dir/commented"
+  echo 'me ALL=(ALL) NOPASSWD: /usr/bin/apt' >"$dir/unrelated"
+  out=$(warn() { echo "$*"; }; setup_rt_sudoers)
+  expect_eq "files named" "$dir/cpu-shield $dir/old-cset" \
+    "$(grep -o 'sudo rm .*' <<<"$out" | cut -d' ' -f3 | sort | xargs)"
+  expect_eq "not removed" yes "$([[ -e "$dir/cpu-shield" && -e "$dir/old-cset" ]] && echo yes || echo no)"
+  rm "$dir/cpu-shield" "$dir/old-cset" "$dir/commented" "$dir/unrelated"
+}
+
 test_a_failed_install_changes_nothing() {
   local before step
   rm -f "$SUDOERS"  # 설치된 파일은 0440 이다
@@ -171,6 +186,7 @@ test_adopt() {
 
 test_install_then_state
 test_sudoers_allow_only_the_copy_with_exact_arguments
+test_other_rules_for_the_shield_are_reported_and_kept
 test_a_failed_install_changes_nothing
 test_an_occupied_shield_is_not_rebuilt
 test_adopt

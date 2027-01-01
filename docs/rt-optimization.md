@@ -145,6 +145,7 @@ sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제 (안에 프로�
 
 - 코어 배치를 바꾼 버전을 받았으면 PC 마다 한 번 `--rt` 를 다시 실행한다.
 - **예전 버전으로 되돌릴 때**: 그 버전에는 사본을 쓰는 코드가 없어 새 sudoers 로는 격리를 켜지 못한다. 그 checkout 에서 `./install.sh robot --rt` 를 실행한다.
+- **손으로 만든 sudoers 규칙이 있을 때**: `cpu_shield.sh` 나 `cset` 을 암호 없이 허용하는 다른 파일 (예: `/etc/sudoers.d/cpu-shield`) 이 있으면 `--rt` 가 경고한다. 남겨 두면 그 사용자가 암호 없이 root 가 될 수 있으므로, 내용을 확인하고 지운다.
 
 ### 2.5 IRQ affinity
 

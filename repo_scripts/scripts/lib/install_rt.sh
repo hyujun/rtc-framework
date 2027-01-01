@@ -164,6 +164,18 @@ $(shield_sudoers_rules)"
   [[ "$rc" -eq 0 ]] || return 1
   success "Passwordless sudo configured for ${RTC_SHIELD_COPY_DIR}/cpu_shield.sh"
   info "  Sudoers file: $SUDOERS_FILE"
+  warn_other_shield_sudoers "$SUDOERS_FILE"
+}
+
+# 손으로 만든 옛 규칙 (예전 문서가 권한 sudoers.d/cpu-shield 등) 은 사용자가 고칠 수 있는
+# 파일이나 임의의 cset 인자를 계속 허용한다. 우리가 만든 파일이 아니므로 알리기만 한다.
+warn_other_shield_sudoers() {
+  local own="$1" file
+  while IFS= read -r file; do
+    [[ "$file" != "$own" ]] || continue
+    warn "${file} also allows cpu_shield.sh or cset without a password — anyone it names can become root"
+    warn "  Review it, then remove it: sudo rm ${file}"
+  done < <(sudo grep -rlE '^[^#]*NOPASSWD:.*(cpu_shield\.sh|cset)' "$(dirname "$own")" 2>/dev/null)
 }
 
 _install_shield_and_sudoers() {
