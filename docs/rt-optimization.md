@@ -196,6 +196,11 @@ get_role_slot rt_control "$(get_physical_cores)"
 
 RT 커널 · CPU isolation · scheduler/메모리 · GRUB · 권한 · IRQ · 네트워크 · NVIDIA · governor 를 점검한다. 컨트롤러가 꺼져 있어도 된다.
 
+- 판정할 것이 없던 카테고리는 SKIP 이다 (통과가 아니다).
+- CPU isolation 은 shield 를 켠 profile 의 코어와 대조한다.
+- GRUB 은 이번 부팅의 값과 대조한다. 설정은 됐고 재부팅만 남았으면 `reboot pending` 이라고 알린다.
+- 커널이 이동을 막는 IRQ 는 세지 않는다. `rtc-irq-affinity.service` 가 꺼져 있으면 WARN 이다 (재부팅하면 설정이 사라진다).
+
 ### 4.2 실행 중 상태: verify_rt_runtime.sh
 
 컨트롤러를 띄운 뒤 각 스레드의 정책 · priority · affinity · memlock · migration 을 기대값과 대조한다.
@@ -207,7 +212,7 @@ RT 커널 · CPU isolation · scheduler/메모리 · GRUB · 권한 · IRQ · �
 ./repo_scripts/scripts/verify_rt_runtime.sh --watch 5    # 5초 간격
 ```
 
-종료 코드: 0 모두 통과 / 1 경고만 / 2 실패 / 3 컨트롤러 미실행. 필수 스레드를 못 찾으면 FAIL 이다. sim 에서는 driver 프로세스 검사를 건너뛴다.
+종료 코드: 0 모두 통과 / 1 경고만 / 2 실패 / 3 컨트롤러 미실행 / 64 잘못된 옵션 · profile. 필수 스레드를 못 찾으면 FAIL 이다. sim 에서는 driver 프로세스 검사를 건너뛴다.
 
 특정 스레드를 직접 보려면:
 
@@ -273,9 +278,9 @@ P-core / E-core 가 섞인 Intel CPU 에서는 코어 slot 이 **P-core 의 prim
 | 세대 | 대표 모델 | 동작 |
 |---|---|---|
 | Raptor Lake-P | NUC 13 Pro (i5-1340P · i7-1360P · i7-1370P) | 감지 OK, P-core 자동 고정 |
-| Meteor Lake | NUC 14 Pro (Core Ultra 7 155H / 165H) | 감지 OK. `check_rt_setup.sh` 의 "지원 예정" WARN 은 감지 단계 안내이며 실패가 아니다 |
+| Meteor Lake | NUC 14 Pro (Core Ultra 7 155H / 165H) | 감지 OK. `check_rt_setup.sh` 의 "지원 예정" INFO 는 감지 단계 안내이며 실패가 아니다 |
 | Arrow Lake-H | NUC 15 Pro+ (Core Ultra 7 265H / 9 285H) | 위와 동일 |
-| Panther Lake-H | Core Ultra 7 356H | 감지 OK (HT 없음이 설계). CPUID 또는 CPPC `highest_perf` 경로로 감지돼 LP-E 를 E 로 센다 — 위와 같은 WARN |
+| Panther Lake-H | Core Ultra 7 356H | 감지 OK (HT 없음이 설계). CPUID 또는 CPPC `highest_perf` 경로로 감지돼 LP-E 를 E 로 센다 — "지원 예정" 은 INFO, fallback 감지 경로는 WARN |
 | NUC 13 Pro, BIOS HT off | - | `check_rt_setup.sh` FAIL. HT 를 켠다 |
 | AMD · 일반 Intel | - | hybrid 분기 없이 물리 코어 순서 |
 

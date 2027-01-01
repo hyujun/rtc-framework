@@ -10,7 +10,9 @@
 # 호출 측 계약 (전역):
 #   OUTPUT_MODE      — "verbose" | "summary" | "json" (기본 verbose)
 #   PASS_COUNT / WARN_COUNT / FAIL_COUNT / SKIP_COUNT — 정수 카운터
-#   CATEGORY_STATUS — associative array (cat → "PASS"/"WARN"/"FAIL")
+#   CATEGORY_STATUS — associative array (cat → "PASS"/"WARN"/"FAIL"/"SKIP").
+#                     판정 (_pass/_warn/_fail) 이 하나도 없던 카테고리는 SKIP 이다
+#                     — 미검증은 PASS 가 아니다.
 #   CATEGORY_DETAIL — associative array (cat → 한 줄 detail 문자열)
 #   color globals   — rt_common.sh 가 setup_colors() 로 채워두는 변수
 #
@@ -39,11 +41,19 @@ init_report_state() {
   declare -gA CATEGORY_DETAIL
   CATEGORY_STATUS=()
   CATEGORY_DETAIL=()
+  _REPORT_CATEGORY=""
+}
+
+# 현재 카테고리에 판정이 생겼다: SKIP → PASS. WARN/FAIL 은 _category_update 가 올린다.
+_category_observed() {
+  [[ -n "${_REPORT_CATEGORY:-}" && "${CATEGORY_STATUS[$_REPORT_CATEGORY]:-}" == "SKIP" ]] || return 0
+  CATEGORY_STATUS["$_REPORT_CATEGORY"]="PASS"
 }
 
 # ── Output helpers (verbose 모드에서만 한 줄 표기) ─────────────────────────
 _pass() {
   ((PASS_COUNT++)) || true
+  _category_observed
   if [[ "$OUTPUT_MODE" == "verbose" ]]; then
     echo -e "  ${GREEN}[PASS]${NC} $*"
   fi
@@ -51,6 +61,7 @@ _pass() {
 
 _warn() {
   ((WARN_COUNT++)) || true
+  _category_observed
   if [[ "$OUTPUT_MODE" == "verbose" ]]; then
     echo -e "  ${YELLOW}[WARN]${NC} $*"
   fi
@@ -58,6 +69,7 @@ _warn() {
 
 _fail() {
   ((FAIL_COUNT++)) || true
+  _category_observed
   if [[ "$OUTPUT_MODE" == "verbose" ]]; then
     echo -e "  ${RED}[FAIL]${NC} $*"
   fi
@@ -70,6 +82,13 @@ _skip() {
   fi
 }
 
+# 판정이 아닌 안내 — 카운터 · 카테고리 · 종료 코드에 영향이 없다.
+_info() {
+  if [[ "$OUTPUT_MODE" == "verbose" ]]; then
+    echo -e "  ${BLUE}[INFO]${NC} $*"
+  fi
+}
+
 _section() {
   if [[ "$OUTPUT_MODE" == "verbose" ]]; then
     echo ""
@@ -79,14 +98,15 @@ _section() {
 
 # ── Category tracking (최악 상태 유지) ──────────────────────────────────────
 _category_start() {
-  CATEGORY_STATUS["$1"]="PASS"
+  _REPORT_CATEGORY="$1"
+  CATEGORY_STATUS["$1"]="SKIP"
   CATEGORY_DETAIL["$1"]=""
 }
 
 _category_update() {
   local cat="$1" status="$2"
   local current="${CATEGORY_STATUS[$cat]}"
-  # FAIL > WARN > PASS
+  # FAIL > WARN > PASS > SKIP
   if [[ "$status" == "FAIL" ]]; then
     CATEGORY_STATUS["$cat"]="FAIL"
   elif [[ "$status" == "WARN" && "$current" != "FAIL" ]]; then

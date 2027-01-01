@@ -25,9 +25,16 @@
 #   6. CPU Migration        — RT 스레드의 코어 이동 감지
 #   7. RT Throttling        — sched_rt_runtime_us 쓰로틀링 발생 여부
 #
-# Exit codes: 0=all pass, 1=warnings only, 2=failures exist, 3=controller not running
+# 판정이 하나도 없던 카테고리는 PASS 가 아니라 SKIP 이다 (종료 코드에는 영향 없음).
+# --watch 는 매 회 이전 결과를 버린다 — 직전 회의 판정이 남아 보이지 않는다.
+#
+# Exit codes: 0=all pass, 1=warnings only, 2=failures exist, 3=controller not running,
+#             64=usage error
 
 set -u
+
+# 도구 출력 (chrt · ethtool · apt-cache …) 을 영문으로 파싱한다.
+export LC_ALL=C.UTF-8 LANGUAGE=
 
 # ── 공통 라이브러리 로드 ────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -113,8 +120,13 @@ show_help() {
   echo "  1  경고(WARN)만 있음"
   echo "  2  실패(FAIL) 항목 존재"
   echo "  3  제어기 미실행"
+  echo " 64  잘못된 옵션 · profile"
   echo ""
-  exit 0
+}
+
+usage_error() {
+  { echo "ERROR: $1"; show_help; } >&2
+  exit 64
 }
 
 while [[ $# -gt 0 ]]; do
@@ -129,15 +141,17 @@ while [[ $# -gt 0 ]]; do
       fi
       ;;
     --profile)
-      LAYOUT_PROFILE="${2:-}"; shift 2 || true
+      [[ -n "${2:-}" ]] || usage_error "--profile 에 값이 없다"
+      LAYOUT_PROFILE="$2"; shift 2
       PROFILE_SOURCE="--profile"
       ;;
     --profile=*)
       LAYOUT_PROFILE="${1#--profile=}"; shift
+      [[ -n "$LAYOUT_PROFILE" ]] || usage_error "--profile 에 값이 없다"
       PROFILE_SOURCE="--profile"
       ;;
-    -h|--help)  show_help ;;
-    *)          echo "Unknown option: $1"; show_help ;;
+    -h|--help)  show_help; exit 0 ;;
+    *)          usage_error "Unknown option: $1" ;;
   esac
 done
 
@@ -163,7 +177,7 @@ if [[ -z "${LAYOUT_PROFILE:-}" ]]; then
 fi
 if ! rtc_is_layout_profile "$LAYOUT_PROFILE"; then
   echo "ERROR: 알 수 없는 layout profile '${LAYOUT_PROFILE}' (선언된 profile: $(rtc_layout_profiles))" >&2
-  exit 2
+  exit 64
 fi
 
 # Populate PHYSICAL_CORE_SLOTS (rt_common.sh::detect_hybrid_capability) so the
@@ -1488,11 +1502,8 @@ print_json() {
 # Main
 # ══════════════════════════════════════════════════════════════════════════════
 run_checks() {
-  # 카운터 초기화
-  PASS_COUNT=0
-  WARN_COUNT=0
-  FAIL_COUNT=0
-  SKIP_COUNT=0
+  # watch 모드: 카운터와 카테고리 판정을 함께 비운다
+  init_report_state
   CONTROLLER_PID=""
   THREAD_TIDS=()
   THREAD_NAMES=()

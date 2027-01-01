@@ -24,9 +24,14 @@
 #   9. CPU Frequency      — governor=performance 여부
 #  [B] Benchmark (--benchmark) — cyclictest RT 지터 실측
 #
-# Exit codes: 0=all pass, 1=warnings only, 2=failures exist
+# 판정이 하나도 없던 카테고리는 PASS 가 아니라 SKIP 이다 (종료 코드에는 영향 없음).
+#
+# Exit codes: 0=all pass, 1=warnings only, 2=failures exist, 64=usage error
 
 set -u
+
+# 도구 출력 (chrt · ethtool · apt-cache …) 을 영문으로 파싱한다.
+export LC_ALL=C.UTF-8 LANGUAGE=
 
 # ── 공통 라이브러리 로드 ────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,8 +71,8 @@ show_help() {
   echo "  0  모든 항목 PASS"
   echo "  1  경고(WARN)만 있음"
   echo "  2  실패(FAIL) 항목 존재"
+  echo " 64  잘못된 옵션"
   echo ""
-  exit 0
 }
 
 while [[ $# -gt 0 ]]; do
@@ -77,8 +82,8 @@ while [[ $# -gt 0 ]]; do
     --json)     OUTPUT_MODE="json"; shift ;;
     --fix)      SHOW_FIX=1; shift ;;
     --benchmark) BENCHMARK_MODE=1; shift ;;
-    -h|--help)  show_help ;;
-    *)          echo "Unknown option: $1"; show_help ;;
+    -h|--help)  show_help; exit 0 ;;
+    *)          { echo "Unknown option: $1"; show_help; } >&2; exit 64 ;;
   esac
 done
 
@@ -123,6 +128,11 @@ else
   unset _os_cpus _cpu _is_os _os_cpu
 fi
 
+# 커널 release 이름의 rt / realtime 은 구분자로 끊긴 토큰일 때만 RT 다 ("virt" 는 아니다).
+_is_rt_kernel_name() {
+  grep -qiE '(^|[-_.+])(rt[0-9]*|realtime)([-_.+]|$)' <<<"$1"
+}
+
 # ══════════════════════════════════════════════════════════════════════════════
 # [1/9] RT Kernel
 # ══════════════════════════════════════════════════════════════════════════════
@@ -137,7 +147,7 @@ check_rt_kernel() {
   if echo "$kernel_detail" | grep -q "PREEMPT_RT"; then
     _pass "PREEMPT_RT 커널 활성: ${kernel_ver}"
     _category_set_detail "rt_kernel" "PREEMPT_RT ${kernel_ver}"
-  elif echo "$kernel_ver" | grep -qi "rt\|realtime"; then
+  elif _is_rt_kernel_name "$kernel_ver"; then
     _pass "RT 커널 감지: ${kernel_ver}"
     _category_set_detail "rt_kernel" "RT ${kernel_ver}"
   elif echo "$kernel_detail" | grep -q "PREEMPT_DYNAMIC"; then
@@ -156,7 +166,7 @@ check_rt_kernel() {
 
   # cpu_shield.sh 의 cset 은 legacy cpuset 파일시스템을 mount 한다. 없으면 RT
   # 커널이어도 shield 가 서지 않는다 (6.12+ 의 CONFIG_CPUSETS_V1, default n).
-  if kernel_has_cpuset_fs; then
+  if kernel_has_cpuset_fs "${RTC_PROC_ROOT:-/proc}/filesystems"; then
     _pass "legacy cpuset 파일시스템 사용 가능 (cset shield)"
   else
     _fail "legacy cpuset 파일시스템 없음 — cset shield 불가 (CONFIG_CPUSETS_V1 미설정)"
@@ -194,9 +204,30 @@ check_cpu_isolation() {
   # normalise_cpu_set 을 통과한 공백 구분 목록("1 2 3 7 8 9"), isolcpus 축은
   # /sys 원문("2-5"), 기대값은 _format_cpu_range 산출물("2-5,8-11"). 문자열로
   # 직접 비교하면 cset 축이 **항상 불일치**로 떨어져 오귀속이 형태만 바꾼다.
-  local want have display
-  want=$(normalise_cpu_set "$EXPECTED_ISOLATED")
+  local want have display note=""
   have=$(normalise_cpu_set "$cpus")
+
+  # 기대값은 축마다 다르다. isolcpus 는 비-OS 코어 전체이고, cset 은 shield 를 세운
+  # profile 의 cpuset (cpu_shield.sh on 과 같은 get_cm_shield_cpus) 이다. marker 가
+  # 없으면 어느 profile 인지 모르므로 선언된 profile 중 하나와 맞으면 일치로 본다.
+  local profile="" profile_source=""
+  if [[ "$method" == "cset" ]]; then
+    read -r profile profile_source <<<"$(shield_marker_profile_with_source)"
+    if [[ "$profile_source" == "shield marker"* ]]; then
+      want=$(normalise_cpu_set "$(get_cm_shield_cpus "$profile")")
+    else
+      profile=""
+      note=", profile unknown"
+      want=""
+      local candidate mask
+      for candidate in $(rtc_layout_profiles); do
+        mask=$(normalise_cpu_set "$(get_cm_shield_cpus "$candidate")")
+        [[ "$mask" == "$have" ]] && { want="$mask"; break; }
+      done
+    fi
+  else
+    want=$(normalise_cpu_set "$EXPECTED_ISOLATED")
+  fi
   # shellcheck disable=SC2086  # word splitting intended: normalised id list
   display=$(_format_cpu_range $have)
 
@@ -207,29 +238,30 @@ check_cpu_isolation() {
       _fix "GRUB에서 isolcpus 제거 후 sudo cpu_shield.sh on --robot 사용"
       _category_update "cpu_isolation" "WARN"
     else
-      _pass "CPU 격리 일치 (cset shield): ${display}"
+      _pass "CPU 격리 일치 (cset shield${profile:+, profile ${profile}}${note}): ${display}"
     fi
     if [[ "$HAS_SMT" -eq 1 ]]; then
       _pass "SMT/HT 시블링 포함 격리 확인됨 (${LOGICAL_CORES} logical CPUs)"
     fi
-    _category_set_detail "cpu_isolation" "${display} (${method})"
+    _category_set_detail "cpu_isolation" "${display} (${method}${note})"
   else
     local expected_display
     # shellcheck disable=SC2086  # word splitting intended: normalised id list
     expected_display=$(_format_cpu_range $want)
+    expected_display="${expected_display:-any declared profile}"
     _warn "CPU 격리 불일치: ${display} (기대값: ${expected_display})"
-    if [[ "$HAS_SMT" -eq 1 ]]; then
+    if [[ "$HAS_SMT" -eq 1 && "$method" == "isolcpus" ]]; then
       _warn "SMT/HT 시스템: 물리 ${TOTAL_CORES}코어 / 논리 ${LOGICAL_CORES}코어"
       _warn "isolcpus는 논리 CPU 번호를 사용해야 합니다 (HT 시블링 포함)"
     fi
     if [[ "$method" == "cset" ]]; then
-      _fix "shield 재구성: sudo ${SCRIPT_DIR}/cpu_shield.sh off && sudo ${SCRIPT_DIR}/cpu_shield.sh on --robot"
+      _fix "shield 재구성: sudo ${SCRIPT_DIR}/cpu_shield.sh off && sudo ${SCRIPT_DIR}/cpu_shield.sh on --robot --profile ${profile:-<$(rtc_layout_profiles | tr -s ' \n' '|' | sed 's/|$//')>}"
     else
       _fix "GRUB의 isolcpus=${display} → isolcpus=${expected_display} 로 변경"
       _fix "sudo ${SCRIPT_DIR}/setup_grub_rt.sh"
     fi
     _category_update "cpu_isolation" "WARN"
-    _category_set_detail "cpu_isolation" "${display} (${method}, expected ${expected_display})"
+    _category_set_detail "cpu_isolation" "${display} (${method}${note}, expected ${expected_display})"
   fi
 }
 
@@ -305,14 +337,12 @@ check_hybrid_cpu() {
       ;;
     meteor_lake)
       _pass "Hybrid: ${platform_id} (${NUM_P_PHYSICAL}P + ${NUM_E_CORES}E + ${NUM_LPE_CORES}LP-E)"
-      _warn "Phase 2 지원 예정 — 현재 Stage A는 감지만 수행 (레이아웃은 tier dispatch 사용)"
-      _category_update "hybrid_cpu" "WARN"
+      _info "Phase 2 지원 예정 — 현재 Stage A는 감지만 수행 (레이아웃은 tier dispatch 사용)"
       _category_set_detail "hybrid_cpu" "${platform_id} ${NUM_P_PHYSICAL}P+${NUM_E_CORES}E+${NUM_LPE_CORES}LP-E (Phase 2 pending)"
       ;;
     arrow_lake_h)
       _pass "Hybrid: ${platform_id} (${NUM_P_PHYSICAL}P + ${NUM_E_CORES}E + ${NUM_LPE_CORES}LP-E, no P-HT)"
-      _warn "Phase 3 지원 예정 — 현재 Stage A는 감지만 수행"
-      _category_update "hybrid_cpu" "WARN"
+      _info "Phase 3 지원 예정 — 현재 Stage A는 감지만 수행"
       _category_set_detail "hybrid_cpu" "${platform_id} (Phase 3 pending)"
       ;;
     raptor_lake_p_ht_off)
@@ -324,8 +354,7 @@ check_hybrid_cpu() {
       #       absent by design. PASS — there is no BIOS toggle to enable.
       if [[ "${PLATFORM_NO_HT_BY_DESIGN:-0}" -eq 1 ]]; then
         _pass "Hybrid: ${platform_id} (${NUM_P_PHYSICAL}P + ${NUM_E_CORES}E, HT not applicable — P-cores have no HT by design)"
-        _warn "Phase 3 지원 예정 — 현재 Stage A는 감지만 수행"
-        _category_update "hybrid_cpu" "WARN"
+        _info "Phase 3 지원 예정 — 현재 Stage A는 감지만 수행"
         _category_set_detail "hybrid_cpu" "${platform_id} (silicon has no HT, Phase 3 pending)"
       else
         _fail "Intel hybrid 감지되었으나 Hyper-Threading이 비활성 상태입니다 (${platform_id})"
@@ -486,12 +515,39 @@ check_scheduler_memory() {
 # ══════════════════════════════════════════════════════════════════════════════
 # [4/9] GRUB Parameters
 # ══════════════════════════════════════════════════════════════════════════════
+# 판정 대상은 이번 부팅의 /proc/cmdline 이다. drop-in 은 "설정은 됐고 재부팅만
+# 남았는가" 를 가르는 데만 쓴다.
+GRUB_DROPIN="${RTC_ETC_ROOT:-}/etc/default/grub.d/zz-rtc-rt.cfg"
+
+# $1 = 기대 토큰, $2 = 부팅된 토큰 ("" = 없음). CPU 목록은 표기가 달라도 같은 집합이면 같다.
+_grub_token_matches() {
+  [[ "$1" == "$2" ]] && return 0
+  case "$1" in
+    nohz_full=* | rcu_nocbs=*) ;;
+    *) return 1 ;;
+  esac
+  local want have
+  want=$(normalise_cpu_set "${1#*=}" 2>/dev/null) || return 1
+  have=$(normalise_cpu_set "${2#*=}" 2>/dev/null) || return 1
+  [[ -n "$want" && "$want" == "$have" ]]
+}
+
+# 인자로 받은 토큰이 모두 drop-in 의 주석 아닌 줄에 있는가.
+# drop-in 은 셸 코드라 첫 토큰이 `${var:+$var }` 에 붙어 있다 — } 도 구분자다.
+_grub_dropin_has() {
+  local content token
+  content=$(grep -v '^[[:space:]]*#' "$GRUB_DROPIN" 2>/dev/null | tr "\"'}\n\t" '     ') || return 1
+  for token in "$@"; do
+    [[ " $content " == *" $token "* ]] || return 1
+  done
+}
+
 check_grub_params() {
   _section "4/9" "GRUB Parameters"
   _category_start "grub_params"
 
   local cmdline
-  cmdline=$(cat /proc/cmdline 2>/dev/null || echo "")
+  cmdline=$(cat "${RTC_PROC_ROOT:-/proc}/cmdline" 2>/dev/null || echo "")
 
   if [[ -z "$cmdline" ]]; then
     _skip "/proc/cmdline 읽기 실패"
@@ -499,52 +555,72 @@ check_grub_params() {
     return
   fi
 
-  local found=0 total=0
+  # 기대 목록의 단일 출처는 rt_grub_params 다 (setup_grub_rt.sh 와 공유). 못 얻으면
+  # 아무것도 대조하지 못한 것이므로 isolcpus 판정도 내지 않고 SKIP 으로 남긴다.
+  local expected
+  expected=$(rt_grub_params) || expected=""
+  if [[ -z "$expected" ]]; then
+    _skip "기대 파라미터 목록(rt_grub_params) 을 얻지 못함 — 대조 불가"
+    _category_set_detail "grub_params" "expected list unavailable"
+    return
+  fi
 
-  # 필수 파라미터 (값 포함)
-  # isolcpus는 cset shield로 대체되어 선택 사항으로 변경
-  local -a params_required=("nohz_full" "rcu_nocbs" "processor.max_cstate" "clocksource" "tsc" "nmi_watchdog")
-  for param in "${params_required[@]}"; do
-    ((total++)) || true
-    if echo "$cmdline" | grep -qE "(^| )${param}="; then
-      _pass "${param} 설정됨"
-      ((found++)) || true
-    else
-      _fail "${param} 미설정"
-      _category_update "grub_params" "FAIL"
-    fi
+  # 같은 이름이 두 번 있으면 커널처럼 뒤의 값을 쓴다.
+  local -A booted=()
+  local -a tokens=()
+  local token name value
+  read -ra tokens <<<"$cmdline"
+  for token in "${tokens[@]}"; do
+    booted["${token%%=*}"]="$token"
   done
+
+  local found=0 total=0
+  local -a absent=()
+  while IFS= read -r token; do
+    [[ -n "$token" ]] || continue
+    ((total++)) || true
+    name="${token%%=*}"
+    if _grub_token_matches "$token" "${booted[$name]:-}"; then
+      _pass "${token} 적용됨"
+      ((found++)) || true
+      continue
+    fi
+    absent+=("$token")
+    value="${booted[$name]:-미설정}"
+    if [[ "$token" == *=* ]]; then
+      _fail "${name}: 현재 부팅값 ${value} (기대값: ${token})"
+      _category_update "grub_params" "FAIL"
+    else
+      _warn "${name}: 현재 부팅값 ${value} (권장)"
+      _category_update "grub_params" "WARN"
+    fi
+  done <<<"$expected"
 
   # isolcpus: 선택 사항 (cset shield로 대체 가능)
   ((total++)) || true
-  if echo "$cmdline" | grep -qE "(^| )isolcpus="; then
+  ((found++)) || true
+  if [[ -n "${booted[isolcpus]:-}" ]]; then
     _warn "isolcpus 설정됨 (cset shield로 전환 권장 — 빌드 성능 향상)"
     _fix "GRUB에서 isolcpus 제거 후 cpu_shield.sh 사용"
-    ((found++)) || true
     _category_update "grub_params" "WARN"
   else
     _pass "isolcpus 미사용 (cset shield 동적 격리 방식 — 정상)"
-    ((found++)) || true
   fi
 
-  # 선택 파라미터 (값 없음)
-  local -a params_no_val=("threadirqs" "nosoftlockup")
-  for param in "${params_no_val[@]}"; do
-    ((total++)) || true
-    if echo "$cmdline" | grep -qE "(^| )${param}( |$)"; then
-      _pass "${param} 설정됨"
-      ((found++)) || true
+  local pending=""
+  if [[ ${#absent[@]} -gt 0 ]]; then
+    if is_jetson; then
+      _fix "sudo ${SCRIPT_DIR}/setup_grub_rt.sh 가 출력하는 값을 /boot/extlinux/extlinux.conf 의 APPEND 에 추가 후 재부팅"
+    elif _grub_dropin_has "${absent[@]}"; then
+      pending=", reboot pending"
+      _info "재부팅 대기: 위 값은 ${GRUB_DROPIN} 에 있으나 이번 부팅에는 적용되지 않았다"
+      _info "재부팅 뒤에도 이 안내가 나오면 부팅한 GRUB 항목과 update-grub 결과를 확인할 것"
+      _fix "sudo reboot"
     else
-      _warn "${param} 미설정 (권장)"
-      _category_update "grub_params" "WARN"
+      _fix "sudo ${SCRIPT_DIR}/setup_grub_rt.sh && sudo reboot"
     fi
-  done
-
-  # GRUB 파라미터의 단일 출처는 setup_grub_rt.sh 다 — 빠진 것이 있을 때만 안내한다.
-  if [[ "${CATEGORY_STATUS[grub_params]:-PASS}" != "PASS" ]]; then
-    _fix "sudo ${SCRIPT_DIR}/setup_grub_rt.sh && sudo reboot"
   fi
-  _category_set_detail "grub_params" "${found}/${total} params"
+  _category_set_detail "grub_params" "${found}/${total} params${pending}"
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -613,6 +689,23 @@ check_rt_permissions() {
 # ══════════════════════════════════════════════════════════════════════════════
 # [6/9] IRQ Affinity
 # ══════════════════════════════════════════════════════════════════════════════
+# 재부팅 뒤에도 affinity 를 다시 거는 것은 setup_irq_affinity.sh 가 만드는 서비스다.
+_check_irq_service() {
+  local service="rtc-irq-affinity.service"
+  if ! command -v systemctl &>/dev/null; then
+    _skip "${service}: systemctl 없음"
+  elif ! systemctl is-enabled --quiet "$service" 2>/dev/null; then
+    _warn "${service}: not enabled (재부팅하면 IRQ affinity 가 초기화된다)"
+    _fix "sudo ${SCRIPT_DIR}/setup_irq_affinity.sh"
+    _category_update "irq_affinity" "WARN"
+  elif systemctl is-failed --quiet "$service" 2>/dev/null; then
+    _warn "${service}: 마지막 실행 실패 (systemctl status ${service})"
+    _category_update "irq_affinity" "WARN"
+  else
+    _pass "${service}: enabled"
+  fi
+}
+
 check_irq_affinity() {
   _section "6/9" "IRQ Affinity"
   _category_start "irq_affinity"
@@ -621,8 +714,10 @@ check_irq_affinity() {
   local os_irq_count=0
   local unreadable=0
   local total_irqs=0
+  local fixed_on_rt=0   # RT 코어에 걸리지만 커널이 이동을 막는 IRQ
+  local fixed_marked=0  # 이 커널이 고정 IRQ 를 0444 로 표시하는가
 
-  for irq_dir in /proc/irq/*/; do
+  for irq_dir in "${RTC_PROC_ROOT:-/proc}"/irq/*/; do
     local irq
     irq=$(basename "$irq_dir")
     [[ "$irq" == "0" || "$irq" == "default_smp_affinity" ]] && continue
@@ -653,7 +748,17 @@ check_irq_affinity() {
       fi
     done
 
-    if [[ "$on_rt" -eq 1 ]]; then
+    # affinity 를 바꿀 수 없는 IRQ 의 smp_affinity 는 쓰기 비트가 없다 (0444).
+    local mode fixed=0
+    mode=$(stat -c '%a' "$smp_file" 2>/dev/null || echo "")
+    if [[ -n "$mode" ]] && (( (8#$mode & 8#222) == 0 )); then
+      fixed=1
+      fixed_marked=1
+    fi
+
+    if [[ "$on_rt" -eq 1 && "$fixed" -eq 1 ]]; then
+      ((fixed_on_rt++)) || true
+    elif [[ "$on_rt" -eq 1 ]]; then
       ((rt_irq_count++)) || true
     else
       ((os_irq_count++)) || true
@@ -672,24 +777,34 @@ check_irq_affinity() {
     return
   fi
 
+  local fixed_detail=""
+  if [[ "$fixed_on_rt" -gt 0 ]]; then
+    fixed_detail=", ${fixed_on_rt} kernel-fixed"
+    _info "kernel-fixed IRQ ${fixed_on_rt}개 (smp_affinity 0444) — 옮길 수 없어 아래 개수에서 제외"
+  elif [[ "$fixed_marked" -eq 0 && "$rt_irq_count" -gt 0 ]]; then
+    _info "0444 로 표시된 IRQ 가 없다 — 고정 여부를 표시하지 않는 구형 커널이면 아래 개수에 옮길 수 없는 IRQ 가 섞였을 수 있다"
+  fi
+
   if [[ "$rt_irq_count" -eq 0 ]]; then
-    _pass "모든 IRQ가 OS 코어(Core ${OS_CORES_DESC})에 pinned (${os_irq_count}개)"
-    _category_set_detail "irq_affinity" "all on OS cores (${os_irq_count} IRQs)"
+    _pass "옮길 수 있는 모든 IRQ가 OS 코어(Core ${OS_CORES_DESC})에 pinned (${os_irq_count}개)"
+    _category_set_detail "irq_affinity" "all on OS cores (${os_irq_count} IRQs${fixed_detail})"
   elif [[ "$rt_irq_count" -le 3 ]]; then
     _warn "RT 코어에 ${rt_irq_count}개 IRQ 존재 (OS: ${os_irq_count}개)"
     _fix "sudo ${SCRIPT_DIR}/setup_irq_affinity.sh"
     _category_update "irq_affinity" "WARN"
-    _category_set_detail "irq_affinity" "${rt_irq_count} on RT cores"
+    _category_set_detail "irq_affinity" "${rt_irq_count} on RT cores${fixed_detail}"
   else
     _fail "RT 코어에 ${rt_irq_count}개 IRQ 존재 — 제어 루프 jitter 위험"
     _fix "sudo ${SCRIPT_DIR}/setup_irq_affinity.sh"
     _category_update "irq_affinity" "FAIL"
-    _category_set_detail "irq_affinity" "${rt_irq_count} on RT cores"
+    _category_set_detail "irq_affinity" "${rt_irq_count} on RT cores${fixed_detail}"
   fi
 
   if [[ "$unreadable" -gt 0 ]]; then
     _skip "${unreadable}개 IRQ 파일 읽기 불가 (권한 부족)"
   fi
+
+  _check_irq_service
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -870,7 +985,7 @@ check_nvidia() {
   # DKMS 모듈 상태
   if command -v dkms &>/dev/null; then
     local dkms_status
-    dkms_status=$(dkms status nvidia 2>/dev/null | grep "$(uname -r)" || true)
+    dkms_status=$(dkms status nvidia 2>/dev/null | grep -F -- ", $(uname -r), " || true)
     if echo "$dkms_status" | grep -q "installed"; then
       _pass "NVIDIA DKMS 모듈: installed ($(uname -r))"
     elif [[ -n "$dkms_status" ]]; then
@@ -889,7 +1004,7 @@ check_nvidia() {
   else
     local kernel_ver
     kernel_ver=$(uname -r)
-    if echo "$kernel_ver" | grep -qi "rt\|realtime"; then
+    if _is_rt_kernel_name "$kernel_ver"; then
       _warn "IGNORE_PREEMPT_RT_PRESENCE=1 미설정 — DKMS 자동 빌드 시 실패 가능"
       _fix "echo 'IGNORE_PREEMPT_RT_PRESENCE=1' | sudo tee -a /etc/environment"
       _category_update "nvidia" "WARN"
@@ -1050,6 +1165,7 @@ check_tracing_setup() {
   _category_start "tracing_setup"
 
   local lttng_ok=0 kmod_ok=0 group_ok=0 launch_ok=0
+  local ros_pkg="ros-${ROS_DISTRO:-jazzy}"
   # kmod=0 의 *사유*. kmod 자체는 0|1 계약을 유지한다 — 이 필드는 추가이지 교체가
   # 아니다 (docs/tracing.md 가 kmod=0|1 을 문서화한 유일한 소비자다).
   local kmod_block="none"
@@ -1058,7 +1174,7 @@ check_tracing_setup() {
     _pass "lttng-tools: $(lttng --version 2>&1 | head -1)"
   else
     _warn "lttng-tools 미설치"
-    _fix "./install.sh --tracing  # apt: lttng-tools + lttng-modules-dkms + ros-jazzy-ros2trace"
+    _fix "./install.sh --tracing  # apt: lttng-tools + lttng-modules-dkms + ${ros_pkg}-ros2trace"
     _category_update "tracing_setup" "WARN"
   fi
 
@@ -1118,11 +1234,11 @@ check_tracing_setup() {
   fi
 
   # tracetools_launch: tracetools_launch.action.Trace 제공. enable_tracing:=true 의 전제.
-  if dpkg -s ros-jazzy-tracetools-launch >/dev/null 2>&1; then
+  if dpkg -s "${ros_pkg}-tracetools-launch" >/dev/null 2>&1; then
     launch_ok=1
-    _pass "ros-jazzy-tracetools-launch installed (enable_tracing:=true OK)"
+    _pass "${ros_pkg}-tracetools-launch installed (enable_tracing:=true OK)"
   else
-    _warn "ros-jazzy-tracetools-launch 미설치 — enable_tracing:=true 동작 불가"
+    _warn "${ros_pkg}-tracetools-launch 미설치 — enable_tracing:=true 동작 불가"
     _fix "./install.sh --tracing"
     _category_update "tracing_setup" "WARN"
   fi
