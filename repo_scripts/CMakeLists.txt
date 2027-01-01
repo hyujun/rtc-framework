@@ -95,6 +95,13 @@ if(BUILD_TESTING)
     TIMEOUT 60
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
+  # Hand CAN FD gate: exit codes, and one E-Stop before the node stop on Ctrl-C.
+  # ros2 / candump are stubs and the sysfs root is redirected: no CAN, no node.
+  ament_add_test(test_hand_gate_exit
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_hand_gate_exit.sh
+    TIMEOUT 120
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
   # Kernel source signature gate and GRUB default: throwaway key, stubs, no root.
   ament_add_test(test_kernel_verify
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_kernel_verify.sh

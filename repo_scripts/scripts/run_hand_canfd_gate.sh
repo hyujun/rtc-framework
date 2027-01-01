@@ -13,7 +13,14 @@
 # the E-Stop (/hand/estop true, D76), stops the nodes with SIGINT (a SIGKILL
 # would lose the CSV tail), then judges each hand with analyze_hand_canfd_gate
 # and prints one summary line. Exit 0 when every hand passes, 1 on any FAIL,
-# 2 on UNDECIDED without FAIL, 3 when the run could not be made.
+# 2 on UNDECIDED without FAIL, 3 when the run could not be made or judged (no
+# side given, the analyzer crashed, a report is missing).
+#
+# Ctrl-C or SIGTERM ends the run early and judges nothing: one E-Stop (at most
+# 15 s, skipped when no node runs), then the node is stopped (SIGINT, after
+# 15 s SIGTERM, then SIGKILL) whether or not the E-Stop was delivered, exit 130.
+# Further Ctrl-C are ignored meanwhile. An exit 3 before the run starts sends
+# no E-Stop.
 #
 # --req-mode broadcast (the default, #956 D86) sends one REQ to both hands per
 # tick (launch `req_mode:=broadcast`, judged with `--req-mode broadcast`, (x)
@@ -50,6 +57,10 @@ usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' 
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --sil | -h | --help) ;;
+    --*) [ $# -ge 2 ] || { echo "error: $1 needs a value, or is unknown" >&2; exit 3; } ;;
+  esac
+  case "$1" in
     --sil) SIL=1 ;;
     --iface) IFACE=$2; shift ;;
     --sides) SIDES=$2; shift ;;
@@ -66,6 +77,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "$SIL" -eq 1 ] && IFACE=vcan0
+IFS=',' read -r -a SIDE_LIST <<<"$SIDES"
+if [[ ! "$SIDES" =~ [^,[:space:]] ]]; then
+  echo "error: --sides names no hand" >&2
+  exit 3
+fi
 case "$REQ_MODE" in
   per_hand)
     RATE=${RATE:-250}
@@ -96,21 +112,79 @@ source "$REPO/repo_scripts/scripts/setup_env.sh" >/dev/null 2>&1
 OUT=${OUT:-"$PWD/hand_gate_$(date +%y%m%d_%H%M%S)"}
 mkdir -p "$OUT/session"
 export RTC_SESSION_DIR="$OUT/session"
-IFS=',' read -r -a SIDE_LIST <<<"$SIDES"
 
-if [ ! -d "/sys/class/net/$IFACE" ]; then
+# RTC_SYSFS_ROOT (default /sys): test seam (test/test_hand_gate_exit.sh).
+if [ ! -d "${RTC_SYSFS_ROOT:-/sys}/class/net/$IFACE" ]; then
   echo "error: CAN interface $IFACE not found (vcan0: repo_scripts/scripts/setup_vcan.sh)" >&2
   exit 3
 fi
 
 # Job control: every background job gets its own process group and keeps
 # SIGINT (a non-interactive shell would start it with SIGINT ignored).
+# It also gives a *foreground* job its own group, and a Ctrl-C then reaches that
+# job and not this shell: until the node has stopped, anything that takes time
+# runs in the background under `wait`, which a trapped signal interrupts.
 set -m
 PIDS=()
+LAUNCH=""
+ESTOP_JOB=""
 cleanup() {
   for p in "${PIDS[@]}"; do kill -INT "$p" 2>/dev/null; done
 }
+pause() { sleep "$1" & wait "$!"; }
+
+# D76: the run ends with the E-Stop, so (e) has a zero-write pair per hand.
+# Bounded: -w waits for the node's subscription, which a node that died
+# during the run never brings. A publish already under way or delivered is
+# waited for, not repeated. The subshell restores the signals on_signal ignores:
+# a child inherits SIG_IGN, and timeout's SIGTERM would not end it.
+send_estop() {
+  if [ -z "$ESTOP_JOB" ]; then
+    (
+      trap - INT TERM
+      exec timeout -k 1 15 ros2 topic pub --once -w 1 --qos-reliability reliable /hand/estop \
+        std_msgs/msg/Bool "{data: true}" >/dev/null 2>&1
+    ) &
+    ESTOP_JOB=$!
+  fi
+  if ! wait "$ESTOP_JOB"; then
+    ESTOP_JOB=""
+    echo "warning: the E-Stop was not delivered (is udp_hand_node still up? see $OUT/node.log)" >&2
+  fi
+}
+
+node_alive() { [ -n "$LAUNCH" ] && kill -0 -- "-$LAUNCH" 2>/dev/null; }
+# wait_node_gone SECONDS
+wait_node_gone() {
+  local end=$((SECONDS + $1))
+  while node_alive; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    pause 0.1
+  done
+}
+
+on_signal() {
+  # PIPE: with `... 2>&1 | tee`, Ctrl-C ends tee too, and a message written here
+  # would kill this shell before the E-Stop.
+  trap '' INT TERM PIPE
+  trap - EXIT
+  echo "interrupted — stopping the run" >&2
+  if node_alive; then
+    send_estop
+    kill -INT -- "-$LAUNCH" 2>/dev/null
+    if ! wait_node_gone 15; then
+      kill -TERM -- "-$LAUNCH" 2>/dev/null
+      wait_node_gone 5 || kill -KILL -- "-$LAUNCH" 2>/dev/null
+    fi
+  fi
+  local p end=$((SECONDS + 5))
+  for p in $(jobs -p); do kill -INT -- "-$p" 2>/dev/null; done
+  while [ -n "$(jobs -pr)" ] && [ "$SECONDS" -lt "$end" ]; do pause 0.1; done
+  for p in $(jobs -pr); do kill -KILL -- "-$p" 2>/dev/null; done
+  exit 130
+}
 trap cleanup EXIT
+trap on_signal INT TERM
 
 if command -v candump >/dev/null 2>&1; then
   candump -L "$IFACE" >"$OUT/bus.log" &
@@ -119,7 +193,7 @@ else
 fi
 REC=$!
 PIDS+=("$REC")
-sleep 1
+pause 1
 if ! kill -0 "$REC" 2>/dev/null; then
   echo "error: the bus recorder on $IFACE exited (see above)" >&2
   exit 3
@@ -147,27 +221,22 @@ done
 echo "waiting for link_status true on: ${SIDE_LIST[*]}"
 deadline=$((SECONDS + 30))
 for side in "${SIDE_LIST[@]}"; do
-  until grep -q "data: true" "$OUT/link_$side.log" 2>/dev/null; do
+  # Not grep: a foreground job would take the Ctrl-C (see set -m above).
+  until [[ "$(cat "$OUT/link_$side.log" 2>/dev/null)" == *"data: true"* ]]; do
     if [ "$SECONDS" -ge "$deadline" ]; then
       echo "error: /hand/$side/link_status never read true (see $OUT/node.log)" >&2
       kill -INT -- "-$LAUNCH" 2>/dev/null
       exit 3
     fi
-    sleep 0.5
+    pause 0.5
   done
 done
 
 echo "links up — running ${DURATION} s at ${RATE} Hz"
-sleep "$DURATION"
+pause "$DURATION"
 
-# D76: the run ends with the E-Stop, so (e) has a zero-write pair per hand.
-# Bounded: -w waits for the node's subscription, which a node that died
-# during the run never brings.
-if ! timeout 15 ros2 topic pub --once -w 1 --qos-reliability reliable /hand/estop \
-  std_msgs/msg/Bool "{data: true}" >/dev/null 2>&1; then
-  echo "warning: the E-Stop was not delivered (is udp_hand_node still up? see $OUT/node.log)" >&2
-fi
-sleep 1
+send_estop
+pause 1
 
 # SIGINT this run's process group only — the launch and the nodes it spawned
 # (set -m gave it its own group; agent_docs/procedures/verification.md) — not every udp_hand_node on
@@ -176,12 +245,16 @@ kill -INT -- "-$LAUNCH" 2>/dev/null
 wait "$LAUNCH" 2>/dev/null
 for p in "${PIDS[@]}"; do kill -INT "$p" 2>/dev/null; done
 wait 2>/dev/null
-trap - EXIT
+# The node is down: from here a Ctrl-C just ends the script and the analyzer.
+trap - EXIT INT TERM
+set +m
 
 RC=0
 for side in "${SIDE_LIST[@]}"; do
   # One node writes both hands' lines; each hand is judged on its own tag.
   grep -F "[$side] " "$OUT/node.log" >"$OUT/node_$side.log"
+  # A report left in a reused --out must not stand in for this run's.
+  rm -f "$OUT/gate_$side.json"
   ros2 run rtc_tools analyze_hand_canfd_gate "$OUT/session" "$OUT/bus.log" \
     --hand-side "$side" --explicit-side --timing-suffix "" --loop-rate-hz "$RATE" \
     --req-mode "$REQ_MODE" \
@@ -189,15 +262,18 @@ for side in "${SIDE_LIST[@]}"; do
     --link-status "$OUT/link_$side.log" --json-out "$OUT/gate_$side.json" \
     >"$OUT/gate_$side.md" 2>&1
   rc=$?
+  # A crash can exit 1 or 2 too; without a report no code is a verdict.
+  [ -s "$OUT/gate_$side.json" ] || rc=3
   # Worst first: 3 (unusable) > 1 (FAIL) > 2 (UNDECIDED) > 0.
   case "$rc" in
-    3) RC=3 ;;
+    0) ;;
     1) [ "$RC" -ne 3 ] && RC=1 ;;
     2) [ "$RC" -eq 0 ] && RC=2 ;;
+    *) RC=3 ;;
   esac
 done
 
-python3 - "$OUT" "${SIDE_LIST[@]}" <<'PY'
+python3 - "$OUT" "${SIDE_LIST[@]}" <<'PY' || RC=3
 import json
 import sys
 from pathlib import Path
