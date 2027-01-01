@@ -69,3 +69,4 @@ protocol 에 요청 번호가 없다. 같은 명령의 늦은 응답이 오면 �
 ## 더 읽기
 
 - [servo reset](../README.md#servo-reset-서비스) — homing 없이 servo 만 껐다 켠다
+- [demo sequence CLI 의 자동 복구](../../integrated_bringup/docs/demo-controller-sequence.md#따라오지-못하는-손의-자동-복구) — 이 서비스를 스스로 부르는 쪽

@@ -20,6 +20,14 @@ import yaml
 from integrated_bringup.demo_gui.sequence import ResolvedStep, SequenceRunner
 from integrated_bringup.demo_gui.shipped import Calibration, posture_code
 from integrated_bringup.demo_sequence import cli, env, files as f
+from integrated_bringup.demo_sequence.fault_recovery import (
+    ANSWER_TIMEOUT_S,
+    LEFT_DAMPING,
+    LEFT_TRACKING,
+    MIN_FIRST_MOVE_S,
+    MODE_UNKNOWN,
+    SEED_S,
+)
 from integrated_bringup.demo_sequence.gates import DwellWatch, disk_verdict, drift_threshold_deg
 from integrated_bringup.demo_sequence.orchestrator import (
     CONFIRM,
@@ -1231,3 +1239,503 @@ def test_reset_services_match_the_shipped_driver_yaml():
     for robot, service in SERVO_RESET_SERVICES.items():
         doc = yaml.safe_load((CONFIG_DIR / robot / "udp_hand_node_p2.yaml").read_text())
         assert doc["/**"]["ros__parameters"]["servo_reset_service"] == service
+
+
+# ── Fault recovery (--fault-recovery) ────────────────────────────────────────
+
+FAULT_OK = (True, "outcome=done accepted=yes completed=yes result=0 sends=1 homing_ms=3200.0")
+HOME = (0.1, 0.1)
+
+
+class FaultIo(ResetIo):
+    """ResetIo with the controller's mode and the driver's fault_reset service.
+
+    ``stuck``: the hand does not move whatever is published. ``fault_reply`` None:
+    homing — no joint samples, link down; an answer brings the hand back at HOME.
+    ``events``: goals, mode sets and fault resets in the order they were made.
+    """
+
+    def __init__(self, fault_reply=None) -> None:
+        super().__init__()
+        self.obs = replace(self.obs, fault_reset_ready=True)
+        self.fault_reply = fault_reply
+        self.fault_up = True
+        self.stuck = False
+        self.mode_answer: bool | None = True
+        self.events: list[str] = []
+        self.faults_dropped = self.modes_dropped = 0
+        self._homing_since: float | None = None
+
+    def set_mode(self, mode):
+        self.events.append(mode)
+        return mode
+
+    def mode_result(self, handle):
+        if self.mode_answer:
+            self.obs = replace(self.obs, mode=handle)
+        return self.mode_answer
+
+    def drop_mode(self, handle):
+        self.modes_dropped += 1
+
+    def start_fault_reset(self):
+        if not self.fault_up:
+            return None
+        self.events.append("fault_reset")
+        self._homing_since = self.t
+        self.obs = replace(self.obs, link=False)
+        return len(self.events)
+
+    def fault_reset_result(self, handle):
+        if self.fault_reply is not None and self._homing_since is not None:
+            self._homing_since = None
+            if self.fault_reply[0]:
+                self.stuck = False
+                self.obs = replace(self.obs, link=True, positions=HOME)
+        return self.fault_reply
+
+    def drop_fault_reset(self, handle):
+        self.faults_dropped += 1
+
+    def observe(self):
+        age = 0.01 if self._homing_since is None else self.t - self._homing_since + 0.01
+        return replace(self.obs, now=self.t, joint_age=max(age, self.obs.joint_age))
+
+    def publish(self, target):
+        assert self.obs.mode == "tracking", "a goal the controller refuses"
+        self.events.append("goal")
+        super().publish(target)
+        if not self.stuck:
+            self.obs = replace(self.obs, positions=tuple(target))
+
+
+def _go(orch: Orchestrator, io: FaultIo, seconds: float):
+    return _ticks(orch, io, seconds, follow=False)
+
+
+def _until_homing(io: FaultIo, **cfg) -> Orchestrator:
+    """A run whose hand stopped following at step 2 and was just asked to reset."""
+    orch = _running(io, **{"fault_recovery": 1, **cfg})
+    _until_dwelling(orch, io)
+    io.stuck = True
+    while "fault_reset" not in io.events and orch.outcome is None:
+        _go(orch, io, 0.02)
+    assert "fault_reset" in io.events, orch.outcome
+    return orch
+
+
+def test_a_hand_that_stops_following_is_recovered_and_the_loop_starts_again():
+    io = FaultIo()
+    orch = _until_homing(io)
+    sent = len(io.published)
+    assert io.events[-2:] == ["damping", "fault_reset"]
+    # Homing: silent, link down, mode damping — for longer than any of them may last otherwise.
+    assert _go(orch, io, 9.0) is None
+    assert len(io.published) == sent and io.events[-1] == "fault_reset"
+
+    io.fault_reply = FAULT_OK
+    answered = io.t
+    while len(io.published) == sent and orch.outcome is None:
+        _go(orch, io, 0.02)
+    assert io.events[-3:] == ["fault_reset", "tracking", "goal"]
+    assert io.published[-1] == STEPS[0].target_rad and io.t - answered >= SEED_S
+    # The speed is planned from where the hand homed, not from where it got stuck.
+    assert io.speed_sets[-1] == pytest.approx((STEPS[0].target_rad[1] - HOME[1]) / 1.0)
+
+    cycle = orch.runner.cycle
+    assert _go(orch, io, 10.0) is None and orch.runner.cycle > cycle
+    faults = orch.summary()["fault_reset"]
+    assert (faults["count"], faults["ok"], faults["failed"]) == (1, 1, 0)
+    (record,) = faults["records"]
+    assert (record["step"], record["preset"], record["cycle"]) == (2, "open", 1)
+    assert "j1" in record["reason"] and record["result"] == FAULT_OK[1]
+    assert record["seconds"] >= 9.0
+
+
+def test_every_fault_reset_is_logged_with_its_number_and_counted():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io, heartbeat_s=5.0, duration_s=60.0)
+    _go(orch, io, 10.0)  # recovered, and loops completed since
+    io.stuck = True
+    out = _go(orch, io, 200.0)
+    assert out.code == 0, out.reason
+    faults = out.summary["fault_reset"]
+    assert (faults["count"], faults["ok"], faults["failed"]) == (2, 2, 0)
+    assert [r["number"] for r in faults["records"]] == [1, 2]
+    # What the operator looks for: each one as it begins, and the count at the end.
+    for number in (1, 2):
+        assert sum(f"FAULT RESET #{number}" in t for t in io.said) == 1
+    assert "2 fault reset(s)" in io.said[-1]
+
+
+def test_a_second_failure_before_a_loop_completes_ends_the_run():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io)
+    while orch.runner.state != "dwelling":  # step 1 reached again
+        _go(orch, io, 0.02)
+    io.stuck = True
+    out = _go(orch, io, 20.0)
+    assert out.code == 1 and "not reached" in out.reason and "not recovered again" in out.reason
+    assert io.events.count("fault_reset") == 1
+    assert io.obs.mode == "tracking"
+
+
+def test_the_limit_counts_recoveries_in_a_row():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io, fault_recovery=2)
+    for _ in range(2):
+        while orch.runner.state != "dwelling" and orch.outcome is None:
+            _go(orch, io, 0.02)
+        io.stuck = True
+        while not io.published or (io.stuck and orch.outcome is None):
+            _go(orch, io, 0.02)
+    assert orch.outcome.code == 1 and io.events.count("fault_reset") == 2
+
+
+@pytest.mark.parametrize("cfg", [{"fault_recovery": 0}, {}])
+def test_without_the_option_the_run_ends_as_before(cfg):
+    io = FaultIo(FAULT_OK)
+    orch = _running(io, **cfg)
+    _until_dwelling(orch, io)
+    io.stuck = True
+    out = _go(orch, io, 20.0)
+    assert out.code == 1 and "not reached" in out.reason
+    assert "damping" not in io.events and "fault_reset" not in out.summary
+    assert "fault" not in io.said[-1] and "fault" not in _plan_text(io)
+
+
+def test_a_simulated_hand_is_not_recovered_and_the_plan_says_so():
+    io = FaultIo(FAULT_OK)
+    io.obs = replace(io.obs, link_pubs=0, link=None, fault_reset_ready=False)
+    orch = _running(io, fault_recovery=1)
+    assert "fault recovery off (no hand driver" in _plan_text(io)
+    _until_dwelling(orch, io)
+    io.stuck = True
+    out = _go(orch, io, 20.0)
+    assert out.code == 1 and "damping" not in io.events
+
+
+def test_the_plan_warns_that_the_hand_may_home_by_itself():
+    io = FaultIo()
+    _running(io, fault_recovery=1)
+    assert "HOMES BY ITSELF" in _plan_text(io)
+
+
+def test_a_driver_without_the_service_is_not_started_unless_the_option_is_off():
+    verdict = assess(GOOD, cm_seen=True, fault_reset=True)
+    assert verdict.kind == WAIT and "--fault-recovery 0" in verdict.reason
+    assert assess(GOOD, cm_seen=True).kind == READY
+    assert assess(replace(GOOD, fault_reset_ready=True), True, fault_reset=True).kind == READY
+    sim = replace(GOOD, link_pubs=0, link=None)
+    assert assess(sim, cm_seen=True, fault_reset=True).kind == READY
+
+
+def test_a_stale_measurement_is_no_joint_that_does_not_follow():
+    runner = SequenceRunner()
+    runner.start(STEPS, "loop", 2.0, NAMES)
+    for age, missed in ((0.01, True), (5.0, False), (None, False)):
+        runner.rewind()
+        runner.tick(0.0, (0.0, 0.0), 0.01)
+        runner.on_sent(runner.token, 0.0)
+        runner.tick(30.0, (0.0, 0.0), age)
+        assert runner.aborted and runner.missed is missed, age
+
+
+def test_a_dwell_drift_is_recovered():
+    io = FaultIo(FAULT_OK)
+    orch = _running(io, fault_recovery=1)
+    _until_dwelling(orch, io)
+    io.obs = replace(io.obs, positions=(0.5, 0.0))
+    assert _go(orch, io, 10.0) is None
+    (record,) = orch.summary()["fault_reset"]["records"]
+    assert "drifted" in record["reason"] and record["step"] == 1 and record["ok"]
+
+
+@pytest.mark.parametrize(
+    "reply,change,recovered",
+    [
+        (RESET_OK, {"positions": (0.5, 0.0)}, True),
+        ((False, "outcome=on_rejected on_result=2"), {}, True),
+        ((False, "outcome=on_no_reply on_sends=3"), {}, False),
+        ((False, "outcome=no_telemetry"), {}, False),
+        (RESET_OK, {"link": False}, False),
+        (None, {}, False),
+    ],
+)
+def test_a_servo_reset_is_recovered_only_where_the_hand_talks(reply, change, recovered):
+    io = FaultIo(FAULT_OK)
+    io.reply = None
+    orch = _running(io, servo_reset_every=1, fault_recovery=1)
+    while not io.resets_at:
+        _go(orch, io, 0.02)
+    io.reply, io.obs = reply, replace(io.obs, **change)
+    while orch.outcome is None and "fault_reset" not in io.events:
+        _go(orch, io, 0.02)
+    assert ("fault_reset" in io.events) is recovered
+    if not recovered:
+        assert orch.outcome.code == 1
+        return
+    io.reply = RESET_OK
+    sent = len(io.published)
+    while len(io.published) == sent and orch.outcome is None:
+        _go(orch, io, 0.02)
+    # Step 1 is not held for another servo reset; the next one is due a loop later.
+    assert len(io.resets_at) == 1
+    _go(orch, io, 5.0)
+    assert len(io.resets_at) == 2 and orch.summary()["servo_reset"]["failure"] == ""
+
+
+def test_a_recovery_after_completed_loops_asks_for_no_servo_reset_at_step_1():
+    io = FaultIo(FAULT_OK)
+    orch = _running(io, servo_reset_every=2, fault_recovery=1)
+    while orch.runner.cycle < 2 or orch.runner.state != "dwelling":
+        _go(orch, io, 0.02)
+    assert len(io.resets_at) == 1
+    io.stuck = True
+    while "tracking" not in io.events:
+        _go(orch, io, 0.02)
+    _go(orch, io, 1.0)
+    assert len(io.resets_at) == 1 and io.published[-1] == STEPS[0].target_rad
+    assert orch.runner.cycle == 2
+
+
+@pytest.mark.parametrize(
+    "change,needle",
+    [
+        ({"estop": True}, "E-STOP"),
+        ({"estop_pubs": 0}, "E-STOP"),
+        ({"active_pubs": 0}, "controller manager"),
+        ({"link_pubs": 0}, "link"),
+        ({"goal_pubs": 2}, "another publisher"),
+    ],
+)
+def test_everything_else_still_ends_the_run_while_recovering(change, needle):
+    io = FaultIo()
+    orch = _until_homing(io)
+    sent = len(io.published)
+    _go(orch, io, 0.1)
+    io.obs = replace(io.obs, **change)
+    out = _go(orch, io, 0.1)
+    assert out.code == 1 and needle in out.reason
+    assert "may still be homing" in out.reason and "damping" in out.reason
+    assert len(io.published) == sent and io.faults_dropped == 1
+    faults = out.summary["fault_reset"]
+    assert (faults["count"], faults["failed"]) == (1, 1)
+
+
+@pytest.mark.parametrize("change", [{"joint_age": 1.5}, {"link": False}, {"mode": "damping"}])
+def test_what_a_recovery_excuses_ends_the_run_at_any_other_time(change):
+    obs = replace(GOOD, **change)
+    assert runtime_abort(obs, link_required=True)
+    assert runtime_abort(obs, link_required=True, recovering=True) == ""
+
+
+def test_a_failed_or_unanswered_reset_ends_the_run_in_damping():
+    for reply, needle in (
+        ((False, "outcome=failed result=2"), "outcome=failed"),
+        (None, "did not answer"),
+    ):
+        io = FaultIo()
+        orch = _until_homing(io)
+        sent = len(io.published)
+        io.fault_reply = reply
+        out = _go(orch, io, ANSWER_TIMEOUT_S + 2.0)
+        assert out.code == 1 and needle in out.reason and LEFT_DAMPING in out.reason
+        assert io.events[-1] == "fault_reset" and io.obs.mode == "damping"
+        assert len(io.published) == sent and out.summary["fault_reset"]["failed"] == 1
+
+
+def test_no_reply_from_driver_warns_that_homing_may_continue():
+    io = FaultIo()
+    orch = _until_homing(io)
+    io.fault_reply = (False, "outcome=no_reply")
+    out = _go(orch, io, 0.1)
+    assert out.code == 1 and "outcome=no_reply" in out.reason
+    assert "hand may still be homing" in out.reason
+
+
+@pytest.mark.parametrize("answer,needle", [(False, "refused"), (None, "unanswered")])
+def test_without_damping_no_fault_reset_is_asked_for(answer, needle):
+    io = FaultIo(FAULT_OK)
+    io.mode_answer = answer
+    orch = _running(io, fault_recovery=1)
+    _until_dwelling(orch, io)
+    io.stuck = True
+    out = _go(orch, io, 20.0)
+    assert out.code == 1 and needle in out.reason and "no fault reset" in out.reason
+    assert "fault_reset" not in io.events
+
+
+def test_ctrl_c_or_the_duration_during_a_recovery_finishes_it_first():
+    io = FaultIo()
+    orch = _until_homing(io)
+    sent = len(io.published)
+    io._interrupts = 1
+    assert _go(orch, io, 1.0) is None
+    io.fault_reply = FAULT_OK
+    out = _go(orch, io, 5.0)
+    assert out.code == 0 and "Ctrl-C" in out.reason and "fault reset #1" in out.reason
+    assert len(io.published) == sent and io.obs.mode == "tracking"
+
+    io = FaultIo()
+    orch = _until_homing(io)
+    io._interrupts = 2
+    out = _go(orch, io, 0.1)
+    assert out.code == 130 and "may still be homing" in out.reason
+
+
+def test_abort_with_pending_tracking_reports_the_mode_as_uncertain():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io)
+    io.mode_answer = None
+    while "tracking" not in io.events:
+        _go(orch, io, 0.02)
+    io.obs = replace(io.obs, estop=True)
+    out = _go(orch, io, 0.1)
+    assert out.code == 1 and MODE_UNKNOWN in out.reason
+    assert LEFT_DAMPING not in out.reason
+
+
+def test_abort_after_tracking_confirmation_does_not_claim_damping():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io)
+    while io.obs.mode != "tracking":
+        _go(orch, io, 0.02)
+    io.obs = replace(io.obs, estop=True)
+    out = _go(orch, io, 0.1)
+    assert out.code == 1 and LEFT_TRACKING in out.reason
+    assert LEFT_DAMPING not in out.reason
+
+
+def test_unanswered_tracking_change_may_still_apply():
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io)
+    io.mode_answer = None
+    out = _go(orch, io, 5.0)
+    assert out.code == 1 and "unanswered" in out.reason
+    assert MODE_UNKNOWN in out.reason
+    assert LEFT_DAMPING not in out.reason
+
+
+@pytest.mark.parametrize(
+    "spoil,left",
+    [
+        ({"link": False}, LEFT_DAMPING),
+        ({"joint_age": 5.0}, LEFT_DAMPING),
+        ("tracking refused", LEFT_DAMPING),
+        ("no parameter service", LEFT_DAMPING),
+        ("mode unchanged", LEFT_TRACKING),
+    ],
+)
+def test_a_homed_hand_that_cannot_go_on_gets_no_goal_and_the_mode_is_told(spoil, left):
+    io = FaultIo()
+    orch = _until_homing(io)
+    sent = len(io.published)
+    io.fault_reply = FAULT_OK
+    if isinstance(spoil, dict):
+        answer = io.fault_reset_result
+
+        def spoiled(handle):
+            result = answer(handle)
+            io.obs = replace(io.obs, **spoil)
+            return result
+
+        io.fault_reset_result = spoiled
+    elif spoil == "tracking refused":
+        io.mode_answer = False
+    elif spoil == "no parameter service":
+        io.set_mode = lambda mode: None
+    else:
+        io.mode_result = lambda handle: True
+    out = _go(orch, io, 10.0)
+    assert out.code == 1 and left in out.reason
+    assert len(io.published) == sent and out.summary["fault_reset"]["failed"] == 1
+
+
+@pytest.mark.parametrize("gone", ["fault_reset", "parameters"])
+def test_a_service_gone_at_the_recovery_asks_the_hand_for_nothing(gone):
+    io = FaultIo(FAULT_OK)
+    orch = _running(io, fault_recovery=1)
+    _until_dwelling(orch, io)
+    if gone == "fault_reset":
+        io.fault_up = False
+    else:
+        io.set_mode = lambda mode: None
+    io.stuck = True
+    out = _go(orch, io, 20.0)
+    assert out.code == 1 and "no fault reset was asked for" in out.reason
+    assert "fault_reset" not in io.events
+
+
+def test_a_second_ctrl_c_during_a_refused_servo_reset_starts_no_recovery():
+    io = FaultIo(FAULT_OK)
+    io.reply = None
+    orch = _running(io, servo_reset_every=1, fault_recovery=1)
+    while not io.resets_at:
+        _go(orch, io, 0.02)
+    io._interrupts = 2
+    io.reply = (False, "outcome=on_rejected on_result=2")
+    out = _go(orch, io, 1.0)
+    assert out.code == 1 and "servos may be OFF" in out.reason
+    assert "damping" not in io.events and "fault_reset" not in io.events
+    assert out.summary["servo_reset"]["failure"]
+
+
+def test_a_completed_servo_reset_refills_the_recoveries():
+    io = FaultIo(FAULT_OK)
+    orch = _running(io, servo_reset_every=1, fault_recovery=1)
+    for n in (1, 2):
+        resets = len(io.resets_at)
+        while len(io.resets_at) == resets or orch.runner.state != "dwelling":
+            _go(orch, io, 0.02)
+            assert orch.outcome is None, orch.outcome
+        io.stuck = True
+        while io.events.count("fault_reset") < n:
+            _go(orch, io, 0.02)
+            assert orch.outcome is None, orch.outcome
+
+
+def test_step_1_after_a_recovery_is_never_faster_than_a_second():
+    quick = (replace(STEPS[0], time_s=0.3), STEPS[1])
+    io = FaultIo(FAULT_OK)
+    orch = _until_homing(io, inputs=f.RunInputs(quick, 2.0, "/p.json", "/s.json"))
+    first = len(io.speed_sets)
+    while len(io.speed_sets) == first:
+        _go(orch, io, 0.02)
+    distance = quick[0].target_rad[1] - HOME[1]
+    assert io.speed_sets[-1] == pytest.approx(distance / MIN_FIRST_MOVE_S)
+    _go(orch, io, 0.1)
+    assert orch.runner.expected_s >= MIN_FIRST_MOVE_S
+
+
+def test_fault_recovery_is_on_by_default_and_checked(capsys):
+    assert cli.build_parser().parse_args(LOOP_1H_YES).fault_recovery > 0
+    assert cli.main([*LOOP_1H_YES, "--fault-recovery", "-1"]) == 2
+    assert "--fault-recovery" in capsys.readouterr().err
+
+
+def test_the_shipped_fault_reset_fits_the_watchdog_and_the_wait():
+    """The controller manager's device timeout is the only automatic E-STOP for a silent
+    hand: shorter than a recovery's silence, every recovery would end in an E-STOP."""
+    from integrated_bringup.demo_sequence.ros_io import FAULT_RESET_SERVICES
+
+    assert set(FAULT_RESET_SERVICES) == set(cli.ROBOTS)
+    for robot, service in FAULT_RESET_SERVICES.items():
+        driver, stack = (
+            yaml.safe_load((CONFIG_DIR / robot / name).read_text())["/**"]["ros__parameters"]
+            for name in ("udp_hand_node_p2.yaml", "robot.yaml")
+        )
+        assert driver["fault_reset_service"] == service
+        assert driver["fault_reset_method"] in ("driver_reset", "fault_clear")
+        complete = driver["fault_reset_complete_timeout_s"]
+        # hand_fault_reset.hpp: + 0.5 s to steady telemetry, + 1.0 s to a command on
+        # the pose; the node answers 0.5 s after that at the latest.
+        (watchdog_ms,) = stack["device_timeout_values"]
+        assert watchdog_ms / 1000.0 >= complete + 0.5 + 1.0
+        assert complete + 2.0 + 0.5 <= ANSWER_TIMEOUT_S
+
+
+def test_cli_wait_covers_the_maximum_driver_timeout():
+    # hand_fault_reset.hpp permits 60 s + 0.5 s telemetry + 1 s rejoin;
+    # udp_hand_node_publish.cpp adds 0.5 s service reply slack.
+    assert ANSWER_TIMEOUT_S > 60.0 + 0.5 + 1.0 + 0.5

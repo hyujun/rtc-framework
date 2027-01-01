@@ -35,6 +35,7 @@ MIN_DURATION_S = 60.0
 MAX_DURATION_S = 10 * 3600.0
 SHORT_DURATION_WARN_S = 8 * 3600.0
 DEFAULT_STARTUP_TIMEOUT_S = 60.0
+DEFAULT_FAULT_RECOVERY = 20
 
 _DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$")
 
@@ -76,6 +77,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="switch every servo off and on again after each N loops (a loop = the whole "
         "sequence once; default 0 = never). The hand is limp meanwhile",
     )
+    p.add_argument(
+        "--fault-recovery",
+        type=int,
+        default=DEFAULT_FAULT_RECOVERY,
+        metavar="N",
+        help="when a joint does not follow, have the hand clear its motor errors and home by "
+        "itself, then go on from step 1: at most N times in a row without a completed loop in "
+        f"between (default {DEFAULT_FAULT_RECOVERY}, 0 = end the run instead). Needs a real hand",
+    )
     p.add_argument("--yes", action="store_true", help="start without typing 'start'")
     return p
 
@@ -89,6 +99,8 @@ def check_args(args: argparse.Namespace) -> str:
         return "--startup-timeout must be positive"
     if args.servo_reset_every < 0:
         return "--servo-reset-every must be 0 (never) or a number of loops"
+    if args.fault_recovery < 0:
+        return "--fault-recovery must be 0 (off) or a number of recoveries"
     if not args.yes and not sys.stdin.isatty():
         return "no terminal to type 'start' in (nohup, a service, a pipe) — pass --yes"
     return ""
