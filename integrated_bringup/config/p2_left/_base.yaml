@@ -95,12 +95,13 @@
           # hand_joint_controller.yaml dynamics_feedforward.max_abs), so this value alone
           # never bounds the torque.
           max_torque: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
-          # rad — ±180° on every joint (see above). Symmetric on
+          # rad — ±360° on thumb_mcp_joint (it turns without an end stop; this is only a
+          # bound to write down), ±180° on the others. Symmetric on
           # purpose, so where they are in force the clamp no longer keeps a
           # joint to the side it flexes toward: zero is the extended hand, and
           # the side each joint flexes toward is the left URDF's (the left hand
           # mirrors seven of the right hand's ten joint signs — see the URDF
           # header; the GUI's preset mirror follows the hardware rig instead,
           # demo_gui/discovery.py P2_MIRROR_SIGNS).
-          position_lower: [-3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265]
-          position_upper: [3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265]
+          position_lower: [-3.14159265, -3.14159265, -6.283185307179586, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265, -3.14159265]
+          position_upper: [3.14159265, 3.14159265, 6.283185307179586, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265, 3.14159265]

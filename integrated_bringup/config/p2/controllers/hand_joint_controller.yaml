@@ -67,8 +67,8 @@ hand_joint_controller:
   # Only these four keys: any other key in the block is refused at configure.
   dynamics_feedforward:
     enabled: true
-    gravity_gain: 1.0
-    inertia_gain: 1.0
+    gravity_gain: 0.7
+    inertia_gain: 0.7
     max_abs: 0.3
 
   # ‖φ‖ (m) above which a closed-chain projection is not trusted for the
