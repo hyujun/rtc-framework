@@ -102,20 +102,6 @@ def test_shield_probe_tests_currency_not_mere_presence(mode):
     assert f'"$SHIELD" check {mode}' in snippet
 
 
-@pytest.mark.parametrize("mode", ["--robot", "--sim"])
-def test_shield_probe_carries_the_layout_profile(mode):
-    """Both the currency probe and the apply must name the profile (#350).
-
-    They have to agree: a ``check`` that asks about the MPC-on mask while ``on``
-    builds the MPC-off one would reconfigure the shield on every single launch,
-    and the reverse would report a stale wide shield as current.
-    """
-    snippet = _text(cpu_shield.enable_cpu_shield(mode))
-
-    assert f'"$SHIELD" check {mode} --profile "$PROFILE"' in snippet
-    assert f'sudo "$SHIELD" on {mode} --profile "$PROFILE"' in snippet
-
-
 @pytest.mark.parametrize(
     ("enable_mpc", "expected"),
     [
@@ -379,7 +365,7 @@ def test_adopt_targets_the_named_process():
 #
 # These run the generated bash against a fake `sudo` that emulates the ONLY
 # sudoers file this repo ships: install_rt.sh::setup_rt_sudoers grants NOPASSWD
-# for the shield (installed + source paths) and `cset shield`, and nothing else.
+# for the root-owned copy of cpu_shield.sh, and nothing else.
 # On such a machine the old gate — `sudo -n true` — could not pass, so
 # `enable_cpu_shield` printed "sudo requires a password" and never brought the
 # shield up. Asserting on the snippet *text* cannot catch that: the old text was
@@ -415,6 +401,8 @@ _FAKE_PGREP = '#!/bin/bash\necho "${FAKE_PGREP_PID:-}"\n'
 _SHIELD_STUB = """#!/bin/bash
 printf '%s\\n' "$*" >>"$SHIELD_LOG"
 [ "$1" = "check" ] && exit 1
+[ "$1" = "copy-state" ] && echo "${COPY_STATE-current} ${COPY_PATH:-$0}"
+[ "$1" = "${SHIELD_FAILS:-}" ] && exit 1
 exit 0
 """
 
@@ -507,3 +495,140 @@ def test_adopt_fails_closed_when_a_live_shield_cannot_be_joined(gate_env):
     assert done.returncode == 1, done.stdout
     assert "adopt" not in shield_log
     assert "ERROR" in done.stdout
+
+
+# ── Which cpu_shield.sh runs as root, and what a live shield demands ─────────
+
+
+@pytest.fixture
+def copy_env(gate_env, tmp_path):
+    """A root-owned copy beside the checkout's script, each with its own log.
+
+    ``run(action, copy_state=…, sudo=…, live=…)`` -> (process, what the checkout's
+    script was asked, what the copy was asked). ``live`` is where a shield shows:
+    "cset", "mount" (cset fails, the cpuset mount has it) or "" (no shield).
+    """
+    copy = _bin(tmp_path, "copy.sh", _SHIELD_STUB.replace("$SHIELD_LOG", "$COPY_LOG"))
+    copy_log = tmp_path / "copy.log"
+    proc = tmp_path / "proc"
+    proc.mkdir()
+
+    def run(action, *, copy_state="current", sudo=True, live="", pid="4242", fails=""):
+        cset = 'echo "user cpuset"' if live == "cset" else "exit 2"
+        _bin(gate_env["bin"], "cset", f"#!/bin/bash\n{cset}\n")
+        mounts = tmp_path / "cpusets"
+        mounts.mkdir(exist_ok=True)
+        if live == "mount":
+            (mounts / "user").mkdir(exist_ok=True)
+        (proc / "mounts").write_text(f"none {mounts} cpuset rw 0 0\n")
+        for log in (gate_env["shield_log"], copy_log, gate_env["sudo_log"]):
+            log.write_text("")
+        # Without a current copy, sudo still allows the checkout's script: a host whose
+        # sudoers predates the copy. What is not run there is the launch's own choice.
+        allowed = copy if copy_state == "current" else gate_env["shield"]
+        done, asked = _run_action(
+            action,
+            gate_env,
+            allowed=sudo,
+            pid=pid,
+            extra_env={
+                "ALLOWED_CMD": str(allowed) if sudo else "",
+                "COPY_STATE": copy_state,
+                "COPY_PATH": str(copy),
+                "COPY_LOG": str(copy_log),
+                "SHIELD_FAILS": fails,
+                "RTC_PROC_ROOT": str(proc),
+            },
+        )
+        # No terminal under launch: a sudo call that may prompt hangs it.
+        assert all(
+            line.startswith("-n ") for line in gate_env["sudo_log"].read_text().splitlines()
+        )
+        return done, asked, copy_log.read_text()
+
+    return run
+
+
+def _on():
+    return cpu_shield.enable_cpu_shield("--robot", layout_profile="mpc_off")
+
+
+def _adopt():
+    return pinning.adopt_process_into_shield("CM", "integrated_rt_controller")
+
+
+def test_root_runs_the_copy_when_it_is_current(copy_env):
+    done, asked, copied = copy_env(_on())
+    assert (done.returncode, copied) == (0, "on --robot --profile mpc_off\n")
+    assert "on --robot" not in asked
+
+    done, asked, copied = copy_env(_adopt(), live="cset")
+    assert (done.returncode, copied) == (0, "adopt 4242\n")
+    assert "adopt" not in asked
+
+
+@pytest.mark.parametrize("copy_state", ["stale", ""])
+def test_a_stale_copy_is_never_run(copy_env, copy_state):
+    done, asked, copied = copy_env(_on(), copy_state=copy_state)
+    assert (done.returncode, copied) == (0, "")
+    assert "on --robot" not in asked
+    assert "./install.sh robot --rt" in done.stdout
+
+    done, asked, copied = copy_env(_adopt(), copy_state=copy_state, live="cset")
+    assert (done.returncode, copied) == (1, "")
+    assert "adopt" not in asked
+
+
+def test_a_host_without_the_copy_keeps_the_old_path_and_says_so(copy_env):
+    done, asked, _ = copy_env(_on(), copy_state="missing")
+    assert done.returncode == 0
+    assert "on --robot --profile mpc_off" in asked
+    assert "WARNING" in done.stdout and "./install.sh robot --rt" in done.stdout
+
+    done, asked, _ = copy_env(_adopt(), copy_state="missing", live="cset")
+    assert done.returncode == 0
+    assert "adopt 4242" in asked
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"fails": "adopt"},  # sudo allowed, the move failed
+        {"sudo": False},
+        {"pid": ""},  # the controller was not found
+        {"copy_state": "stale"},
+    ],
+)
+def test_only_a_live_shield_makes_a_missed_adopt_fatal(copy_env, case):
+    for live in ("cset", "mount"):
+        done, _, _ = copy_env(_adopt(), live=live, **case)
+        assert done.returncode == 1, (live, done.stdout)
+        assert "ERROR" in done.stdout
+
+
+@pytest.mark.parametrize("case", [{"fails": "adopt"}, {"sudo": False}, {"pid": ""}])
+def test_without_a_shield_a_missed_adopt_only_warns(copy_env, case):
+    done, _, _ = copy_env(_adopt(), **case)
+    assert done.returncode == 0, done.stdout
+    assert "WARNING" in done.stdout
+
+
+@pytest.mark.parametrize("mode", ["--robot", "--sim"])
+def test_shield_probe_carries_the_layout_profile(copy_env, mode):
+    """Both the currency probe and the apply must name the profile (#350).
+
+    They have to agree: a ``check`` that asks about the MPC-on mask while ``on``
+    builds the MPC-off one would reconfigure the shield on every single launch,
+    and the reverse would report a stale wide shield as current.
+    """
+    _, asked, copied = copy_env(cpu_shield.enable_cpu_shield(mode, layout_profile="mpc_off"))
+
+    assert f"check {mode} --profile mpc_off" in asked.splitlines()
+    assert copied == f"on {mode} --profile mpc_off\n"
+
+
+def test_a_failed_shield_is_reported_and_does_not_stop_the_launch(copy_env):
+    done, _, copied = copy_env(_on(), fails="on")
+    assert done.returncode == 0
+    assert "on --robot" in copied
+    assert "WARNING" in done.stdout

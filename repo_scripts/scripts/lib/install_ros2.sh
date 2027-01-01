@@ -2,7 +2,7 @@
 # install_ros2.sh — ROS2 / Ubuntu prerequisites + workspace setup
 #
 # 제공 함수:
-#   install_ros2 UBUNTU_VER   — ROS2 humble/jazzy 자동 설치 (locale + apt repo)
+#   install_ros2 UBUNTU_VER   — ROS2 jazzy 자동 설치 (locale + apt repo)
 #   check_prerequisites       — Ubuntu / ROS2 / venv 확인, ROS_PKG_PREFIX 설정
 #   setup_workspace           — ament-cmake, eigen, colcon, vcstool, ethtool, ccache · pytest-xdist (선택)
 #
@@ -24,10 +24,9 @@ install_ros2() {
   local ros_distro=""
 
   case "$ubuntu_ver" in
-    22.04) ros_distro="humble" ;;
-    24.04) ros_distro="jazzy"  ;;
+    24.04) ros_distro="jazzy" ;;
     *)
-      error "Cannot auto-install ROS2: unsupported Ubuntu ${ubuntu_ver}. Supported: 22.04 (Humble), 24.04 (Jazzy)."
+      error "Cannot auto-install ROS2: unsupported Ubuntu ${ubuntu_ver}. Supported: 24.04 (Jazzy)."
       ;;
   esac
 
@@ -76,31 +75,21 @@ install_ros2() {
 check_prerequisites() {
   # ── Detect Ubuntu version early (needed for ROS2 auto-install) ───────────
   UBUNTU_VERSION=$(lsb_release -rs 2>/dev/null || echo "unknown")
-  local SUPPORTED_UBUNTU=("22.04" "24.04")
-  if [[ " ${SUPPORTED_UBUNTU[*]} " != *" ${UBUNTU_VERSION} "* ]]; then
-    warn "Unsupported Ubuntu (${UBUNTU_VERSION}). Supported: 22.04 (Humble), 24.04 (Jazzy). Continuing..."
+  if [[ "$UBUNTU_VERSION" != "24.04" ]]; then
+    warn "Unsupported Ubuntu (${UBUNTU_VERSION}). Supported: 24.04 (Jazzy). Continuing..."
   fi
 
   # If ros2 command is not in PATH, try to find and source ROS2 from /opt/ros/
-  # Distro priority matches setup_env.sh / build_deps.sh: jazzy first, humble fallback.
   if ! command -v ros2 &>/dev/null; then
     warn "ros2 command not found in PATH. Searching /opt/ros/ ..."
-    local _found_ros2=0
-    if [[ -d /opt/ros ]]; then
-      for _distro in jazzy humble; do
-        if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-          info "Found ROS2 ${_distro} at /opt/ros/${_distro} — sourcing setup.bash ..."
-          # shellcheck disable=SC1090
-          # NOTE: set -e 하에서 setup.bash 내부 non-zero 반환 방지
-          source "/opt/ros/${_distro}/setup.bash" || true
-          _found_ros2=1
-          break
-        fi
-      done
-    fi
-    if [[ "$_found_ros2" -eq 0 ]]; then
+    if [[ -f /opt/ros/jazzy/setup.bash ]]; then
+      info "Found ROS2 jazzy at /opt/ros/jazzy — sourcing setup.bash ..."
+      # shellcheck source=/dev/null
+      # NOTE: set -e 하에서 setup.bash 내부 non-zero 반환 방지
+      source /opt/ros/jazzy/setup.bash || true
+    else
       warn "ROS2 not found on this system."
-      if [[ " ${SUPPORTED_UBUNTU[*]} " == *" ${UBUNTU_VERSION} "* ]]; then
+      if [[ "$UBUNTU_VERSION" == "24.04" ]]; then
         info "Supported Ubuntu ${UBUNTU_VERSION} detected — attempting automatic ROS2 installation..."
         install_ros2 "$UBUNTU_VERSION"
       else
@@ -111,18 +100,13 @@ check_prerequisites() {
 
   # Detect ROS2 distro via three-tier fallback:
   #   1. $ROS_DISTRO env var  — set automatically when setup.bash is sourced (most reliable)
-  #   2. /opt/ros/<distro>    — jazzy preferred, humble fallback (matches setup_env.sh)
-  #   3. ros2 --version       — parses "(humble)" from "ros2, version X.Y.Z (humble)"
+  #   2. /opt/ros/jazzy       — the distro this repository supports
+  #   3. ros2 --version       — parses "(jazzy)" from "ros2, version X.Y.Z (jazzy)"
   if [[ -n "${ROS_DISTRO:-}" ]]; then
     ROS_DISTRO_DETECTED="$ROS_DISTRO"
   else
     ROS_DISTRO_DETECTED="unknown"
-    for _distro in jazzy humble; do
-      if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-        ROS_DISTRO_DETECTED="$_distro"
-        break
-      fi
-    done
+    [[ -f /opt/ros/jazzy/setup.bash ]] && ROS_DISTRO_DETECTED="jazzy"
     if [[ "$ROS_DISTRO_DETECTED" == "unknown" ]]; then
       ROS_DISTRO_DETECTED=$(ros2 --version 2>/dev/null | grep -oP '\(\K[^)]+' || echo "unknown")
     fi
@@ -131,11 +115,10 @@ check_prerequisites() {
   success "ROS2 detected: ${ROS_DISTRO_DETECTED}"
 
   # ── Distro-aware package prefix ─────────────────────────────────────────────
-  # ros-humble-* or ros-jazzy-* selected automatically based on detected distro.
   ROS_PKG_PREFIX="ros-${ROS_DISTRO_DETECTED}"
 
-  if [[ "$ROS_DISTRO_DETECTED" != "humble" && "$ROS_DISTRO_DETECTED" != "jazzy" ]]; then
-    warn "Unsupported ROS2 distro: ${ROS_DISTRO_DETECTED}. Supported: humble, jazzy. Continuing..."
+  if [[ "$ROS_DISTRO_DETECTED" != "jazzy" ]]; then
+    warn "Unsupported ROS2 distro: ${ROS_DISTRO_DETECTED}. Supported: jazzy. Continuing..."
   fi
 
   # ── venv compatibility check ─────────────────────────────────────────────────
@@ -190,7 +173,7 @@ setup_workspace() {
 # 별도로 처리한다 (manual install path).
 #
 # 기존 install_ur_driver / install_pinocchio / install_proxsuite / install_behaviortree
-# 와 멱등 — rosdep이 동일 apt 패키지를 먼저 설치하면 후속 함수는 이미 설치됨.
+# 와 멱등 (실패는 1, 호출자가 기록한다) — rosdep이 동일 apt 패키지를 먼저 설치하면 후속 함수는 이미 설치됨.
 install_rosdep_deps() {
   # check_prerequisites 가 세운 ROS_DISTRO_DETECTED 를 쓴다 — $ROS_DISTRO 는 비표준
   # 소싱 경로에서 비어 있을 수 있어 rosdep --rosdistro="" 로 실행될 위험이 있다.
@@ -198,8 +181,8 @@ install_rosdep_deps() {
   info "Resolving package.xml deps via rosdep (${rosdistro})..."
 
   if ! command -v rosdep &>/dev/null; then
-    warn "rosdep not found — skipping (install_ros2 should have set it up)"
-    return 0
+    warn "rosdep not found — install it: sudo apt install python3-rosdep2"
+    return 1
   fi
 
   # Ensure rosdep database is current. Failures are non-fatal (network).
@@ -218,6 +201,9 @@ install_rosdep_deps() {
       --ignore-src \
       --rosdistro="${rosdistro}" \
       -y \
-      || warn "rosdep install reported errors (likely distro-missing keys handled by manual install path — continuing)"
+    || {
+      warn "rosdep install failed — see the output above"
+      return 1
+    }
   success "rosdep deps installed"
 }

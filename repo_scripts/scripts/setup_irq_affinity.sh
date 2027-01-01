@@ -1,163 +1,144 @@
 #!/bin/bash
-# setup_irq_affinity.sh — NIC IRQ 친화성 설정
+# setup_irq_affinity.sh — 하드웨어 IRQ 를 OS 코어에 고정하고 부팅마다 다시 적용한다
 #
-# RT 코어를 NIC 인터럽트로부터 보호.
-# 이더넷 NIC 및 모든 하드웨어 IRQ를 OS 코어로 제한하여 ControlLoop() jitter를 줄인다.
-#
-# 멱등성: 이미 올바르게 설정된 IRQ는 건너뛴다.
+# 계약:
+#   - /usr/local/bin/rtc-irq-affinity.sh 를 이 호스트의 mask 로 만들고
+#     rtc-irq-affinity.service (oneshot) 로 부팅 때와 지금 실행한다.
+#   - 그 스크립트는 default_smp_affinity 를 먼저 쓴다 — 나중에 생기는 IRQ 도 OS 코어로
+#     간다. CPU 수가 생성 때와 다르면 쓰지 않고 실패한다.
+#   - 커널이 옮기지 못하게 하는 IRQ 는 실패가 아니다 (개수만 알린다).
+#   - irqbalance 는 mask 를 다시 바꾸므로 끈다. 되돌리는 명령을 출력한다.
+#   - NIC 가 없는 것은 실패가 아니고, 지정한 NIC 이름이 틀리면 아무것도 바꾸지 않고 실패한다.
+#   - 인자 오류는 64.
 #
 # Usage:
-#   sudo ./setup_irq_affinity.sh           # NIC 자동 감지
-#   sudo ./setup_irq_affinity.sh eth0      # NIC 이름 명시
-#   sudo ./setup_irq_affinity.sh enp3s0   # PCIe NIC 예시
+#   sudo ./setup_irq_affinity.sh           # NIC 자동 감지 (결과 확인용)
+#   sudo ./setup_irq_affinity.sh enp3s0    # 확인할 NIC 지정
+# 되돌리기:
+#   sudo systemctl disable --now rtc-irq-affinity.service
+#   sudo rm /etc/systemd/system/rtc-irq-affinity.service /usr/local/bin/rtc-irq-affinity.sh
 #
-# 실행 시점: 부팅 후, ROS2 실행 전
-# 검증:
-#   cat /proc/interrupts | grep eth    # 해당 NIC의 IRQ 번호 확인
-#   cat /proc/irq/<NUM>/smp_affinity   # OS 코어 (rt_common.sh OS_CORES_DESC) 의 mask
+# 테스트 훅: RTC_ETC_ROOT · RTC_PROC_ROOT · RTC_SYSFS_ROOT (rt_common.sh enter_root_script)
 
 set -euo pipefail
 
-# ── 공통 라이브러리 로드 ────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/rt_common.sh
 source "${SCRIPT_DIR}/lib/rt_common.sh"
 make_logger "IRQ"
 
-# ── Root check ────────────────────────────────────────────────────────────────
-require_root
-
-# ── CPU affinity mask ─────────────────────────────────────────────────────────
-# compute_cpu_layout()는 TOTAL_CORES, LOGICAL_CORES, IRQ_AFFINITY_MASK,
-# OS_CORES_DESC, RT_CORES_START, RT_CORES_END 등을 설정한다.
-compute_cpu_layout
-
-AFFINITY_MASK="$IRQ_AFFINITY_MASK"
-AFFINITY_HEX="0x${IRQ_AFFINITY_MASK}"
-OS_CORES="$OS_CORES_DESC"
-RT_CORES="${RT_CORES_START}-${RT_CORES_END}"
-
-if [[ "$LOGICAL_CORES" -ne "$TOTAL_CORES" ]]; then
-  info "SMT/HT detected: ${LOGICAL_CORES} logical, ${TOTAL_CORES} physical cores"
-  info "Using physical core count (${TOTAL_CORES}) to match thread_config.hpp layout"
-fi
-
-if [[ "$TOTAL_CORES" -lt 4 ]]; then
-  warn "Physical core count is ${TOTAL_CORES} (< 4). RT core isolation may not be effective."
-  warn "At least 4 physical cores recommended."
-fi
-
-# ── Detect or use specified NIC ───────────────────────────────────────────────
-NIC="${1:-}"
-if [[ -z "$NIC" ]]; then
-  NIC=$(detect_physical_nic)
-  [[ -z "$NIC" ]] && fatal "No physical network interface found. Specify one: sudo $0 <NIC>"
-  warn "Auto-detected physical NIC: ${NIC}  (specify explicitly if wrong: sudo $0 <NIC>)"
-fi
-
-info "Restricting IRQs to Core ${OS_CORES} (affinity mask: ${AFFINITY_HEX})"
-info "Target NIC: ${NIC}"
-echo ""
-
-# ── Helper: 현재 IRQ의 affinity가 이미 올바른지 확인 ──────────────────────────
-is_irq_already_pinned() {
-  local smp_file="$1"
-  local mask
-  mask=$(cat "$smp_file" 2>/dev/null) || return 1
-  # mask에서 콤마, 선행 0 제거 후 비교
-  mask=$(echo "$mask" | tr -d ',' | sed 's/^0*//' | tr '[:upper:]' '[:lower:]')
-  [[ -z "$mask" ]] && mask="0"
-  [[ "$mask" == "$AFFINITY_MASK" ]]
+show_help() {
+  echo "Usage: sudo $0 [NIC]"
+  echo ""
+  echo "모든 하드웨어 IRQ 를 OS 코어에 고정하고 rtc-irq-affinity.service 로 부팅마다 다시 적용한다."
+  echo "NIC 는 결과를 확인할 인터페이스다 (생략하면 자동 감지)."
+  echo "irqbalance 가 켜져 있으면 끈다."
+  echo ""
+  echo "되돌리기:"
+  echo "  sudo systemctl disable --now rtc-irq-affinity.service"
+  echo "  sudo rm /etc/systemd/system/rtc-irq-affinity.service /usr/local/bin/rtc-irq-affinity.sh"
 }
 
-# ── Pin NIC-specific IRQs ─────────────────────────────────────────────────────
-NIC_IRQS=$(grep -w "${NIC}" /proc/interrupts 2>/dev/null | awk -F: '{print $1}' | tr -d ' ')
+parse_setup_args 1 show_help "$@"
+enter_root_script RTC_ETC_ROOT RTC_PROC_ROOT RTC_SYSFS_ROOT
 
-if [[ -z "$NIC_IRQS" ]]; then
-  warn "No IRQ entries found for '${NIC}' in /proc/interrupts"
-  warn "Verify NIC name with: ip link show"
+PROC="${RTC_PROC_ROOT:-/proc}"
+
+# ── NIC (확인용) ────────────────────────────────────────────────────────────
+NIC="${RT_POSITIONAL[0]:-}"
+if [[ -n "$NIC" ]]; then
+  [[ -e "${RTC_SYSFS_ROOT:-/sys}/class/net/${NIC}" ]] \
+    || fatal "인터페이스 '${NIC}' 가 없다 (ip link show 로 확인)"
 else
-  for irq in $NIC_IRQS; do
-    SMP_FILE="/proc/irq/${irq}/smp_affinity"
-    if [[ -f "$SMP_FILE" ]]; then
-      if is_irq_already_pinned "$SMP_FILE"; then
-        info "  IRQ ${irq} (${NIC}) → already on Core ${OS_CORES}"
-      else
-        echo "$AFFINITY_MASK" > "$SMP_FILE"
-        info "  IRQ ${irq} (${NIC}) → Core ${OS_CORES}"
-      fi
-    fi
-  done
+  NIC="$(detect_physical_nic)"
 fi
 
-# ── Pin all other IRQs to OS cores ────────────────────────────────────────────
-# Protects RT cores from any hardware interrupt
-info "Pinning all other IRQs to Core ${OS_CORES}..."
-PINNED=0
-SKIPPED=0
-ALREADY_OK=0
-for irq_dir in /proc/irq/*/; do
-  irq=$(basename "$irq_dir")
-  [[ "$irq" == "0" ]] && continue   # Timer IRQ — do not touch
-  smp_file="${irq_dir}smp_affinity"
-  if [[ -f "$smp_file" ]]; then
-    if is_irq_already_pinned "$smp_file"; then
-      ((ALREADY_OK++)) || true
-    elif echo "$AFFINITY_MASK" > "$smp_file" 2>/dev/null; then
-      ((PINNED++)) || true
-    else
-      ((SKIPPED++)) || true
-    fi
+# ── 코어 배치 ───────────────────────────────────────────────────────────────
+compute_cpu_layout
+if (( TOTAL_CORES < 4 )); then
+  warn "물리 코어가 ${TOTAL_CORES}개다 — RT 코어를 충분히 보호하지 못할 수 있다 (4개 이상 권장)"
+fi
+RT_CPUS="$(compute_expected_isolated)"
+info "IRQ → OS 코어 ${OS_CORES_DESC} (mask 0x${IRQ_AFFINITY_MASK}), 보호 대상 CPU ${RT_CPUS}"
+
+# ── irqbalance ──────────────────────────────────────────────────────────────
+if systemctl is-active --quiet irqbalance.service 2>/dev/null \
+  || systemctl is-enabled --quiet irqbalance.service 2>/dev/null; then
+  systemctl disable --now irqbalance.service \
+    || fatal "irqbalance 를 끄지 못했다 — 켜져 있으면 고정한 IRQ 를 다시 옮긴다"
+  warn "irqbalance 를 껐다. 되돌리기: sudo systemctl enable --now irqbalance.service"
+fi
+
+# ── 부팅 스크립트 + 서비스 ──────────────────────────────────────────────────
+APPLY_SCRIPT="${RTC_ETC_ROOT:-}/usr/local/bin/rtc-irq-affinity.sh"
+SERVICE="${RTC_ETC_ROOT:-}/etc/systemd/system/rtc-irq-affinity.service"
+mkdir -p "$(dirname "$APPLY_SCRIPT")" "$(dirname "$SERVICE")"
+
+APPLY_CONTENT="#!/bin/bash
+# Generated by setup_irq_affinity.sh (rtc-framework) — do not edit.
+# Keeps hardware interrupts on the OS cores.
+set -uo pipefail
+MASK=${IRQ_AFFINITY_MASK}
+NCPU=${LOGICAL_CORES}
+IRQ_DIR=\"\${RTC_PROC_ROOT:-/proc}/irq\"
+
+if [[ \"\$(nproc --all)\" != \"\$NCPU\" ]]; then
+  echo \"rtc-irq-affinity: this mask is for \$NCPU CPUs, the host has \$(nproc --all) - run setup_irq_affinity.sh again\" >&2
+  exit 1
+fi
+# First, so an interrupt that appears later also starts on the OS cores.
+echo \"\$MASK\" >\"\$IRQ_DIR/default_smp_affinity\" || exit 1
+pinned=0 fixed=0
+for f in \"\$IRQ_DIR\"/[0-9]*/smp_affinity; do
+  # IRQ 0 is the timer.
+  [[ -e \"\$f\" && \"\$f\" != */irq/0/smp_affinity ]] || continue
+  if { echo \"\$MASK\" >\"\$f\"; } 2>/dev/null; then
+    pinned=\$((pinned + 1))
+  else
+    fixed=\$((fixed + 1)) # per-CPU and managed interrupts cannot be moved
   fi
 done
-info "  Pinned: ${PINNED} IRQs  |  Already OK: ${ALREADY_OK}  |  Skipped (read-only): ${SKIPPED} IRQs"
+echo \"rtc-irq-affinity: \$pinned pinned to mask 0x\$MASK, \$fixed fixed by the kernel\""
 
-# ── Post-apply verification: RT 코어에 잔여 IRQ 확인 ──────────────────────────
-RT_RESIDUAL=0
-for irq_dir in /proc/irq/*/; do
-  irq=$(basename "$irq_dir")
-  [[ "$irq" == "0" || "$irq" == "default_smp_affinity" ]] && continue
-  smp_file="${irq_dir}smp_affinity"
-  [[ -f "$smp_file" ]] || continue
-  local_mask=$(cat "$smp_file" 2>/dev/null) || continue
-  local_mask=$(echo "$local_mask" | tr -d ',' | sed 's/^0*//' | tr '[:upper:]' '[:lower:]')
-  [[ -z "$local_mask" ]] && local_mask="0"
-  local_dec=$((16#${local_mask}))
-  # RT 코어에 할당되어 있는지 확인
-  for ((core=RT_CORES_START; core<=RT_CORES_END; core++)); do
-    if (( local_dec & (1 << core) )); then
-      ((RT_RESIDUAL++)) || true
-      break
-    fi
+if write_file_if_changed "$APPLY_SCRIPT" "$APPLY_CONTENT" false; then
+  info "  ${APPLY_SCRIPT} 작성"
+fi
+chmod 0755 "$APPLY_SCRIPT"
+if create_oneshot_service "$SERVICE" \
+  "Keep hardware interrupts on the OS cores (rtc-framework)" \
+  "/usr/local/bin/rtc-irq-affinity.sh" \
+  "network.target nvidia-irq-affinity.service rtc-udp-optimization.service"; then
+  info "  ${SERVICE} 작성"
+fi
+systemctl daemon-reload
+systemctl enable rtc-irq-affinity.service
+systemctl restart rtc-irq-affinity.service
+
+# ── 확인: RT 코어에 남은 IRQ ────────────────────────────────────────────────
+declare -A IS_RT=()
+for cpu in $(_rt_parse_cpulist "$RT_CPUS"); do IS_RT[$cpu]=1; done
+residual=()
+for f in "$PROC"/irq/[0-9]*/smp_affinity_list; do
+  [[ -r "$f" ]] || continue
+  irq="$(basename "$(dirname "$f")")"
+  [[ "$irq" != 0 ]] || continue
+  for cpu in $(_rt_parse_cpulist "$(cat "$f" 2>/dev/null)"); do
+    if [[ -n "${IS_RT[$cpu]:-}" ]]; then residual+=("$irq"); break; fi
   done
 done
-
-echo ""
-if [[ "$RT_RESIDUAL" -gt 0 ]]; then
-  warn "Verification: ${RT_RESIDUAL} IRQs still assigned to RT cores (read-only, kernel-protected)"
-  warn "These IRQs cannot be reassigned but are typically low-frequency."
+if (( ${#residual[@]} )); then
+  info "커널이 RT 코어에 고정한 IRQ ${#residual[@]}개 (per-CPU · managed, 옮길 수 없다): ${residual[*]}"
 else
-  info "Verification: All IRQs pinned to OS cores — RT cores fully protected"
+  success "RT 코어에 걸린 IRQ 가 없다"
+fi
+if [[ -z "$NIC" ]]; then
+  info "유선 NIC 를 찾지 못했다 — NIC 확인은 건너뛴다"
+else
+  while IFS=: read -r irq _; do
+    irq="${irq//[[:space:]]/}"
+    info "  ${NIC} IRQ ${irq} → CPU $(cat "$PROC/irq/$irq/smp_affinity_list" 2>/dev/null || echo '?')"
+  done < <(grep -w -- "$NIC" "$PROC/interrupts" 2>/dev/null || true)
 fi
 
-# ── Verify NIC IRQs ──────────────────────────────────────────────────────────
-if [[ -n "$NIC_IRQS" ]]; then
-  for irq in $NIC_IRQS; do
-    if [[ -f "/proc/irq/${irq}/smp_affinity" ]]; then
-      VAL=$(cat "/proc/irq/${irq}/smp_affinity")
-      info "  IRQ ${irq} smp_affinity = ${VAL}  $([ "$(echo "$VAL" | tr -d ',' | sed 's/^0*//')" = "$AFFINITY_MASK" ] && echo '✔' || echo '✘ (unexpected)')"
-    fi
-  done
-fi
-
-echo ""
-info "IRQ affinity configuration complete."
-info "RT cores ${RT_CORES} are now protected from NIC and hardware interrupts."
-info ""
-
-# Show expected thread layout (SSoT: rt_common::print_thread_layout)
 print_thread_layout "$TOTAL_CORES"
-
-info ""
-info "To make persistent across reboots, add to /etc/rc.local or a systemd service:"
-info "  sudo $(realpath "$0") ${NIC}"
+success "IRQ 고정 완료 (rtc-irq-affinity.service 가 부팅마다 다시 적용한다)"

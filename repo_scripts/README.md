@@ -71,7 +71,7 @@ git clone <repo-url> src/rtc-framework
 ./src/rtc-framework/build.sh sim        # 또는 robot / full
 ```
 
-`--skip-build` 를 빼면 단계 2-3 은 `install.sh` 하나로 끝난다. `./install.sh verify` 는 이 호스트의 job 수 · 메모리 상한 · ccache 를 알린다.
+`--skip-build` 를 빼면 단계 2-3 은 `install.sh` 하나로 끝난다. `./install.sh verify` 는 확인만 하고 (빌드 상한 · ccache 포함) 빠진 것이 있으면 1 로 끝난다.
 
 **빌드가 기대는 시스템 패키지** — 없으면 해당 장치만 꺼지고 빌드는 된다. 메모리 상한은 `systemd-run` + user session (`systemd` · `libpam-systemd` · `dbus-user-session`) 이 필요하고 없으면 `Memory cap: unavailable` 경고 후 상한 없이 빌드한다. ccache 와 `python3-pytest-xdist` 는 `install.sh` 가 설치한다.
 
@@ -81,34 +81,34 @@ git clone <repo-url> src/rtc-framework
 
 ### 스크립트 목록
 
-RT 호스트 설정의 절차와 근거는 [docs/rt-optimization.md](../docs/rt-optimization.md) §2 가 갖는다. `setup_grub_rt.sh` · `setup_cpu_governor.sh` · `setup_nvidia_rt.sh` · `setup_display_rt.sh` 는 `--help` 를 받는다.
+RT 호스트 설정의 절차는 [docs/rt-optimization.md](../docs/rt-optimization.md) §2 가 갖는다. 아래 `setup_*` 는 모두 `--help` 를 받고, 인자가 틀리면 아무것도 바꾸지 않고 64, 단계가 실패하면 1 로 끝난다.
 
 **RT 호스트 설정 (1회, 전부 sudo)**
 
 | 스크립트 | 용도 |
 |---------|------|
-| `build_rt_kernel.sh` | PREEMPT_RT 커널 (6.12+) 빌드·설치. `--batch` · `--profile <auto·desktop-amd·desktop-intel·nuc>` · `--status` · `--force-step N` · `--with-nvidia`. [§2.2](../docs/rt-optimization.md#22-rt-커널) |
-| `setup_grub_rt.sh` | GRUB RT 파라미터의 단일 출처 (`nohz_full` 값은 `get_rt_cores_with_siblings()` 가 정한다. `isolcpus` 는 쓰지 않고 `cpu_shield.sh` 가 대체). [§2.3](../docs/rt-optimization.md#23-grub-옵션) |
-| `setup_irq_affinity.sh [NIC]` | 하드웨어 IRQ 를 OS 코어에 고정하고 RT 코어에 잔여 IRQ 가 없는지 검증. [§2.5](../docs/rt-optimization.md#25-irq-affinity) |
+| `build_rt_kernel.sh` | PREEMPT_RT 커널 (6.12+) 빌드·설치. `--batch` · `--profile <auto·desktop·nuc>` · `--status` · `--force-step N` · `--skip-verify`. [§2.2](../docs/rt-optimization.md#22-rt-커널) |
+| `setup_grub_rt.sh` | RT 커널 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 로 설정. 실패하면 되돌린다. [§2.3](../docs/rt-optimization.md#23-grub-옵션) |
+| `setup_irq_affinity.sh [NIC]` | 하드웨어 IRQ 를 OS 코어에 고정 (`rtc-irq-affinity.service` 가 부팅마다 적용). `irqbalance` 를 끈다. [§2.5](../docs/rt-optimization.md#25-irq-affinity) |
 | `setup_udp_optimization.sh [NIC]` | 코얼레싱 · GRO/LRO/TSO/GSO 끔, 링 버퍼 1024, `rmem_max`/`wmem_max`=2GB, `rtc-udp-optimization.service` 로 재적용. CycloneDDS `SocketReceiveBufferSize` (8MB) 는 `rmem_max` 이하여야 한다 |
 | `setup_cpu_governor.sh` | governor 를 performance 로 (`cpu-governor-performance.service`). [§2.6](../docs/rt-optimization.md#26-cpu-governor) |
-| `setup_nvidia_rt.sh` | NVIDIA 와 RT 커널의 공존 (7단계). 마지막에 `setup_grub_rt.sh` · `setup_display_rt.sh` · `setup_cpu_governor.sh` 를 자동 호출. [§2.7](../docs/rt-optimization.md#27-nvidia-gpu-가-있을-때) |
-| `setup_display_rt.sh` | X11 안티 티어링 (`/etc/X11/xorg.conf.d/20-nvidia-antitear.conf`) + compositor renice -10 서비스. headless 에서도 설정 파일을 설치 |
+| `setup_nvidia_rt.sh` | NVIDIA 와 RT 커널의 공존. 마지막에 `setup_grub_rt.sh` · `setup_display_rt.sh` · `setup_cpu_governor.sh` 를 호출. `--no-reboot-prompt`. [§2.7](../docs/rt-optimization.md#27-nvidia-gpu-가-있을-때) |
+| `setup_display_rt.sh` | X11 안티 티어링 (NVIDIA GPU 가 있을 때, `/etc/X11/xorg.conf.d/20-nvidia-antitear.conf`) + compositor renice -10 서비스 |
 
 **CAN FD 호스트 (proto2 손, `udp_hand_driver`)**
 
 | 스크립트 | 용도 | sudo |
 |---------|------|------|
-| `setup_vcan.sh [IFACE]` | 개발 PC 의 가상 CAN FD (`vcan0`, MTU 72) — `rtc_communication` CAN 테스트와 proto2 SIL 이 요구. `rtc-vcan-<iface>.service` 가 재부팅 뒤 재생성 | 필수 |
+| `setup_vcan.sh [IFACE]` | 개발 PC 의 가상 CAN FD (`vcan0`, MTU 72) — `rtc_communication` CAN 테스트와 proto2 SIL 이 요구. `rtc-vcan-<iface>.service` 가 재부팅 뒤 재생성. 실제 어댑터는 거부 | 필수 |
 | `install_ixxat_socketcan.sh <build·install·status>` | IXXAT USB-to-CAN FD 드라이버 `ix_usb_can` 을 실행 커널 헤더로 빌드 · 설치 (DKMS 아님 — 커널을 바꾸면 다시). 소스는 `<rtc_ws>/deps/src/` | `install` 만 |
 | `run_hand_canfd_gate.sh [--sil] [--iface · --sides · --duration · --rate · --recv-timeout]` | 손 CAN FD 게이트 한 run: 버스 기록 · 노드 기동 · E-Stop 종료 · 손마다 판정 ([런북](../udp_hand_driver/docs/canfd-hand-gate.md)) | 불필요 |
-| `setup_can_interface.sh [IFACE] [--bitrate · --dbitrate · --txqueuelen · --restart-ms]` | `can0` 를 1 M / 8 M BRS `fd on` 으로 올리고 `rtc-can-<iface>.service` + udev 로 재부팅 · 재연결마다 재적용, can-utils 설치. 기본값은 제안값이고 실기 측정이 고친다 | 필수 |
+| `setup_can_interface.sh [IFACE] [--bitrate · --dbitrate · --txqueuelen · --restart-ms]` | `can0` 를 1 M / 8 M BRS `fd on` 으로 올리고 `rtc-can-<iface>.service` + udev 로 재부팅 · 재연결마다 재적용, can-utils 설치. CAN 이 아닌 인터페이스는 거부. 기본값은 제안값이고 실기 측정이 고친다 | 필수 |
 
 **런타임 · 검증**
 
 | 스크립트 | 용도 | sudo |
 |---------|------|------|
-| `cpu_shield.sh` | 런타임 CPU 격리 (`on` · `off` · `status` · `adopt <pid>`) | `status` 외 필수 |
+| `cpu_shield.sh` | 런타임 CPU 격리 (`on` · `off` · `adopt <pid>` · `status` · `cores` · `copy-state`) | 앞의 셋만 필수 |
 | `check_rt_setup.sh` | 정적 RT 환경 검증 (9개 카테고리, read-only) | `--benchmark` 만 |
 | `verify_rt_runtime.sh` | 실행 중 스레드의 스케줄링 · affinity · 메모리 잠금 검증 (7개 카테고리) | 선택 |
 | `with_verify_hold.sh <명령> [인자…]` | 명령이 도는 동안 Stop hook 의 빌드·테스트 요구를 미룬다 (Claude Code 전용 보조, install 대상 아님) | 불필요 |
@@ -126,7 +126,7 @@ RT 호스트 설정의 절차와 근거는 [docs/rt-optimization.md](../docs/rt-
 
 ### cpu_shield.sh
 
-`isolcpus` 없이 재부팅 없이 RT 코어를 격리한다 (cset shield 필수 — `cset` 이 없으면 실패한다: `sudo apt-get install -y cpuset`).
+`isolcpus` 없이 재부팅 없이 RT 코어를 격리한다 (`cset` 필요: `sudo apt-get install -y cpuset`).
 
 ```bash
 sudo ./cpu_shield.sh on --robot [--profile <id>]   # 활성화 (--sim 도 범위는 같다)
@@ -134,9 +134,10 @@ sudo ./cpu_shield.sh off                           # 해제
 ./cpu_shield.sh status                             # 상태 (sudo 불필요)
 ```
 
-- 범위는 `get_cm_shield_cpus()` (RT ∪ nrt, OS 코어 제외) 이고 non-SMT 는 전 tier `1-3` 이다. `arm_driver` · `hand_driver` 는 shield 밖 전용 코어의 별도 프로세스다.
-- `integrated_bringup` 의 launch 10개 (`robot_ur5e_p1a` · `robot_ur5e_p1b` · `robot_p2` · `sim_ur5e_p1a` · `sim_ur5e_p1b` · `sim_iiwa7_leap` · `sim_g1_p1b` · `sim_g1_loco` · `sim_b7_loco` · `sim_p2`) 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다 (정상). `rtc_mujoco_sim` 단독 launch 는 호출하지 않고, `build.sh` · `install.sh` 는 빌드 전에 shield 를 푼다.
-- `adopt <pid>` (launch 가 CM 을 shield 안으로 옮길 때) 의 종료 코드가 계약이다: 양성 no-op (cset 미설치 · shield 비활성 · PID 부재) 은 0, 필요했는데 실패하면 non-zero 이며 launch 는 ACTIVATE 를 거부한다.
+- 범위는 RT ∪ nrt 코어다 (OS 코어 제외, non-SMT 는 `1-3`). `arm_driver` · `hand_driver` 는 shield 밖 전용 코어의 별도 프로세스다.
+- `integrated_bringup` 의 모든 launch 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다. `rtc_mujoco_sim` 단독 launch 는 부르지 않는다. `build.sh` 는 shield 를 풀지 않고 남은 코어로 빌드한다.
+- launch 는 `./install.sh robot --rt` 가 설치한 root 소유 사본을 쓴다 ([갱신 · 되돌리기](../docs/rt-optimization.md#root-사본의-갱신과-되돌리기)).
+- `adopt <pid>` 는 CM 을 shield 안으로 옮긴다. shield 가 떠 있는데 옮기지 못하면 (이미 다른 프로세스가 든 경우 포함) non-zero 이고 launch 는 ACTIVATE 를 거부한다. `on` 도 프로세스가 든 shield 의 코어는 바꾸지 않는다.
 
 ### check_rt_setup.sh · verify_rt_runtime.sh
 
@@ -147,10 +148,10 @@ sudo ./cpu_shield.sh off                           # 해제
 
 | 스크립트 | 검증 | 종료 코드 |
 |---|---|---|
-| `check_rt_setup.sh` (정적, read-only) | 커널 · CPU 격리 · 스케줄러 · GRUB · RT 권한 · IRQ · 네트워크 · NVIDIA · 주파수 (9개) | 0 PASS · 1 경고 · 2 실패 |
-| `verify_rt_runtime.sh` (실행 중) | 프로세스 · 스케줄링 정책 · affinity · 메모리 잠금 · 컨텍스트 스위치 · 마이그레이션 · 스로틀링 (7개) | 0 · 1 · 2 · 3 컨트롤러 미실행 |
+| `check_rt_setup.sh` (정적, read-only) | 커널 · CPU 격리 · 스케줄러 · GRUB · RT 권한 · IRQ · 네트워크 · NVIDIA · 주파수 (9개) | 0 PASS · 1 경고 · 2 실패 · 64 옵션 오류 |
+| `verify_rt_runtime.sh` (실행 중) | 프로세스 · 스케줄링 정책 · affinity · 메모리 잠금 · 컨텍스트 스위치 · 마이그레이션 · 스로틀링 (7개) | 0 · 1 · 2 · 64 · 3 컨트롤러 미실행 |
 
-`arm_driver` · `hand_driver` 는 별도 프로세스라 process comm 으로 찾아 따로 검증한다 (sim 은 driver 가 없어 SKIP). 기대값 override: `RTC_ARM_DRIVER_RT_PRIO` (기본 50) · `RTC_HAND_AUX_SLOT` · `RTC_ARM_DRIVER_COMM` / `RTC_HAND_DRIVER_COMM` (다른 드라이버의 comm 후보, 공백 구분). 판정 로직은 `rt_common.sh` 의 `rt_classify_external_*` 주석, 해석은 [rt-optimization.md §4](../docs/rt-optimization.md#4-확인).
+`arm_driver` · `hand_driver` 는 별도 프로세스라 process comm 으로 찾아 따로 검증한다 (sim 은 driver 가 없어 SKIP). 기대값 override: `RTC_ARM_DRIVER_RT_PRIO` (기본 50) · `RTC_HAND_AUX_SLOT` · `RTC_ARM_DRIVER_COMM` / `RTC_HAND_DRIVER_COMM` (다른 드라이버의 comm 후보, 공백 구분). 해석은 [rt-optimization.md §4](../docs/rt-optimization.md#4-확인).
 
 ### setup_env.sh
 
@@ -164,7 +165,7 @@ Source 순서는 ROS Jazzy → `deps/stack` (+ ONNX Runtime) → `.venv` → wor
 |------|-----|-----|
 | `RTC_DEPS_PREFIX` | `<rtc_ws>/deps/stack` | 소스 빌드 의존성 prefix |
 | `CMAKE_PREFIX_PATH` · `LD_LIBRARY_PATH` · `PKG_CONFIG_PATH` | `$RTC_DEPS_PREFIX` 하위 + `/opt/onnxruntime` | 의존성 검색 |
-| `MUJOCO_DIR` · `mujoco_ROOT` | `/opt/mujoco-3.x.x` (자동 탐색) | `find_package(mujoco)` |
+| `MUJOCO_DIR` · `mujoco_ROOT` | `/opt/mujoco-<핀>` 또는 최신 | `find_package(mujoco)` |
 | `COLCON_DEFAULTS_FILE` | `<repo>/.colcon/defaults.yaml` | cwd 와 무관하게 colcon 기본 옵션 적용 |
 | `MAKEFLAGS` | `-j<N>` (이미 `-j` 가 있으면 그대로) | plain `colcon build` 의 make job 수 — "빌드 병렬도와 메모리" |
 | `VIRTUAL_ENV` | `<rtc_ws>/.venv` | Python venv 활성화 |

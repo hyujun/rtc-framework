@@ -12,10 +12,12 @@
 #   compute_cpu_layout        — IRQ affinity mask / OS·RT 코어 범위 계산
 #   compute_irq_affinity_mask — SMT-aware IRQ affinity bitmask 계산
 #   compute_expected_isolated — isolcpus 기대값 계산
+#   is_jetson · has_nvidia_display — 데스크톱 NVIDIA 절차의 대상인지
 #   require_root              — root 권한 확인
+#   parse_setup_args · usage_error · enter_root_script — setup 스크립트의 인자 검사와 진입점
+#   rt_grub_params · rt_grub_params_missing — GRUB RT 파라미터 목록 (SSoT) 과 비교
 #   write_file_if_changed     — 멱등 atomic 파일 쓰기 (mktemp + mv, mode 보존)
 #   with_temporary_disable    — postinst hook 일시 비활성화 (trap EXIT 복원)
-#   auto_release_cpu_shield   — 빌드 전 CPU shield 자동 해제
 #   check_workspace_structure — ROS2 워크스페이스 구조 검증
 #   ensure_ros2_sourced       — ROS2 환경 자동 탐색 및 소싱
 #   get_system_python         — venv base · CMake 가 쓰는 배포판 python (RTC_SYSTEM_PYTHON 로 덮어씀)
@@ -216,36 +218,112 @@ get_physical_cores() {
 }
 
 # ── Physical NIC auto-detection ─────────────────────────────────────────────
-# /sys/class/net/<iface>/device 심볼릭 링크는 물리 NIC에만 존재한다.
-# 가상 인터페이스(docker0, veth*, br-* 등)를 자동으로 제외한다.
-# UP 상태 NIC를 우선 반환, 없으면 첫 번째 물리 NIC를 반환한다.
+# 물리 유선 Ethernet: device 링크가 있고 (가상 인터페이스 제외), type 이 1
+# (ARPHRD_ETHER — can0 은 280) 이고, 무선이 아니다.
+# UP 상태 NIC를 우선 반환, 없으면 첫 번째 것, 하나도 없으면 아무것도 쓰지 않는다.
 detect_physical_nic() {
-  local iface
-  # 1차: UP 상태 물리 NIC
-  for iface in /sys/class/net/*/; do
-    iface=$(basename "$iface")
-    [[ "$iface" == "lo" ]] && continue
-    [[ -e "/sys/class/net/${iface}/device" ]] || continue
-    if ip link show "$iface" 2>/dev/null | grep -q 'state UP'; then
-      echo "$iface"
-      return
+  local dir first=""
+  for dir in "${RTC_SYSFS_ROOT:-/sys}"/class/net/*/; do
+    [[ -e "${dir}device" && ! -e "${dir}wireless" && ! -e "${dir}phy80211" ]] || continue
+    [[ "$(cat "${dir}type" 2>/dev/null)" == 1 ]] || continue
+    if [[ "$(cat "${dir}operstate" 2>/dev/null)" == up ]]; then
+      basename "$dir"
+      return 0
     fi
+    [[ -n "$first" ]] || first="$(basename "$dir")"
   done
-  # 2차: 아무 물리 NIC
-  for iface in /sys/class/net/*/; do
-    iface=$(basename "$iface")
-    [[ "$iface" == "lo" ]] && continue
-    [[ -e "/sys/class/net/${iface}/device" ]] || continue
-    echo "$iface"
-    return
-  done
+  [[ -z "$first" ]] || echo "$first"
+}
+
+# ── NVIDIA / Jetson 판정 ────────────────────────────────────────────────────
+# Jetson 은 lspci 에 NVIDIA PCI bridge 가 보이지만 데스크톱 NVIDIA 절차 (DKMS ·
+# GRUB · xorg) 의 대상이 아니다.
+is_jetson() {
+  [[ -e "${RTC_ETC_ROOT:-}/etc/nv_tegra_release" ]] && return 0
+  tr -d '\0' 2>/dev/null < <(cat "${RTC_PROC_ROOT:-/proc}/device-tree/model" 2>/dev/null) | grep -qi 'jetson'
+}
+
+# 데스크톱 NVIDIA GPU 가 있는가: display class (VGA · 3D · Display) 인 NVIDIA 장치.
+# 오디오 · bridge 같은 NVIDIA 의 다른 PCI 함수는 세지 않는다.
+has_nvidia_display() {
+  is_jetson && return 1
+  lspci 2>/dev/null | grep -Ei '(VGA compatible|3D|Display) controller' | grep -qi 'nvidia'
 }
 
 # ── Root privilege check ────────────────────────────────────────────────────
 require_root() {
   if [[ "$EUID" -ne 0 ]]; then
-    fatal "Root privileges required. Run: sudo $0 ${*}"
+    fatal "Root privileges required. Run: sudo $0"
   fi
+}
+
+# ── Host-setup script preamble ──────────────────────────────────────────────
+# 인자 오류는 64 (EX_USAGE) 다. 단계 실패 (1) 와 구분되고, 아무것도 바꾸기 전에 난다.
+usage_error() {
+  echo -e "${RED}[${_RT_LOG_PREFIX:-RT}]${NC} $* (--help 로 사용법 확인)" >&2
+  exit 64
+}
+
+# 옵션이 없는 setup 스크립트의 인자 검사. root 확인보다 먼저 부른다.
+#   $1 = 허용하는 위치 인자 수, $2 = 도움말 함수, 나머지 = 스크립트 인자
+# 위치 인자는 RT_POSITIONAL 에 남는다.
+parse_setup_args() {
+  local max="$1" help_fn="$2"; shift 2
+  RT_POSITIONAL=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) "$help_fn"; exit 0 ;;
+      -*) usage_error "알 수 없는 옵션: $1" ;;
+      *) RT_POSITIONAL+=("$1") ;;
+    esac
+    shift
+  done
+  if (( ${#RT_POSITIONAL[@]} > max )); then
+    usage_error "알 수 없는 인자: ${RT_POSITIONAL[$max]}"
+  fi
+}
+
+# root 로 시스템을 바꾸는 스크립트의 진입점. 인자 = 이 스크립트가 쓰는 fake-root 변수
+# (RTC_ETC_ROOT · RTC_PROC_ROOT · RTC_SYSFS_ROOT · RTC_BOOT_ROOT).
+#   하나도 없으면 실제 시스템이다: root 를 요구하고 PATH 를 고정한다.
+#   하나라도 있으면 테스트다: 전부 있어야 한다 — 빠진 쪽은 실제 시스템에 쓰게 된다.
+enter_root_script() {
+  local v any=0 missing=""
+  for v in "$@"; do
+    if [[ -n "${!v:-}" ]]; then any=1; else missing+=" $v"; fi
+  done
+  if (( any == 0 )); then
+    require_root
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  elif [[ -n "$missing" ]]; then
+    fatal "fake root 가 일부만 설정됐다 — 빠진 변수:${missing}"
+  fi
+}
+
+# ── GRUB RT 파라미터 (SSoT) ─────────────────────────────────────────────────
+# 한 줄에 하나: name=value 또는 flag. setup_grub_rt.sh 가 쓰고, setup_nvidia_rt.sh 와
+# check_rt_setup.sh 가 같은 목록으로 확인한다. isolcpus 는 목록에 없다 — 격리는
+# cpu_shield.sh 가 런타임에 한다.
+# nohz_full · rcu_nocbs 는 SCHED_FIFO 스레드가 도는 코어와 그 SMT 시블링뿐이다
+# (nrt · driver 는 CFS 라 제외; 시블링의 tick 은 RT 코어의 캐시를 무효화한다).
+#   processor.max_cstate=1          깊은 C-state 의 wake-up latency 제거
+#   clocksource=tsc · tsc=reliable  TSC 고정 (HPET fallback 방지)
+#   nmi_watchdog=0                  RT 코어의 주기적 NMI 제거
+#   threadirqs · nosoftlockup       IRQ 스레드화, RT 스레드 장시간 점유 경고 끔
+rt_grub_params() {
+  local rt_cores
+  rt_cores=$(get_rt_cores_with_siblings)
+  printf '%s\n' "nohz_full=${rt_cores}" "rcu_nocbs=${rt_cores}" \
+    "processor.max_cstate=1" "clocksource=tsc" "tsc=reliable" "nmi_watchdog=0" \
+    "threadirqs" "nosoftlockup"
+}
+
+# rt_grub_params 중 커널 명령줄 $1 (문자열) 에 없는 것을 한 줄에 하나씩.
+rt_grub_params_missing() {
+  local cmdline=" $1 " p
+  while IFS= read -r p; do
+    [[ "$cmdline" == *" $p "* ]] || echo "$p"
+  done < <(rt_grub_params)
 }
 
 # ── Idempotent atomic file write ────────────────────────────────────────────
@@ -477,47 +555,6 @@ _format_cpu_range() {
   echo "$result"
 }
 
-# ── CPU shield 자동 관리 (빌드 전) ──────────────────────────────────────────
-# cset shield가 활성이면 자동 해제하여 전체 코어로 빌드한다.
-# isolcpus(GRUB 고정)는 재부팅 없이 해제 불가 → 경고만 출력.
-# $1: cpu_shield.sh 경로 (선택)
-auto_release_cpu_shield() {
-  local shield_script="${1:-}"
-  local isolated
-  isolated=$(cat /sys/devices/system/cpu/isolated 2>/dev/null || echo "")
-
-  if [[ -z "$isolated" ]]; then
-    return 0  # 격리 없음 → 전체 코어 사용 가능
-  fi
-
-  local available total
-  available=$(nproc)
-  total=$(nproc --all)
-  warn "CPU 격리 감지: Core ${isolated} 격리 중 (${available}/${total} 코어 사용 가능)"
-
-  # Case 1: cset shield 활성 → 자동 해제
-  if command -v cset &>/dev/null && cset shield -s 2>/dev/null | grep -q "user"; then
-    info "cset shield 감지 → 빌드를 위해 자동 해제 중..."
-    if [[ -n "$shield_script" && -f "$shield_script" ]]; then
-      sudo bash "$shield_script" off 2>/dev/null || sudo cset shield --reset 2>/dev/null || true
-    else
-      sudo cset shield --reset 2>/dev/null || true
-    fi
-    success "CPU 격리 해제 완료 — 전체 ${total} 코어로 빌드합니다"
-    return 0
-  fi
-
-  # Case 2: isolcpus (GRUB 고정) → 해제 불가, 경고만
-  if grep -q "isolcpus=" /proc/cmdline 2>/dev/null; then
-    warn "isolcpus GRUB 파라미터 감지 — 재부팅 없이 해제 불가"
-    warn "빌드에 ${available}/${total} 코어만 사용됩니다"
-    warn "권장: isolcpus를 GRUB에서 제거하고 cset shield 방식으로 전환하세요"
-    return 0
-  fi
-
-  return 0
-}
-
 # ── Workspace structure check ───────────────────────────────────────────────
 # ROS2 워크스페이스 디렉토리 구조를 검증하고 WORKSPACE 전역 변수를 설정한다.
 # $1: 스크립트 디렉토리 (기본: 호출자의 BASH_SOURCE[0] 기준)
@@ -549,16 +586,12 @@ ensure_ros2_sourced() {
   fi
 
   warn "ros2 command not found in PATH. Searching /opt/ros/ ..."
-  if [[ -d /opt/ros ]]; then
-    for _distro in jazzy humble iron rolling; do
-      if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-        info "Found ROS2 ${_distro} at /opt/ros/${_distro} — sourcing setup.bash ..."
-        # shellcheck disable=SC1090
-        source "/opt/ros/${_distro}/setup.bash" || true
-        success "ROS2 ${_distro} sourced"
-        return 0
-      fi
-    done
+  if [[ -f /opt/ros/jazzy/setup.bash ]]; then
+    info "Found ROS2 jazzy at /opt/ros/jazzy — sourcing setup.bash ..."
+    # shellcheck source=/dev/null
+    source /opt/ros/jazzy/setup.bash || true
+    success "ROS2 jazzy sourced"
+    return 0
   fi
 
   fatal "ROS2 not found. Install ROS2 or source setup.bash before running this script"
@@ -604,7 +637,7 @@ is_venv_active() {
 # 이 패치한 인터프리터다 (uv-managed python 은 --system-site-packages 여도 자기
 # prefix 의 site-packages 만 본다 — uv 0.11.16 · cpython 3.12.13 실측).
 #
-# 기본값은 /usr/bin/python3 의 해석 경로 (24.04 → python3.12, 22.04 → python3.10).
+# 기본값은 /usr/bin/python3 의 해석 경로 (24.04 → python3.12).
 # venv 링크도 PATH 도 따라가지 않는다 — 따라가면 venv 의 base 나 PATH 앞의 python3.X
 # (uv python install 이 ~/.local/bin 에 까는 것, 다른 control project 의 python) 가
 # 나온다. RTC_SYSTEM_PYTHON 으로 덮어쓸 수 있다.
@@ -980,6 +1013,23 @@ prune_dangling_install_links() {
   return 0
 }
 
+# install_link_into_sources <install/pkg> <dir>... — <dir> 안을 가리키는 링크 하나. 없으면
+# 아무것도 쓰지 않는다. --no-symlink 빌드가 링크로 만든 트리 위에 도는 것을 막는 데 쓴다.
+install_link_into_sources() {
+  local dir="$1" root link target
+  shift
+  while IFS= read -r -d '' link; do
+    target="$(readlink -- "$link")"
+    for root in "$@"; do
+      if [[ "$target" == "${root%/}"/* || "$target" == "$(readlink -f -- "$root")"/* ]]; then
+        echo "$link"
+        return 0
+      fi
+    done
+  done < <(find "$dir" -type l -print0 2>/dev/null)
+  return 0
+}
+
 # 이 호스트에서 빌드가 어떻게 돌지 — job 수 · 메모리 상한 · ccache — 를 한 줄씩
 # 알린다. install.sh 가 설치 뒤와 `verify` 모드에서 부른다: 세 가지 모두 없어도
 # 빌드는 되므로, 빠진 것은 여기서 말하지 않으면 아무도 모른다. 항상 0 을 반환한다.
@@ -1078,6 +1128,16 @@ parse_common_args() {
   done
 }
 
+# ── MuJoCo 핀 (install.sh 가 설치하고 build.sh · setup_env.sh 가 먼저 찾는다) ──
+# 올릴 때: install_deps.sh 의 MUJOCO_SHA256 에 새 버전의 digest 를 더한다.
+# setup_env.sh 가 이 줄을 sed 로 읽는다 — 형식을 바꾸지 않는다.
+RTC_MUJOCO_VERSION="3.7.0"
+
+# mujoco_dir_ok DIR — 빌드에 쓸 수 있는 설치본인가 (라이브러리와 헤더).
+mujoco_dir_ok() {
+  [[ -f "$1/lib/libmujoco.so" && -f "$1/include/mujoco/mujoco.h" ]]
+}
+
 # ── 공통 패키지 리스트 (build.sh / install.sh 공유) ─────────────────────────
 # 이 함수들은 패키지 리스트의 single source of truth를 제공한다.
 get_base_packages() {
@@ -1107,7 +1167,63 @@ get_robot_packages() {
 # cpu_shield.sh writes "<mode> <profile>" here on `on`, and removes it on `off`.
 # The path lives here rather than in cpu_shield.sh because verify_rt_runtime.sh
 # has to read it too, and sourcing cpu_shield.sh would run its CLI dispatch.
-RTC_SHIELD_MARKER_FILE="${RTC_SHIELD_MARKER_FILE:-/tmp/cpu_shield_mode}"
+# Root writes it, so it lives in a directory only root can write.
+RTC_SHIELD_MARKER_FILE="${RTC_SHIELD_MARKER_FILE:-/run/rtc/cpu_shield_mode}"
+
+# ── Root-owned copy of cpu_shield.sh ────────────────────────────────────────
+# The launch runs cpu_shield.sh as root without a password. The file it runs must not be
+# writable by the user, so `install.sh --rt` puts a copy here and sudoers names only it.
+RTC_SHIELD_COPY_DIR="${RTC_SHIELD_COPY_DIR:-/usr/local/libexec/rtc}"
+
+# "<profile> <cpus>" for every declared profile: what `cpu_shield.sh on` would shield here.
+shield_cores_table() {
+  local profile cpus
+  for profile in $(rtc_layout_profiles); do
+    cpus=$(get_cm_shield_cpus "$profile") && [[ -n "$cpus" ]] || return 1
+    echo "$profile $cpus"
+  done
+}
+
+# State of the copy in $1 (default: the installed one). Never fails.
+#   missing — there is none
+#   stale   — it shields other cores than this checkout would, or a user can write it
+#   current — otherwise
+# RTC_SHIELD_COPY_UID is a test seam.
+shield_copy_state() {
+  local dir="${1:-$RTC_SHIELD_COPY_DIR}" path uid mode want have
+  [[ -e "$dir/cpu_shield.sh" ]] || { echo missing; return 0; }
+  for path in "$dir" "$dir/lib" "$dir/cpu_shield.sh" "$dir/lib/rt_common.sh" \
+    "$dir/lib/thread_layout_generated.sh"; do
+    read -r uid mode <<<"$(stat -c '%u %a' -- "$path" 2>/dev/null)"
+    if [[ "$uid" != "${RTC_SHIELD_COPY_UID:-0}" || -z "$mode" ]] || (( 8#$mode & 8#022 )); then
+      echo stale
+      return 0
+    fi
+  done
+  want=$(shield_cores_table) || want=""
+  have=$("$dir/cpu_shield.sh" cores 2>/dev/null) || have=""
+  if [[ -n "$want" && "$want" == "$have" ]]; then echo current; else echo stale; fi
+}
+
+# Is a cset shield up? The cpuset mount is asked too, because cset can be missing or fail
+# while the shield it built still holds the cores.
+shield_is_up() {
+  [[ "$(cset shield -s 2>/dev/null)" == *user* ]] && return 0
+  local mount
+  mount=$(awk '$3 == "cpuset" || ($3 == "cgroup" && $4 ~ /(^|,)cpuset(,|$)/) { print $2; exit }' \
+    "${RTC_PROC_ROOT:-/proc}/mounts" 2>/dev/null)
+  [[ -n "$mount" && -e "$mount/user" ]]
+}
+
+# PIDs inside the shield, one per line, except $1.
+shield_member_pids() {
+  local dir cpuset
+  for dir in "${RTC_PROC_ROOT:-/proc}"/[0-9]*; do
+    { read -r cpuset <"$dir/cpuset"; } 2>/dev/null || continue
+    [[ "$cpuset" == "/user" && "${dir##*/}" != "${1:-}" ]] && echo "${dir##*/}"
+  done
+  return 0
+}
 
 # Layout profile of the ACTIVE shield, plus WHERE that answer came from:
 # echoes "<profile> <source>". Never fails.
@@ -1141,14 +1257,6 @@ shield_marker_profile_with_source() {
     return 0
   fi
   printf '%s %s\n' "$(rtc_default_profile)" "default (shield marker 부재 — profile 미확인)"
-}
-
-# Profile only. Kept because most callers do not care where it came from; the
-# classification lives in exactly one place so the two answers cannot drift.
-shield_marker_profile() {
-  local profile _src
-  read -r profile _src <<<"$(shield_marker_profile_with_source)"
-  echo "$profile"
 }
 
 # ── Legacy cpuset filesystem (what `cset` mounts) ───────────────────────────
@@ -2465,17 +2573,8 @@ detect_hybrid_capability() {
 # Thin accessors — call detect_hybrid_capability once first, or rely on
 # existing globals (these helpers do not re-detect to keep callers fast).
 get_nuc_generation()      { echo "${NUC_GENERATION:-none}"; }
-get_p_core_physical_ids() { echo "${P_CORE_PHYSICAL_IDS:-}"; }
-get_p_core_sibling_ids()  { echo "${P_CORE_SIBLING_IDS:-}"; }
-get_e_core_ids()          { echo "${E_CORE_IDS:-}"; }
-get_lpe_core_ids()        { echo "${LPE_CORE_IDS:-}"; }
-get_hybrid_detect_source() { echo "${HYBRID_DETECT_SOURCE:-none}"; }
 get_cpu_vendor()          { echo "${CPU_VENDOR:-}"; }
-get_cpu_family()          { echo "${CPU_FAMILY:-0}"; }
-get_cpu_model()           { echo "${CPU_MODEL:-0}"; }
 get_platform_label()      { echo "${PLATFORM_LABEL:-}"; }
-get_platform_no_ht_by_design() { echo "${PLATFORM_NO_HT_BY_DESIGN:-0}"; }
-get_physical_core_slots() { echo "${PHYSICAL_CORE_SLOTS:-}"; }
 
 # ── LTTng kernel module ↔ kernel 호환 판정 (issue #190) ─────────────────────
 #

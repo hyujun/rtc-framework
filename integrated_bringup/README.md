@@ -38,7 +38,7 @@
 | 관절 상태 소스 | UR 드라이버 | MuJoCo 시뮬레이터 |
 | 핸드 소스 | UDP (실제 하드웨어) | MuJoCo 에코백 (선택) |
 | 커맨드 대상 | UR5e 로봇 | MuJoCo 물리 엔진 |
-| CPU 격리 | Tier 1+2 (`--robot`) | Tier 1 (`--sim`) |
+| CPU 격리 | `--robot` | `--sim` (범위 동일) |
 | DDS 핀닝 | UR 드라이버 + RT 컨트롤러 | MuJoCo 시뮬레이터 |
 | 설정 | `ur5e_p1a/_base.yaml` + `robot.yaml` | `ur5e_p1a/_base.yaml` + `sim.yaml` + `mujoco_simulator.yaml` |
 
@@ -87,7 +87,7 @@ GUI 의 컨트롤러 라디오에서 컨트롤러를 고르고 `Switch Controlle
 |---|---|---|
 | `robot_ip` | p1a `192.168.1.10` · p1b `192.168.0.3` | UR 로봇 IP |
 | `use_mock_hardware` | `false` | 모의 하드웨어 사용 |
-| `use_fake_hardware` | `false` | Humble 용 별칭 |
+| `use_fake_hardware` | `false` | `use_mock_hardware` 의 옛 이름 |
 | `use_cpu_affinity` | `true` | CPU 격리 + DDS 핀닝 |
 | `max_log_sessions` | `10` (`config/ur5e_p1a/_base.yaml` 에서 읽음) | 세션 폴더 최대 보관 수. launch 와 RT 노드가 같은 값을 본다 |
 | `kinematics_params_file` | `~/ur5e_calibration.yaml` | UR 공장 calibration YAML. 아래 [UR 캘리브레이션](#ur-캘리브레이션-kinematics_params_file) |
@@ -110,7 +110,7 @@ GUI 의 컨트롤러 라디오에서 컨트롤러를 고르고 `Switch Controlle
 | `enable_viewer` | `""` (YAML) | MuJoCo 뷰어 |
 | `viewer_input_enabled` | `""` (YAML) | `false` 면 뷰어가 world 를 바꾸는 키를 무시한다 ([뷰어 단축키](../rtc_mujoco_sim/README.md#뷰어-단축키)) |
 | `sync_timeout_ms` · `max_rtf` · `use_yaml_servo_gains` | `""` (YAML) | sync 타임아웃 (ms) · 최대 실시간 배율 (0 = 무제한) · YAML vs XML 서보 게인 |
-| `use_cpu_affinity` | `true` | Tier 1 CPU 격리 + MuJoCo 핀닝 |
+| `use_cpu_affinity` | `true` | CPU 격리 + MuJoCo 핀닝 |
 | `max_log_sessions` | `10` (그 profile 의 YAML) | 세션 폴더 최대 보관 수 |
 | `initial_controller` | `""` (YAML) | 시작 컨트롤러. 기본은 profile 의 `sim.yaml` (`ur5e_p1a` · `iiwa7_leap` 은 wbc, `p2` · `p2_left` 는 `hand_joint_controller`, 나머지는 `demo_joint_controller`). 기동 완료 신호는 `RtControllerNode reached Active state` 로그 |
 | `enable_mpc` | `""` (YAML) | `mpc.enabled` 를 launch 시점에 덮는다 — `sim_iiwa7_leap` 은 `demo_wbc_controller` 의 것 (YAML 기본 `false`), 두 loco sim 은 `locomotion_controller` 의 것, 나머지 sim 은 CPU layout 만 (기본 `false`) |

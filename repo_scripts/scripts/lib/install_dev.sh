@@ -212,7 +212,7 @@ install_tracing_tools() {
   # ── L3: ros2_tracing apt packages (${ROS_PKG_PREFIX}-tracetools is pulled in
   #        transitively by rclcpp; the extras below add the launch action,
   #        CLI verb, and post-processing utilities). Package names are identical
-  #        across humble/jazzy — only the distro prefix differs, so this tracks
+  #        across distros — only the distro prefix differs, so this tracks
   #        ROS_PKG_PREFIX like every other apt install in the installer. ───────
   sudo apt-get install -y \
       "${ROS_PKG_PREFIX}-ros2trace" \
@@ -252,8 +252,8 @@ install_tracing_tools() {
 
 # Helper for install_tracing_tools L5.
 # Runs `modprobe --dry-run` and, on failure under Secure Boot, compares the
-# module's signer CN against the enrolled MOK CNs and prints the exact
-# `mokutil --import` + reboot recovery path.
+# module's signer CN against the enrolled MOK CNs and names the script that
+# owns the signing + enrolment steps.
 verify_lttng_tracer_loadable() {
   if ! modinfo lttng-tracer >/dev/null 2>&1; then
     warn "lttng-tracer kernel module not found — DKMS may have failed silently"
@@ -292,9 +292,7 @@ verify_lttng_tracer_loadable() {
       warn "  Enrolled MOKs:"
       echo "$ENROLLED_CNS" | sed 's/^/      /' >&2
       warn "  Recovery:"
-      warn "    sudo mokutil --import /var/lib/shim-signed/mok/MOK.der"
-      warn "    sudo reboot   # On boot: MOK Manager → Enroll MOK → Continue → password"
-      warn "    sudo modprobe lttng-tracer && lsmod | grep lttng   # verify after reboot"
+      warn "    ${INSTALL_SCRIPT_DIR}/repo_scripts/scripts/enroll_lttng_mok.sh"
     else
       warn "  Signer is enrolled but modprobe still fails — inspect 'sudo dmesg | tail' for the reject reason."
     fi

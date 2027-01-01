@@ -622,7 +622,7 @@ constexpr const char* kHostFactKeys =
       EnvOr("OMP_WAIT_POLICY", "unset"),
       EnvOr("GOMP_SPINCOUNT", "unset"),
       EnvOr("OMP_PROC_BIND", "unset"),
-      ReadFirstLine(EnvOr("RTC_SHIELD_MARKER_FILE", "/tmp/cpu_shield_mode"))};
+      ReadFirstLine(EnvOr("RTC_SHIELD_MARKER_FILE", "/run/rtc/cpu_shield_mode"))};
   std::string out;
   for (std::size_t i = 0; i < facts.size(); ++i) {
     out += (i > 0 ? "," : "") + Cell(facts[i]);

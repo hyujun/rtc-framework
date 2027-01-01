@@ -217,5 +217,23 @@ if [[ "$EUID" -ne 0 ]]; then
   fi
 fi
 
+# ── off 는 shield 가 남아 있으면 실패한다 ───────────────────────────────────
+# cset 은 남은 프로세스 때문에 cpuset 을 지우지 못하고도 0 으로 끝날 수 있다.
+STUB_BIN="$(mktemp -d)"
+trap 'rm -rf "$SHIELD_MODE_FILE" "$STUB_BIN"' EXIT
+printf '#!/bin/bash\n[[ "$*" != *--reset* ]] || exit 0\n[[ -z "${SHIELD_UP:-}" ]] || echo "user CPUSPEC(2-5) with 1 task"\n' \
+  >"$STUB_BIN/cset"
+printf '#!/bin/bash\nexit 0\n' >"$STUB_BIN/sysctl"
+chmod +x "$STUB_BIN"/*
+run_shield() {
+  env PATH="$STUB_BIN:$PATH" RTC_EUID=0 RTC_SHIELD_MARKER_FILE="$STUB_BIN/marker" \
+    timeout 20 bash "${SCRIPTS_DIR}/cpu_shield.sh" "$@"
+}
+SHIELD_UP=1 expect_rc "off.남은 shield" 1 run_shield off
+expect_rc "off.해제됨" 0 run_shield off
+# 값이 없는 --profile 은 거부다 (예전에는 끝나지 않았다).
+expect_rc "on --profile 값 없음" 1 run_shield on --sim --profile
+expect_rc "check --profile 값 없음" 1 run_shield check --sim --profile
+
 # ── 결과 ────────────────────────────────────────────────────────────────────
 summary_and_exit test_cpu_shield_mask.sh

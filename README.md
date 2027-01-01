@@ -1,10 +1,9 @@
 # RTC (Real-Time Control) Framework
 
 ![Docs Validate](https://github.com/hyujun/rtc-framework/actions/workflows/docs-validate.yml/badge.svg)
-![ROS2 Humble](https://img.shields.io/badge/ROS2-Humble-blue)
 ![ROS2 Jazzy](https://img.shields.io/badge/ROS2-Jazzy-green)
 
-URDF 기반 매니퓰레이터를 위한 robot-agnostic 실시간 제어 프레임워크와, 그 위에 UR5e · iiwa7 · G1 등을 묶은 통합 패키지. **유형**: ROS 2 colcon workspace (Ubuntu 24.04 / Jazzy 에서 검증, 22.04 / Humble 은 지원하지만 검증하지 않는다)
+URDF 기반 매니퓰레이터를 위한 robot-agnostic 실시간 제어 프레임워크와, 그 위에 UR5e · iiwa7 · G1 등을 묶은 통합 패키지. **유형**: ROS 2 colcon workspace (Ubuntu 24.04 / Jazzy)
 
 ## 개요
 
@@ -46,7 +45,7 @@ git submodule update --init --recursive
 
 ### 설치
 
-전제: Ubuntu 24.04 (Jazzy) 또는 22.04 (Humble), `sudo` 권한, C++20 컴파일러 (GCC 11+ / Clang 13+). ROS 2 가 없으면 `install.sh` 가 설치한다.
+**`sudo` 없이 실행한다** (필요할 때 스스로 부른다 — `sudo ./install.sh` 는 `--rt` · `verify` 만 받는다). 전제: Ubuntu 24.04 (ROS 2 Jazzy), `sudo` 권한, C++20 컴파일러 (GCC 11+ / Clang 13+). ROS 2 가 없으면 `install.sh` 가 설치한다.
 
 ```bash
 ./install.sh sim          # 시뮬레이션 (MuJoCo 포함, RT 권한 없음)
@@ -243,4 +242,4 @@ PID=$(pidof -s integrated_rt_controller) && ps -eLo pid,tid,cls,rtprio,psr,comm 
 
 ## 의존성
 
-ROS 2 Jazzy (또는 Humble), Eigen3, Pinocchio, ProxSuite, MuJoCo 3.x, ONNX Runtime, BehaviorTree.CPP v4. 패키지별 의존은 각 `package.xml`, 설치는 `install.sh`. 라이선스: MIT ([LICENSE](LICENSE)).
+ROS 2 Jazzy, Eigen3, Pinocchio, ProxSuite, MuJoCo 3.x, ONNX Runtime, BehaviorTree.CPP v4. 패키지별 의존은 각 `package.xml`, 설치는 `install.sh`. 라이선스: MIT ([LICENSE](LICENSE)).

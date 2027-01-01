@@ -28,7 +28,6 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
-  scripts/lib/bootstrap.sh
   scripts/lib/rt_common.sh
   # Generated CPU layout table (issue #153 M1). rt_common.sh sources it from its
   # own directory, so it must ship beside it or every installed RT script loses
@@ -36,15 +35,11 @@ install(PROGRAMS
   # config/thread_layout.yaml by scripts/gen_thread_layout.py -- never edit it.
   scripts/lib/thread_layout_generated.sh
   scripts/lib/rt_report.sh
-  # install.sh modular helpers (sourced from <repo>/install.sh)
-  scripts/lib/install_ros2.sh
-  scripts/lib/install_python.sh
-  scripts/lib/install_uv.sh
-  scripts/lib/install_deps.sh
-  scripts/lib/install_dev.sh
-  scripts/lib/install_rt.sh
+  scripts/lib/kernel_verify.sh
   DESTINATION lib/${PROJECT_NAME}/lib
 )
+install(FILES scripts/lib/kernel_release_keys.gpg
+  DESTINATION lib/${PROJECT_NAME}/lib)
 
 # install/setup.bash puts <rtc_ws>/deps/stack/lib on LD_LIBRARY_PATH. colcon reads
 # the .dsv ament writes from this description, ament's own local_setup the .sh.
@@ -97,6 +92,44 @@ if(BUILD_TESTING)
   # accepts the line is the hardware gate of #896, not this test.
   ament_add_test(test_can_setup
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_can_setup.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # Hand CAN FD gate: exit codes, and one E-Stop before the node stop on Ctrl-C.
+  # ros2 / candump are stubs and the sysfs root is redirected: no CAN, no node.
+  ament_add_test(test_hand_gate_exit
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_hand_gate_exit.sh
+    TIMEOUT 120
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # Kernel source signature gate and GRUB default: throwaway key, stubs, no root.
+  ament_add_test(test_kernel_verify
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_kernel_verify.sh
+    TIMEOUT 120
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # The root-owned cpu_shield.sh copy: its sudoers rules, a failed install, an occupied shield.
+  ament_add_test(test_shield_copy
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_shield_copy.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # RT checkers: exit codes, SKIP, GRUB / IRQ judgement on fake /proc trees.
+  ament_add_test(test_rt_checkers
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_rt_checkers.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # install.sh: option refusals, failure accounting, read-only verify.
+  ament_add_test(test_install_cli
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_install_cli.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
+  # Host setup scripts (GRUB / IRQ / UDP / governor / display / NVIDIA / MOK):
+  # fake root trees and stubs, so no root and nothing on the host changes.
+  ament_add_test(test_host_setup
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_host_setup.sh
     TIMEOUT 60
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )

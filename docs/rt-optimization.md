@@ -38,7 +38,9 @@ cd ~/ros2_ws/rtc_ws/src/rtc-framework
 ./install.sh --all --skip-rt   # 반대로 RT 설정만 빼고 설치
 ```
 
-`--rt` 는 realtime 그룹·limits·sudoers, cset 도구, GRUB 옵션, IRQ affinity, UDP 버퍼, NVIDIA (GPU 가 있을 때), CPU governor 를 순서대로 적용한다. 단계가 실패해도 설치는 계속되고 마지막에 실패 목록을 보여준다. sim 모드는 RT 설정을 하지 않는다.
+`--rt` 는 realtime 그룹·limits·sudoers, cset 도구, GRUB 옵션, IRQ affinity, UDP 버퍼, NVIDIA (GPU 가 있을 때), CPU governor 를 순서대로 적용한다. 단계가 실패해도 다음 단계로 계속하고, 하나라도 실패했으면 마지막에 목록을 보여주고 1 로 끝난다. 고친 뒤 같은 명령을 다시 실행한다. `--all` 에서 빌드가 실패하면 RT 설정을 시작하지 않는다 — 빌드와 무관하므로 `--rt` 로 따로 해도 된다.
+
+`--skip-rt` 는 순서와 관계없이 `--all` · `--rt` 를 이긴다. sim 모드에는 RT 설정이 없어 `sim --rt` 는 거부한다.
 
 **`--rt` 가 하지 않는 것**: RT 커널 설치 ([2.2](#22-rt-커널))와 재부팅. 그룹 변경은 재로그인, GRUB 변경은 재부팅 후에 적용된다.
 
@@ -56,7 +58,7 @@ ulimit -r   # 99
 ulimit -l   # unlimited
 ```
 
-런치가 cset 을 비밀번호 없이 부르도록 `/etc/sudoers.d/` 항목도 `install.sh --rt` 가 만든다 (없으면 컨트롤러가 격리 영역으로 옮겨지지 못해 `inactive` 에 머문다).
+런치가 `cpu_shield.sh` 를 비밀번호 없이 부르도록 root 소유 사본과 `/etc/sudoers.d/` 항목도 `install.sh --rt` 가 만든다 ([2.4](#24-cpu_shield-런타임-격리)) (없으면 컨트롤러가 격리 영역으로 옮겨지지 못해 `inactive` 에 머문다).
 
 ### 2.2 RT 커널
 
@@ -77,7 +79,6 @@ PREEMPT_RT 는 Linux 6.12 부터 mainline 이라 외부 패치 없이 빌드된�
 ```bash
 sudo ./repo_scripts/scripts/build_rt_kernel.sh              # 대화형 (menuconfig 포함)
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --batch      # 비대화형
-sudo ./repo_scripts/scripts/build_rt_kernel.sh --batch --with-nvidia   # NVIDIA 모듈까지
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --dry-run    # 다운로드·설정까지만
 sudo ./repo_scripts/scripts/build_rt_kernel.sh --status     # 진행 상태 확인
 sudo reboot
@@ -87,7 +88,10 @@ uname -v | grep PREEMPT_RT
 - `--profile auto|desktop|nuc` : 기본 `auto` 가 CPU 를 감지한다 (hybrid Intel -> `nuc`, AMD · 일반 Intel -> 데스크탑 config). `nuc` 만 hybrid 스케줄링 옵션 (SCHED_MC_PRIO · SCHED_CLUSTER · INTEL_HFI_THERMAL) 을 켠다.
 - `--kernel-version V` : 기본값은 스크립트에 pin 되어 있다. 6.12 미만은 거부한다.
 - 이미 끝난 단계는 건너뛰고, `--force-step N` 으로 N 단계부터 다시 한다.
-- Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트가 경고만 한다).
+- 커널 소스의 kernel.org 서명을 확인하지 못하면 거기서 멈춘다. 오프라인이거나 직접 구한 소스를 쓸 때만 `--skip-verify` 로 건너뛴다.
+- RT 커널을 기본 부팅 항목으로 만들지 못하면 GRUB 설정을 되돌리고 non-zero 로 끝난다. `--force-step 7` 로 그 단계만 다시 한다.
+- Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트는 경고하고 RT 커널을 기본 부팅 항목으로 만들지 않는다).
+- NVIDIA 드라이버는 [2.7](#27-nvidia-gpu-가-있을-때) 에서 설치한다. Jetson 은 지원하지 않는다.
 
 #### 구버전 커널은 외부 RT 패치가 필요
 
@@ -104,19 +108,44 @@ sudo reboot
 cat /proc/cmdline    # nohz_full=... rcu_nocbs=... 가 보여야 한다
 ```
 
-스크립트가 `/etc/default/grub` 을 백업한 뒤 `nohz_full` · `rcu_nocbs` (RT 코어, SMT 면 형제 포함) 와 `processor.max_cstate=1` · `clocksource=tsc` · `nmi_watchdog=0` · `threadirqs` 등을 넣고 `update-grub` 을 돈다. `sched_rt_runtime_us=-1` sysctl 도 같이 영구 등록한다. 값은 코어 수에서 계산되므로 직접 편집하지 않는다.
+RT 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 에 쓰고 `update-grub` 을 돈다. `/etc/default/grub` 은 고치지 않고, 직접 넣은 다른 파라미터는 그대로 남는다. 같은 이름의 파라미터 (`nohz_full` 등) 는 이 파일의 값이 이긴다. 이 PC 에 들어갈 값은 `--help` 가 보여 준다. 코어 수에서 계산한 값이므로 직접 편집하지 않는다. `sched_rt_runtime_us=-1` sysctl 도 영구 등록한다.
 
-`isolcpus` 는 쓰지 않는다. 빌드 중에도 코어가 묶이고 재부팅 없이 풀 수 없어서, 대신 2.4 의 `cpu_shield` 로 런타임에 격리한다.
+- **실패하면** GRUB 설정을 실행 전으로 되돌리고 non-zero 로 끝난다. 원인을 고치고 다시 실행한다.
+- **되돌리기**: `sudo rm /etc/default/grub.d/zz-rtc-rt.cfg && sudo update-grub`, 재부팅.
+- **GRUB 이 없는 PC**: 넣어야 할 파라미터를 출력하고 non-zero 로 끝난다. 부트로더의 커널 명령줄에 직접 넣는다. Jetson 은 `/boot/extlinux/extlinux.conf` 의 `APPEND` 줄이고, 이때는 0 으로 끝난다.
+
+`isolcpus` 는 쓰지 않는다. 격리는 2.4 의 `cpu_shield` 로 런타임에 한다.
 
 ### 2.4 cpu_shield (런타임 격리)
 
 ```bash
 sudo ./repo_scripts/scripts/cpu_shield.sh on --robot   # 격리 켜기 (--sim 도 범위 동일)
 ./repo_scripts/scripts/cpu_shield.sh status            # 상태 + 이 PC 의 코어 배치 (sudo 불필요)
-sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제
+sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제 (안에 프로세스가 남아 있으면 실패한다)
 ```
 
-보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). 빌드 전에는 `build.sh` / `install.sh` 가 자동 해제한다.
+보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). `build.sh` 는 격리를 풀지 않는다: 도는 컨트롤러의 코어를 그대로 두고 남은 코어로 빌드한다. 모든 코어로 빌드하려면 컨트롤러를 끝내고 `off` 를 실행한다.
+
+`on` 은 프로세스가 도는 격리 영역의 코어를 바꾸지 않고, 컨트롤러는 다른 프로세스가 든 영역에 들어가지 않는다 — 앞의 컨트롤러를 먼저 끝낸다.
+
+#### root 사본의 갱신과 되돌리기
+
+런치는 `cpu_shield.sh` 를 암호 없이 root 로 실행한다. 그래서 `./install.sh robot --rt` 가 사용자가 고칠 수 없는 사본을 `/usr/local/libexec/rtc/` 에 두고, sudoers 는 그 파일과 정해진 인자만 허용한다.
+
+```bash
+./repo_scripts/scripts/cpu_shield.sh copy-state   # current · stale · missing
+./install.sh robot --rt                           # stale · missing 이면 다시 설치
+```
+
+| 상태 | 뜻 | 런치의 동작 |
+|---|---|---|
+| `current` | 사본이 이 checkout 과 같은 코어를 격리한다 | 사본을 쓴다 |
+| `missing` | `--rt` 를 아직 다시 돌리지 않은 PC | 경고하고 예전처럼 checkout 의 스크립트를 쓴다 |
+| `stale` | 코어 배치가 바뀌었거나 사본을 사용자가 고칠 수 있다 | 사본을 쓰지 않는다. 격리가 이미 켜져 있으면 컨트롤러는 `inactive` 에 머문다 |
+
+- 코어 배치를 바꾼 버전을 받았으면 PC 마다 한 번 `--rt` 를 다시 실행한다.
+- **예전 버전으로 되돌릴 때**: 그 버전에는 사본을 쓰는 코드가 없어 새 sudoers 로는 격리를 켜지 못한다. 그 checkout 에서 `./install.sh robot --rt` 를 실행한다.
+- **손으로 만든 sudoers 규칙이 있을 때**: `cpu_shield.sh` 나 `cset` 을 암호 없이 허용하는 다른 파일 (예: `/etc/sudoers.d/cpu-shield`) 이 있으면 `--rt` 가 경고한다. 남겨 두면 그 사용자가 암호 없이 root 가 될 수 있으므로, 내용을 확인하고 지운다.
 
 ### 2.5 IRQ affinity
 
@@ -125,7 +154,13 @@ sudo ./repo_scripts/scripts/setup_irq_affinity.sh          # NIC 자동 감지
 sudo ./repo_scripts/scripts/setup_irq_affinity.sh enp3s0   # NIC 지정
 ```
 
-하드웨어 IRQ 를 OS 코어로 모아 RT 코어를 인터럽트에서 보호한다. 어느 코어가 OS 코어인지는 스크립트가 계산해 마지막에 배치를 출력한다. 마스크를 직접 `/proc/irq/*/smp_affinity` 에 쓰지 않는다.
+하드웨어 IRQ 를 OS 코어로 모아 RT 코어를 인터럽트에서 보호한다. `rtc-irq-affinity.service` 를 등록해 부팅마다 다시 적용하므로 한 번만 실행하면 된다. 어느 코어가 OS 코어인지는 스크립트가 계산해 마지막에 배치를 출력한다. 마스크를 직접 `/proc/irq/*/smp_affinity` 에 쓰지 않는다.
+
+- NIC 이름은 결과를 확인할 인터페이스다. 없는 이름을 주면 아무것도 바꾸지 않고 끝난다.
+- 커널이 옮기지 못하게 하는 IRQ 가 몇 개 남을 수 있다. 스크립트가 번호를 알려 주며, 문제가 아니다.
+- `irqbalance` 가 켜져 있으면 끈다. 되돌리기: `sudo systemctl enable --now irqbalance.service`
+- 서비스 되돌리기: `sudo systemctl disable --now rtc-irq-affinity.service`, 재부팅.
+- CPU 구성을 바꾸면 (BIOS 의 SMT · 코어 수) 서비스가 실패한다. 스크립트를 다시 실행한다.
 
 ### 2.6 CPU governor
 
@@ -147,7 +182,12 @@ nvidia-smi
 dkms status nvidia    # 현재 커널에 installed
 ```
 
-스크립트는 사전 점검 · modprobe 설정 · IRQ affinity 서비스 · persistence mode · nouveau 블랙리스트 · DKMS 빌드 · 요약 순서로 진행하고, 끝에서 GRUB · 디스플레이 · CPU governor 스크립트를 이어 부른다. DKMS 빌드가 막히는 세 층과 우회는 [setup_nvidia_rt.sh](../repo_scripts/scripts/setup_nvidia_rt.sh) 의 DKMS 단계 주석이 갖는다.
+끝에서 GRUB · 화면 · CPU governor 스크립트를 이어 부른다.
+
+- **실패한 단계가 있으면** 나머지를 진행한 뒤 실패한 단계를 나열하고 non-zero 로 끝난다. 원인을 고치고 다시 실행한다.
+- **RT 커널로 부팅하기 전에도** 실행할 수 있다. 설치된 RT 커널 (헤더 포함) 중 가장 새것에 드라이버 모듈을 만든다. RT 커널이 아직 없으면 그 단계만 건너뛰므로 커널을 설치한 뒤 다시 실행한다.
+- 재부팅이 필요하면 이유를 알려 주고 지금 할지 묻는다. `--no-reboot-prompt` 를 주면 묻지 않는다.
+- Jetson 은 대상이 아니다. 아무것도 바꾸지 않고 끝난다.
 
 ## 3. 코어 배치
 
@@ -177,6 +217,12 @@ get_role_slot rt_control "$(get_physical_cores)"
 
 RT 커널 · CPU isolation · scheduler/메모리 · GRUB · 권한 · IRQ · 네트워크 · NVIDIA · governor 를 점검한다. 컨트롤러가 꺼져 있어도 된다.
 
+- 판정할 것이 없던 카테고리는 SKIP 이다 (통과가 아니다).
+- CPU isolation 은 shield 를 켠 profile 의 코어와 대조한다.
+- GRUB 은 이번 부팅의 값과 대조한다. 설정은 됐고 재부팅만 남았으면 `reboot pending` 이라고 알린다.
+- 커널이 이동을 막는 IRQ 는 세지 않는다. `rtc-irq-affinity.service` 가 꺼져 있으면 WARN 이다 (재부팅하면 설정이 사라진다).
+- `--summary` 끝의 `shield copy` 는 root 소유 `cpu_shield.sh` 사본 ([2.4](#24-cpu_shield-런타임-격리)) 의 상태다. `stale` · `missing` 이면 `./install.sh robot --rt` 를 다시 실행한다.
+
 ### 4.2 실행 중 상태: verify_rt_runtime.sh
 
 컨트롤러를 띄운 뒤 각 스레드의 정책 · priority · affinity · memlock · migration 을 기대값과 대조한다.
@@ -188,7 +234,7 @@ RT 커널 · CPU isolation · scheduler/메모리 · GRUB · 권한 · IRQ · �
 ./repo_scripts/scripts/verify_rt_runtime.sh --watch 5    # 5초 간격
 ```
 
-종료 코드: 0 모두 통과 / 1 경고만 / 2 실패 / 3 컨트롤러 미실행. 필수 스레드를 못 찾으면 FAIL 이다. sim 에서는 driver 프로세스 검사를 건너뛴다.
+종료 코드: 0 모두 통과 / 1 경고만 / 2 실패 / 3 컨트롤러 미실행 / 64 잘못된 옵션 · profile. 필수 스레드를 못 찾으면 FAIL 이다. sim 에서는 driver 프로세스 검사를 건너뛴다.
 
 특정 스레드를 직접 보려면:
 
@@ -235,7 +281,7 @@ PREEMPT_RT + cset shield 에서 Max 가 50 µs 미만이면 정상이다. `check
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | `Thread config failed for 'rt_control' (need realtime permissions)` | realtime 그룹·limits 미적용 | `groups \| grep realtime`, `ulimit -r` 이 99 인지 확인. 안 맞으면 `./install.sh robot --rt` 후 **재로그인** |
-| 컨트롤러가 `inactive` 에서 안 넘어감 | cset 격리로 옮기기 실패 (sudoers 없음 · cset 미설치) | `./install.sh robot --rt` 로 sudoers · cset 설치, `cpu_shield.sh status` 확인 |
+| 컨트롤러가 `inactive` 에서 안 넘어감 | cset 격리로 옮기기 실패 (sudoers 없음 · root 사본이 `stale` · cset 미설치 · 앞의 컨트롤러가 아직 실행 중) | 런치 로그의 `[RT] ERROR` 줄이 이유를 말한다. 앞의 컨트롤러를 끝내고, 아니면 `./install.sh robot --rt` |
 | `cpu_shield.sh on` 이 `mount of cpuset filesystem failed` 로 실패 | 커널에 `CONFIG_CPUSETS_V1` 없음 (6.12+ 에서 분리, 기본 꺼짐) | `grep CPUSETS_V1 /boot/config-$(uname -r)` 가 `=y` 가 아니면 `build_rt_kernel.sh --force-step 4` 로 다시 빌드·설치 후 재부팅 |
 | RT 스레드의 PSR 이 RT 코어 밖으로 움직임 | 격리 미적용 | `/proc/cmdline` 에 `nohz_full` 이 없으면 `setup_grub_rt.sh` + 재부팅. `cpu_shield.sh status` 로 shield 활성 확인 |
 | 지터가 큼 | 일반 커널 | `uname -v \| grep -iE 'lowlatency\|PREEMPT_RT'` 가 비면 2.2 |
@@ -254,9 +300,9 @@ P-core / E-core 가 섞인 Intel CPU 에서는 코어 slot 이 **P-core 의 prim
 | 세대 | 대표 모델 | 동작 |
 |---|---|---|
 | Raptor Lake-P | NUC 13 Pro (i5-1340P · i7-1360P · i7-1370P) | 감지 OK, P-core 자동 고정 |
-| Meteor Lake | NUC 14 Pro (Core Ultra 7 155H / 165H) | 감지 OK. `check_rt_setup.sh` 의 "지원 예정" WARN 은 감지 단계 안내이며 실패가 아니다 |
+| Meteor Lake | NUC 14 Pro (Core Ultra 7 155H / 165H) | 감지 OK. `check_rt_setup.sh` 의 "지원 예정" INFO 는 감지 단계 안내이며 실패가 아니다 |
 | Arrow Lake-H | NUC 15 Pro+ (Core Ultra 7 265H / 9 285H) | 위와 동일 |
-| Panther Lake-H | Core Ultra 7 356H | 감지 OK (HT 없음이 설계). CPUID 또는 CPPC `highest_perf` 경로로 감지돼 LP-E 를 E 로 센다 — 위와 같은 WARN |
+| Panther Lake-H | Core Ultra 7 356H | 감지 OK (HT 없음이 설계). CPUID 또는 CPPC `highest_perf` 경로로 감지돼 LP-E 를 E 로 센다 — "지원 예정" 은 INFO, fallback 감지 경로는 WARN |
 | NUC 13 Pro, BIOS HT off | - | `check_rt_setup.sh` FAIL. HT 를 켠다 |
 | AMD · 일반 Intel | - | hybrid 분기 없이 물리 코어 순서 |
 

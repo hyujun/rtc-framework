@@ -11,7 +11,7 @@
 #   ./build.sh robot                        # real robot only (no MuJoCo)
 #   ./build.sh full                         # explicit full build
 #   ./build.sh sim --mujoco /opt/mujoco-3.7.0  # sim with custom MuJoCo path
-#   ./build.sh -d --export-compile-commands # debug build with IntelliSense DB
+#   ./build.sh -d                           # debug build
 #   ./build.sh --help                       # show help
 
 set -eo pipefail
@@ -25,11 +25,10 @@ _SCRIPT_DIR_BUILD="$_RT_SCRIPT_DIR"
 NO_SYMLINK=0
 BUILD_TESTS="${RTC_BUILD_TESTS:-off}"  # on | off
 USE_CCACHE="${RTC_CCACHE:-auto}"  # auto | on | off
-EXPORT_COMPILE_COMMANDS=0
 SHOW_BANNER=1
 
-# Default MuJoCo search path (matches install.sh MJ_VERSION)
-MJ_DEFAULT="/opt/mujoco-3.7.0"
+# Default MuJoCo (pin: rt_common.sh)
+MJ_DEFAULT="/opt/mujoco-${RTC_MUJOCO_VERSION}"
 
 show_help() {
   # Package lists are read from rt_common.sh (SSoT for build.sh/install.sh).
@@ -46,7 +45,7 @@ show_help() {
   echo "  robot   Build packages for real robot (no MuJoCo)"
   echo "            Packages: ${_base} ${_robot}"
   echo ""
-  echo "  sim     Build for simulation (MuJoCo required, hand uses fake response)"
+  echo "  sim     Build for simulation (MuJoCo required, hands simulated by MuJoCo)"
   echo "            Packages: <robot list> + rtc_mujoco_sim"
   echo ""
   echo "  full    Build all packages (default)"
@@ -61,9 +60,8 @@ show_help() {
   echo "  -j, --jobs N               make jobs (compilers running at once). Packages always build"
   echo "                             one at a time. Default: \$RTC_BUILD_JOBS, else a -j already"
   echo "                             in \$MAKEFLAGS, else min(physical cores, RAM / 4 GB)"
-  echo "  -e, --export-compile-commands  (Deprecated, kept for compatibility — compile_commands.json"
-  echo "                             is now always exported and merged for clangd / VS Code)"
-  echo "  --no-symlink               Do not use --symlink-install"
+  echo "  --no-symlink               Install copies instead of links into the source tree. A tree"
+  echo "                             built with links is refused: add -c to rebuild it"
   echo "  --tests / --no-tests       Build the tests, or not. Default: NOT built — they are more"
   echo "                             than half the compile time. 'colcon test' finds nothing in a"
   echo "                             package until it is built with --tests"
@@ -71,11 +69,12 @@ show_help() {
   echo "  --ccache / --no-ccache     Compile through ccache, or never. Default: use it when it is"
   echo "                             installed (sudo apt install ccache). Pays off on clean"
   echo "                             rebuilds and branch switches, not on ordinary incremental builds"
-  echo "  --mujoco <path>            Path to MuJoCo install dir (e.g. /opt/mujoco-3.7.0)"
-  echo "                             Auto-detected from $MJ_DEFAULT if not specified"
+  echo "  --mujoco <path>            Path to MuJoCo install dir (e.g. $MJ_DEFAULT)"
+  echo "                             Default: $MJ_DEFAULT, else the newest /opt/mujoco-*"
   echo "  --tracing                  Compile rtc:* LTTng UST tracepoints (RT trace spans)"
   echo "                             Adds -DRTC_ENABLE_TRACING=ON. Needs liblttng-ust-dev"
   echo "                             (install.sh --tracing). Default OFF = zero RT overhead."
+  echo "                             Set on every build: without it the packages go back to OFF"
   echo "  --help                     Show this help"
   echo ""
   echo "Environment:"
@@ -112,10 +111,6 @@ set -- "${REMAINING_ARGS[@]}"
 # build.sh 고유 옵션 파싱
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -e|--export-compile-commands)
-      EXPORT_COMPILE_COMMANDS=1
-      shift
-      ;;
     --no-symlink)
       NO_SYMLINK=1
       shift
@@ -196,9 +191,13 @@ get_build_mem_max >/dev/null \
   || error "RTC_BUILD_MEM_MAX must be a size like 24G / 20000M / 60% (at least 64M), or 'off' (got '${RTC_BUILD_MEM_MAX:-}')"
 
 # ── MuJoCo path resolution ─────────────────────────────────────────────────────
+# 사용자가 준 경로가 틀리면 다른 버전으로 바꿔 빌드하지 않고 거부한다.
+if [[ -n "$MJ_DIR" ]] && ! mujoco_dir_ok "$MJ_DIR"; then
+  error "--mujoco ${MJ_DIR}: no lib/libmujoco.so and include/mujoco/mujoco.h there"
+fi
 # sim/full 모드에서 --mujoco 미지정 시 기본 경로 자동 탐색
 if [[ "$MODE" != "robot" && -z "$MJ_DIR" ]]; then
-  if [[ -d "$MJ_DEFAULT" ]]; then
+  if mujoco_dir_ok "$MJ_DEFAULT"; then
     MJ_DIR="$MJ_DEFAULT"
     info "MuJoCo auto-detected: $MJ_DIR"
   else
@@ -226,7 +225,7 @@ fi
 # ── Banner ─────────────────────────────────────────────────────────────────────
 case "$MODE" in
   robot) MODE_DESC="Real Robot  (rtc_* framework + ur5e_* robot-specific)" ;;
-  sim)   MODE_DESC="Simulation  (rtc_* + rtc_mujoco_sim — hand: fake response)" ;;
+  sim)   MODE_DESC="Simulation  (rtc_* + rtc_mujoco_sim)" ;;
   full)  MODE_DESC="Full        (all packages)" ;;
 esac
 
@@ -273,6 +272,48 @@ else
   esac
 fi
 
+# A misspelled -p is an error before -c deletes anything; colcon only warns.
+# --log-base: `colcon list` would otherwise write a log directory.
+if [[ ${#CUSTOM_PACKAGES[@]} -gt 0 ]]; then
+  if _known="$(cd "$WORKSPACE" && colcon --log-base /dev/null list --names-only 2>/dev/null)" && [[ -n "$_known" ]]; then
+    for _pkg in "${PACKAGES[@]}"; do
+      grep -qxF -- "$_pkg" <<<"$_known" || error "--packages: no package named '${_pkg}' in ${WORKSPACE}/src"
+    done
+  else
+    warn "Could not list the workspace packages — the names given to --packages are not checked"
+  fi
+fi
+
+# --no-symlink over a tree built with links: cmake and setuptools keep those links, so the
+# result would still need the source tree and build/.
+if [[ "$NO_SYMLINK" -eq 1 && "$CLEAN_BUILD" -eq 0 ]]; then
+  for _pkg in "${PACKAGES[@]}"; do
+    [[ -d "${WORKSPACE}/install/${_pkg}" ]] || continue
+    _link="$(install_link_into_sources "${WORKSPACE}/install/${_pkg}" "$_SCRIPT_DIR_BUILD" "${WORKSPACE}/build")"
+    [[ -z "$_link" ]] || error "--no-symlink: install/${_pkg} was built with links (${_link}). Rebuild it with -c."
+  done
+fi
+
+# --no-warn-unused-cli: this script passes ONE argument set to packages that do
+# not all use every variable — a package with no C/C++ target never reads the
+# compiler launcher, a message-only package never reads mujoco_ROOT — and CMake
+# answers each with "Manually-specified variables were not used" on stderr at
+# every reconfigure. The leading space is colcon's rule for --cmake-args values
+# that look like options.
+CMAKE_ARGS=(" --no-warn-unused-cli" "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}")
+
+# ── CMake Python: always the distro interpreter ───────────────────────────────
+# A venv Python may lack the numpy headers eigenpy/pinocchio configure needs, and
+# ament_cmake parses every package.xml with this interpreter (package_xml_2_cmake.py
+# → catkin_pkg, an apt module). Pinned with or without a venv: FindPython searches
+# PATH directory by directory, so a python3.X earlier on PATH (e.g. the
+# ~/.local/bin/python3.12 that `uv python install` links) wins otherwise.
+# append_cmake_python_args (rt_common.sh) also warns when the active venv's base
+# is wrong — the build is unaffected, so nothing else would surface it.
+append_cmake_python_args \
+  || error "CMake Python ${CMAKE_PYTHON} is missing or cannot import catkin_pkg / ament_package (ament_cmake needs both to parse package.xml). Install ROS 2 from apt (python3-catkin-pkg-modules) and source /opt/ros/<distro>/setup.bash."
+info "CMake Python: ${CMAKE_PYTHON}"
+
 # ── Source-built dependencies ──────────────────────────────────────────────────
 # Every C++ package stops its configure without them (rtc_deps.cmake). Refused here,
 # before -c deletes the install tree. Not built from here: it needs the network and
@@ -285,8 +326,21 @@ for _pkg in "${PACKAGES[@]}"; do
   fi
 done
 
-# ── CPU shield auto-release (빌드 전 격리 해제) ────────────────────────────────
-auto_release_cpu_shield "${_SCRIPT_DIR_BUILD}/repo_scripts/scripts/cpu_shield.sh"
+# ── CPU isolation ─────────────────────────────────────────────────────────────
+# A running controller keeps its cores: the build uses what is left.
+read -r _isolation _isolated_cpus <<<"$(shield_isolation_method)"
+if [[ "$_isolation" != "none" ]]; then
+  _free_cpus="$(nproc)"
+  warn "CPU isolation is active (${_isolation}: ${_isolated_cpus}) — building on the other ${_free_cpus} CPUs"
+  if [[ "$_isolation" == "cset" ]]; then
+    info "  To build on all of them: stop the controller, then sudo ./repo_scripts/scripts/cpu_shield.sh off"
+    if [[ "$JOBS_SOURCE" != "-j" && "$JOBS_SOURCE" != "RTC_BUILD_JOBS" && "${BUILD_JOBS:-0}" -gt "$_free_cpus" ]]; then
+      MAKEFLAGS="$(resolve_build_makeflags "$_free_cpus")"
+      BUILD_JOBS="$_free_cpus"
+      JOBS_SOURCE="CPUs outside the shield"
+    fi
+  fi
+fi
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 info "Building: ${PACKAGES[*]}"
@@ -297,14 +351,6 @@ if [[ "$CLEAN_BUILD" -eq 1 ]]; then
   rm -rf build/ install/ log/
   success "Clean complete"
 fi
-
-# --no-warn-unused-cli: this script passes ONE argument set to packages that do
-# not all use every variable — a package with no C/C++ target never reads the
-# compiler launcher, a message-only package never reads mujoco_ROOT — and CMake
-# answers each with "Manually-specified variables were not used" on stderr at
-# every reconfigure. The leading space is colcon's rule for --cmake-args values
-# that look like options.
-CMAKE_ARGS=(" --no-warn-unused-cli" "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}")
 
 # ── Tests: not built unless asked ─────────────────────────────────────────────
 # More than half the compile time is test code, and a host that only runs the
@@ -321,21 +367,10 @@ else
   info "Tests: NOT built (default) — build with --tests before 'colcon test'"
 fi
 if [[ -n "$MJ_DIR" && -d "$MJ_DIR" ]]; then
-  CMAKE_ARGS+=("-Dmujoco_ROOT=${MJ_DIR}")
+  # -U: find_library / find_path keep the first path they cached, whatever mujoco_ROOT says.
+  CMAKE_ARGS+=("-UMUJOCO_LIBRARY" "-UMUJOCO_INCLUDE_DIR" "-Umujoco_DIR" "-Dmujoco_ROOT=${MJ_DIR}")
   info "MuJoCo root path: ${MJ_DIR}"
 fi
-
-# ── CMake Python: always the distro interpreter ───────────────────────────────
-# A venv Python may lack the numpy headers eigenpy/pinocchio configure needs, and
-# ament_cmake parses every package.xml with this interpreter (package_xml_2_cmake.py
-# → catkin_pkg, an apt module). Pinned with or without a venv: FindPython searches
-# PATH directory by directory, so a python3.X earlier on PATH (e.g. the
-# ~/.local/bin/python3.12 that `uv python install` links) wins otherwise.
-# append_cmake_python_args (rt_common.sh) also warns when the active venv's base
-# is wrong — the build is unaffected, so nothing else would surface it.
-append_cmake_python_args \
-  || error "CMake Python ${CMAKE_PYTHON} is missing or cannot import catkin_pkg / ament_package (ament_cmake needs both to parse package.xml). Install ROS 2 from apt (python3-catkin-pkg-modules) and source /opt/ros/<distro>/setup.bash."
-info "CMake Python: ${CMAKE_PYTHON}"
 
 # ── ccache ────────────────────────────────────────────────────────────────────
 # Used when installed unless turned off. Like BUILD_TESTING, the launcher is
@@ -358,15 +393,33 @@ CMAKE_ARGS+=("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
 
 # RT tracing (--tracing): compile the rtc:* LTTng UST spans. OFF by default so
 # production builds pay zero RT hot-path cost and pull no lttng-ust dependency.
+# Passed on every build, both ways: CMake caches it, so a traced tree would stay traced.
+TRACING=OFF
 if [[ "${ENABLE_TRACING:-0}" -eq 1 ]]; then
-  CMAKE_ARGS+=("-DRTC_ENABLE_TRACING=ON")
+  TRACING=ON
   info "RT tracing ENABLED (rtc:* UST spans; needs liblttng-ust-dev)"
+fi
+CMAKE_ARGS+=("-DRTC_ENABLE_TRACING=${TRACING}")
+_mixed=()
+for _cache in build/*/CMakeCache.txt; do
+  _pkg="$(basename "$(dirname "$_cache")")"
+  [[ " ${PACKAGES[*]} " == *" ${_pkg} "* ]] && continue
+  if grep -qs '^RTC_ENABLE_TRACING:' "$_cache" && ! grep -q "^RTC_ENABLE_TRACING:[A-Z]*=${TRACING}\$" "$_cache"; then
+    _mixed+=("$_pkg")
+  fi
+done
+if [[ ${#_mixed[@]} -gt 0 ]]; then
+  warn "Tracing is ${TRACING} for this build but not for: ${_mixed[*]} — their spans will not match. Build them the same way."
 fi
 
 COLCON_ARGS=("--packages-select" "${PACKAGES[@]}")
 
 if [[ "$NO_SYMLINK" -eq 0 ]]; then
   COLCON_ARGS+=("--symlink-install")
+else
+  # .colcon/defaults.yaml turns symlink-install on, and CMake caches it per package.
+  export COLCON_DEFAULTS_FILE=/dev/null
+  CMAKE_ARGS+=("-DAMENT_CMAKE_SYMLINK_INSTALL=OFF")
 fi
 
 # ── Parallelism: one package at a time, N make jobs inside it ─────────────────
@@ -411,12 +464,10 @@ fi
 # `-DCMAKE_PREFIX_PATH` 로 주면 onnxruntime 을 안 쓰는 패키지에서 "Manually-specified
 # variables were not used" 경고가 발생하므로 환경변수로 export 한다 (colcon 이
 # 각 패키지에 전파, 사용 안 해도 경고 없음).
-if [[ -d "/opt/onnxruntime" ]]; then
-  if [[ -n "${CMAKE_PREFIX_PATH:-}" ]]; then
-    export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}:/opt/onnxruntime"
-  else
-    export CMAKE_PREFIX_PATH="/opt/onnxruntime"
-  fi
+# setup_env.sh 가 같은 일을 하지만, 그 뒤에 install.sh 가 처음 설치한 경우에는 이미
+# 활성화된 환경에 경로가 없다. 그때만 더한다.
+if [[ -d "/opt/onnxruntime" && ":${CMAKE_PREFIX_PATH:-}:" != *":/opt/onnxruntime:"* ]]; then
+  export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+${CMAKE_PREFIX_PATH}:}/opt/onnxruntime"
 fi
 
 COLCON_ARGS+=("--cmake-args" "${CMAKE_ARGS[@]}")
@@ -480,21 +531,11 @@ if [[ -f "$CHECK_SCRIPT" ]]; then
         echo ""
         warn "Your current memlock limit is $MEMLOCK (not unlimited)."
         warn "Running integrated_rt_controller may fail with RMW load errors due to mlockall()."
-        warn "Run: ./install.sh robot  or  ulimit -l unlimited"
+        warn "Run: ./install.sh robot --rt, then log out and back in"
         echo ""
       fi
       ;;
   esac
-else
-  # fallback: check_rt_setup.sh 미발견 시 기존 로직
-  MEMLOCK=$(ulimit -l)
-  if [[ "$MEMLOCK" != "unlimited" ]]; then
-    echo ""
-    warn "Your current memlock limit is $MEMLOCK (not unlimited)."
-    warn "Running integrated_rt_controller may fail with RMW load errors due to mlockall()."
-    warn "  ulimit -l unlimited"
-    echo ""
-  fi
 fi
 
 # ── GDB/Debugger Hint ────────────────────────────────────────────────────────

@@ -8,6 +8,8 @@ proto2 손 (CAN FD) 의 버스 타이밍을 한 번의 run 으로 판정하는 �
 
 한 run 은 [run_hand_canfd_gate.sh](../../repo_scripts/scripts/run_hand_canfd_gate.sh) 하나다: 버스 기록 → 노드 기동 (`hand_sides`) → 손마다 `link_status` true 대기 → `--duration` 초 → `/hand/estop` true (run 은 E-Stop 으로 끝난다) → 노드에 SIGINT → 손마다 `analyze_hand_canfd_gate` → 요약 한 줄. 산출물은 `--out` (기본 `./hand_gate_<시각>`) 아래 `bus.log` · `node.log` · `session/` · `gate_<side>.md` · `.json` 이다.
 
+도중에 Ctrl-C (또는 SIGTERM) 를 받으면 E-Stop 을 한 번 보내고 (최대 15 초) 노드를 멈춘 뒤 판정 없이 130 으로 끝난다 — E-Stop 이 전달되지 않아도 노드는 멈춘다. 멈추는 동안의 Ctrl-C 는 무시되므로 기다린다. 링크가 올라오지 않아 3 으로 끝나는 경우에는 E-Stop 을 보내지 않는다.
+
 ```bash
 # 개발 PC, vcan0 SIL (fake 둘) — colcon test 와 동시에 돌리지 않는다
 ./repo_scripts/scripts/run_hand_canfd_gate.sh --sil --duration 60
@@ -29,7 +31,7 @@ proto2 손 (CAN FD) 의 버스 타이밍을 한 번의 run 으로 판정하는 �
 ## 판정
 
 - **PASS**: 손마다 (a)–(e) PASS, (x) 0, link down 0. (c) 의 문턱은 주기 / 1.1 (400 Hz 에서 2273 µs) — 미달이면 `--rate` 를 낮춰 다시 잰다 (per_hand 는 250 → 200). 두 손 zero-write 간격 행은 보고만 한다
-- **종료 코드**: 0 PASS · 1 FAIL · 2 UNDECIDED (한 번 재측정) · 3 run 불가
+- **종료 코드**: 0 PASS · 1 FAIL · 2 UNDECIDED (한 번 재측정) · 3 run 또는 판정 불가 (손 이름이 빈 `--sides` · 판정기가 죽음 · 보고서 없음 포함) · 130 Ctrl-C · SIGTERM 으로 중단
 - **broadcast REQ** (기본): 수신 마감은 tick 시작 + (슬롯 − `broadcast_tail_guard_ms`) 라 `--recv-timeout` 은 per_hand 에서만 의미가 있다 (거부는 per_hand 의 `손 수 × 2 × T ≥ 주기` 뿐). 손마다 (a)–(e) 에 `x.no_overlap` 대신 `x.broadcast_sets` 를 본다 — 같은 손 RESP idx 중복 0 · 버스트 중 호스트 CMD 0 · 한 손만 빠진 창 비율이 (d) 의 문턱. 버스의 REQ 가 모드와 다르면 판정기가 exit 3 이다. 한 손만 세트 timeout 이 나면 펌웨어 쪽 응답 순서 전제가 바뀐 것이다
 
 ## 운용 주기를 정하는 법

@@ -30,18 +30,12 @@ STAMP="${DEPS_PREFIX}/rtc_deps_stamp.cmake"
 # ── ROS 소싱 (eigenpy 등 나머지 의존성의 CMAKE_PREFIX_PATH 용) ──────
 # NOTE: /opt/ros/*/setup.bash references unbound vars, so we don't use `set -u`.
 if [[ -z "${ROS_DISTRO:-}" ]]; then
-  for _distro in jazzy humble; do
-    if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-      # shellcheck source=/dev/null
-      source "/opt/ros/${_distro}/setup.bash"
-      break
-    fi
-  done
-  unset _distro
+  # shellcheck source=/dev/null
+  [[ ! -f /opt/ros/jazzy/setup.bash ]] || source /opt/ros/jazzy/setup.bash
 fi
 
 if [[ -z "${ROS_DISTRO:-}" ]]; then
-  echo "ERROR: ROS 2 not found. Install jazzy or humble first:" >&2
+  echo "ERROR: ROS 2 not found. Install ROS 2 Jazzy first:" >&2
   echo "       ./install.sh --skip-build  # apt deps + ROS auto-install only" >&2
   exit 1
 fi
@@ -185,6 +179,8 @@ build_one() {
   local src="${WS}/deps/src/${name}"
   local bld="${WS}/deps/build/${VARIANT}/${name}"
   log "Configuring $name"
+  # 여기나 아래 build_one 호출의 cmake 인자를 바꾸면 deps.repos 도 고친다 (주석 한 줄이라도).
+  # 패키지 빌드는 deps.repos 의 hash 로만 stack 이 낡았는지 안다 (rtc_deps_stamp.cmake).
   cmake -S "$src" -B "$bld" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX" \

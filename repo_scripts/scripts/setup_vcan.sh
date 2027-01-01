@@ -7,6 +7,9 @@
 # 실으려면 MTU 가 CANFD_MTU = 72 여야 하고, vcan 의 기본 MTU 는 커널에 따라
 # 다르다 (7.0.0-38-generic 실측 2060 = CAN XL; 옛 커널은 16 = classic).
 #
+# 같은 이름의 인터페이스가 이미 있으면 가상 CAN 일 때만 건드린다 (실제 CAN 어댑터 ·
+# 이더넷 이름이면 아무것도 바꾸지 않고 실패한다).
+#
 # 멱등성: 모듈 · 인터페이스 · MTU · UP 각각 현재 상태를 보고 필요한 것만 바꾼다.
 # 재부팅 뒤에도 남도록 systemd oneshot (rtc-vcan-<iface>.service) 을 등록한다
 # (setup_udp_optimization.sh Step 5 와 같은 패턴, --no-persist 로 생략).
@@ -35,6 +38,7 @@ source "${SCRIPT_DIR}/lib/rt_common.sh"
 make_logger "VCAN"
 
 readonly CANFD_MTU=72
+readonly ARPHRD_CAN=280
 
 usage() {
   echo ""
@@ -74,6 +78,12 @@ SERVICE_PATH="${SYSTEMD_DIR}/${SERVICE}"
 
 # ── 현재 상태 (sysfs) ───────────────────────────────────────────────────────
 iface_present() { [[ -d "${SYS_ROOT}/class/net/${IFACE}" ]]; }
+# 실제 어댑터의 netdev 만 sysfs 에 device 링크를 갖는다.
+iface_is_virtual_can() {
+  local type
+  type=$(cat "${SYS_ROOT}/class/net/${IFACE}/type" 2>/dev/null || echo 0)
+  [[ "$type" == "$ARPHRD_CAN" && ! -e "${SYS_ROOT}/class/net/${IFACE}/device" ]]
+}
 iface_mtu()     { cat "${SYS_ROOT}/class/net/${IFACE}/mtu" 2>/dev/null || echo 0; }
 iface_is_up()   {
   local flags
@@ -84,7 +94,10 @@ iface_is_up()   {
 # ── --remove ────────────────────────────────────────────────────────────────
 if [[ "$REMOVE" -eq 1 ]]; then
   section "Removing ${IFACE}..."
-  if iface_present; then
+  if iface_present && ! iface_is_virtual_can; then
+    # 서비스 파일은 아래에서 지운다 — 잘못 등록한 이름을 되돌리는 길이다
+    warn "  ${IFACE} is not a virtual CAN interface — left as is"
+  elif iface_present; then
     ip link del dev "$IFACE"
     info "  ${IFACE} deleted"
   else
@@ -97,6 +110,10 @@ if [[ "$REMOVE" -eq 1 ]]; then
     info "  ${SERVICE} removed"
   fi
   exit 0
+fi
+
+if iface_present && ! iface_is_virtual_can; then
+  fatal "${IFACE} exists and is not a virtual CAN interface (real CAN adapter: setup_can_interface.sh)"
 fi
 
 # ── 1. 인터페이스 (멱등) ────────────────────────────────────────────────────

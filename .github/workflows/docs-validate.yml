@@ -185,7 +185,10 @@ jobs:
       # They stub what they would touch on the host -- sudo/apt/dpkg, uv, the
       # cset mask reader, a sysfs CPU tree -- so they need neither ROS nor root.
       # test_verify_changes.sh already ran above.
+      # Runs even when the lint step above failed: the two judge different things,
+      # and one report should show both.
       - name: repo_scripts shell tests
+        if: ${{ !cancelled() }}
         run: |
           fail=0
           for t in repo_scripts/test/test_*.sh; do

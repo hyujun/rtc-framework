@@ -2,7 +2,7 @@
 # setup_env.sh — rtc_ws 개발 환경 활성화.
 #
 # Source 순서:
-#   1. ROS 2 (jazzy 우선, humble fallback) — proxsuite · rclcpp, Python binding 용 pinocchio 등
+#   1. ROS 2 jazzy — proxsuite · rclcpp, Python binding 용 pinocchio 등
 #   2. deps/stack    (fmt · mimalloc · coal · pinocchio · aligator — 소스 빌드, build_deps.sh 산출물)
 #   3. .venv         (Python 의존성; ROS Python 모듈은 system-site-packages 로 상속)
 #   4. install/      (워크스페이스 overlay — 있을 때만)
@@ -19,17 +19,11 @@
 case $- in *u*) _rtc_env_nounset=1 ;; *) _rtc_env_nounset=0 ;; esac
 set +u
 
-# ROS 2 — distro 자동 탐색 (jazzy 우선, humble fallback).
+# ROS 2
 # fresh PC: ROS 미설치 시 silent 통과 — install.sh 가 이후 auto-install 처리.
-if [[ -z "${ROS_DISTRO:-}" ]]; then
-  for _distro in jazzy humble; do
-    if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-      # shellcheck source=/dev/null
-      source "/opt/ros/${_distro}/setup.bash"
-      break
-    fi
-  done
-  unset _distro
+if [[ -z "${ROS_DISTRO:-}" && -f /opt/ros/jazzy/setup.bash ]]; then
+  # shellcheck source=/dev/null
+  source /opt/ros/jazzy/setup.bash
 fi
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -66,11 +60,13 @@ export PKG_CONFIG_PATH="${RTC_DEPS_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 [[ -d /opt/onnxruntime ]] && export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:-}:/opt/onnxruntime"
 
 # MuJoCo binary tarball (no cmake config — rtc_mujoco_sim falls back to find_library).
-# Pick the latest /opt/mujoco-*/ that exists. Use `sort -V` (version sort, matches
+# The pinned version first (rt_common.sh), like build.sh; else the latest
+# /opt/mujoco-*/. Use `sort -V` (version sort, matches
 # build.sh) — a lexical glob would rank mujoco-3.7.0 above mujoco-3.10.0.
 # `|| true`: MuJoCo 가 없는 호스트에서 ls 가 2 로 끝나고, caller 가 `set -eo pipefail`
 # (build.sh · install.sh) 이면 이 대입이 그 스크립트를 출력 없이 종료시킨다.
-_mj=$(ls -d /opt/mujoco-* 2>/dev/null | sort -V | tail -1) || true
+_mj="/opt/mujoco-$(sed -n 's/^RTC_MUJOCO_VERSION="\(.*\)"$/\1/p' "${_REPO_ROOT}/repo_scripts/scripts/lib/rt_common.sh")"
+[[ -f "$_mj/lib/libmujoco.so" ]] || _mj=$(ls -d /opt/mujoco-* 2>/dev/null | sort -V | tail -1) || true
 [[ -n "${_mj:-}" && -d "$_mj" && -f "$_mj/lib/libmujoco.so" ]] && export MUJOCO_DIR="$_mj"
 unset _mj
 

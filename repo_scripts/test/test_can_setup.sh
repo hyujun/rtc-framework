@@ -143,6 +143,11 @@ run_script "$CAN_SH" eth9
 expect_eq "wrong type: non-zero" 1 "$(( RC != 0 ))"
 expect_eq "wrong type: no ip link set" 0 "$(grep_count 'ip link set' "$CMD_LOG")"
 
+# 6b. wrong type is refused before persistence: a boot service or udev rule left
+# behind would reconfigure that interface at the next boot
+expect_eq "wrong type: no service" "no" "$([[ -e "$TMP/etc/etc/systemd/system/rtc-can-eth9.service" ]] && echo yes || echo no)"
+expect_eq "wrong type: no udev rule" "no" "$([[ -e "$TMP/etc/etc/udev/rules.d/80-rtc-can-eth9.rules" ]] && echo yes || echo no)"
+
 # 7. --no-persist writes the apply script only
 sys_reset; sys_add_iface can4 280 16 0x1002
 run_script "$CAN_SH" can4 --no-persist
@@ -216,5 +221,27 @@ run_script "$VCAN_SH" --remove
 expect_eq "vcan remove: exit 0" 0 "$RC"
 expect_eq "vcan remove: link del" 1 "$(grep_count 'ip link del dev vcan0' "$CMD_LOG")"
 expect_eq "vcan remove: service gone" "no" "$([[ -f "$VSERVICE" || -f "$VAPPLY" ]] && echo yes || echo no)"
+
+# 16. a name that is a real CAN adapter (device link) or not CAN at all is
+# refused untouched. Control: case 12, the same state without the link.
+sys_reset; sys_add_iface can6 280 16 0x1001; mkdir "$TMP/sys/class/net/can6/device"
+run_script "$VCAN_SH" can6
+expect_eq "vcan on real CAN: non-zero" 1 "$(( RC != 0 ))"
+expect_eq "vcan on real CAN: no ip link" 0 "$(grep_count 'ip link' "$CMD_LOG")"
+expect_eq "vcan on real CAN: no service" "no" "$([[ -e "$TMP/etc/etc/systemd/system/rtc-vcan-can6.service" ]] && echo yes || echo no)"
+sys_reset; sys_add_iface eth9 1 1500 0x1003
+run_script "$VCAN_SH" eth9
+expect_eq "vcan on ethernet: non-zero" 1 "$(( RC != 0 ))"
+expect_eq "vcan on ethernet: no ip link" 0 "$(grep_count 'ip link' "$CMD_LOG")"
+
+# 17. --remove never deletes a real adapter, but still drops a service that was
+# registered under its name
+sys_reset
+run_script "$VCAN_SH" can6
+sys_add_iface can6 280 72 0x1001; mkdir "$TMP/sys/class/net/can6/device"
+run_script "$VCAN_SH" can6 --remove
+expect_eq "vcan remove real CAN: exit 0" 0 "$RC"
+expect_eq "vcan remove real CAN: no link del" 0 "$(grep_count 'ip link del' "$CMD_LOG")"
+expect_eq "vcan remove real CAN: service gone" "no" "$([[ -e "$TMP/etc/etc/systemd/system/rtc-vcan-can6.service" ]] && echo yes || echo no)"
 
 summary_and_exit "test_can_setup"

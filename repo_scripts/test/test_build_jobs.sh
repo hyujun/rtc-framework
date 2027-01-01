@@ -213,8 +213,11 @@ make_fake_workspace() {
   # colcon: 받은 것을 그대로 남긴다. 한 줄에 하나 — 인자 경계를 잃지 않게.
   cat >"$STUB_BIN/colcon" <<EOF
 #!/bin/bash
+# build.sh asks which packages exist (read-only, not logged).
+if [[ " \$* " == *" list "* ]]; then printf 'pkg_a\npkg_b\n'; exit 0; fi
 {
   echo "MAKEFLAGS=\${MAKEFLAGS-<unset>}"
+  echo "DEFAULTS=\${COLCON_DEFAULTS_FILE-<unset>}"
   printf 'ARG=%s\n' "\$@"
 } >>"$COLCON_LOG"
 exit "\${STUB_COLCON_RC:-0}"
@@ -246,7 +249,7 @@ exit 0
 EOF
   # ros2: ensure_ros2_sourced 는 PATH 에 있는지만 본다.
   printf '#!/bin/bash\nexit 0\n' >"$STUB_BIN/ros2"
-  # cset · sudo: auto_release_cpu_shield 가 격리된 호스트에서 실물을 부르지 않게.
+  # cset · sudo: 격리된 호스트에서 실물을 부르지 않게.
   printf '#!/bin/bash\nexit 1\n' >"$STUB_BIN/cset"
   printf '#!/bin/bash\necho "sudo must not be reached: $*" >&2\nexit 1\n' >"$STUB_BIN/sudo"
   # CMake python: append_cmake_python_args 의 import 확인만 통과시킨다.
@@ -489,10 +492,49 @@ test_build_leaves_install_links_alone_when_the_build_fails_or_copies() {
   make_install_links
   expect_eq "colcon failed" 1 "$(run_build STUB_COLCON_RC=3 --)"
   expect_eq "a failed build prunes nothing" link "$(link_state "$SHARE_A/deleted.yaml")"
-  # --no-symlink: install 은 사본이고, 거기 있는 링크는 이 빌드가 만든 것이 아니다.
-  expect_eq "rc" 0 "$(run_build -- --no-symlink)"
+  # --no-symlink 는 링크로 만든 트리를 거부한다: 그 위의 빌드는 링크를 남긴다.
+  expect_eq "rc" 1 "$(run_build -- --no-symlink)"
   expect_eq "--no-symlink prunes nothing" link "$(link_state "$SHARE_A/deleted.yaml")"
   rm -rf -- "$FAKE_WS/install" "$FAKE_REPO/pkg_a"
+}
+
+test_build_refuses_a_misspelled_package_before_cleaning() {
+  mkdir -p "$FAKE_WS/build/keep" "$FAKE_WS/install/keep"
+  expect_eq "unknown package" 1 "$(run_build -- -c -p nosuch)"
+  expect_eq "build/ survives" yes "$([[ -d "$FAKE_WS/build/keep" ]] && echo yes)"
+  expect_eq "install/ survives" yes "$([[ -d "$FAKE_WS/install/keep" ]] && echo yes)"
+  expect_eq "known package" 0 "$(run_build -- -c)"
+  expect_eq "-c removed build/" no "$([[ -d "$FAKE_WS/build/keep" ]] && echo yes || echo no)"
+}
+
+test_build_no_symlink_really_copies() {
+  # colcon 의 defaults 파일과 ament 의 캐시가 둘 다 링크를 다시 켤 수 있다.
+  expect_eq "no links yet" 0 "$(run_build -- --no-symlink)"
+  expect_eq "ament told to copy" 1 "$(grep -c '^ARG=-DAMENT_CMAKE_SYMLINK_INSTALL=OFF$' "$COLCON_LOG")"
+  expect_eq "no --symlink-install" 0 "$(grep -c '^ARG=--symlink-install$' "$COLCON_LOG")"
+  expect_eq "defaults file off" "DEFAULTS=/dev/null" "$(grep '^DEFAULTS=' "$COLCON_LOG")"
+  make_install_links
+  expect_eq "links, with -c" 0 "$(run_build -- --no-symlink -c)"
+  rm -rf -- "$FAKE_WS/install" "$FAKE_REPO/pkg_a"
+}
+
+test_build_states_tracing_and_mujoco_every_time() {
+  # CMake 는 둘 다 캐시한다 — 말하지 않으면 직전 빌드의 값이 남는다.
+  local mj="$TMP/mj"
+  mkdir -p "$mj/lib" "$mj/include/mujoco"
+  expect_eq "mujoco without a library" 1 "$(run_build -- --mujoco "$mj")"
+  touch "$mj/lib/libmujoco.so" "$mj/include/mujoco/mujoco.h"
+  expect_eq "mujoco ok" 0 "$(run_build -- --mujoco "$mj")"
+  expect_eq "cached library dropped" 1 "$(grep -c '^ARG=-UMUJOCO_LIBRARY$' "$COLCON_LOG")"
+  expect_eq "tracing off" 1 "$(grep -c '^ARG=-DRTC_ENABLE_TRACING=OFF$' "$COLCON_LOG")"
+  mkdir -p "$FAKE_WS/build/pkg_c"
+  echo 'RTC_ENABLE_TRACING:BOOL=OFF' >"$FAKE_WS/build/pkg_c/CMakeCache.txt"
+  expect_eq "tracing on" 0 "$(run_build -- --tracing)"
+  expect_eq "tracing on reaches cmake" 1 "$(grep -c '^ARG=-DRTC_ENABLE_TRACING=ON$' "$COLCON_LOG")"
+  expect_eq "mixed tree is reported" 1 "$(grep -c 'not for: pkg_c ' "$TMP/build.out")"
+  expect_eq "same value" 0 "$(run_build --)"
+  expect_eq "no mixed tree" 0 "$(grep -c 'not for: ' "$TMP/build.out")"
+  rm -rf -- "$FAKE_WS/build"
 }
 
 test_prune_matches_the_source_root_through_a_symlinked_checkout() {
@@ -859,6 +901,21 @@ test_build_says_where_the_job_count_came_from() {
   if grep -q "make -j9 (-j)" "$TMP/build.out"; then pass; else fail "[jobs source -j] $(grep Parallelism "$TMP/build.out")"; fi
 }
 
+test_build_leaves_a_live_shield_alone() {
+  # 도는 컨트롤러의 코어를 빌드가 되찾아 가면 안 된다.
+  printf '#!/bin/bash\necho "cset $*" >>"%s/cset.log"\necho "user CPUSPEC(1-3) with 1 task"\n' "$TMP" >"$STUB_BIN/cset"
+  printf '#!/bin/bash\necho 1\n' >"$STUB_BIN/nproc"
+  chmod +x "$STUB_BIN/nproc"
+  expect_eq "rc" 0 "$(run_build --)"
+  expect_eq "only asked" "cset shield -s" "$(sort -u "$TMP/cset.log")"
+  expect_eq "jobs fit the free CPUs" "-j1" "$(logged_makeflags)"
+  expect_eq "says so" 1 "$(grep -c 'CPU isolation is active (cset: 1 2 3)' "$TMP/build.out")"
+  expect_eq "an explicit -j wins" 0 "$(run_build -- -j 9)"
+  expect_eq "-j 9" "-j9" "$(logged_makeflags)"
+  rm "$STUB_BIN/nproc"
+  printf '#!/bin/bash\nexit 1\n' >"$STUB_BIN/cset"
+}
+
 test_build_silences_unused_variable_warnings() {
   # 한 인자 묶음이 모든 패키지에 가므로, C/C++ target 이 없는 패키지는 reconfigure
   # 마다 "Manually-specified variables were not used" 를 stderr 로 낸다. colcon 의
@@ -1007,6 +1064,9 @@ test_build_refuses_missing_or_outdated_deps_before_cleaning
 test_build_removes_install_links_whose_source_file_is_gone
 test_build_leaves_install_links_alone_when_the_build_fails_or_copies
 test_prune_matches_the_source_root_through_a_symlinked_checkout
+test_build_refuses_a_misspelled_package_before_cleaning
+test_build_no_symlink_really_copies
+test_build_states_tracing_and_mujoco_every_time
 test_setup_env_survives_a_host_without_mujoco
 test_build_does_not_build_tests_by_default
 test_build_tests_flag_and_env
@@ -1027,6 +1087,7 @@ test_build_reports_oom_distinctly
 test_build_detects_oom_without_systemd_s_verdict
 test_build_refuses_bad_knobs_before_touching_the_tree
 test_build_says_where_the_job_count_came_from
+test_build_leaves_a_live_shield_alone
 test_build_silences_unused_variable_warnings
 test_build_deps_runs_each_dep_inside_a_memory_scope
 
