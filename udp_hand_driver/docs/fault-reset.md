@@ -2,13 +2,14 @@
 
 구동 중 모터 드라이버에 오류가 나 손이 명령을 따르지 않을 때, 오류를 지우고 손을 다시 쓸 수 있게 하는 `std_srvs/Trigger` 서비스다. 명령을 받은 손은 servo 를 껐다 켜고 스스로 homing 한다 (proto2 손은 약 20 s).
 
-> ⚠️ 부르면 손이 **스스로 움직인다**. 손가락 사이를 비우고 부른다. 시작된 homing 은 이 노드에서 멈출 수 없다.
+> ⚠️ 부르면 손이 **스스로 움직인다**. 손가락 사이를 비우고 부른다. 시작된 homing 은 이 노드에서 멈출 수 없다. **시스템 E-Stop (`/rtc_cm/trigger_estop`, timeout) 이 걸려 있어도 서비스는 받아들여지고 손이 움직인다** — 이 노드는 시스템 E-Stop 을 받지 않는다.
 
 ## 전제 조건
 
 - `protocol_version: "2"` 이고 노드 하나가 한 손만 돌린다
 - 손 firmware 가 homing 이 끝났다는 완료 응답을 보낸다. 보내지 않는 firmware 에서는 항상 실패한다
 - 명령을 내는 쪽이 손의 측정 자세를 따라온다. homing 뒤 명령이 측정 자세에서 0.1 rad 안에 들어와야 노드가 명령을 다시 보낸다. `hand_joint_controller` 는 먼저 `mode` 를 `damping` 으로 바꾼다
+- 시스템 E-Stop 이 풀려 있다. 걸려 있으면 controller manager 가 멈춘 자세를 계속 명령하므로 `damping` 이어도 측정 자세를 따라오지 않는다
 
 ## 부르기
 
@@ -39,7 +40,7 @@ ros2 param set /hand_joint_controller/hand_joint_controller mode tracking
 | `fault_reset_complete_timeout_s` | `30.0` | 보낸 뒤 손의 완료 응답까지 기다리는 시간 [s], 1–60 |
 
 - 두 방식은 응답이 없을 때가 다르다. `fault_clear` 는 다시 보낸다. `driver_reset` 은 손이 이미 reset 중일 수 있어 다시 보내지 않고 완료 응답을 기다린다
-- controller manager 의 `device_timeout_values` 는 `fault_reset_complete_timeout_s` + 0.5 s 보다 길어야 한다. 짧으면 복구 중에 E-Stop 이 걸린다. p2 양손은 30 s 와 35 s 다
+- controller manager 의 `device_timeout_values` 는 `fault_reset_complete_timeout_s` + 0.5 s 보다 길어야 한다. 짧으면 복구 중에 E-Stop 이 걸린다. p2 양손은 30 s 와 35 s 다. 손이 정말 끊겼을 때의 자동 E-Stop 도 그만큼 늦게 온다
 
 ## 실패했을 때
 
@@ -54,7 +55,7 @@ ros2 param set /hand_joint_controller/hand_joint_controller mode tracking
 | `aborted` · `estop` · `timeout` | 모른다. 아직 움직일 수 있다 | 예 | 아래 순서대로 한다 |
 | `failed` | 손이 복구나 homing 실패를 알렸다 | 예 | 손에 걸린 것이 없는지 보고 다시 부른다 |
 | `no_telemetry` | homing 은 끝났고 상태가 오지 않는다 | 예 | 손 전원과 CAN 연결을 확인하고 다시 부른다 |
-| `command_far` | homing 은 끝났고 명령이 측정 자세와 멀다 | 예 | 컨트롤러가 `damping` 인지 확인하고 다시 부른다 |
+| `command_far` | homing 은 끝났고 명령이 측정 자세와 멀다 | 예 | 시스템 E-Stop 이 걸려 있으면 원인을 본 뒤 먼저 푼다. 컨트롤러를 `damping` 으로 두고 다시 부른다 |
 
 손의 상태를 모를 때:
 
@@ -70,3 +71,4 @@ protocol 에 요청 번호가 없다. 같은 명령의 늦은 응답이 오면 �
 
 - [servo reset](../README.md#servo-reset-서비스) — homing 없이 servo 만 껐다 켠다
 - [demo sequence CLI 의 자동 복구](../../integrated_bringup/docs/demo-controller-sequence.md#따라오지-못하는-손의-자동-복구) — 이 서비스를 스스로 부르는 쪽
+- [시스템 E-Stop 해제](../../rtc_controller_manager/README.md#글로벌-e-stop-해제-rtc_cmclear_estop-서비스) — 사유를 확인하고 푸는 방법
