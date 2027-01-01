@@ -49,6 +49,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/rt_common.sh"
 make_logger "SHIELD"
 
+# Test seam: the effective user. Faking root grants nothing — cset and sysctl
+# still need the real one, and sudo drops the variable.
+RTC_EUID="${RTC_EUID:-$EUID}"
+
 # ── Compute shield cores based on mode and core count ─────────────────────
 #
 # The "user" cpuset shields the RT controller threads (rt_control,
@@ -321,7 +325,7 @@ do_adopt() {
 
 # ── Command: off ─────────────────────────────────────────────────────────────
 do_off() {
-  if [[ "$EUID" -ne 0 ]]; then
+  if [[ "$RTC_EUID" -ne 0 ]]; then
     fatal "Root privileges required. Run: sudo $0 off"
   fi
 
@@ -333,9 +337,16 @@ do_off() {
     info "sched_rt_runtime_us: -1 → 950000 (RT throttling restored)"
   fi
 
-  # Try cset shield reset
+  # Judge by the cpuset, not by cset's exit code: a shield that stays up keeps
+  # every other process off those cores.
   if command -v cset &>/dev/null; then
-    if cset shield --reset 2>/dev/null; then
+    local reset_rc=0 left
+    cset shield --reset >/dev/null 2>&1 || reset_rc=$?
+    if left=$(shield_actual_user_cpus) && [[ -n "$left" ]]; then
+      warn "Shield is still up on cores ${left} — stop the processes inside it, then run off again"
+      return 1
+    fi
+    if [[ "$reset_rc" -eq 0 ]]; then
       rm -f "$SHIELD_MODE_FILE"
       success "cset shield deactivated — all cores available"
       return 0
@@ -419,7 +430,7 @@ usage() {
   echo "  check [--robot|--sim]  Exit 0 if the active shield already matches this mode"
   echo "                      (no root needed; non-zero also means \"cannot tell\")"
   echo "  adopt <pid>         Move a running process (+threads) into the user cpuset"
-  echo "  off                 Deactivate CPU isolation"
+  echo "  off                 Deactivate CPU isolation (exit 1 if a shield is still up)"
   echo "  status              Show current isolation status"
   echo ""
   echo "Examples:"
@@ -445,7 +456,7 @@ case "$COMMAND" in
       case "$1" in
         --robot) MODE="robot"; shift ;;
         --sim)   MODE="sim"; shift ;;
-        --profile) PROFILE="${2:-}"; shift 2 || true ;;
+        --profile) [[ $# -ge 2 ]] || fatal "--profile needs a value"; PROFILE="$2"; shift 2 ;;
         --profile=*) PROFILE="${1#--profile=}"; shift ;;
         *)       error "Unknown option: $1"; usage ;;
       esac
@@ -472,7 +483,7 @@ case "$COMMAND" in
       case "$1" in
         --robot) MODE="robot"; shift ;;
         --sim)   MODE="sim"; shift ;;
-        --profile) PROFILE="${2:-}"; shift 2 || true ;;
+        --profile) [[ $# -ge 2 ]] || fatal "--profile needs a value"; PROFILE="$2"; shift 2 ;;
         --profile=*) PROFILE="${1#--profile=}"; shift ;;
         *)       error "Unknown option: $1"; usage ;;
       esac

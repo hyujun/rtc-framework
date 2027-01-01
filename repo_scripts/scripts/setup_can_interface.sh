@@ -138,6 +138,11 @@ if [[ "$REMOVE" -eq 1 ]]; then
   exit 0
 fi
 
+# 다른 종류의 인터페이스 이름이면 서비스 · udev rule 을 남기기 전에 멈춘다.
+if iface_present && [[ "$(iface_type)" -ne "$ARPHRD_CAN" ]]; then
+  fatal "${IFACE} is not a CAN interface (ARPHRD type $(iface_type), expected ${ARPHRD_CAN})"
+fi
+
 # ── 1. can-utils ────────────────────────────────────────────────────────────
 section "Step 1: can-utils (candump · cansend)..."
 if command -v candump &>/dev/null; then
@@ -221,9 +226,6 @@ if ! iface_present; then
   warn "  ${IFACE} not present — nothing applied now. Plug the adapter in (udev starts ${SERVICE})"
   warn "  or load the driver: sudo modprobe ix_usb_can  (install_ixxat_socketcan.sh)"
   exit 0
-fi
-if [[ "$(iface_type)" -ne "$ARPHRD_CAN" ]]; then
-  fatal "${IFACE} is not a CAN interface (ARPHRD type $(iface_type), expected ${ARPHRD_CAN})"
 fi
 "$APPLY_SCRIPT"
 info "  applied"

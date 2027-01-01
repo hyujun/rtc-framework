@@ -89,6 +89,7 @@ uname -v | grep PREEMPT_RT
 - 커널 소스의 kernel.org 서명을 확인하지 못하면 거기서 멈춘다. 오프라인이거나 직접 구한 소스를 쓸 때만 `--skip-verify` 로 건너뛴다.
 - RT 커널을 기본 부팅 항목으로 만들지 못하면 GRUB 설정을 되돌리고 non-zero 로 끝난다. `--force-step 7` 로 그 단계만 다시 한다.
 - Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트는 경고하고 RT 커널을 기본 부팅 항목으로 만들지 않는다).
+- NVIDIA 드라이버는 [2.7](#27-nvidia-gpu-가-있을-때) 에서 설치한다. Jetson 은 지원하지 않는다.
 
 #### 구버전 커널은 외부 RT 패치가 필요
 
@@ -118,7 +119,7 @@ RT 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 에 쓰고 `update-grub` 
 ```bash
 sudo ./repo_scripts/scripts/cpu_shield.sh on --robot   # 격리 켜기 (--sim 도 범위 동일)
 ./repo_scripts/scripts/cpu_shield.sh status            # 상태 + 이 PC 의 코어 배치 (sudo 불필요)
-sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제
+sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제 (안에 프로세스가 남아 있으면 실패한다)
 ```
 
 보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). 빌드 전에는 `build.sh` / `install.sh` 가 자동 해제한다.
