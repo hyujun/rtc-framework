@@ -492,8 +492,8 @@ test_build_leaves_install_links_alone_when_the_build_fails_or_copies() {
   make_install_links
   expect_eq "colcon failed" 1 "$(run_build STUB_COLCON_RC=3 --)"
   expect_eq "a failed build prunes nothing" link "$(link_state "$SHARE_A/deleted.yaml")"
-  # --no-symlink: install 은 사본이고, 거기 있는 링크는 이 빌드가 만든 것이 아니다.
-  expect_eq "rc" 0 "$(run_build -- --no-symlink)"
+  # --no-symlink 는 링크로 만든 트리를 거부한다: 그 위의 빌드는 링크를 남긴다.
+  expect_eq "rc" 1 "$(run_build -- --no-symlink)"
   expect_eq "--no-symlink prunes nothing" link "$(link_state "$SHARE_A/deleted.yaml")"
   rm -rf -- "$FAKE_WS/install" "$FAKE_REPO/pkg_a"
 }
