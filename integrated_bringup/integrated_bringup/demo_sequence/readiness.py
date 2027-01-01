@@ -57,6 +57,7 @@ class Observation:
     goal_pubs: int = 0  # graph publishers of joint_goal, this CLI's included
     goal_matched: int = 0  # subscribers matched to this CLI's publisher
     mode: str | None = None  # controller `mode` as last read
+    mode_age: float | None = None  # since that read was asked for [s]
     cap: float | None = None  # max_traj_velocity [rad/s] as last read
     retarget: bool | None = None  # continuous_retarget as last read (None = not declared)
     other_hand: bool = False  # the other hand's joint_states is on this domain

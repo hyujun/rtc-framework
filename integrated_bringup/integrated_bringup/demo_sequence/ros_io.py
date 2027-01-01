@@ -113,6 +113,7 @@ class SequenceIo(Node):
         self._estop: bool | None = None
         self._link: bool | None = None
         self._mode: str | None = None
+        self._mode_at: float | None = None  # when the read behind it was asked for
         self._cap: float | None = None
         self._retarget: bool | None = None
         self._ask_retarget = False  # the request in flight is RETARGET_PARAM's
@@ -215,6 +216,7 @@ class SequenceIo(Node):
             goal_pubs=g["goal"],
             goal_matched=self._goal_pub.get_subscription_count(),
             mode=self._mode,
+            mode_age=None if self._mode_at is None else now - self._mode_at,
             cap=self._cap,
             retarget=self._retarget,
             other_hand=g["other"],
@@ -243,7 +245,7 @@ class SequenceIo(Node):
     def _poll_params(self, now: float) -> None:
         """``mode`` and the speed cap once a second (a set mode is the
         operator's; the cap is read-only but a restarted stack re-reads it), and
-        ``continuous_retarget`` in their place every RETARGET_PERIOD_S."""
+        ``continuous_retarget`` right before them every RETARGET_PERIOD_S."""
         if self._get_future is not None:
             if self._get_future.done():
                 if self._ask_retarget:
@@ -257,18 +259,20 @@ class SequenceIo(Node):
             return
         if now - self._param_at < PARAM_PERIOD_S or not self._get.service_is_ready():
             return
-        self._param_at = now
         self._ask_retarget = (
             self._mode is not None and now - self._retarget_at >= RETARGET_PERIOD_S
         )
         if self._ask_retarget:
             self._retarget_at = now
+        else:
+            self._param_at = now
         names = [RETARGET_PARAM] if self._ask_retarget else ["mode", "max_traj_velocity"]
         request = GetParameters.Request(names=names)
         self._get_future = self._get.call_async(request)
         self._get_deadline = now + PARAM_TIMEOUT_S
 
     def _take_params(self, response) -> None:
+        self._mode_at = self._param_at
         values = list(getattr(response, "values", []) or [])
         if len(values) != 2:
             # An undeclared name empties the whole answer: the controller is
@@ -341,7 +345,7 @@ class SequenceIo(Node):
         if result:
             # Known now, not at the next poll; an answer still on its way may
             # have been read before the set.
-            self._mode = mode
+            self._mode, self._mode_at = mode, time.monotonic()
             if self._get_future is not None:
                 self._get.remove_pending_request(self._get_future)
                 self._get_future = None

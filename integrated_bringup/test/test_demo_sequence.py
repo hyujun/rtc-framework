@@ -286,6 +286,7 @@ GOOD = Observation(
     goal_pubs=1,
     goal_matched=1,
     mode="tracking",
+    mode_age=0.0,
     cap=10.0,
     retarget=True,
 )
@@ -1564,6 +1565,22 @@ def test_without_damping_no_fault_reset_is_asked_for(answer, needle):
     out = _go(orch, io, 20.0)
     assert out.code == 1 and needle in out.reason and "no fault reset" in out.reason
     assert "fault_reset" not in io.events
+
+
+@pytest.mark.parametrize("mode,age", [("damping", 0.0), ("tracking", None), ("tracking", 60.0)])
+def test_a_hand_somebody_let_go_is_not_homed(mode, age):
+    """The run knew ``tracking`` from a read made before the hand was missed; a new
+    one says damping, or there is none."""
+    io = FaultIo(fault_reply=FAULT_OK)
+    orch = _running(io, fault_recovery=1)
+    _until_dwelling(orch, io)
+    io.stuck = True
+    while orch._recovery is None and orch.outcome is None:
+        _go(orch, io, 0.02)
+    io.obs = replace(io.obs, mode=mode, mode_age=age)
+    out = _go(orch, io, 5.0)
+    assert out.code == 1 and "no fault reset was asked for" in out.reason
+    assert set(io.events) == {"goal"}, "neither the hand nor the mode is touched"
 
 
 def test_ctrl_c_or_the_duration_during_a_recovery_finishes_it_first():

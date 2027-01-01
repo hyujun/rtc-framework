@@ -4,9 +4,13 @@ The hand driver's ``fault_reset`` service has the hand clear its motor driver
 errors and home by itself. For about 20 s it may be silent, and what it
 reports is not its pose. ``FaultRecovery`` takes the run through it:
 
-    DAMPING → RESET → RETURN → TRACKING → SEED → back
+    CONFIRM → DAMPING → RESET → RETURN → TRACKING → SEED → back
 
-The controller goes to ``mode`` damping first: its command then follows the
+A hand also stops following when somebody sets another ``mode`` to let it go,
+and the last read may be older than that. So the recovery starts only on a
+``mode`` tracking that was asked for after the hand was missed.
+
+The controller then goes to ``mode`` damping: its command then follows the
 measured pose and goals are refused, so nothing pulls the hand to where it was
 before. Once the driver says the hand has homed and a joint sample newer than
 that answer is in, ``mode`` tracking makes the controller start from the
@@ -23,6 +27,8 @@ from typing import Protocol
 from .readiness import DAMPING, TRACKING, Observation
 
 MODE_TIMEOUT_S = 1.0
+# Until a read of ``mode`` asked for after the miss is in: one period, one lost answer.
+CONFIRM_TIMEOUT_S = 3.0
 # The driver permits up to 60 s for completion, plus 2 s for telemetry,
 # rejoining and its reply slack. Leave 1 s for service delivery.
 ANSWER_TIMEOUT_S = 63.0
@@ -112,10 +118,8 @@ class FaultRecovery:
         self._reset_handle: object | None = None
         self._confirmed_mode: str | None = None
         self._mode_pending = False
-        self._state = self._damping
+        self._state = self._confirm
         self._since = now  # when the current state was entered
-        self._mode_handle = io.set_mode(DAMPING)
-        self._mode_pending = self._mode_handle is not None
 
     def mode_status(self) -> str:
         """Report only a confirmed mode when no mode change is outstanding."""
@@ -136,6 +140,22 @@ class FaultRecovery:
         self._mode_handle = self._reset_handle = None
 
     # ── States ───────────────────────────────────────────────────────────────
+
+    def _confirm(self, now: float, obs: Observation) -> str:
+        if obs.mode_age is None or now - obs.mode_age <= self._since:
+            if now - self._since <= CONFIRM_TIMEOUT_S:
+                return RECOVERING
+            return self._fail(
+                "the controller's mode could not be read — no fault reset was asked for"
+            )
+        if obs.mode != TRACKING:
+            return self._fail(
+                f"the controller is in mode '{obs.mode}', which this run did not set — "
+                "no fault reset was asked for"
+            )
+        self._mode_handle = self._io.set_mode(DAMPING)
+        self._mode_pending = self._mode_handle is not None
+        return self._go(self._damping, now)
 
     def _damping(self, now: float, obs: Observation) -> str:
         if problem := self._mode_set(DAMPING, now):

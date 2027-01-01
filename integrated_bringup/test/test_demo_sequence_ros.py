@@ -204,6 +204,15 @@ def test_the_servo_reset_is_the_drivers_service_and_its_answer_comes_back(io, ma
     assert calls == [1]
 
 
+def test_the_mode_age_covers_a_change_made_before_the_read(io, make_stack):
+    stack = make_stack()
+    assert _until(io, lambda o: o.mode == "tracking").mode == "tracking"
+    stack.ctrl.set_parameters([Parameter("mode", value="damping")])
+    changed = time.monotonic()
+    obs = _until(io, lambda o: o.mode_age is not None and o.now - o.mode_age > changed)
+    assert obs.now - obs.mode_age > changed and obs.mode == "damping"
+
+
 def test_a_fault_reset_is_asked_for_and_the_mode_is_known_as_soon_as_it_is_set(io, make_stack):
     stack = make_stack()
     assert _until(io, lambda o: o.mode == "tracking").mode == "tracking"
