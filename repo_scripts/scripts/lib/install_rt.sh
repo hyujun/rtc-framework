@@ -35,9 +35,7 @@ RT_SETUP_FAILURES=()
 #   2) info "Description..." → sudo bash <script> [args] 실행
 #   3) 성공 시 success + return 0, 실패/미존재 시 warn + RT_SETUP_FAILURES 기록 + return 1
 # 반환: 실제 상태 (0=성공, 1=실패). RT 구성 실패를 install 성공으로 숨기지 않는다.
-#   bare 호출자(setup_rt_kernel_params/setup_cpu_governor)는 `|| true` 로 set -e
-#   중단을 막되 실패는 RT_SETUP_FAILURES 에 남는다. `if run_setup_script` 호출자
-#   (irq/udp/nvidia)는 실패 시 reboot/persistence 안내를 올바르게 건너뛴다.
+#   호출자는 `|| true` 로 set -e 중단을 막되 실패는 RT_SETUP_FAILURES 에 남는다.
 run_setup_script() {
   local desc="$1"
   local basename="$2"
@@ -181,25 +179,16 @@ install_cset_tools() {
 # ── [RT] GRUB 커널 파라미터 + sysctl (NVIDIA 무관, robot + full) ──────────────
 # clocksource=tsc, nmi_watchdog=0, sched_rt_runtime_us=-1 등 RT 필수 설정.
 # NVIDIA 시스템은 setup_nvidia_rt.sh 의 연관 스크립트 단계에서도 setup_grub_rt.sh 를 부르지만,
-# "이미 존재" 로 건너뛰므로 중복 문제는 없다.
+# 이미 설정돼 있으면 건너뛰므로 중복 문제는 없다. Jetson 은 sysctl 만 적용된다.
 setup_rt_kernel_params() {
   # || true: bare 호출이라 set -e 중단을 막는다 (실패는 RT_SETUP_FAILURES 에 기록됨).
   run_setup_script "Configuring GRUB RT kernel parameters" "setup_grub_rt.sh" || true
 }
 
-# ── [방안 D] NIC IRQ affinity (robot + full) ────────────────────────────────
-# RT 코어를 NIC 인터럽트로부터 보호.
-# 모든 하드웨어 IRQ를 OS 코어로 제한한다.
-# CPU 레이아웃 계산은 setup_irq_affinity.sh 내부에서 rt_common.sh로 처리.
+# ── [방안 D] IRQ affinity (robot + full) ────────────────────────────────────
+# 모든 하드웨어 IRQ 를 OS 코어로 제한하고 rtc-irq-affinity.service 로 부팅마다 다시 적용한다.
 setup_irq_affinity() {
-  local script="${INSTALL_SCRIPT_DIR}/repo_scripts/scripts/setup_irq_affinity.sh"
-  if run_setup_script "Configuring NIC IRQ affinity" "setup_irq_affinity.sh"; then
-    # 추가 안내 (다른 wrapper와 달리 reboot persistence 안내가 필요)
-    if [[ -f "$script" ]]; then
-      warn "NOTE: IRQ affinity resets on reboot. To make permanent:"
-      warn "  run 'sudo $script' from a systemd oneshot service"
-    fi
-  fi
+  run_setup_script "Configuring IRQ affinity" "setup_irq_affinity.sh" || true
 }
 
 # ── [UDP/DDS] NIC & kernel network stack optimization (robot + full) ──────────
@@ -221,9 +210,7 @@ setup_nvidia_rt() {
   info "NVIDIA GPU detected — configuring RT-safe GPU settings..."
   info "  Includes: modprobe, GRUB, IRQ affinity, persistence, nouveau blacklist,"
   info "            X11 anti-tearing, compositor boost, DKMS RT build, CPU governor"
-  if run_setup_script "NVIDIA RT setup" "setup_nvidia_rt.sh"; then
-    warn "NOTE: A reboot is required for GRUB and X11 changes to take effect"
-  fi
+  run_setup_script "NVIDIA RT setup" "setup_nvidia_rt.sh" --no-reboot-prompt || true
 }
 
 # ── CPU Governor → performance (비-NVIDIA 시스템용) ───────────────────────────

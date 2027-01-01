@@ -26,6 +26,16 @@ cpuset 을 재설계해 arm 코어까지 보호하는 대신 **degraded 예외�
 
 빌드 중에도 코어가 묶이고, 재부팅 없이 풀 수 없고, non-RT lane 과 driver 까지 tickless 가 되기 때문이다. 격리는 런타임 `cset shield` 가 맡는다.
 
+## GRUB 을 drop-in 으로 쓰고 실패하면 되돌리는 이유
+
+`/etc/default/grub` 을 sed 로 고치면 사용자가 넣은 값과 섞여 무엇이 우리 것인지 알 수 없고, 되돌리려면 백업을 골라야 한다. drop-in 은 지우면 끝이다. drop-in 은 나중에 읽히므로 옛 방식으로 고쳐 둔 PC 에서도 같은 이름의 파라미터가 두 번 남지 않는다. 같은 이유로 옛 체크아웃의 스크립트로 돌아가려면 drop-in 을 먼저 지워야 한다.
+
+`update-grub` 은 `grub.d` 스크립트 하나가 실패해도 반쯤 쓴 `grub.cfg` 를 남길 수 있다. 부팅하지 않는 제어 PC 는 현장에서 고치기 어려우므로, 새 `grub.cfg` 에 지금 커널의 항목과 우리 값이 있는지 확인하고 아니면 이전 파일을 되돌린다.
+
+## IRQ 고정을 부팅 서비스로 두는 이유
+
+`/proc/irq/*/smp_affinity` 는 재부팅하면 초기화된다. 손으로 다시 실행하는 절차는 잊히고, 그 증상은 드문 jitter 라 원인을 찾기 어렵다. mask 는 코어 배치에서 계산한 값을 생성 시점에 박는다 — 부팅 스크립트가 저장소의 계산 코드에 기대면 체크아웃을 옮기거나 지웠을 때 조용히 깨진다. 대신 CPU 수가 달라지면 틀린 mask 를 쓰지 않고 실패한다. `default_smp_affinity` 를 함께 쓰는 것은 서비스가 돈 뒤에 생기는 IRQ (USB 어댑터 등) 때문이다.
+
 ## CycloneDDS 의 affinity 제약
 
 CycloneDDS 에는 CPU affinity 설정이 없어 (`<Threads>` 는 stack 과 scheduling 만 담는다, #164) DDS 스레드는 launch 의 `taskset` 이 고정한다.

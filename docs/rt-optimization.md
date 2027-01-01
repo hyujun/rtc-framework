@@ -104,9 +104,13 @@ sudo reboot
 cat /proc/cmdline    # nohz_full=... rcu_nocbs=... 가 보여야 한다
 ```
 
-스크립트가 `/etc/default/grub` 을 백업한 뒤 `nohz_full` · `rcu_nocbs` (RT 코어, SMT 면 형제 포함) 와 `processor.max_cstate=1` · `clocksource=tsc` · `nmi_watchdog=0` · `threadirqs` 등을 넣고 `update-grub` 을 돈다. `sched_rt_runtime_us=-1` sysctl 도 같이 영구 등록한다. 값은 코어 수에서 계산되므로 직접 편집하지 않는다.
+RT 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 에 쓰고 `update-grub` 을 돈다. `/etc/default/grub` 은 고치지 않고, 직접 넣은 다른 파라미터는 그대로 남는다. 같은 이름의 파라미터 (`nohz_full` 등) 는 이 파일의 값이 이긴다. 이 PC 에 들어갈 값은 `--help` 가 보여 준다. 코어 수에서 계산한 값이므로 직접 편집하지 않는다. `sched_rt_runtime_us=-1` sysctl 도 영구 등록한다.
 
-`isolcpus` 는 쓰지 않는다. 빌드 중에도 코어가 묶이고 재부팅 없이 풀 수 없어서, 대신 2.4 의 `cpu_shield` 로 런타임에 격리한다.
+- **실패하면** GRUB 설정을 실행 전으로 되돌리고 non-zero 로 끝난다. 원인을 고치고 다시 실행한다.
+- **되돌리기**: `sudo rm /etc/default/grub.d/zz-rtc-rt.cfg && sudo update-grub`, 재부팅.
+- **GRUB 이 없는 PC**: 넣어야 할 파라미터를 출력하고 non-zero 로 끝난다. 부트로더의 커널 명령줄에 직접 넣는다. Jetson 은 `/boot/extlinux/extlinux.conf` 의 `APPEND` 줄이고, 이때는 0 으로 끝난다.
+
+`isolcpus` 는 쓰지 않는다. 격리는 2.4 의 `cpu_shield` 로 런타임에 한다.
 
 ### 2.4 cpu_shield (런타임 격리)
 
@@ -125,7 +129,13 @@ sudo ./repo_scripts/scripts/setup_irq_affinity.sh          # NIC 자동 감지
 sudo ./repo_scripts/scripts/setup_irq_affinity.sh enp3s0   # NIC 지정
 ```
 
-하드웨어 IRQ 를 OS 코어로 모아 RT 코어를 인터럽트에서 보호한다. 어느 코어가 OS 코어인지는 스크립트가 계산해 마지막에 배치를 출력한다. 마스크를 직접 `/proc/irq/*/smp_affinity` 에 쓰지 않는다.
+하드웨어 IRQ 를 OS 코어로 모아 RT 코어를 인터럽트에서 보호한다. `rtc-irq-affinity.service` 를 등록해 부팅마다 다시 적용하므로 한 번만 실행하면 된다. 어느 코어가 OS 코어인지는 스크립트가 계산해 마지막에 배치를 출력한다. 마스크를 직접 `/proc/irq/*/smp_affinity` 에 쓰지 않는다.
+
+- NIC 이름은 결과를 확인할 인터페이스다. 없는 이름을 주면 아무것도 바꾸지 않고 끝난다.
+- 커널이 옮기지 못하게 하는 IRQ 가 몇 개 남을 수 있다. 스크립트가 번호를 알려 주며, 문제가 아니다.
+- `irqbalance` 가 켜져 있으면 끈다. 되돌리기: `sudo systemctl enable --now irqbalance.service`
+- 서비스 되돌리기: `sudo systemctl disable --now rtc-irq-affinity.service`, 재부팅.
+- CPU 구성을 바꾸면 (BIOS 의 SMT · 코어 수) 서비스가 실패한다. 스크립트를 다시 실행한다.
 
 ### 2.6 CPU governor
 
@@ -147,7 +157,12 @@ nvidia-smi
 dkms status nvidia    # 현재 커널에 installed
 ```
 
-스크립트는 사전 점검 · modprobe 설정 · IRQ affinity 서비스 · persistence mode · nouveau 블랙리스트 · DKMS 빌드 · 요약 순서로 진행하고, 끝에서 GRUB · 디스플레이 · CPU governor 스크립트를 이어 부른다. DKMS 빌드가 막히는 세 층과 우회는 [setup_nvidia_rt.sh](../repo_scripts/scripts/setup_nvidia_rt.sh) 의 DKMS 단계 주석이 갖는다.
+끝에서 GRUB · 화면 · CPU governor 스크립트를 이어 부른다.
+
+- **실패한 단계가 있으면** 나머지를 진행한 뒤 실패한 단계를 나열하고 non-zero 로 끝난다. 원인을 고치고 다시 실행한다.
+- **RT 커널로 부팅하기 전에도** 실행할 수 있다. 설치된 RT 커널 (헤더 포함) 중 가장 새것에 드라이버 모듈을 만든다. RT 커널이 아직 없으면 그 단계만 건너뛰므로 커널을 설치한 뒤 다시 실행한다.
+- 재부팅이 필요하면 이유를 알려 주고 지금 할지 묻는다. `--no-reboot-prompt` 를 주면 묻지 않는다.
+- Jetson 은 대상이 아니다. 아무것도 바꾸지 않고 끝난다.
 
 ## 3. 코어 배치
 

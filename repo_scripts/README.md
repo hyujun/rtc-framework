@@ -81,19 +81,19 @@ git clone <repo-url> src/rtc-framework
 
 ### 스크립트 목록
 
-RT 호스트 설정의 절차와 근거는 [docs/rt-optimization.md](../docs/rt-optimization.md) §2 가 갖는다. `setup_grub_rt.sh` · `setup_cpu_governor.sh` · `setup_nvidia_rt.sh` · `setup_display_rt.sh` 는 `--help` 를 받는다.
+RT 호스트 설정의 절차는 [docs/rt-optimization.md](../docs/rt-optimization.md) §2 가 갖는다. 아래 `setup_*` 는 모두 `--help` 를 받고, 인자가 틀리면 아무것도 바꾸지 않고 64, 단계가 실패하면 1 로 끝난다.
 
 **RT 호스트 설정 (1회, 전부 sudo)**
 
 | 스크립트 | 용도 |
 |---------|------|
 | `build_rt_kernel.sh` | PREEMPT_RT 커널 (6.12+) 빌드·설치. `--batch` · `--profile <auto·desktop·nuc>` · `--status` · `--force-step N` · `--with-nvidia`. [§2.2](../docs/rt-optimization.md#22-rt-커널) |
-| `setup_grub_rt.sh` | GRUB RT 파라미터의 단일 출처 (`nohz_full` 값은 `get_rt_cores_with_siblings()` 가 정한다. `isolcpus` 는 쓰지 않고 `cpu_shield.sh` 가 대체). [§2.3](../docs/rt-optimization.md#23-grub-옵션) |
-| `setup_irq_affinity.sh [NIC]` | 하드웨어 IRQ 를 OS 코어에 고정하고 RT 코어에 잔여 IRQ 가 없는지 검증. [§2.5](../docs/rt-optimization.md#25-irq-affinity) |
+| `setup_grub_rt.sh` | RT 커널 파라미터를 `/etc/default/grub.d/zz-rtc-rt.cfg` 로 설정. 실패하면 되돌린다. [§2.3](../docs/rt-optimization.md#23-grub-옵션) |
+| `setup_irq_affinity.sh [NIC]` | 하드웨어 IRQ 를 OS 코어에 고정 (`rtc-irq-affinity.service` 가 부팅마다 적용). `irqbalance` 를 끈다. [§2.5](../docs/rt-optimization.md#25-irq-affinity) |
 | `setup_udp_optimization.sh [NIC]` | 코얼레싱 · GRO/LRO/TSO/GSO 끔, 링 버퍼 1024, `rmem_max`/`wmem_max`=2GB, `rtc-udp-optimization.service` 로 재적용. CycloneDDS `SocketReceiveBufferSize` (8MB) 는 `rmem_max` 이하여야 한다 |
 | `setup_cpu_governor.sh` | governor 를 performance 로 (`cpu-governor-performance.service`). [§2.6](../docs/rt-optimization.md#26-cpu-governor) |
-| `setup_nvidia_rt.sh` | NVIDIA 와 RT 커널의 공존 (7단계). 마지막에 `setup_grub_rt.sh` · `setup_display_rt.sh` · `setup_cpu_governor.sh` 를 자동 호출. [§2.7](../docs/rt-optimization.md#27-nvidia-gpu-가-있을-때) |
-| `setup_display_rt.sh` | X11 안티 티어링 (`/etc/X11/xorg.conf.d/20-nvidia-antitear.conf`) + compositor renice -10 서비스. headless 에서도 설정 파일을 설치 |
+| `setup_nvidia_rt.sh` | NVIDIA 와 RT 커널의 공존. 마지막에 `setup_grub_rt.sh` · `setup_display_rt.sh` · `setup_cpu_governor.sh` 를 호출. `--no-reboot-prompt`. [§2.7](../docs/rt-optimization.md#27-nvidia-gpu-가-있을-때) |
+| `setup_display_rt.sh` | X11 안티 티어링 (NVIDIA GPU 가 있을 때, `/etc/X11/xorg.conf.d/20-nvidia-antitear.conf`) + compositor renice -10 서비스 |
 
 **CAN FD 호스트 (proto2 손, `udp_hand_driver`)**
 

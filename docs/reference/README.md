@@ -13,7 +13,7 @@
 | [architecture-rationale.md](architecture-rationale.md) | efforts lane · mpc tenant · launch profile · E-STOP · command type · 의존 엣지의 결정 근거 | [architecture.md](../../agent_docs/architecture.md) |
 | [design-principles-rationale.md](design-principles-rationale.md) | 설계 원칙별 근거와 판정 사례 | [design-principles.md](../../agent_docs/design-principles.md) |
 | [conventions-rationale.md](conventions-rationale.md) | 규약의 근거 (uncrustify 충돌, Tier 0 예외, closing keyword, merge method) | [conventions.md](../../agent_docs/conventions.md) |
-| [rt-setup-rationale.md](rt-setup-rationale.md) | RT 호스트 설정의 근거 — 전 tier RT 코어 집합 (#380) · CM cpuset 범위 · cset adopt fail-closed · degraded 격리 예외 (#343) · isolcpus 폐기 | [invariants.md](../../agent_docs/invariants.md#rt-host--runtime-preconditions) (RT-HOST-1~3) |
+| [rt-setup-rationale.md](rt-setup-rationale.md) | RT 호스트 설정의 근거 — 전 tier RT 코어 집합 (#380) · CM cpuset 범위 · cset adopt fail-closed · degraded 격리 예외 (#343) · isolcpus 폐기 · GRUB drop-in · IRQ 부팅 서비스 | [invariants.md](../../agent_docs/invariants.md#rt-host--runtime-preconditions) (RT-HOST-1~3) |
 | [build-rationale.md](build-rationale.md) | 빌드 기본값의 근거 — colcon 병렬도 · make job 수 · 메모리 상한과 OOM 판정 · 테스트 기본 OFF · 의존성 조달 | [repo_scripts/README.md](../../repo_scripts/README.md) (빌드 병렬도와 메모리) · [AGENTS.md](../../AGENTS.md) §9 |
 | [tracing-rationale.md](tracing-rationale.md) | tracing 계측의 근거 — cadence 지표 · span 이 없거나 따로 놓인 자리의 의도 · 계측 제외 | [testing-debug.md](../../agent_docs/testing-debug.md#tracing) |
 | [sim-rationale.md](sim-rationale.md) | rtc_mujoco_sim 의 결정 근거 — 동기 루프 · effort 정의 · contact wrench 부호 · 공 preset 의 출처 · lane 설계 | [rtc_mujoco_sim/README.md](../../rtc_mujoco_sim/README.md) |

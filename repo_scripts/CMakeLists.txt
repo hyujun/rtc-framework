@@ -92,6 +92,13 @@ if(BUILD_TESTING)
     TIMEOUT 60
     GENERATE_RESULT_FOR_RETURN_CODE_ZERO
   )
+  # Host setup scripts (GRUB / IRQ / UDP / governor / display / NVIDIA / MOK):
+  # fake root trees and stubs, so no root and nothing on the host changes.
+  ament_add_test(test_host_setup
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test_host_setup.sh
+    TIMEOUT 60
+    GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+  )
   # Stale-shield detection (issue #349 D14). Drives the pure comparison only —
   # cset is not installed on every dev box, so the mask *reader* is stubbed.
   ament_add_test(test_cpu_shield_mask

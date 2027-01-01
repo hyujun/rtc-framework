@@ -1,191 +1,114 @@
 #!/bin/bash
-# setup_udp_optimization.sh — Real-time UDP / ROS 2 NIC Optimization
+# setup_udp_optimization.sh — 실시간 UDP / ROS 2 (DDS) 용 NIC · 커널 네트워크 설정
 #
-# 실시간 UDP/ROS2(DDS) 통신을 위한 NIC 및 커널 네트워크 스택 최적화.
-# IRQ affinity와 함께 사용하면 ControlLoop() jitter를 최소화할 수 있습니다.
-#
-# 멱등성: 이미 적용된 설정은 건너뛰고, 변경이 필요한 경우에만 적용합니다.
+# 계약:
+#   - NIC 가 지원하지 않는 ethtool 기능은 경고다 (드라이버마다 다르다).
+#   - ethtool 이 없거나, sysctl 을 적용하지 못하거나, 재부팅 뒤에 남길 수 없으면 실패다.
+#   - 지정한 NIC 이름이 틀리면 아무것도 바꾸지 않고 실패한다. 유선 NIC 가 하나도 없는
+#     호스트는 sysctl 만 적용한다.
+#   - 인자 오류는 64.
 #
 # Usage:
 #   sudo ./setup_udp_optimization.sh           # NIC 자동 감지
 #   sudo ./setup_udp_optimization.sh enp1s0    # NIC 이름 명시
-#
-# 실행 시점: 부팅 후, ROS2 실행 전 (setup_irq_affinity.sh 이후 권장)
-#
 # 검증:
-#   ethtool -c <NIC>   # coalescing 설정 확인
-#   ethtool -k <NIC>   # offload 설정 확인
-#   sysctl net.core.rmem_max   # 커널 버퍼 크기 확인
+#   ethtool -c <NIC>           # rx-usecs 0
+#   ethtool -k <NIC>           # gro · lro · tso · gso off
+#   sysctl net.core.rmem_max   # 2147483647
+#
+# 테스트 훅: RTC_ETC_ROOT · RTC_SYSFS_ROOT (rt_common.sh enter_root_script)
 
 set -euo pipefail
 
-# ── 공통 라이브러리 로드 ────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/rt_common.sh
 source "${SCRIPT_DIR}/lib/rt_common.sh"
 make_logger "UDP-OPT"
 
-# ── Root check ────────────────────────────────────────────────────────────────
-require_root
-
-# ── Detect or use specified NIC ───────────────────────────────────────────────
-NIC="${1:-}"
-if [[ -z "$NIC" ]]; then
-  NIC=$(detect_physical_nic)
-  [[ -z "$NIC" ]] && fatal "No physical network interface found. Specify one: sudo $0 <NIC>"
-  warn "Auto-detected physical NIC: ${NIC}  (specify explicitly if wrong: sudo $0 <NIC>)"
-fi
-
-if ! ip link show "$NIC" &>/dev/null; then
-  fatal "Interface '${NIC}' not found. Check with: ip link show"
-fi
-
-echo ""
-info "Optimizing ${NIC} for Real-time UDP / ROS 2 (DDS)..."
-echo ""
-
-# ── ethtool 존재 확인 ─────────────────────────────────────────────────────────
-if ! command -v ethtool &>/dev/null; then
-  fatal "ethtool not found. Install with: sudo apt-get install -y ethtool"
-fi
-
-# ── Helper: best-effort ethtool (일부 NIC는 특정 설정을 지원하지 않을 수 있음) ──
-run_ethtool() {
-  if ethtool "$@" 2>/dev/null; then
-    return 0
-  else
-    warn "  ethtool $* — not supported by this NIC (skipping)"
-    return 0
-  fi
+show_help() {
+  echo "Usage: sudo $0 [NIC]"
+  echo ""
+  echo "NIC 의 interrupt coalescing 과 GRO/LRO/TSO/GSO 를 끄고 링 버퍼를 1024 로 맞춘다."
+  echo "소켓 버퍼 상한 (rmem_max · wmem_max) 을 2 GB 로 올린다."
+  echo "sysctl 은 /etc/sysctl.d/99-ros2-udp.conf, NIC 설정은 rtc-udp-optimization.service 로"
+  echo "재부팅 뒤에도 적용된다."
+  echo ""
+  echo "되돌리기:"
+  echo "  sudo systemctl disable --now rtc-udp-optimization.service"
+  echo "  sudo rm /etc/systemd/system/rtc-udp-optimization.service \\"
+  echo "          /usr/local/bin/rtc-udp-optimization.sh /etc/sysctl.d/99-ros2-udp.conf"
+  echo "  재부팅"
 }
 
-# ── 1. NIC Interrupt Coalescing 비활성화 ──────────────────────────────────────
-# 데이터가 찰 때까지 기다리지 않고 즉시 인터럽트를 발생시켜 지연 시간을 최소화합니다.
-section "Step 1: NIC Interrupt Coalescing..."
-COAL_CHANGED=0
-COAL_OUT=$(ethtool -c "$NIC" 2>/dev/null) || true
-CURRENT_RX_USECS=$(echo "$COAL_OUT" | grep "^rx-usecs:" | awk '{print $2}')
-CURRENT_ADAPTIVE_RX=$(echo "$COAL_OUT" | grep "^Adaptive RX:" | awk '{print $2}')
+parse_setup_args 1 show_help "$@"
+enter_root_script RTC_ETC_ROOT RTC_SYSFS_ROOT
+ETC="${RTC_ETC_ROOT:-}"
 
-if [[ "$CURRENT_RX_USECS" != "0" ]]; then
-  run_ethtool -C "$NIC" rx-usecs 0 tx-usecs 0
-  COAL_CHANGED=1
-fi
-if [[ "$CURRENT_ADAPTIVE_RX" != "off" ]]; then
-  run_ethtool -C "$NIC" adaptive-rx off adaptive-tx off
-  COAL_CHANGED=1
-fi
-
-if [[ "$COAL_CHANGED" -eq 1 ]]; then
-  info "  Interrupt coalescing: rx-usecs=0, tx-usecs=0, adaptive=off"
+NIC="${RT_POSITIONAL[0]:-}"
+if [[ -n "$NIC" ]]; then
+  [[ -e "${RTC_SYSFS_ROOT:-/sys}/class/net/${NIC}" ]] \
+    || fatal "인터페이스 '${NIC}' 가 없다 (ip link show 로 확인)"
 else
-  info "  Interrupt coalescing already optimal — skipped"
+  NIC="$(detect_physical_nic)"
+  [[ -z "$NIC" ]] || warn "유선 NIC 자동 감지: ${NIC} (틀리면 지정: sudo $0 <NIC>)"
 fi
 
-# ── 2. 오프로딩 기능 비활성화 ────────────────────────────────────────────────
-# 하드웨어가 패킷을 병합(Aggregation)하는 기능을 끄면 CPU 부하가 약간 늘지만
-# 지연 시간은 줄어듭니다 (DDS RTPS 소형 패킷에 유리).
-section "Step 2: NIC Offload Features..."
-OFFLOAD_CHANGED=0
-OFFLOAD_OUT=$(ethtool -k "$NIC" 2>/dev/null) || true
-for feature in generic-receive-offload large-receive-offload tcp-segmentation-offload generic-segmentation-offload; do
-  CURRENT=$(echo "$OFFLOAD_OUT" | grep "^${feature}:" | awk '{print $2}')
-  if [[ "$CURRENT" != "off" && -n "$CURRENT" ]]; then
-    OFFLOAD_CHANGED=1
-    break
-  fi
-done
-
-if [[ "$OFFLOAD_CHANGED" -eq 1 ]]; then
-  run_ethtool -K "$NIC" gro off lro off tso off gso off
-  info "  Offloads disabled: GRO, LRO, TSO, GSO"
-else
-  info "  Offloads already disabled — skipped"
-fi
-
-# ── 3. 링 버퍼 크기 조정 ──────────────────────────────────────────────────────
-# 너무 크면 지연 시간(버퍼링)이 늘고, 너무 작으면 패킷 유실이 발생합니다.
-# 1024는 RT/DDS 통신에서 균형 잡힌 값입니다.
-section "Step 3: Ring Buffer Size..."
-RING_CHANGED=0
-RING_OUT=$(ethtool -g "$NIC" 2>/dev/null) || true
-# "Current hardware settings:" 이후의 RX/TX 값을 확인
-CURRENT_RX_RING=$(echo "$RING_OUT" | awk '/Current hardware settings:/,0' | grep "^RX:" | head -1 | awk '{print $2}')
-if [[ -n "$CURRENT_RX_RING" && "$CURRENT_RX_RING" != "1024" ]]; then
-  run_ethtool -G "$NIC" rx 1024 tx 1024
-  RING_CHANGED=1
-fi
-
-if [[ "$RING_CHANGED" -eq 1 ]]; then
-  info "  Ring buffer: rx=1024, tx=1024"
-else
-  info "  Ring buffer already 1024 — skipped"
-fi
-
-# ── 4. 커널 네트워크 스택 최적화 (sysctl) ────────────────────────────────────
-# ROS 2 (DDS) 통신 시 대용량 데이터 전송 및 빠른 처리를 위한 설정.
-# rmem_max/wmem_max: DDS가 setsockopt으로 필요한 만큼 확보할 수 있도록 상한 확대.
-# rmem_default/wmem_default: Linux 기본값(212992) 유지 — 모든 소켓에 거대 버퍼 할당 방지.
-# 영구 적용: /etc/sysctl.d/99-ros2-udp.conf
-section "Step 4: Kernel Network Stack (sysctl)..."
-
-SYSCTL_CONF="/etc/sysctl.d/99-ros2-udp.conf"
+# ── 커널 네트워크 스택 ──────────────────────────────────────────────────────
+# *_max 만 올린다: DDS 가 setsockopt 으로 필요한 만큼 잡는다. *_default 를 올리면 모든
+# 소켓이 그 크기를 잡는다. netdev_max_backlog 는 burst 에서의 drop 을 막는다.
+section "sysctl"
+SYSCTL_CONF="${ETC}/etc/sysctl.d/99-ros2-udp.conf"
 SYSCTL_CONTENT="# ROS 2 / DDS Real-time UDP optimization
 # Generated by setup_udp_optimization.sh
 # Reference: https://docs.ros.org/en/jazzy/How-To-Guides/DDS-tuning.html
-
-# UDP socket receive/send buffer max: 2 GB (DDS가 setsockopt으로 필요한 만큼 확보)
-# default는 Linux 기본값(212992) 유지 — 모든 소켓에 거대 버퍼 할당 방지
 net.core.rmem_max     = 2147483647
 net.core.rmem_default = 212992
 net.core.wmem_max     = 2147483647
 net.core.wmem_default = 212992
-
-# Input packet queue depth — prevents drops under burst load
 net.core.netdev_max_backlog = 5000"
-
 if write_file_if_changed "$SYSCTL_CONF" "$SYSCTL_CONTENT"; then
-  info "  Config written to ${SYSCTL_CONF}"
-else
-  info "  ${SYSCTL_CONF} already up-to-date — skipped"
+  info "  ${SYSCTL_CONF} 작성"
+fi
+sysctl -p "$SYSCTL_CONF" >/dev/null || fatal "sysctl 을 적용하지 못했다: ${SYSCTL_CONF}"
+
+if [[ -z "$NIC" ]]; then
+  warn "유선 NIC 가 없다 — NIC 설정은 건너뛰고 sysctl 만 적용했다"
+  exit 0
 fi
 
-# 즉시 적용 (재부팅 없이) — conf 파일의 값과 일치하는 fallback
-sysctl -p "$SYSCTL_CONF" > /dev/null 2>&1 || {
-  sysctl -w net.core.rmem_max=2147483647     > /dev/null
-  sysctl -w net.core.rmem_default=212992     > /dev/null
-  sysctl -w net.core.wmem_max=2147483647     > /dev/null
-  sysctl -w net.core.wmem_default=212992     > /dev/null
-  sysctl -w net.core.netdev_max_backlog=5000 > /dev/null
-}
-
-info "  rmem_max / wmem_max = 2147483647 (2 GB)"
-info "  rmem_default / wmem_default = 212992 (Linux default)"
-info "  netdev_max_backlog  = 5000"
-
-# ── 5. systemd service for ethtool persistence ───────────────────────────────
-# ethtool 설정(coalescing, offload, ring buffer)은 재부팅 시 초기화되므로
-# systemd oneshot 서비스로 부팅 시 자동 재적용한다.
-section "Step 5: systemd persistence for ethtool settings..."
+# ── NIC ─────────────────────────────────────────────────────────────────────
+section "NIC ${NIC}"
+command -v ethtool >/dev/null || fatal "ethtool 이 없다. 설치: sudo apt-get install -y ethtool"
 
 ETHTOOL_SCRIPT="/usr/local/bin/rtc-udp-optimization.sh"
+# 지금과 부팅 때 같은 스크립트를 쓴다. 한 기능의 실패가 다음 기능을 막지 않는다.
 ETHTOOL_SCRIPT_CONTENT="#!/bin/bash
 # Re-apply ethtool settings for real-time UDP optimization
 # Generated by setup_udp_optimization.sh — do not edit manually
 NIC=\"${NIC}\"
-ethtool -C \"\$NIC\" rx-usecs 0 tx-usecs 0 2>/dev/null || true
-ethtool -C \"\$NIC\" adaptive-rx off adaptive-tx off 2>/dev/null || true
-ethtool -K \"\$NIC\" gro off lro off tso off gso off 2>/dev/null || true
-ethtool -G \"\$NIC\" rx 1024 tx 1024 2>/dev/null || true"
-
-if write_file_if_changed "$ETHTOOL_SCRIPT" "$ETHTOOL_SCRIPT_CONTENT"; then
-  chmod +x "$ETHTOOL_SCRIPT"
-  info "  Script written to ${ETHTOOL_SCRIPT}"
-else
-  info "  ${ETHTOOL_SCRIPT} already up-to-date — skipped"
+# One setting per call, so an unsupported one does not block the others.
+set_nic() {
+  ethtool \"\$1\" \"\$NIC\" \"\$2\" \"\$3\" >/dev/null 2>&1 \\
+    || echo \"rtc-udp-optimization: \$NIC kept \$2 (unsupported, or already \$3)\" >&2
+}
+# Interrupt at once instead of waiting for more frames.
+set_nic -C adaptive-rx off
+set_nic -C adaptive-tx off
+set_nic -C rx-usecs 0
+set_nic -C tx-usecs 0
+# Aggregation delays small RTPS packets.
+for feature in gro lro tso gso; do set_nic -K \"\$feature\" off; done
+# Long rings add latency, short ones drop packets.
+set_nic -G rx 1024
+set_nic -G tx 1024
+exit 0"
+mkdir -p "${ETC}/usr/local/bin" "${ETC}/etc/systemd/system"
+if write_file_if_changed "${ETC}${ETHTOOL_SCRIPT}" "$ETHTOOL_SCRIPT_CONTENT" false; then
+  info "  ${ETHTOOL_SCRIPT} 작성"
 fi
+chmod 0755 "${ETC}${ETHTOOL_SCRIPT}"
 
-ETHTOOL_SERVICE="/etc/systemd/system/rtc-udp-optimization.service"
+ETHTOOL_SERVICE="${ETC}/etc/systemd/system/rtc-udp-optimization.service"
 ETHTOOL_SERVICE_CONTENT="[Unit]
 Description=Re-apply ethtool settings for real-time UDP optimization
 After=network-online.target
@@ -198,33 +121,12 @@ RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target"
-
 if write_file_if_changed "$ETHTOOL_SERVICE" "$ETHTOOL_SERVICE_CONTENT"; then
-  info "  Service written to ${ETHTOOL_SERVICE}"
-else
-  info "  ${ETHTOOL_SERVICE} already up-to-date — skipped"
+  info "  ${ETHTOOL_SERVICE} 작성"
 fi
-
 systemctl daemon-reload
-systemctl enable rtc-udp-optimization.service 2>/dev/null || true
-info "  rtc-udp-optimization.service enabled (ethtool settings persist across reboots)"
+systemctl enable rtc-udp-optimization.service
 
-# ── 6. IRQ 친화성 안내 ────────────────────────────────────────────────────────
-# NIC IRQ affinity는 setup_irq_affinity.sh에서 별도 처리합니다.
-# install.sh에서 두 스크립트를 순서대로 실행하면 최대 효과를 얻을 수 있습니다.
-echo ""
-info "Note: NIC IRQ affinity is managed by setup_irq_affinity.sh (run separately)."
-info "      For best results, run both scripts together via install.sh."
-
-echo ""
-info "UDP optimization complete."
-info ""
-info "To verify settings:"
-info "  ethtool -c ${NIC}        # coalescing (rx-usecs should be 0)"
-info "  ethtool -k ${NIC}        # offloads   (gro, lro, tso, gso should be off)"
-info "  ethtool -g ${NIC}        # ring buffer (rx/tx should be 1024)"
-info "  sysctl net.core.rmem_max # should be 2147483647"
-info ""
-info "Settings persist across reboots:"
-info "  sysctl: ${SYSCTL_CONF}"
-info "  ethtool: rtc-udp-optimization.service (systemd oneshot)"
+bash "${ETC}${ETHTOOL_SCRIPT}"
+success "완료: ${NIC} (rtc-udp-optimization.service 가 부팅마다 다시 적용한다)"
+info "확인: ethtool -c ${NIC} · ethtool -k ${NIC} · sysctl net.core.rmem_max"

@@ -14,6 +14,8 @@
 #   compute_expected_isolated — isolcpus 기대값 계산
 #   is_jetson · has_nvidia_display — 데스크톱 NVIDIA 절차의 대상인지
 #   require_root              — root 권한 확인
+#   parse_setup_args · usage_error · enter_root_script — setup 스크립트의 인자 검사와 진입점
+#   rt_grub_params · rt_grub_params_missing — GRUB RT 파라미터 목록 (SSoT) 과 비교
 #   write_file_if_changed     — 멱등 atomic 파일 쓰기 (mktemp + mv, mode 보존)
 #   with_temporary_disable    — postinst hook 일시 비활성화 (trap EXIT 복원)
 #   auto_release_cpu_shield   — 빌드 전 CPU shield 자동 해제
@@ -217,29 +219,21 @@ get_physical_cores() {
 }
 
 # ── Physical NIC auto-detection ─────────────────────────────────────────────
-# /sys/class/net/<iface>/device 심볼릭 링크는 물리 NIC에만 존재한다.
-# 가상 인터페이스(docker0, veth*, br-* 등)를 자동으로 제외한다.
-# UP 상태 NIC를 우선 반환, 없으면 첫 번째 물리 NIC를 반환한다.
+# 물리 유선 Ethernet: device 링크가 있고 (가상 인터페이스 제외), type 이 1
+# (ARPHRD_ETHER — can0 은 280) 이고, 무선이 아니다.
+# UP 상태 NIC를 우선 반환, 없으면 첫 번째 것, 하나도 없으면 아무것도 쓰지 않는다.
 detect_physical_nic() {
-  local iface
-  # 1차: UP 상태 물리 NIC
-  for iface in /sys/class/net/*/; do
-    iface=$(basename "$iface")
-    [[ "$iface" == "lo" ]] && continue
-    [[ -e "/sys/class/net/${iface}/device" ]] || continue
-    if ip link show "$iface" 2>/dev/null | grep -q 'state UP'; then
-      echo "$iface"
-      return
+  local dir first=""
+  for dir in "${RTC_SYSFS_ROOT:-/sys}"/class/net/*/; do
+    [[ -e "${dir}device" && ! -e "${dir}wireless" && ! -e "${dir}phy80211" ]] || continue
+    [[ "$(cat "${dir}type" 2>/dev/null)" == 1 ]] || continue
+    if [[ "$(cat "${dir}operstate" 2>/dev/null)" == up ]]; then
+      basename "$dir"
+      return 0
     fi
+    [[ -n "$first" ]] || first="$(basename "$dir")"
   done
-  # 2차: 아무 물리 NIC
-  for iface in /sys/class/net/*/; do
-    iface=$(basename "$iface")
-    [[ "$iface" == "lo" ]] && continue
-    [[ -e "/sys/class/net/${iface}/device" ]] || continue
-    echo "$iface"
-    return
-  done
+  [[ -z "$first" ]] || echo "$first"
 }
 
 # ── NVIDIA / Jetson 판정 ────────────────────────────────────────────────────
@@ -260,8 +254,77 @@ has_nvidia_display() {
 # ── Root privilege check ────────────────────────────────────────────────────
 require_root() {
   if [[ "$EUID" -ne 0 ]]; then
-    fatal "Root privileges required. Run: sudo $0 ${*}"
+    fatal "Root privileges required. Run: sudo $0"
   fi
+}
+
+# ── Host-setup script preamble ──────────────────────────────────────────────
+# 인자 오류는 64 (EX_USAGE) 다. 단계 실패 (1) 와 구분되고, 아무것도 바꾸기 전에 난다.
+usage_error() {
+  echo -e "${RED}[${_RT_LOG_PREFIX:-RT}]${NC} $* (--help 로 사용법 확인)" >&2
+  exit 64
+}
+
+# 옵션이 없는 setup 스크립트의 인자 검사. root 확인보다 먼저 부른다.
+#   $1 = 허용하는 위치 인자 수, $2 = 도움말 함수, 나머지 = 스크립트 인자
+# 위치 인자는 RT_POSITIONAL 에 남는다.
+parse_setup_args() {
+  local max="$1" help_fn="$2"; shift 2
+  RT_POSITIONAL=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) "$help_fn"; exit 0 ;;
+      -*) usage_error "알 수 없는 옵션: $1" ;;
+      *) RT_POSITIONAL+=("$1") ;;
+    esac
+    shift
+  done
+  if (( ${#RT_POSITIONAL[@]} > max )); then
+    usage_error "알 수 없는 인자: ${RT_POSITIONAL[$max]}"
+  fi
+}
+
+# root 로 시스템을 바꾸는 스크립트의 진입점. 인자 = 이 스크립트가 쓰는 fake-root 변수
+# (RTC_ETC_ROOT · RTC_PROC_ROOT · RTC_SYSFS_ROOT · RTC_BOOT_ROOT).
+#   하나도 없으면 실제 시스템이다: root 를 요구하고 PATH 를 고정한다.
+#   하나라도 있으면 테스트다: 전부 있어야 한다 — 빠진 쪽은 실제 시스템에 쓰게 된다.
+enter_root_script() {
+  local v any=0 missing=""
+  for v in "$@"; do
+    if [[ -n "${!v:-}" ]]; then any=1; else missing+=" $v"; fi
+  done
+  if (( any == 0 )); then
+    require_root
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  elif [[ -n "$missing" ]]; then
+    fatal "fake root 가 일부만 설정됐다 — 빠진 변수:${missing}"
+  fi
+}
+
+# ── GRUB RT 파라미터 (SSoT) ─────────────────────────────────────────────────
+# 한 줄에 하나: name=value 또는 flag. setup_grub_rt.sh 가 쓰고, setup_nvidia_rt.sh 와
+# check_rt_setup.sh 가 같은 목록으로 확인한다. isolcpus 는 목록에 없다 — 격리는
+# cpu_shield.sh 가 런타임에 한다.
+# nohz_full · rcu_nocbs 는 SCHED_FIFO 스레드가 도는 코어와 그 SMT 시블링뿐이다
+# (nrt · driver 는 CFS 라 제외; 시블링의 tick 은 RT 코어의 캐시를 무효화한다).
+#   processor.max_cstate=1          깊은 C-state 의 wake-up latency 제거
+#   clocksource=tsc · tsc=reliable  TSC 고정 (HPET fallback 방지)
+#   nmi_watchdog=0                  RT 코어의 주기적 NMI 제거
+#   threadirqs · nosoftlockup       IRQ 스레드화, RT 스레드 장시간 점유 경고 끔
+rt_grub_params() {
+  local rt_cores
+  rt_cores=$(get_rt_cores_with_siblings)
+  printf '%s\n' "nohz_full=${rt_cores}" "rcu_nocbs=${rt_cores}" \
+    "processor.max_cstate=1" "clocksource=tsc" "tsc=reliable" "nmi_watchdog=0" \
+    "threadirqs" "nosoftlockup"
+}
+
+# rt_grub_params 중 커널 명령줄 $1 (문자열) 에 없는 것을 한 줄에 하나씩.
+rt_grub_params_missing() {
+  local cmdline=" $1 " p
+  while IFS= read -r p; do
+    [[ "$cmdline" == *" $p "* ]] || echo "$p"
+  done < <(rt_grub_params)
 }
 
 # ── Idempotent atomic file write ────────────────────────────────────────────

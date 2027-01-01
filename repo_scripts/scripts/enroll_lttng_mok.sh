@@ -47,6 +47,15 @@ warn()    { echo -e "${YELLOW}[mok WARN]${NC} $*"; }
 err()     { echo -e "${RED}[mok ERROR]${NC} $*" >&2; }
 success() { echo -e "${GREEN}[mok OK]${NC} $*"; }
 
+# Arguments: none. A usage error exits 64 before anything runs.
+case "${1:-}" in
+  "") ;;
+  -h|--help)
+    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+    exit 0 ;;
+  *) err "unknown argument: $1 (see --help)"; exit 64 ;;
+esac
+
 KEY_DIR="/var/lib/shim-signed/mok"
 KEY_PRIV="${KEY_DIR}/MOK.priv"
 KEY_CERT="${KEY_DIR}/MOK.der"
@@ -77,12 +86,12 @@ fi
 info "$sb_state"
 
 # Confirm the DKMS package is at least installed.
-if ! dkms status 2>&1 | grep -q "^lttng-modules"; then
+if ! dkms_line="$(dkms status 2>/dev/null | grep "^lttng-modules")"; then
   err "lttng-modules DKMS package not installed."
   err "  Run: ./install.sh --tracing  (or: sudo apt install lttng-modules-dkms)"
   exit 1
 fi
-info "DKMS package: $(dkms status | grep lttng-modules | head -1)"
+info "DKMS package: ${dkms_line%%$'\n'*}"
 
 # ── Step 1: generate MOK key pair if missing ─────────────────────────────────
 if [[ -f "$KEY_PRIV" && -f "$KEY_CERT" ]]; then
@@ -100,8 +109,8 @@ fi
 
 # ── Step 2: tell DKMS to sign with this key ──────────────────────────────────
 if [[ -f "$FRAMEWORK" ]] \
-   && grep -q "^mok_signing_key=$KEY_PRIV" "$FRAMEWORK" \
-   && grep -q "^mok_certificate=$KEY_CERT"  "$FRAMEWORK"; then
+   && grep -qxF "mok_signing_key=\"$KEY_PRIV\"" "$FRAMEWORK" \
+   && grep -qxF "mok_certificate=\"$KEY_CERT\"" "$FRAMEWORK"; then
   success "DKMS already configured to sign with this MOK key"
 else
   info "Writing DKMS sign config → $FRAMEWORK"
@@ -110,29 +119,30 @@ else
 # so Secure Boot will accept them.
 mok_signing_key="$KEY_PRIV"
 mok_certificate="$KEY_CERT"
-sign_tool="/usr/lib/linux-kbuild-$(uname -r | sed 's/-[^-]*$//')/scripts/sign-file"
 EOF
   success "DKMS framework configured"
 fi
 
 # ── Step 3: rebuild lttng-modules so the .ko gets re-signed ──────────────────
 info "Rebuilding lttng-modules against kernel ${KERNEL_RELEASE} (will sign on success)..."
-if sudo dkms autoinstall -k "$KERNEL_RELEASE" 2>&1 | tee /tmp/lttng-dkms-rebuild.log | tail -20; then
-  if grep -q "Signing module" /tmp/lttng-dkms-rebuild.log; then
+DKMS_LOG="$(mktemp --suffix=.lttng-dkms.log)"
+if sudo dkms autoinstall -k "$KERNEL_RELEASE" 2>&1 | tee "$DKMS_LOG" | tail -20; then
+  if grep -q "Signing module" "$DKMS_LOG"; then
     success "Module rebuilt and signed"
   else
     warn "Rebuild completed but no 'Signing module' line in DKMS output."
-    warn "Check /tmp/lttng-dkms-rebuild.log — the sign step may have been skipped."
+    warn "Check $DKMS_LOG — the sign step may have been skipped."
   fi
 else
-  err "DKMS rebuild failed — see /tmp/lttng-dkms-rebuild.log"
+  err "DKMS rebuild failed — see $DKMS_LOG"
   exit 1
 fi
 
 # ── Step 4: enrol the public key in firmware (mokutil import) ────────────────
-# mokutil --test-key returns 0 if the key is already enrolled in MokList /
-# .platform. Skip the password prompt if so.
-if sudo mokutil --test-key "$KEY_CERT" 2>&1 | grep -q "already enrolled"; then
+# Skip the password prompt if the key is already enrolled. Judge by the text:
+# the exit code of --test-key differs between mokutil versions.
+key_state="$(sudo mokutil --test-key "$KEY_CERT" 2>&1 || true)"
+if [[ "$key_state" == *"already enrolled"* ]]; then
   success "MOK already enrolled in firmware — nothing more to do."
   echo ""
   info "Try now:"

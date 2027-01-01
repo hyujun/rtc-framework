@@ -1,239 +1,110 @@
 #!/bin/bash
-# setup_display_rt.sh — RT 커널 환경의 디스플레이/GUI 설정
+# setup_display_rt.sh — RT 커널에서의 화면 설정: NVIDIA X11 tearing 방지, compositor 우선순위
 #
-# X11 anti-tearing (NVIDIA) 과 compositor 우선순위 부스트.
-# NVIDIA GPU가 아닌 환경에서도 compositor 우선순위 부스트는 유효하다.
-#
-# 대상: Ubuntu 24.04, PREEMPT_RT 커널, X11 또는 Wayland 환경
-# 제어 루프: 500Hz (2ms period), 목표 max jitter: < 200μs
+# 계약:
+#   - /etc/X11/xorg.conf.d/20-nvidia-antitear.conf 는 데스크톱 NVIDIA GPU 가 있을 때만 쓰고,
+#     이 파일에 없는 Device · Monitor 를 참조하지 않는다 (X 가 시작하지 못한다).
+#   - compositor 부스트는 GPU 와 무관하다. 지금 적용하지 못한 것은 경고, 서비스 등록 실패는
+#     실패다.
+#   - 인자 오류는 64.
 #
 # Usage:
-#   sudo ./setup_display_rt.sh          # 전체 설정 적용
-#   sudo ./setup_display_rt.sh --help   # 도움말
-#
-# 실행 시점: RT 커널 부팅 후, ROS2 실행 전 (1회 설정)
+#   sudo ./setup_display_rt.sh
 # 검증:
-#   cat /etc/X11/xorg.conf.d/20-nvidia-antitear.conf  # X11 anti-tearing
-#   systemctl status rt-compositor-boost               # compositor 부스트 서비스
+#   systemctl status rt-compositor-boost
+#
+# 테스트 훅: RTC_ETC_ROOT · RTC_PROC_ROOT (rt_common.sh enter_root_script)
 
 set -euo pipefail
 
-# ── 공통 라이브러리 로드 ────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/rt_common.sh
 source "${SCRIPT_DIR}/lib/rt_common.sh"
 make_logger "DISPLAY-RT"
 
-# ── Root 권한 확인 ──────────────────────────────────────────────────────────
-require_root "$@"
-
-# ── Help ────────────────────────────────────────────────────────────────────
-if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  echo ""
-  echo -e "${BOLD}setup_display_rt.sh — RT 커널 환경 디스플레이/GUI 설정${NC}"
-  echo ""
+show_help() {
   echo "Usage: sudo $0"
   echo ""
-  echo "수행 작업:"
-  echo "  1. X11 화면 티어링 방지 (ForceFullCompositionPipeline)"
-  echo "     - /etc/X11/xorg.conf.d/20-nvidia-antitear.conf 생성"
-  echo "     - MetaModes, TripleBuffer, AllowIndirectGLXProtocol 설정"
-  echo "  2. Compositor 우선순위 부스트 서비스"
-  echo "     - Xorg, Xwayland, gnome-shell, kwin 프로세스 renice -10"
-  echo "     - systemd 서비스로 부팅 시 자동 적용"
+  echo "  1. NVIDIA GPU 가 있으면 X11 tearing 방지 (ForceFullCompositionPipeline)"
+  echo "     /etc/X11/xorg.conf.d/20-nvidia-antitear.conf. Wayland 에서는 적용되지 않는다."
+  echo "  2. Xorg · Xwayland · gnome-shell · kwin 을 nice -10 으로 올린다"
+  echo "     (rt-compositor-boost.service 가 부팅마다 적용)"
   echo ""
-  echo "참고:"
-  echo "  - Wayland 환경에서는 XWayland 창에만 anti-tearing 적용"
-  echo "  - headless 환경에서도 설정 파일은 설치 (GUI 시작 시 적용)"
-  echo ""
-  exit 0
-fi
+  echo "되돌리기:"
+  echo "  sudo rm /etc/X11/xorg.conf.d/20-nvidia-antitear.conf"
+  echo "  sudo systemctl disable --now rt-compositor-boost.service"
+  echo "  재부팅"
+}
 
-# ── Banner ──────────────────────────────────────────────────────────────────
-echo ""
-echo -e "${BOLD}${CYAN}╔═══════════════════════════════════════════════════════════╗${NC}"
-echo -e "${BOLD}${CYAN}║     Display / GUI Settings for RT Kernel Environment      ║${NC}"
-echo -e "${BOLD}${CYAN}║     Anti-Tearing + Compositor Priority Boost              ║${NC}"
-echo -e "${BOLD}${CYAN}╚═══════════════════════════════════════════════════════════╝${NC}"
-echo ""
+parse_setup_args 0 show_help "$@"
+enter_root_script RTC_ETC_ROOT RTC_PROC_ROOT
+ETC="${RTC_ETC_ROOT:-}"
 
-# ── 디스플레이 서버 감지 ────────────────────────────────────────────────────
-# Wayland, X11, headless 중 하나로 분류한다.
-# headless 환경에서도 설정 파일은 설치하여 재부팅 후 GUI 시작 시 적용되도록 한다.
-DISPLAY_SERVER="unknown"
-if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
-  DISPLAY_SERVER="wayland"
-elif [[ -n "${DISPLAY:-}" ]]; then
-  DISPLAY_SERVER="x11"
+# ── X11 tearing 방지 ────────────────────────────────────────────────────────
+# nvidia-drm modeset=1 은 KMS 만 켠다 — tearing 은 ForceFullCompositionPipeline 이 막는다.
+# OutputClass 는 nvidia-drm 으로 잡힌 GPU 가 있을 때만 걸리고 Device 를 정의하지 않아도 된다.
+section "X11 tearing 방지"
+XORG_CONF="${ETC}/etc/X11/xorg.conf.d/20-nvidia-antitear.conf"
+if ! has_nvidia_display; then
+  info "데스크톱 NVIDIA GPU 가 없다 — 건너뛴다"
 else
-  DISPLAY_SERVER="headless"
-fi
-info "디스플레이 서버: ${DISPLAY_SERVER}"
-
-# ══════════════════════════════════════════════════════════════════════════════
-# [1/2] X11 Anti-Tearing Configuration (ForceFullCompositionPipeline)
-# ══════════════════════════════════════════════════════════════════════════════
-echo ""
-echo -e "${BOLD}━━━ [1/2] X11 화면 티어링 방지 ━━━${NC}"
-echo ""
-
-# ForceFullCompositionPipeline은 NVIDIA 독점 드라이버의 vsync 기반 티어링 방지 기능.
-# nvidia-drm modeset=1만으로는 KMS만 활성화될 뿐, 실제 티어링은 해결되지 않는다.
-# Wayland 환경에서도 XWayland fallback 시 유효하므로, X11 설정 파일은 항상 설치한다.
-XORG_CONF_DIR="/etc/X11/xorg.conf.d"
-XORG_CONF="${XORG_CONF_DIR}/20-nvidia-antitear.conf"
-
-# nvidia-settings에서 현재 연결된 디스플레이 이름 감지
-DISPLAY_NAME=""
-if command -v nvidia-settings &>/dev/null && [[ "$DISPLAY_SERVER" != "headless" ]]; then
-  DISPLAY_NAME=$(nvidia-settings -q CurrentMetaMode -t 2>/dev/null \
-    | grep -oP '^[A-Za-z]+-[0-9]+' | head -1 || true)
-fi
-
-# 디스플레이 이름 감지 결과에 따라 MetaMode 값 결정
-if [[ -n "$DISPLAY_NAME" ]]; then
-  METAMODE_VALUE="${DISPLAY_NAME}: nvidia-auto-select +0+0 {ForceFullCompositionPipeline=On}"
-  info "감지된 디스플레이: ${DISPLAY_NAME}"
-else
-  METAMODE_VALUE="nvidia-auto-select +0+0 {ForceFullCompositionPipeline=On}"
-  info "디스플레이 이름 미감지 — 범용 MetaMode 사용"
-fi
-
-# xorg.conf.d 설정 파일 내용 생성
+  mkdir -p "$(dirname "$XORG_CONF")"
+  if write_file_if_changed "$XORG_CONF" "# Generated by setup_display_rt.sh
 # ForceFullCompositionPipeline: GPU 측 vsync 강제 (compositor 무관)
-# TripleBuffer: 프레임 드롭 방지 (vsync 활성화 시 성능 보완)
-XORG_CONTENT="# NVIDIA 화면 티어링 방지 설정
-# Generated by setup_display_rt.sh
-#
-# ForceFullCompositionPipeline: GPU 측 vsync 강제 (compositor 무관)
-# TripleBuffer: 프레임 드롭 방지 (vsync 활성화 시 성능 보완)
-Section \"Screen\"
-    Identifier     \"Screen0\"
-    Device         \"Device0\"
-    Monitor        \"Monitor0\"
-    Option         \"MetaModes\" \"${METAMODE_VALUE}\"
+# TripleBuffer: vsync 를 켰을 때의 프레임 드롭 방지
+Section \"OutputClass\"
+    Identifier     \"rtc-nvidia-antitear\"
+    MatchDriver    \"nvidia-drm\"
+    Driver         \"nvidia\"
+    Option         \"MetaModes\" \"nvidia-auto-select +0+0 {ForceFullCompositionPipeline=On}\"
     Option         \"TripleBuffer\" \"On\"
     Option         \"AllowIndirectGLXProtocol\" \"off\"
-EndSection"
-
-# NVIDIA 전용 스니펫이다 (Device0/Monitor0/MetaModes 참조). NVIDIA GPU 가 없는
-# 머신(Intel/AMD/headless)에 무조건 설치하면 정의 안 된 Device 를 참조해 X 시작을
-# 깨뜨릴 수 있으므로 GPU 감지로 가드한다. compositor 우선순위 부스트(아래)는 GPU
-# 무관하게 계속 적용된다.
-if ! has_nvidia_display; then
-  info "NVIDIA GPU 미감지 — NVIDIA 전용 anti-tearing xorg 스니펫(${XORG_CONF}) 설치를 건너뜁니다"
-else
-  mkdir -p "$XORG_CONF_DIR"
-  if write_file_if_changed "$XORG_CONF" "$XORG_CONTENT"; then
-    success "X11 anti-tearing 설정 완료: ${XORG_CONF}"
+EndSection"; then
+    success "${XORG_CONF} 작성 (X 를 다시 시작하면 적용된다)"
   else
-    info "이미 동일한 X11 설정이 존재합니다 — 건너뜀"
+    info "이미 설정돼 있다"
   fi
 fi
 
-# Wayland 환경 경고: 순수 Wayland 앱에는 적용되지 않음
-if [[ "$DISPLAY_SERVER" == "wayland" ]]; then
-  info "Wayland 환경 감지 — XWayland 창에만 적용됩니다"
-  info "순수 Wayland 앱의 티어링은 compositor(Mutter/KWin) 설정을 확인하세요"
-  warn "Wayland 환경 — ForceFullCompositionPipeline은 XWayland에만 적용"
+# ── compositor 부스트 ───────────────────────────────────────────────────────
+# SCHED_FIFO 스레드가 CPU 를 잡으면 SCHED_OTHER 인 compositor 가 밀려 화면이 끊긴다.
+# nice 만 낮춘다 — SCHED_FIFO 로 올리면 제어 루프와 경쟁한다.
+section "compositor 우선순위"
+BOOST_SCRIPT="/usr/local/bin/rt-compositor-boost.sh"
+read -r -d '' BOOST_CONTENT <<'SCRIPT' || true
+#!/bin/bash
+# Generated by setup_display_rt.sh — do not edit.
+# Keeps the compositor ahead of other normal-priority processes.
+boosted=0
+for pid in $(pgrep -x 'Xorg|Xwayland'; pgrep -f 'gnome-shell|kwin'); do
+  renice -n -10 -p "$pid" >/dev/null 2>&1 && boosted=$((boosted + 1))
+done
+echo "rt-compositor-boost: $boosted display processes at nice -10"
+SCRIPT
+mkdir -p "${ETC}/usr/local/bin" "${ETC}/etc/systemd/system"
+if write_file_if_changed "${ETC}${BOOST_SCRIPT}" "$BOOST_CONTENT" false; then
+  info "  ${BOOST_SCRIPT} 작성"
 fi
+chmod 0755 "${ETC}${BOOST_SCRIPT}"
 
-echo ""
-
-# ══════════════════════════════════════════════════════════════════════════════
-# [2/2] Compositor Priority Boost for RT Environment
-# ══════════════════════════════════════════════════════════════════════════════
-echo -e "${BOLD}━━━ [2/2] Compositor 우선순위 부스트 ━━━${NC}"
-echo ""
-
-# RT 커널에서 SCHED_FIFO 스레드(제어 루프)가 SCHED_OTHER(compositor)를 완전히 선점하면
-# 화면 갱신이 밀려서 끊김이 발생한다.
-# compositor의 nice 값을 낮춰(우선순위 높임) SCHED_OTHER 내에서 최우선으로 실행되게 한다.
-# 주의: SCHED_FIFO로 올리면 RT 제어 루프와 경쟁하므로 nice 조정만 수행.
-COMPOSITOR_SERVICE="/etc/systemd/system/rt-compositor-boost.service"
-COMPOSITOR_SCRIPT="/usr/local/bin/rt-compositor-boost.sh"
-
-# ── compositor 부스트 스크립트 생성 ──────────────────────────────────────────
-# Xorg, Xwayland, gnome-shell, kwin 프로세스를 찾아 renice -10 적용
-COMPOSITOR_SCRIPT_CONTENT='#!/bin/bash
-# rt-compositor-boost.sh — RT 환경에서 compositor/Xorg 우선순위 부스트
-# Generated by setup_display_rt.sh
-#
-# RT 스레드(SCHED_FIFO)에 의해 디스플레이 compositor가 기아 상태에 빠지는 것을 방지.
-# SCHED_OTHER 내에서 nice -10으로 우선순위를 높인다.
-set -euo pipefail
-
-BOOSTED=0
-
-# Xorg / Xwayland
-for proc_name in Xorg Xwayland; do
-  for pid in $(pgrep -x "$proc_name" 2>/dev/null || true); do
-    renice -n -10 -p "$pid" 2>/dev/null && ((BOOSTED++)) || true
-  done
-done
-
-# GNOME compositor (mutter)
-for pid in $(pgrep -f "gnome-shell" 2>/dev/null || true); do
-  renice -n -10 -p "$pid" 2>/dev/null && ((BOOSTED++)) || true
-done
-
-# KDE compositor (kwin)
-for pid in $(pgrep -f "kwin" 2>/dev/null || true); do
-  renice -n -10 -p "$pid" 2>/dev/null && ((BOOSTED++)) || true
-done
-
-echo "rt-compositor-boost: boosted ${BOOSTED} display processes (nice -10)"'
-
-# ── systemd 서비스 유닛 내용 ────────────────────────────────────────────────
-# display-manager.service 및 graphical.target 이후에 실행되도록 의존성 설정.
-# ExecStartPre=/bin/sleep 5 — 디스플레이 매니저가 완전히 시작된 후 실행.
-COMPOSITOR_SERVICE_CONTENT="[Unit]
+BOOST_SERVICE="${ETC}/etc/systemd/system/rt-compositor-boost.service"
+if write_file_if_changed "$BOOST_SERVICE" "[Unit]
 Description=Boost compositor/Xorg priority for RT kernel display stability
 After=display-manager.service
 After=graphical.target
 
 [Service]
 Type=oneshot
-ExecStart=${COMPOSITOR_SCRIPT}
-RemainAfterExit=yes
 # 디스플레이 매니저가 완전히 시작된 후 실행
 ExecStartPre=/bin/sleep 5
+ExecStart=${BOOST_SCRIPT}
+RemainAfterExit=yes
 
 [Install]
-WantedBy=graphical.target"
-
-# ── 스크립트 설치 (멱등) ────────────────────────────────────────────────────
-if write_file_if_changed "$COMPOSITOR_SCRIPT" "$COMPOSITOR_SCRIPT_CONTENT" false; then
-  chmod +x "$COMPOSITOR_SCRIPT"
-  success "Compositor 부스트 스크립트: ${COMPOSITOR_SCRIPT}"
-else
-  info "Compositor 부스트 스크립트 이미 동일 — 건너뜀"
+WantedBy=graphical.target"; then
+  info "  ${BOOST_SERVICE} 작성"
 fi
-
-# ── 서비스 설치 (멱등) ──────────────────────────────────────────────────────
-if write_file_if_changed "$COMPOSITOR_SERVICE" "$COMPOSITOR_SERVICE_CONTENT"; then
-  systemctl daemon-reload
-  systemctl enable rt-compositor-boost.service 2>/dev/null || true
-  success "Compositor 부스트 서비스: ${COMPOSITOR_SERVICE}"
-else
-  info "서비스가 이미 동일한 설정으로 존재합니다 — 건너뜀"
-fi
-
-# ── GUI 환경이면 즉시 실행 ──────────────────────────────────────────────────
-# headless 환경에서는 부스트 대상 프로세스가 없으므로 건너뜀
-if [[ "$DISPLAY_SERVER" != "headless" ]]; then
-  bash "$COMPOSITOR_SCRIPT" 2>/dev/null || true
-  success "Compositor 우선순위 즉시 적용 완료"
-else
-  info "headless 환경 — compositor 부스트는 다음 GUI 부팅 시 자동 적용됩니다"
-fi
-
-echo ""
-
-# ── 완료 요약 ───────────────────────────────────────────────────────────────
-echo -e "${BOLD}${GREEN}━━━ 설정 완료 ━━━${NC}"
-echo ""
-echo "검증 명령:"
-echo "  cat ${XORG_CONF}                          # X11 anti-tearing 설정"
-echo "  systemctl status rt-compositor-boost       # compositor 부스트 서비스"
-echo ""
+systemctl daemon-reload
+systemctl enable rt-compositor-boost.service
+bash "${ETC}${BOOST_SCRIPT}" || warn "지금 적용하지 못했다 — 재부팅하면 적용된다"
+success "화면 설정 완료"
