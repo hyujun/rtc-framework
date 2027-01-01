@@ -209,7 +209,7 @@ done
 [[ -z "$MJ_DIR" ]] && MJ_DIR="/opt/mujoco-${MJ_VERSION}"
 
 case "$MODE" in
-  sim)   MODE_DESC="Simulation  (MuJoCo + Pinocchio + ProxSuite + MPC deps, hand: fake response, no RT perms)" ;;
+  sim)   MODE_DESC="Simulation  (MuJoCo + Pinocchio + ProxSuite + MPC deps, no RT perms)" ;;
   robot) MODE_DESC="Real Robot  (UR driver + Pinocchio + ProxSuite + MPC deps, no MuJoCo; RT setup: --rt/--all)" ;;
   full)  MODE_DESC="Full        (UR driver + Pinocchio + ProxSuite + MPC deps + MuJoCo; RT setup: --rt/--all)" ;;
 esac
@@ -232,22 +232,10 @@ echo ""
   if [[ "$LOGICAL_CORES" -ne "$PHYS_CORES" ]]; then
     echo -e "         ${YELLOW}SMT/HT detected — thread_config.hpp uses physical core count${NC}"
   fi
-  if lspci 2>/dev/null | grep -qi 'nvidia'; then
+  if has_nvidia_display; then
     echo -e "  GPU  : ${CYAN}${BOLD}NVIDIA detected${NC} (RT-safe setup will be applied)"
   fi
   echo ""
-}
-
-# ── Clone / update package ─────────────────────────────────────────────────────
-setup_package() {
-  # install.sh 는 항상 <workspace>/src/<repo>/ 안에서 실행된다 (그 전에
-  # check_workspace_structure 가 이를 강제). 과거 여기 있던 git clone 분기는
-  # 도달 불가능한 dead code 였고(clone 하려면 이미 repo 를 확보한 상태여야 함)
-  # cwd 를 복원 없이 변경하는 부작용까지 있었다. 현재는 위치 확인만 한다.
-  local SCRIPT_DIR REPO_NAME
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  REPO_NAME="$(basename "$SCRIPT_DIR")"
-  info "Repository: ${WORKSPACE}/src/${REPO_NAME}"
 }
 
 # ── Build (build.sh에 위임) ───────────────────────────────────────────────────
@@ -300,9 +288,6 @@ verify_installation() {
     info "Tests were not built (default). For development: ./build.sh --tests, then colcon test"
   fi
 
-  mkdir -p "${WORKSPACE}/logging_data/stats" "${WORKSPACE}/logging_data/ur_plot"
-  success "Log directories ready (${WORKSPACE}/logging_data, ${WORKSPACE}/logging_data/ur_plot)"
-
   # RT 환경 검증 (robot/full 모드; verify 모드에선 skip)
   if [[ "$MODE_VERIFY" -eq 0 ]] && [[ "$MODE" == "robot" || "$MODE" == "full" ]]; then
     local CHECK_SCRIPT
@@ -336,9 +321,6 @@ print_summary() {
       echo ""
       echo "  # Headless (no viewer window)"
       echo "  ros2 launch integrated_bringup sim_ur5e_p1a.launch.py enable_viewer:=false"
-      echo ""
-      echo "  # Hand simulation is built-in (fake_response in integrated_bringup/config/ur5e_p1a/mujoco_simulator.yaml)"
-      echo "  # No need to run udp_hand_driver separately"
       echo ""
       echo "  # Monitor RTF and steps"
       echo "  ros2 topic echo /sim/status"
@@ -400,7 +382,7 @@ print_summary() {
 
   echo ""
   echo -e "${CYAN}${BOLD}── Monitoring & Validation ─────────────────────────────${NC}"
-  echo "  ros2 run rtc_tools plot_ur_trajectory <workspace>/logging_data/ur5e_control_log_YYMMDD_HHMM.csv"
+  echo "  ros2 run rtc_tools plot_rtc_log <workspace>/logging_data/<session>/timing/cm_timing_log.csv"
   echo "  ros2 run rtc_tools compare_mjcf_urdf        # MJCF vs URDF parameter comparison"
   echo "  ros2 launch rtc_teleop_input teleop_input.launch.py joy_topic:=<topic>  # virtual / real pad -> Joy"
   echo ""
@@ -499,8 +481,6 @@ else
   info "Skipping system dependencies installation (--skip-deps)"
   check_workspace_structure "$INSTALL_SCRIPT_DIR"
 fi
-
-setup_package
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   auto_release_cpu_shield

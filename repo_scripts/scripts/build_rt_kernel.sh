@@ -1,7 +1,7 @@
 #!/bin/bash
 # build_rt_kernel.sh — PREEMPT_RT 커널 빌드 및 설치
 #
-# Ubuntu 22.04 / 24.04 에서 mainline PREEMPT_RT 커널 (6.12+) 을 소스 빌드한다.
+# Ubuntu 24.04 에서 mainline PREEMPT_RT 커널 (6.12+) 을 소스 빌드한다.
 # Option B (최대 성능) — docs/rt-optimization.md 참조.
 #
 # PREEMPT_RT 는 Linux 6.12 에서 mainline 병합 (x86_64/arm64/riscv) — 6.12+ 는 외부
@@ -155,13 +155,13 @@ echo ""
 
 # ── OS 버전 확인 + 커널 버전 결정 ──────────────────────────────────────────────
 # PREEMPT_RT 가 6.12 에서 mainline 병합되어 외부 패치가 불요하므로, 커널 버전을
-# Ubuntu 버전으로 분기하지 않는다 (6.12 는 OS-독립; 22.04/24.04 모두 동일 커널).
+# Ubuntu 버전으로 분기하지 않는다 (6.12 는 OS-독립).
 if ! command -v lsb_release &>/dev/null; then
   error "lsb_release not found. Install with: sudo apt-get install -y lsb-release"
 fi
 UBUNTU_VER=$(lsb_release -rs 2>/dev/null)
-if [[ "$UBUNTU_VER" != "24.04" && "$UBUNTU_VER" != "22.04" ]]; then
-  error "지원하지 않는 Ubuntu 버전입니다: ${UBUNTU_VER} (22.04 또는 24.04 필요)"
+if [[ "$UBUNTU_VER" != "24.04" ]]; then
+  error "지원하지 않는 Ubuntu 버전입니다: ${UBUNTU_VER} (24.04 필요)"
 fi
 
 KERNEL_MAJOR=6
@@ -218,7 +218,7 @@ esac
 
 # NVIDIA GPU 감지
 HAS_NVIDIA="no"
-if lspci 2>/dev/null | grep -qi nvidia; then
+if has_nvidia_display; then
   HAS_NVIDIA="yes"
 fi
 

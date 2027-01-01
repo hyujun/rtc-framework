@@ -185,7 +185,7 @@ CM (`CmTimingBuffer`), MPC (`MpcTimingBuffer`), hand (`HandTimingBuffer`) 가 `R
 
 `MpcThreadConfig` 의 필드는 `main` (MPC solve 스레드의 `ThreadConfig`) 하나입니다. Aligator 의 병렬화는 OpenMP 이고 자기 스레드를 직접 소유하므로 외부 핸들을 받지 않습니다. 병렬 solve 의 OpenMP worker slot 은 tier 가 아니라 launch profile 이 정합니다 (`mpc_on` · `mpc_off` 는 0 개). `ValidateSystemThreadConfigs()` 는 (1) MPC main priority < rt_callback priority, (2) `arm_driver` / `hand_driver` 의 `cpu_core` 가 모든 RT controller thread (rt_control/rt_callback/mpc_main) 와 disjoint, (3) `cpu_core=-1` 은 disjointness 검사에서 제외를 검증합니다.
 
-**MuJoCo 시뮬레이션:** 모든 tier 에서 `sim_thread` / `viewer` 의 `cpu_core = -1` (no pin) 입니다. `cpu_shield.sh --sim` 은 RT cluster 코어 (Core 1-5) 만 격리하고 나머지를 해제하므로 physics 와 GLFW viewer 는 해제된 코어에서 CFS 로 roam 합니다. 같은 값이 `rtc_tools.launch.thread_layout.get_sim_core()` / `get_viewer_core()` 로 미러링됩니다.
+**MuJoCo 시뮬레이션:** 모든 tier 에서 `sim_thread` / `viewer` 의 `cpu_core = -1` (no pin) 입니다. `cpu_shield.sh on --sim` 은 RT · nrt 코어만 격리하고 나머지를 해제하므로 physics 와 GLFW viewer 는 해제된 코어에서 CFS 로 roam 합니다. 같은 값이 `rtc_tools.launch.thread_layout.get_sim_core()` / `get_viewer_core()` 로 미러링됩니다.
 
 #### 스레드 유틸리티 (`thread_utils.hpp`)
 

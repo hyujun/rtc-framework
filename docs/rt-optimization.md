@@ -87,7 +87,7 @@ uname -v | grep PREEMPT_RT
 - `--profile auto|desktop|nuc` : 기본 `auto` 가 CPU 를 감지한다 (hybrid Intel -> `nuc`, AMD · 일반 Intel -> 데스크탑 config). `nuc` 만 hybrid 스케줄링 옵션 (SCHED_MC_PRIO · SCHED_CLUSTER · INTEL_HFI_THERMAL) 을 켠다.
 - `--kernel-version V` : 기본값은 스크립트에 pin 되어 있다. 6.12 미만은 거부한다.
 - 이미 끝난 단계는 건너뛰고, `--force-step N` 으로 N 단계부터 다시 한다.
-- Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트가 경고만 한다).
+- Secure Boot 가 켜져 있으면 미서명 커널이 부팅되지 않는다 (스크립트는 경고하고 RT 커널을 기본 부팅 항목으로 만들지 않는다).
 
 #### 구버전 커널은 외부 RT 패치가 필요
 

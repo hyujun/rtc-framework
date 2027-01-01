@@ -252,7 +252,7 @@ do_on() {
   # complement(housekeeping) cpuset 도 만들지 않아 격리 효과가 0 이면서 success
   # 를 보고했다. RT-HOST-3 를 못 지키면서 성공으로 위장하지 않도록 명확히 실패한다.
   # (올바른 cgroup 격리 = 전 태스크 housekeeping cpuset 이주 + cpu_exclusive; 실기
-  # 검증이 필요한 별도 작업. do_off 는 legacy rt_shield 정리를 위해 유지.)
+  # 검증이 필요한 별도 작업.)
   fatal "cset 미설치 — CPU shield 를 적용할 수 없다. cgroup fallback 은 실질 격리를 제공하지 못해 비활성화됨. 설치: sudo apt-get install -y cpuset (RT 코어 격리 없이 제어 루프 실행 시 RT-HOST-3 격리 보장이 깨진다)"
 }
 
@@ -340,33 +340,6 @@ do_off() {
       success "cset shield deactivated — all cores available"
       return 0
     fi
-  fi
-
-  # Fallback: remove cpuset rt_shield (cgroup v1 or v2)
-  local shield_dir=""
-  if [[ -d /sys/fs/cgroup/rt_shield ]]; then
-    shield_dir="/sys/fs/cgroup/rt_shield"
-  elif [[ -d /sys/fs/cgroup/cpuset/rt_shield ]]; then
-    shield_dir="/sys/fs/cgroup/cpuset/rt_shield"
-  fi
-
-  if [[ -n "$shield_dir" && -d "$shield_dir" ]]; then
-    # Move tasks back to parent cgroup
-    local tasks_file="${shield_dir}/cgroup.procs"
-    [[ -f "$tasks_file" ]] || tasks_file="${shield_dir}/tasks"
-    local parent_tasks
-    parent_tasks="$(dirname "$shield_dir")/cgroup.procs"
-    [[ -f "$parent_tasks" ]] || parent_tasks="$(dirname "$shield_dir")/tasks"
-
-    if [[ -f "$tasks_file" && -f "$parent_tasks" ]]; then
-      while IFS= read -r pid; do
-        echo "$pid" > "$parent_tasks" 2>/dev/null || true
-      done < "$tasks_file" 2>/dev/null || true
-    fi
-    rmdir "$shield_dir" 2>/dev/null || true
-    rm -f "$SHIELD_MODE_FILE"
-    success "cpuset fallback shield removed — all cores available"
-    return 0
   fi
 
   # Check if isolcpus is in effect

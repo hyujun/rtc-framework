@@ -173,7 +173,7 @@ install_cset_tools() {
   elif sudo apt-get install -y python3-cpuset > /dev/null 2>&1; then
     success "cset installed via python3-cpuset"
   else
-    warn "cset 설치 실패 — /sys/fs/cgroup/cpuset fallback 사용"
+    warn "cset 설치 실패 — cset 없이는 CPU shield 를 켤 수 없다"
     warn "수동 설치: sudo apt-get install -y cpuset"
   fi
 }
@@ -197,34 +197,28 @@ setup_irq_affinity() {
     # 추가 안내 (다른 wrapper와 달리 reboot persistence 안내가 필요)
     if [[ -f "$script" ]]; then
       warn "NOTE: IRQ affinity resets on reboot. To make permanent:"
-      warn "  Add 'sudo $script' to /etc/rc.local or a systemd oneshot service"
+      warn "  run 'sudo $script' from a systemd oneshot service"
     fi
   fi
 }
 
 # ── [UDP/DDS] NIC & kernel network stack optimization (robot + full) ──────────
 setup_udp_optimization() {
-  local script="${INSTALL_SCRIPT_DIR}/repo_scripts/scripts/setup_udp_optimization.sh"
-  if run_setup_script "Configuring NIC & kernel network stack for real-time UDP/DDS" \
-                      "setup_udp_optimization.sh"; then
-    if [[ -f "$script" ]]; then
-      warn "NOTE: sysctl settings persist via /etc/sysctl.d/99-ros2-udp.conf"
-      warn "NOTE: ethtool NIC settings (coalescing, offload, ring) reset on reboot."
-      warn "  To make permanent: add 'sudo $script' to /etc/rc.local or a systemd service"
-    fi
-  fi
+  # sysctl 값은 /etc/sysctl.d, NIC 설정은 rtc-udp-optimization.service 로 재부팅 뒤에도 남는다.
+  run_setup_script "Configuring NIC & kernel network stack for real-time UDP/DDS" \
+                   "setup_udp_optimization.sh" || true
 }
 
 # ── [NVIDIA] RT-safe GPU configuration (robot + full) ────────────────────────
 # NVIDIA GPU가 감지되면 RT 커널 호환성 + 화면 티어링 방지를 설정한다.
 setup_nvidia_rt() {
   # NVIDIA GPU 존재 여부 확인 (wrapper 호출 전 분기)
-  if ! lspci 2>/dev/null | grep -qi 'nvidia'; then
+  if ! has_nvidia_display; then
     info "No NVIDIA GPU detected — skipping NVIDIA RT setup"
     return
   fi
 
-  info "NVIDIA GPU detected — configuring RT-safe GPU settings (11 steps)..."
+  info "NVIDIA GPU detected — configuring RT-safe GPU settings..."
   info "  Includes: modprobe, GRUB, IRQ affinity, persistence, nouveau blacklist,"
   info "            X11 anti-tearing, compositor boost, DKMS RT build, CPU governor"
   if run_setup_script "NVIDIA RT setup" "setup_nvidia_rt.sh"; then
@@ -237,7 +231,7 @@ setup_nvidia_rt() {
 # NVIDIA가 없는 시스템에서도 powersave → performance 전환이 필요하다.
 setup_cpu_governor() {
   # NVIDIA GPU가 있는 시스템은 setup_nvidia_rt.sh에서 호출됨 (분기는 wrapper 호출 전)
-  if lspci 2>/dev/null | grep -qi 'nvidia'; then
+  if has_nvidia_display; then
     return
   fi
   # || true: bare 호출이라 set -e 중단을 막는다 (실패는 RT_SETUP_FAILURES 에 기록됨).

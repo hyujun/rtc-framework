@@ -1,11 +1,10 @@
 #!/bin/bash
 # setup_display_rt.sh — RT 커널 환경의 디스플레이/GUI 설정
 #
-# setup_nvidia_rt.sh의 Stage 7(X11 anti-tearing)과 Stage 8(compositor 우선순위
-# 부스트)을 독립 스크립트로 분리한 것이다.
+# X11 anti-tearing (NVIDIA) 과 compositor 우선순위 부스트.
 # NVIDIA GPU가 아닌 환경에서도 compositor 우선순위 부스트는 유효하다.
 #
-# 대상: Ubuntu 22.04 / 24.04, PREEMPT_RT 커널, X11 또는 Wayland 환경
+# 대상: Ubuntu 24.04, PREEMPT_RT 커널, X11 또는 Wayland 환경
 # 제어 루프: 500Hz (2ms period), 목표 max jitter: < 200μs
 #
 # Usage:
@@ -44,7 +43,6 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   echo "     - systemd 서비스로 부팅 시 자동 적용"
   echo ""
   echo "참고:"
-  echo "  - setup_nvidia_rt.sh Stage 7, 8에서 분리된 스크립트"
   echo "  - Wayland 환경에서는 XWayland 창에만 anti-tearing 적용"
   echo "  - headless 환경에서도 설정 파일은 설치 (GUI 시작 시 적용)"
   echo ""
@@ -122,7 +120,7 @@ EndSection"
 # 머신(Intel/AMD/headless)에 무조건 설치하면 정의 안 된 Device 를 참조해 X 시작을
 # 깨뜨릴 수 있으므로 GPU 감지로 가드한다. compositor 우선순위 부스트(아래)는 GPU
 # 무관하게 계속 적용된다.
-if ! lspci 2>/dev/null | grep -qi 'nvidia'; then
+if ! has_nvidia_display; then
   info "NVIDIA GPU 미감지 — NVIDIA 전용 anti-tearing xorg 스니펫(${XORG_CONF}) 설치를 건너뜁니다"
 else
   mkdir -p "$XORG_CONF_DIR"

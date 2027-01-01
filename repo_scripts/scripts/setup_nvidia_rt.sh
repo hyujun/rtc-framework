@@ -5,7 +5,7 @@
 # modprobe, IRQ affinity, persistence mode, nouveau 블랙리스트, DKMS를 설정한다.
 # GRUB/디스플레이/CPU governor 설정은 별도 스크립트로 분리됨 (7/7에서 호출).
 #
-# 대상: Ubuntu 22.04 / 24.04, PREEMPT_RT 커널, NVIDIA GPU (CUDA 미사용)
+# 대상: Ubuntu 24.04, PREEMPT_RT 커널, NVIDIA GPU (CUDA 미사용)
 # 제어 루프: 500Hz (2ms period), 목표 max jitter: < 200μs
 #
 # Usage:
@@ -97,9 +97,9 @@ fi
 source /etc/os-release
 UBUNTU_VERSION="${VERSION_ID:-unknown}"
 
-if [[ "$UBUNTU_VERSION" != "22.04" && "$UBUNTU_VERSION" != "24.04" ]]; then
+if [[ "$UBUNTU_VERSION" != "24.04" ]]; then
   warn "지원하지 않는 Ubuntu 버전: ${UBUNTU_VERSION}"
-  fatal "이 스크립트는 Ubuntu 22.04 또는 24.04만 지원합니다."
+  fatal "이 스크립트는 Ubuntu 24.04만 지원합니다."
 fi
 success "Ubuntu ${UBUNTU_VERSION} 감지"
 
@@ -120,14 +120,14 @@ NVIDIA_DRIVER_VER="unknown"
 if command -v nvidia-smi &>/dev/null; then
   NVIDIA_GPU_MODEL=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 || echo "unknown")
   NVIDIA_DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || echo "unknown")
-elif command -v lspci &>/dev/null && lspci 2>/dev/null | grep -qi nvidia; then
+elif has_nvidia_display; then
   NVIDIA_GPU_MODEL=$(lspci 2>/dev/null | grep -i nvidia | head -1 | sed 's/.*: //')
   # Try dpkg for driver version
   NVIDIA_DRIVER_VER=$(dpkg -l 2>/dev/null | grep -oP 'nvidia-driver-\K[0-9]+' | head -1 || echo "unknown")
 fi
 
 if [[ "$NVIDIA_GPU_MODEL" == "unknown" ]]; then
-  if ! lspci 2>/dev/null | grep -qi nvidia; then
+  if ! has_nvidia_display; then
     fatal "NVIDIA GPU를 찾을 수 없습니다. 이 스크립트는 NVIDIA GPU가 필요합니다."
   fi
 fi
@@ -302,9 +302,6 @@ else
   info "서비스가 이미 동일한 설정으로 존재합니다 — 건너뜀"
 fi
 
-if [[ "$_NEED_DAEMON_RELOAD" -eq 1 ]]; then
-  : # daemon-reload는 스크립트 끝에서 한 번만 실행
-fi
 systemctl enable nvidia-irq-affinity.service 2>/dev/null || true
 # 현재 NVIDIA IRQ가 있으면 즉시 실행 (timeout 30초 — systemd 블로킹 방지)
 if grep -qE "nvidia|NVrm" /proc/interrupts 2>/dev/null; then
@@ -687,12 +684,10 @@ if [[ ${#BACKUP_FILES[@]} -gt 0 ]]; then
   echo -e "${BOLD}롤백 방법:${NC}"
   echo "  각 .bak 파일을 원본 경로로 복사한 뒤 재부팅하세요."
   echo "  예시:"
-  if [[ ${#BACKUP_FILES[@]} -gt 0 ]]; then
-    local_bak="${BACKUP_FILES[0]}"
-    local_orig="${local_bak%.bak.*}"
-    echo "    sudo cp ${local_bak} ${local_orig}"
-    echo "    sudo update-grub && sudo update-initramfs -u && sudo reboot"
-  fi
+  local_bak="${BACKUP_FILES[0]}"
+  local_orig="${local_bak%.bak.*}"
+  echo "    sudo cp ${local_bak} ${local_orig}"
+  echo "    sudo update-initramfs -u && sudo reboot"
 fi
 
 # ── cyclictest command ──────────────────────────────────────────────────────

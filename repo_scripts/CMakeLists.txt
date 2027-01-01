@@ -28,7 +28,6 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
 )
 install(PROGRAMS
-  scripts/lib/bootstrap.sh
   scripts/lib/rt_common.sh
   # Generated CPU layout table (issue #153 M1). rt_common.sh sources it from its
   # own directory, so it must ship beside it or every installed RT script loses
@@ -36,13 +35,6 @@ install(PROGRAMS
   # config/thread_layout.yaml by scripts/gen_thread_layout.py -- never edit it.
   scripts/lib/thread_layout_generated.sh
   scripts/lib/rt_report.sh
-  # install.sh modular helpers (sourced from <repo>/install.sh)
-  scripts/lib/install_ros2.sh
-  scripts/lib/install_python.sh
-  scripts/lib/install_uv.sh
-  scripts/lib/install_deps.sh
-  scripts/lib/install_dev.sh
-  scripts/lib/install_rt.sh
   DESTINATION lib/${PROJECT_NAME}/lib
 )
 

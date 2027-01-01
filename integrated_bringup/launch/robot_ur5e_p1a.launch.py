@@ -169,8 +169,8 @@ def _launch_setup(context):
 
     cm_rt_params_file, cm_rt_params_log = _build_cm_rt_params(context, session_dir, "ur5e_p1a")
 
-    # Humble uses 'use_fake_hardware', Jazzy+ uses 'use_mock_hardware'.
-    # Pass both so the correct one is picked up regardless of ROS distro.
+    # 'use_mock_hardware' is the current name, 'use_fake_hardware' the old one.
+    # Both are passed, so either spelling reaches the driver launch.
     ur_driver_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             [

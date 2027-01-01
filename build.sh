@@ -11,7 +11,7 @@
 #   ./build.sh robot                        # real robot only (no MuJoCo)
 #   ./build.sh full                         # explicit full build
 #   ./build.sh sim --mujoco /opt/mujoco-3.7.0  # sim with custom MuJoCo path
-#   ./build.sh -d --export-compile-commands # debug build with IntelliSense DB
+#   ./build.sh -d                           # debug build
 #   ./build.sh --help                       # show help
 
 set -eo pipefail
@@ -25,7 +25,6 @@ _SCRIPT_DIR_BUILD="$_RT_SCRIPT_DIR"
 NO_SYMLINK=0
 BUILD_TESTS="${RTC_BUILD_TESTS:-off}"  # on | off
 USE_CCACHE="${RTC_CCACHE:-auto}"  # auto | on | off
-EXPORT_COMPILE_COMMANDS=0
 SHOW_BANNER=1
 
 # Default MuJoCo search path (matches install.sh MJ_VERSION)
@@ -46,7 +45,7 @@ show_help() {
   echo "  robot   Build packages for real robot (no MuJoCo)"
   echo "            Packages: ${_base} ${_robot}"
   echo ""
-  echo "  sim     Build for simulation (MuJoCo required, hand uses fake response)"
+  echo "  sim     Build for simulation (MuJoCo required, hands simulated by MuJoCo)"
   echo "            Packages: <robot list> + rtc_mujoco_sim"
   echo ""
   echo "  full    Build all packages (default)"
@@ -61,8 +60,6 @@ show_help() {
   echo "  -j, --jobs N               make jobs (compilers running at once). Packages always build"
   echo "                             one at a time. Default: \$RTC_BUILD_JOBS, else a -j already"
   echo "                             in \$MAKEFLAGS, else min(physical cores, RAM / 4 GB)"
-  echo "  -e, --export-compile-commands  (Deprecated, kept for compatibility — compile_commands.json"
-  echo "                             is now always exported and merged for clangd / VS Code)"
   echo "  --no-symlink               Do not use --symlink-install"
   echo "  --tests / --no-tests       Build the tests, or not. Default: NOT built — they are more"
   echo "                             than half the compile time. 'colcon test' finds nothing in a"
@@ -112,10 +109,6 @@ set -- "${REMAINING_ARGS[@]}"
 # build.sh 고유 옵션 파싱
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -e|--export-compile-commands)
-      EXPORT_COMPILE_COMMANDS=1
-      shift
-      ;;
     --no-symlink)
       NO_SYMLINK=1
       shift
@@ -226,7 +219,7 @@ fi
 # ── Banner ─────────────────────────────────────────────────────────────────────
 case "$MODE" in
   robot) MODE_DESC="Real Robot  (rtc_* framework + ur5e_* robot-specific)" ;;
-  sim)   MODE_DESC="Simulation  (rtc_* + rtc_mujoco_sim — hand: fake response)" ;;
+  sim)   MODE_DESC="Simulation  (rtc_* + rtc_mujoco_sim)" ;;
   full)  MODE_DESC="Full        (all packages)" ;;
 esac
 
@@ -411,12 +404,10 @@ fi
 # `-DCMAKE_PREFIX_PATH` 로 주면 onnxruntime 을 안 쓰는 패키지에서 "Manually-specified
 # variables were not used" 경고가 발생하므로 환경변수로 export 한다 (colcon 이
 # 각 패키지에 전파, 사용 안 해도 경고 없음).
-if [[ -d "/opt/onnxruntime" ]]; then
-  if [[ -n "${CMAKE_PREFIX_PATH:-}" ]]; then
-    export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}:/opt/onnxruntime"
-  else
-    export CMAKE_PREFIX_PATH="/opt/onnxruntime"
-  fi
+# setup_env.sh 가 같은 일을 하지만, 그 뒤에 install.sh 가 처음 설치한 경우에는 이미
+# 활성화된 환경에 경로가 없다. 그때만 더한다.
+if [[ -d "/opt/onnxruntime" && ":${CMAKE_PREFIX_PATH:-}:" != *":/opt/onnxruntime:"* ]]; then
+  export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH:+${CMAKE_PREFIX_PATH}:}/opt/onnxruntime"
 fi
 
 COLCON_ARGS+=("--cmake-args" "${CMAKE_ARGS[@]}")
@@ -480,21 +471,11 @@ if [[ -f "$CHECK_SCRIPT" ]]; then
         echo ""
         warn "Your current memlock limit is $MEMLOCK (not unlimited)."
         warn "Running integrated_rt_controller may fail with RMW load errors due to mlockall()."
-        warn "Run: ./install.sh robot  or  ulimit -l unlimited"
+        warn "Run: ./install.sh robot --rt, then log out and back in"
         echo ""
       fi
       ;;
   esac
-else
-  # fallback: check_rt_setup.sh 미발견 시 기존 로직
-  MEMLOCK=$(ulimit -l)
-  if [[ "$MEMLOCK" != "unlimited" ]]; then
-    echo ""
-    warn "Your current memlock limit is $MEMLOCK (not unlimited)."
-    warn "Running integrated_rt_controller may fail with RMW load errors due to mlockall()."
-    warn "  ulimit -l unlimited"
-    echo ""
-  fi
 fi
 
 # ── GDB/Debugger Hint ────────────────────────────────────────────────────────

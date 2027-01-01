@@ -1,8 +1,7 @@
 #!/bin/bash
 # setup_grub_rt.sh — GRUB RT 커널 파라미터 통합 관리
 #
-# setup_nvidia_rt.sh (Stage 3)와 install.sh (setup_rt_kernel_params)에서
-# 분리된 GRUB RT 파라미터의 단일 진실 공급원(single source of truth).
+# GRUB RT 파라미터의 단일 출처. install.sh 와 setup_nvidia_rt.sh 가 부른다.
 #
 # 멱등성: 이미 설정된 파라미터는 건너뛴다.
 # 백업: /etc/default/grub 수정 전 자동 백업 생성.

@@ -159,5 +159,5 @@ info ""
 print_thread_layout "$TOTAL_CORES"
 
 info ""
-info "To make persistent across reboots, add to /etc/rc.local or a systemd service:"
+info "This resets on reboot. Run it from a systemd oneshot service to keep it:"
 info "  sudo $(realpath "$0") ${NIC}"

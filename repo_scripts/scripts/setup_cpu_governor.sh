@@ -6,12 +6,9 @@
 #
 # 기능:
 #   1. 모든 CPU의 현재 governor 확인 및 performance 전환
-#   2. cpupower 도구 설치 (미설치 시)
-#   3. 재부팅 시 자동 적용을 위한 systemd oneshot 서비스 생성
-#   4. power-profiles-daemon mask (시작할 때마다 governor 를 powersave 로 되돌린다)
-#   5. Intel P-state 드라이버 및 Turbo Boost 상태 보고
-#
-# 원본: setup_nvidia_rt.sh Stage 10 / install.sh setup_cpu_governor()
+#   2. 재부팅 시 자동 적용을 위한 systemd oneshot 서비스 생성
+#   3. power-profiles-daemon mask (시작할 때마다 governor 를 powersave 로 되돌린다)
+#   4. Intel P-state 드라이버 및 Turbo Boost 상태 보고
 #
 # Usage:
 #   sudo ./setup_cpu_governor.sh          # governor 설정 + 서비스 등록
@@ -126,32 +123,6 @@ set_governor_via_sysfs() {
   fi
 }
 
-# ── cpupower 설치 시도 ──────────────────────────────────────────────────────
-# cpupower가 없으면 linux-tools-common, linux-tools-generic 패키지를 설치한다.
-# 실패해도 sysfs fallback이 있으므로 fatal하지 않는다.
-install_cpupower() {
-  if command -v cpupower &>/dev/null; then
-    info "cpupower 이미 설치됨"
-    return 0
-  fi
-
-  info "cpupower가 설치되어 있지 않습니다 — 설치 중..."
-  if apt-get install -y linux-tools-common linux-tools-generic 2>/dev/null; then
-    # 현재 커널 버전에 맞는 linux-tools도 설치 시도
-    apt-get install -y "linux-tools-$(uname -r)" 2>/dev/null || true
-    if command -v cpupower &>/dev/null; then
-      success "cpupower 설치 완료"
-      return 0
-    else
-      warn "cpupower 설치 실패 — sysfs를 통해 직접 설정합니다"
-      return 1
-    fi
-  else
-    warn "linux-tools 패키지 설치 실패 — sysfs를 통해 직접 설정합니다"
-    return 1
-  fi
-}
-
 # ── systemd oneshot 서비스 생성 ─────────────────────────────────────────────
 # 재부팅 시 자동으로 governor를 performance로 설정하는 서비스를 등록한다.
 # cpupower 를 거치지 않고 sysfs 에 직접 쓴다 (이유: 아래 unit 주석).
@@ -252,12 +223,7 @@ fi
 
 echo ""
 
-# 2단계: cpupower 설치 시도
-install_cpupower || true
-
-echo ""
-
-# 3단계: systemd 서비스 생성 (재부팅 영속화)
+# 2단계: systemd 서비스 생성 (재부팅 영속화)
 service_changed=0
 create_governor_service && service_changed=1 || true
 
@@ -269,12 +235,12 @@ systemctl enable cpu-governor-performance.service 2>/dev/null || warn "서비스
 
 echo ""
 
-# 4단계: governor 를 되돌리는 power-profiles-daemon 차단
+# 3단계: governor 를 되돌리는 power-profiles-daemon 차단
 mask_power_profiles_daemon
 
 echo ""
 
-# 5단계: Intel P-state / Turbo Boost 확인
+# 4단계: Intel P-state / Turbo Boost 확인
 check_intel_pstate
 
 echo ""

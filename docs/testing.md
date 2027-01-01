@@ -104,12 +104,7 @@ ros2 topic echo /system/estop_status
 
 ### RT 권한
 
-```bash
-sudo groupadd realtime && sudo usermod -aG realtime $USER
-echo "@realtime - rtprio 99" | sudo tee -a /etc/security/limits.conf
-echo "@realtime - memlock unlimited" | sudo tee -a /etc/security/limits.conf
-# 재로그인 필요. 나머지 RT 설정 (GRUB nohz_full · cpu_shield · IRQ) 은 ./install.sh robot --rt
-```
+`realtime` 그룹 · `rtprio` · `memlock` 설정과 확인은 [RT 최적화 가이드의 RT 권한 절](rt-optimization.md#21-rt-권한) 을 따른다.
 
 ### CPU Shield 검증
 
@@ -124,7 +119,7 @@ ps -eLo comm,psr,cls,rtprio -p $CM | grep -E "rt_control|rt_callback|nrt_"   # p
 grep -rE "rc=22|setaffinity failed|Thread config failed" ~/.ros/log/<run>/   # 결과 없어야 (EINVAL 회귀)
 ```
 
-두 번째 런치 로그에 `CPU shield already active (cset user cpuset present)` 가 보이면 게이트가 활성 shield 를 다시 만들지 않은 것이다.
+두 번째 런치 로그에 `CPU shield already active and current (profile: …)` 가 보이면 게이트가 활성 shield 를 다시 만들지 않은 것이다.
 
 ### 손 CAN FD 게이트 · MPC soak
 

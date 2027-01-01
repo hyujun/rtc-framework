@@ -12,6 +12,7 @@
 #   compute_cpu_layout        — IRQ affinity mask / OS·RT 코어 범위 계산
 #   compute_irq_affinity_mask — SMT-aware IRQ affinity bitmask 계산
 #   compute_expected_isolated — isolcpus 기대값 계산
+#   is_jetson · has_nvidia_display — 데스크톱 NVIDIA 절차의 대상인지
 #   require_root              — root 권한 확인
 #   write_file_if_changed     — 멱등 atomic 파일 쓰기 (mktemp + mv, mode 보존)
 #   with_temporary_disable    — postinst hook 일시 비활성화 (trap EXIT 복원)
@@ -239,6 +240,21 @@ detect_physical_nic() {
     echo "$iface"
     return
   done
+}
+
+# ── NVIDIA / Jetson 판정 ────────────────────────────────────────────────────
+# Jetson 은 lspci 에 NVIDIA PCI bridge 가 보이지만 데스크톱 NVIDIA 절차 (DKMS ·
+# GRUB · xorg) 의 대상이 아니다.
+is_jetson() {
+  [[ -e "${RTC_ETC_ROOT:-}/etc/nv_tegra_release" ]] && return 0
+  tr -d '\0' 2>/dev/null < <(cat "${RTC_PROC_ROOT:-/proc}/device-tree/model" 2>/dev/null) | grep -qi 'jetson'
+}
+
+# 데스크톱 NVIDIA GPU 가 있는가: display class (VGA · 3D · Display) 인 NVIDIA 장치.
+# 오디오 · bridge 같은 NVIDIA 의 다른 PCI 함수는 세지 않는다.
+has_nvidia_display() {
+  is_jetson && return 1
+  lspci 2>/dev/null | grep -Ei '(VGA compatible|3D|Display) controller' | grep -qi 'nvidia'
 }
 
 # ── Root privilege check ────────────────────────────────────────────────────
@@ -549,16 +565,12 @@ ensure_ros2_sourced() {
   fi
 
   warn "ros2 command not found in PATH. Searching /opt/ros/ ..."
-  if [[ -d /opt/ros ]]; then
-    for _distro in jazzy humble iron rolling; do
-      if [[ -f "/opt/ros/${_distro}/setup.bash" ]]; then
-        info "Found ROS2 ${_distro} at /opt/ros/${_distro} — sourcing setup.bash ..."
-        # shellcheck disable=SC1090
-        source "/opt/ros/${_distro}/setup.bash" || true
-        success "ROS2 ${_distro} sourced"
-        return 0
-      fi
-    done
+  if [[ -f /opt/ros/jazzy/setup.bash ]]; then
+    info "Found ROS2 jazzy at /opt/ros/jazzy — sourcing setup.bash ..."
+    # shellcheck source=/dev/null
+    source /opt/ros/jazzy/setup.bash || true
+    success "ROS2 jazzy sourced"
+    return 0
   fi
 
   fatal "ROS2 not found. Install ROS2 or source setup.bash before running this script"
@@ -604,7 +616,7 @@ is_venv_active() {
 # 이 패치한 인터프리터다 (uv-managed python 은 --system-site-packages 여도 자기
 # prefix 의 site-packages 만 본다 — uv 0.11.16 · cpython 3.12.13 실측).
 #
-# 기본값은 /usr/bin/python3 의 해석 경로 (24.04 → python3.12, 22.04 → python3.10).
+# 기본값은 /usr/bin/python3 의 해석 경로 (24.04 → python3.12).
 # venv 링크도 PATH 도 따라가지 않는다 — 따라가면 venv 의 base 나 PATH 앞의 python3.X
 # (uv python install 이 ~/.local/bin 에 까는 것, 다른 control project 의 python) 가
 # 나온다. RTC_SYSTEM_PYTHON 으로 덮어쓸 수 있다.
@@ -1141,14 +1153,6 @@ shield_marker_profile_with_source() {
     return 0
   fi
   printf '%s %s\n' "$(rtc_default_profile)" "default (shield marker 부재 — profile 미확인)"
-}
-
-# Profile only. Kept because most callers do not care where it came from; the
-# classification lives in exactly one place so the two answers cannot drift.
-shield_marker_profile() {
-  local profile _src
-  read -r profile _src <<<"$(shield_marker_profile_with_source)"
-  echo "$profile"
 }
 
 # ── Legacy cpuset filesystem (what `cset` mounts) ───────────────────────────
@@ -2465,17 +2469,8 @@ detect_hybrid_capability() {
 # Thin accessors — call detect_hybrid_capability once first, or rely on
 # existing globals (these helpers do not re-detect to keep callers fast).
 get_nuc_generation()      { echo "${NUC_GENERATION:-none}"; }
-get_p_core_physical_ids() { echo "${P_CORE_PHYSICAL_IDS:-}"; }
-get_p_core_sibling_ids()  { echo "${P_CORE_SIBLING_IDS:-}"; }
-get_e_core_ids()          { echo "${E_CORE_IDS:-}"; }
-get_lpe_core_ids()        { echo "${LPE_CORE_IDS:-}"; }
-get_hybrid_detect_source() { echo "${HYBRID_DETECT_SOURCE:-none}"; }
 get_cpu_vendor()          { echo "${CPU_VENDOR:-}"; }
-get_cpu_family()          { echo "${CPU_FAMILY:-0}"; }
-get_cpu_model()           { echo "${CPU_MODEL:-0}"; }
 get_platform_label()      { echo "${PLATFORM_LABEL:-}"; }
-get_platform_no_ht_by_design() { echo "${PLATFORM_NO_HT_BY_DESIGN:-0}"; }
-get_physical_core_slots() { echo "${PHYSICAL_CORE_SLOTS:-}"; }
 
 # ── LTTng kernel module ↔ kernel 호환 판정 (issue #190) ─────────────────────
 #

@@ -826,7 +826,7 @@ check_nvidia() {
   _category_start "nvidia"
 
   # GPU 존재 확인
-  if ! command -v lspci &>/dev/null || ! lspci 2>/dev/null | grep -qi nvidia; then
+  if ! has_nvidia_display; then
     _skip "NVIDIA GPU 미감지 — 건너뜀"
     _category_set_detail "nvidia" "no GPU"
     return
