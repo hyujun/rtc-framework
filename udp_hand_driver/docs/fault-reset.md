@@ -44,7 +44,7 @@ ros2 param set /hand_joint_controller/hand_joint_controller mode tracking
 
 ## 실패했을 때
 
-`success=False` 면 `message` 의 `outcome` 을 본다. "명령 차단" 은 손에 명령이 가지 않고 `servo_reset` 도 거부되는 상태이며, 다음 fault reset 이 성공하거나 노드를 다시 activate 하면 풀린다.
+`success=False` 면 `message` 의 `outcome` 을 본다. "명령 차단" 은 손에 명령이 가지 않고 `servo_reset` 도 거부되는 상태이며, 다음 fault reset 이 성공하거나 노드를 다시 activate 하면 풀린다. 다시 activate 할 때는 먼저 `mode` 를 `damping` 으로 바꾼다 — `tracking` 이면 손이 이전 목표로 바로 움직인다.
 
 | `outcome` | 손의 상태 | 명령 차단 | 할 일 |
 |---|---|---|---|

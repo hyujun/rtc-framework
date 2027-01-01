@@ -63,6 +63,8 @@ ros2 run integrated_bringup demo_controller_sequence --robot p2 --mode loop --du
 
 복구하지 않거나 실패하는 경우:
 
+- 복구는 **따라오지 못하는 손** 이면 시작한다. 모터 오류인지는 구분하지 못하므로 손가락이 걸렸거나 누가 잡고 있어도 homing 한다
+- 누가 `mode` 를 `damping` 으로 바꿔 손을 풀어 놓았으면 homing 하지 않고 exit 1 이다
 - 손이 실패를 알리거나 완료 신호가 시간 안에 오지 않으면 exit 1 이다. 손이 아직 움직일 수 있으니 멈출 때까지 손대지 않는다. 그다음 종료 메시지의 `mode` 를 확인하고 bring-up 을 다시 띄운다 ([원인별 조치](../../udp_hand_driver/docs/fault-reset.md#실패했을-때))
 - 복구 중에도 E-STOP, controller manager 소실, 다른 publisher 는 run 을 끝낸다. `joint_states` 끊김 · link down · damping 만 허용한다
 - `joint_states` 가 끊긴 손과 답이 없는 servo reset 은 복구하지 않는다. 손이나 link 가 죽은 것이라 사람이 본다
@@ -72,6 +74,8 @@ ros2 run integrated_bringup demo_controller_sequence --robot p2 --mode loop --du
 
 - reset 방식 (`driver_reset` 기본, `fault_clear`) 과 완료 대기 시간은 `config/<robot>/udp_hand_node_p2.yaml` 의 `fault_reset_*` 다 ([설명](../../udp_hand_driver/docs/fault-reset.md#설정))
 - 복구 중의 침묵을 견디려고 `robot.yaml` 의 `device_timeout_values` 가 35 s 다. **손이 정말 끊겼을 때의 자동 E-STOP 도 35 s 뒤에 온다.** CLI 는 복구 중이 아니면 1 s 뒤에 목표를 끊는다 (E-STOP 을 걸지는 않는다)
+
+> ⚠️ 손 전원이나 CAN 이 끊겼으면 **bring-up 을 먼저 끄고** 다시 연결한다. 켜 둔 채 35 s 안에 연결되면 E-STOP 없이 손이 마지막 목표로 바로 움직인다.
 
 ## 시작하지 않는 경우
 
@@ -150,3 +154,5 @@ GUI 는 logging_data 의 작업 사본에서 돌며 그것을 고치고, 속도 
 ## 한계
 
 `--servo-reset-every 1` 은 실기 양손에서 확인했다 (최대 8 시간, #1348). 더 큰 N 은 확인하지 않았다. 자동 복구는 실기에서 동작을 확인했으나 확인한 시간과 횟수의 기록이 없다. 8~10 h × 3일 실기 운용은 검증되지 않았다. 소프트웨어 검증은 `sim_p2` (동작 · cycle) 와 `robot_p2.launch.py use_mock_hardware:=true` (link · watchdog · 기동 timeout) 에서 했다. 허용오차와 dwell 이탈 문턱은 실기 1 h run 에서 다시 정한다.
+
+시작 전 파일 검사는 `_base.yaml` 의 위치 한계만 본다. 손 description 의 한계가 더 좁으면 목표가 잘려 그 step 이 도착하지 못하거나, 오차가 허용오차 안이면 잘린 자세로 도착 처리된다. 그때 bring-up 창에 `command will be clamped` 가 나온다.

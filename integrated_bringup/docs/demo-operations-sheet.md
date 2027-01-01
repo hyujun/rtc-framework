@@ -108,7 +108,7 @@ CLI 는 `exit <번호>: <이유>` 한 줄을 남기고 끝난다. 그 이유를 
 | 이유에 보이는 것 | 할 일 |
 |---|---|
 | `does not exist` · `source it` | **A.** ② 1번 빌드부터 다시, 두 창 모두 source |
-| `calibration` (보정이 다름) · controller manager 가 사라짐 · `link_status` · `joint_states` 끊김 · E-STOP | **B.** 손 전원 · CAN 케이블 · E-STOP 을 확인하고 bring-up 을 껐다 다시 띄운 뒤 CLI 를 다시 실행 (처음 step 부터 돈다) |
+| `calibration` (보정이 다름) · controller manager 가 사라짐 · `link_status` · `joint_states` 끊김 · E-STOP | **B.** bring-up 을 **먼저 끄고** 손 전원 · CAN 케이블 · E-STOP 을 확인한 뒤 다시 띄우고 CLI 를 다시 실행 (처음 step 부터 돈다) |
 | `servo reset` · `the servos may be OFF` | 손이 꺼져 있을 수 있다. **B.** 대로 하되, CLI 를 다시 실행하기 전에 아래 명령으로 손을 켠다 |
 | `not recovered again` | 연속으로 정해진 횟수만큼 복구했는데도 따라오지 못했다. 손에 걸린 것이 없는지 보고, 이유 줄의 관절 이름을 PC A 담당자에게 알린다 |
 | `fault reset #N failed` · `was in progress` | 손이 아직 homing 중일 수 있으니 멈출 때까지 손대지 않는다. 그다음 **B.** 대로 하고, 손에 힘이 없으면 CLI 를 다시 실행하기 전에 아래 명령으로 손을 켠다 |

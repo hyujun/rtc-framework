@@ -96,7 +96,9 @@
           # never bounds the torque.
           max_torque: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
           # rad — ±360° on thumb_mcp_joint (it turns without an end stop; this is only a
-          # bound to write down), ±180° on the others. Symmetric on
+          # bound to write down), ±180° on the others. The shipped presets go past 180° on
+          # the thumb: where the URDF is narrower the goal is clamped and the hand stops
+          # short (the bring-up logs "command will be clamped"). Symmetric on
           # purpose, so where they are in force the clamp no longer keeps a
           # joint to the side it flexes toward: zero is the extended hand, and
           # the side each joint flexes toward is the left URDF's (the left hand
