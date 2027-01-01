@@ -326,8 +326,21 @@ for _pkg in "${PACKAGES[@]}"; do
   fi
 done
 
-# ── CPU shield auto-release (빌드 전 격리 해제) ────────────────────────────────
-auto_release_cpu_shield "${_SCRIPT_DIR_BUILD}/repo_scripts/scripts/cpu_shield.sh"
+# ── CPU isolation ─────────────────────────────────────────────────────────────
+# A running controller keeps its cores: the build uses what is left.
+read -r _isolation _isolated_cpus <<<"$(shield_isolation_method)"
+if [[ "$_isolation" != "none" ]]; then
+  _free_cpus="$(nproc)"
+  warn "CPU isolation is active (${_isolation}: ${_isolated_cpus}) — building on the other ${_free_cpus} CPUs"
+  if [[ "$_isolation" == "cset" ]]; then
+    info "  To build on all of them: stop the controller, then sudo ./repo_scripts/scripts/cpu_shield.sh off"
+    if [[ "$JOBS_SOURCE" != "-j" && "$JOBS_SOURCE" != "RTC_BUILD_JOBS" && "${BUILD_JOBS:-0}" -gt "$_free_cpus" ]]; then
+      MAKEFLAGS="$(resolve_build_makeflags "$_free_cpus")"
+      BUILD_JOBS="$_free_cpus"
+      JOBS_SOURCE="CPUs outside the shield"
+    fi
+  fi
+fi
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 info "Building: ${PACKAGES[*]}"

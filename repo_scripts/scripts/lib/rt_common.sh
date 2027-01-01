@@ -18,7 +18,6 @@
 #   rt_grub_params · rt_grub_params_missing — GRUB RT 파라미터 목록 (SSoT) 과 비교
 #   write_file_if_changed     — 멱등 atomic 파일 쓰기 (mktemp + mv, mode 보존)
 #   with_temporary_disable    — postinst hook 일시 비활성화 (trap EXIT 복원)
-#   auto_release_cpu_shield   — 빌드 전 CPU shield 자동 해제
 #   check_workspace_structure — ROS2 워크스페이스 구조 검증
 #   ensure_ros2_sourced       — ROS2 환경 자동 탐색 및 소싱
 #   get_system_python         — venv base · CMake 가 쓰는 배포판 python (RTC_SYSTEM_PYTHON 로 덮어씀)
@@ -554,47 +553,6 @@ _format_cpu_range() {
     fi
   fi
   echo "$result"
-}
-
-# ── CPU shield 자동 관리 (빌드 전) ──────────────────────────────────────────
-# cset shield가 활성이면 자동 해제하여 전체 코어로 빌드한다.
-# isolcpus(GRUB 고정)는 재부팅 없이 해제 불가 → 경고만 출력.
-# $1: cpu_shield.sh 경로 (선택)
-auto_release_cpu_shield() {
-  local shield_script="${1:-}"
-  local isolated
-  isolated=$(cat /sys/devices/system/cpu/isolated 2>/dev/null || echo "")
-
-  if [[ -z "$isolated" ]]; then
-    return 0  # 격리 없음 → 전체 코어 사용 가능
-  fi
-
-  local available total
-  available=$(nproc)
-  total=$(nproc --all)
-  warn "CPU 격리 감지: Core ${isolated} 격리 중 (${available}/${total} 코어 사용 가능)"
-
-  # Case 1: cset shield 활성 → 자동 해제
-  if command -v cset &>/dev/null && cset shield -s 2>/dev/null | grep -q "user"; then
-    info "cset shield 감지 → 빌드를 위해 자동 해제 중..."
-    if [[ -n "$shield_script" && -f "$shield_script" ]]; then
-      sudo bash "$shield_script" off 2>/dev/null || sudo cset shield --reset 2>/dev/null || true
-    else
-      sudo cset shield --reset 2>/dev/null || true
-    fi
-    success "CPU 격리 해제 완료 — 전체 ${total} 코어로 빌드합니다"
-    return 0
-  fi
-
-  # Case 2: isolcpus (GRUB 고정) → 해제 불가, 경고만
-  if grep -q "isolcpus=" /proc/cmdline 2>/dev/null; then
-    warn "isolcpus GRUB 파라미터 감지 — 재부팅 없이 해제 불가"
-    warn "빌드에 ${available}/${total} 코어만 사용됩니다"
-    warn "권장: isolcpus를 GRUB에서 제거하고 cset shield 방식으로 전환하세요"
-    return 0
-  fi
-
-  return 0
 }
 
 # ── Workspace structure check ───────────────────────────────────────────────

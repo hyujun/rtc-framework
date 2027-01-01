@@ -58,7 +58,7 @@ ulimit -r   # 99
 ulimit -l   # unlimited
 ```
 
-런치가 cset 을 비밀번호 없이 부르도록 `/etc/sudoers.d/` 항목도 `install.sh --rt` 가 만든다 (없으면 컨트롤러가 격리 영역으로 옮겨지지 못해 `inactive` 에 머문다).
+런치가 `cpu_shield.sh` 를 비밀번호 없이 부르도록 root 소유 사본과 `/etc/sudoers.d/` 항목도 `install.sh --rt` 가 만든다 ([2.4](#24-cpu_shield-런타임-격리)) (없으면 컨트롤러가 격리 영역으로 옮겨지지 못해 `inactive` 에 머문다).
 
 ### 2.2 RT 커널
 
@@ -124,9 +124,27 @@ sudo ./repo_scripts/scripts/cpu_shield.sh on --robot   # 격리 켜기 (--sim �
 sudo ./repo_scripts/scripts/cpu_shield.sh off          # 해제 (안에 프로세스가 남아 있으면 실패한다)
 ```
 
-보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). 빌드 전에는 `build.sh` / `install.sh` 가 자동 해제한다.
+보통 직접 부를 일이 없다. 런치 파일이 켜고, 컨트롤러를 격리 영역 안으로 옮긴 뒤에야 activate 한다. 옮기지 못하면 컨트롤러는 `inactive` 에 머문다 (조용히 RT 없이 도는 것을 막기 위함). `build.sh` 는 격리를 풀지 않는다: 도는 컨트롤러의 코어를 그대로 두고 남은 코어로 빌드한다. 모든 코어로 빌드하려면 컨트롤러를 끝내고 `off` 를 실행한다.
 
 `on` 은 프로세스가 도는 격리 영역의 코어를 바꾸지 않고, 컨트롤러는 다른 프로세스가 든 영역에 들어가지 않는다 — 앞의 컨트롤러를 먼저 끝낸다.
+
+#### root 사본의 갱신과 되돌리기
+
+런치는 `cpu_shield.sh` 를 암호 없이 root 로 실행한다. 그래서 `./install.sh robot --rt` 가 사용자가 고칠 수 없는 사본을 `/usr/local/libexec/rtc/` 에 두고, sudoers 는 그 파일과 정해진 인자만 허용한다.
+
+```bash
+./repo_scripts/scripts/cpu_shield.sh copy-state   # current · stale · missing
+./install.sh robot --rt                           # stale · missing 이면 다시 설치
+```
+
+| 상태 | 뜻 | 런치의 동작 |
+|---|---|---|
+| `current` | 사본이 이 checkout 과 같은 코어를 격리한다 | 사본을 쓴다 |
+| `missing` | `--rt` 를 아직 다시 돌리지 않은 PC | 경고하고 예전처럼 checkout 의 스크립트를 쓴다 |
+| `stale` | 코어 배치가 바뀌었거나 사본을 사용자가 고칠 수 있다 | 사본을 쓰지 않는다. 격리가 이미 켜져 있으면 컨트롤러는 `inactive` 에 머문다 |
+
+- 코어 배치를 바꾼 버전을 받았으면 PC 마다 한 번 `--rt` 를 다시 실행한다.
+- **예전 버전으로 되돌릴 때**: 그 버전에는 사본을 쓰는 코드가 없어 새 sudoers 로는 격리를 켜지 못한다. 그 checkout 에서 `./install.sh robot --rt` 를 실행한다.
 
 ### 2.5 IRQ affinity
 
@@ -262,7 +280,7 @@ PREEMPT_RT + cset shield 에서 Max 가 50 µs 미만이면 정상이다. `check
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | `Thread config failed for 'rt_control' (need realtime permissions)` | realtime 그룹·limits 미적용 | `groups \| grep realtime`, `ulimit -r` 이 99 인지 확인. 안 맞으면 `./install.sh robot --rt` 후 **재로그인** |
-| 컨트롤러가 `inactive` 에서 안 넘어감 | cset 격리로 옮기기 실패 (sudoers 없음 · cset 미설치) | `./install.sh robot --rt` 로 sudoers · cset 설치, `cpu_shield.sh status` 확인 |
+| 컨트롤러가 `inactive` 에서 안 넘어감 | cset 격리로 옮기기 실패 (sudoers 없음 · root 사본이 `stale` · cset 미설치 · 앞의 컨트롤러가 아직 실행 중) | 런치 로그의 `[RT] ERROR` 줄이 이유를 말한다. 앞의 컨트롤러를 끝내고, 아니면 `./install.sh robot --rt` |
 | `cpu_shield.sh on` 이 `mount of cpuset filesystem failed` 로 실패 | 커널에 `CONFIG_CPUSETS_V1` 없음 (6.12+ 에서 분리, 기본 꺼짐) | `grep CPUSETS_V1 /boot/config-$(uname -r)` 가 `=y` 가 아니면 `build_rt_kernel.sh --force-step 4` 로 다시 빌드·설치 후 재부팅 |
 | RT 스레드의 PSR 이 RT 코어 밖으로 움직임 | 격리 미적용 | `/proc/cmdline` 에 `nohz_full` 이 없으면 `setup_grub_rt.sh` + 재부팅. `cpu_shield.sh status` 로 shield 활성 확인 |
 | 지터가 큼 | 일반 커널 | `uname -v \| grep -iE 'lowlatency\|PREEMPT_RT'` 가 비면 2.2 |

@@ -126,7 +126,7 @@ RT 호스트 설정의 절차는 [docs/rt-optimization.md](../docs/rt-optimizati
 
 ### cpu_shield.sh
 
-`isolcpus` 없이 재부팅 없이 RT 코어를 격리한다 (cset shield 필수 — `cset` 이 없으면 실패한다: `sudo apt-get install -y cpuset`).
+`isolcpus` 없이 재부팅 없이 RT 코어를 격리한다 (`cset` 필요: `sudo apt-get install -y cpuset`).
 
 ```bash
 sudo ./cpu_shield.sh on --robot [--profile <id>]   # 활성화 (--sim 도 범위는 같다)
@@ -134,9 +134,10 @@ sudo ./cpu_shield.sh off                           # 해제
 ./cpu_shield.sh status                             # 상태 (sudo 불필요)
 ```
 
-- 범위는 `get_cm_shield_cpus()` (RT ∪ nrt, OS 코어 제외) 이고 non-SMT 는 전 tier `1-3` 이다. `arm_driver` · `hand_driver` 는 shield 밖 전용 코어의 별도 프로세스다.
-- `integrated_bringup` 의 모든 launch 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다 (정상). `rtc_mujoco_sim` 단독 launch 는 호출하지 않고, `build.sh` · `install.sh` 는 빌드 전에 shield 를 푼다.
-- `adopt <pid>` (launch 가 CM 을 shield 안으로 옮길 때) 의 종료 코드가 계약이다: 양성 no-op (shield 비활성 · PID 부재) 은 0, 필요했는데 실패하거나 shield 안에 이미 다른 프로세스가 있으면 non-zero 이며 launch 는 ACTIVATE 를 거부한다. 같은 이유로 `on` 은 프로세스가 도는 shield 의 코어를 바꾸지 않는다.
+- 범위는 RT ∪ nrt 코어다 (OS 코어 제외, non-SMT 는 `1-3`). `arm_driver` · `hand_driver` 는 shield 밖 전용 코어의 별도 프로세스다.
+- `integrated_bringup` 의 모든 launch 가 노드 기동 **전에** 자동 호출하므로 launch 시작이 cset 소요만큼 늦다. `rtc_mujoco_sim` 단독 launch 는 부르지 않는다. `build.sh` 는 shield 를 풀지 않고 남은 코어로 빌드한다.
+- launch 는 `./install.sh robot --rt` 가 설치한 root 소유 사본을 쓴다 ([갱신 · 되돌리기](../docs/rt-optimization.md#root-사본의-갱신과-되돌리기)).
+- `adopt <pid>` 는 CM 을 shield 안으로 옮긴다. shield 가 떠 있는데 옮기지 못하면 (이미 다른 프로세스가 든 경우 포함) non-zero 이고 launch 는 ACTIVATE 를 거부한다. `on` 도 프로세스가 든 shield 의 코어는 바꾸지 않는다.
 
 ### check_rt_setup.sh · verify_rt_runtime.sh
 

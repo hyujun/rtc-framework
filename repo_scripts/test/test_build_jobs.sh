@@ -249,7 +249,7 @@ exit 0
 EOF
   # ros2: ensure_ros2_sourced 는 PATH 에 있는지만 본다.
   printf '#!/bin/bash\nexit 0\n' >"$STUB_BIN/ros2"
-  # cset · sudo: auto_release_cpu_shield 가 격리된 호스트에서 실물을 부르지 않게.
+  # cset · sudo: 격리된 호스트에서 실물을 부르지 않게.
   printf '#!/bin/bash\nexit 1\n' >"$STUB_BIN/cset"
   printf '#!/bin/bash\necho "sudo must not be reached: $*" >&2\nexit 1\n' >"$STUB_BIN/sudo"
   # CMake python: append_cmake_python_args 의 import 확인만 통과시킨다.
@@ -901,6 +901,21 @@ test_build_says_where_the_job_count_came_from() {
   if grep -q "make -j9 (-j)" "$TMP/build.out"; then pass; else fail "[jobs source -j] $(grep Parallelism "$TMP/build.out")"; fi
 }
 
+test_build_leaves_a_live_shield_alone() {
+  # 도는 컨트롤러의 코어를 빌드가 되찾아 가면 안 된다.
+  printf '#!/bin/bash\necho "cset $*" >>"%s/cset.log"\necho "user CPUSPEC(1-3) with 1 task"\n' "$TMP" >"$STUB_BIN/cset"
+  printf '#!/bin/bash\necho 1\n' >"$STUB_BIN/nproc"
+  chmod +x "$STUB_BIN/nproc"
+  expect_eq "rc" 0 "$(run_build --)"
+  expect_eq "only asked" "cset shield -s" "$(sort -u "$TMP/cset.log")"
+  expect_eq "jobs fit the free CPUs" "-j1" "$(logged_makeflags)"
+  expect_eq "says so" 1 "$(grep -c 'CPU isolation is active (cset: 1 2 3)' "$TMP/build.out")"
+  expect_eq "an explicit -j wins" 0 "$(run_build -- -j 9)"
+  expect_eq "-j 9" "-j9" "$(logged_makeflags)"
+  rm "$STUB_BIN/nproc"
+  printf '#!/bin/bash\nexit 1\n' >"$STUB_BIN/cset"
+}
+
 test_build_silences_unused_variable_warnings() {
   # 한 인자 묶음이 모든 패키지에 가므로, C/C++ target 이 없는 패키지는 reconfigure
   # 마다 "Manually-specified variables were not used" 를 stderr 로 낸다. colcon 의
@@ -1072,6 +1087,7 @@ test_build_reports_oom_distinctly
 test_build_detects_oom_without_systemd_s_verdict
 test_build_refuses_bad_knobs_before_touching_the_tree
 test_build_says_where_the_job_count_came_from
+test_build_leaves_a_live_shield_alone
 test_build_silences_unused_variable_warnings
 test_build_deps_runs_each_dep_inside_a_memory_scope
 

@@ -258,11 +258,9 @@ def launch_setup(context, *args, **kwargs):
     shield_action = None
     post_shield = []
     if use_affinity.lower() in ("true", "1", "yes"):
-        # Mirror robot_ur5e_p1a.launch.py.  The helper probes whether sudo will
-        # run *the shield* without a password (`sudo -n -l "$SHIELD" ...`, #386 B)
-        # before invoking it: launch's stdin isn't a tty, so an interactive sudo
-        # prompt would silently hang and leave the cores un-isolated — better to
-        # warn loudly and skip.
+        # Mirror robot_ur5e_p1a.launch.py.  The helper calls
+        # `sudo -n`: launch's stdin isn't a tty, so a password prompt would hang.
+        # Without permission it warns and goes on without a new shield.
         enable_sim_cpu_shield = shield.enable_cpu_shield(
             "--sim",
             log_prefix="[SIM]",

@@ -31,15 +31,15 @@
 #                      released cores under CFS (cpu_core=-1 on every tier).
 #
 # 실행 시점:
-#   - 런치: integrated_bringup 의 launch 파일 10개가 rtc_tools.launch.cpu_shield 를 통해
-#           자동 호출 (robot_ur5e_p1a/p1b · robot_p2 · sim_ur5e_p1a/p1b · sim_iiwa7_leap ·
-#           sim_g1_p1b · sim_g1_loco · sim_b7_loco · sim_p2).
+#   - 런치: integrated_bringup 의 launch 파일이 rtc_tools.launch.cpu_shield 를 통해
+#           자동 호출.
 #           rtc_mujoco_sim/launch/mujoco_sim.launch.py 는 agnostic 단독 launch 라 호출하지
 #           않는다 (design-principles P1).
 #           핀을 거는 액션은 전부 이 프로세스의 OnProcessExit 에 걸려 있어 무장이
 #           먼저 끝난다 (issue #405) — cpuset attach 가 affinity 를 mask 로 덮으므로
 #           나란히 시작하면 먼저 핀된 arm_driver 가 그 핀을 잃는다.
-#   - 빌드 전:   build.sh / install.sh에서 자동 해제
+#           root 로 도는 on · adopt 는 root 소유 사본이 맡는다 (install_rt.sh setup_rt_sudoers).
+#   - 빌드는 shield 를 풀지 않는다 (build.sh 가 알리고 남은 코어로 빌드한다)
 
 set -euo pipefail
 

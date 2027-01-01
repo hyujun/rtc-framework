@@ -320,6 +320,34 @@ def pin_process_to_slot(label: str, process_grep: str, slot: int) -> ExecuteProc
     )
 
 
+# Bash that points ``$SHIELD`` (the checkout's cpu_shield.sh) at the file sudo may run.
+# ``$STATE`` is what ``cpu_shield.sh copy-state`` says of the root-owned copy:
+#   current - run the copy
+#   missing - this host has not rerun ``install.sh --rt``: its sudoers still name the
+#             checkout's script, so keep that and say so
+#   stale   - the copy would shield other cores, or a user can write it: do not run it
+SELECT_SHIELD_COPY = (
+    'STATE=""; COPY=""; '
+    'read -r STATE COPY <<<"$("$SHIELD" copy-state 2>/dev/null)"; '
+    'case "$STATE" in '
+    '  current) SHIELD="$COPY" ;; '
+    '  missing) echo "[RT] WARNING: this host has no root-owned cpu_shield.sh — running $SHIELD '
+    'as root instead. Run ./install.sh robot --rt" ;; '
+    "  *) STATE=stale ;; "
+    "esac; "
+)
+
+# Bash condition: a cset shield is up. The cpuset mount is asked as well (like
+# rt_common.sh::shield_is_up), because cset can be missing or fail while the shield it
+# built still holds the cores.
+_SHIELD_IS_UP = (
+    '{ cset shield -s 2>/dev/null | grep -q "user" || { '
+    'MOUNT=$(awk \'$3 == "cpuset" || ($3 == "cgroup" && $4 ~ /(^|,)cpuset(,|$)/) '
+    '{ print $2; exit }\' "${RTC_PROC_ROOT:-/proc}/mounts" 2>/dev/null); '
+    '[ -n "$MOUNT" ] && [ -e "$MOUNT/user" ]; }; }'
+)
+
+
 def adopt_process_into_shield(
     label: str, process_grep: str, *, gated: bool = True
 ) -> ExecuteProcess:
@@ -338,21 +366,18 @@ def adopt_process_into_shield(
     ``OnProcessExit`` for a deterministic order rather than racing the async sudo
     call against thread creation.
 
-    **The exit code is the contract** (issue #344). Benign skips exit 0 and the
-    caller should proceed: the process is gone, the script is missing, or no
-    shield is active (the ``adopt`` subcommand itself no-ops in the last case, so
-    shield-off runs keep the CM at full affinity and its existing self-pin path
-    is unchanged).
+    **The exit code is the contract** (issue #344), and the shield decides it:
 
-    Non-zero means the adopt was *needed and failed*, and the caller must not
-    activate. Two ways to get there: passwordless sudo is unavailable while a cset
-    shield is already active (e.g. relaunching after a manual ``sudo cpu_shield.sh
-    on``), or ``cpu_shield.sh adopt`` itself failed to move the process. Either
-    way the CM stays in the "system" cpuset, and its self-pin to the shielded RT
-    cores then EINVALs — losing affinity *and* SCHED_FIFO, because
-    ``ApplyThreadConfig`` returns before it sets the policy. isolcpus isolation is
-    *not* this trap: explicit ``sched_setaffinity`` to an isolcpus core succeeds,
-    so that path falls through to the benign warning.
+    * 0 — the process is in the shield, or no shield is up. Without a shield the CM
+      keeps full affinity and its self-pin works.
+    * 1 — a shield is up and the process was not moved into it, whatever the reason:
+      process or script not found, a stale root-owned copy, sudo refused, another
+      process already inside, the move failed. The caller must not activate.
+
+    isolcpus isolation is *not* this trap: explicit ``sched_setaffinity`` to an
+    isolcpus core succeeds, so that path ends in the benign warning.
+
+    sudo runs with ``-n``: launch has no terminal, so a password prompt would hang.
 
     :func:`rtc_tools.launch.cpu_shield.shield_adopt_then_activate` is the wiring
     that consumes this contract; launch files should use it rather than calling
@@ -360,8 +385,7 @@ def adopt_process_into_shield(
 
     ``gated=False`` drops the ``use_cpu_affinity`` :class:`IfCondition` so the
     action always runs (and always exits): a caller gating ACTIVATE on its exit
-    needs it to fire even when ``use_cpu_affinity:=false``, where the bash body
-    finds no shield and exits 0 immediately.
+    needs it to fire even when ``use_cpu_affinity:=false``.
     """
     _reject_quotes(label=label, process_grep=process_grep)
 
@@ -373,34 +397,27 @@ def adopt_process_into_shield(
         cmd=[
             "bash",
             "-c",
-            f'SHIELD="{shield}"; ' + _resolve_pid_snippet(process_grep) + 'if [ -z "$PID" ]; then '
-            f'  echo "[RT] WARNING: {label} not found — shield adopt skipped"; exit 0; '
-            "fi; "
-            'if [ ! -f "$SHIELD" ]; then '
-            f'  echo "[RT] WARNING: cpu_shield.sh not found at $SHIELD — '
-            f'{label} shield adopt skipped"; exit 0; '
-            "fi; "
-            # Probe the actual command (issue #386 B). `sudo -l <cmd>` only asks
-            # whether it is permitted; `sudo -n true` asked about a command no
-            # sudoers file here ever grants, so the gate could not pass on a
-            # machine set up by install_rt.sh::setup_rt_sudoers.
-            'if sudo -n -l "$SHIELD" adopt "$PID" >/dev/null 2>&1; then '
-            # Exit status of the `if` is this command's, so cpu_shield.sh's
-            # non-zero adopt failure reaches the caller unchanged (issue #344).
-            '  sudo "$SHIELD" adopt "$PID"; '
-            'elif command -v cset >/dev/null 2>&1 && cset shield -s 2>/dev/null | grep -q "user"; then '
-            f'  echo "[RT] ERROR: cset CPU shield is ACTIVE but passwordless sudo is unavailable — '
+            f'SHIELD="{shield}"; '
+            "not_joined() { "
+            f"  if {_SHIELD_IS_UP}; then "
+            '    echo "[RT] ERROR: cset CPU shield is ACTIVE but $1 — '
             f"{label} stays in the system cpuset and its RT thread pinning WILL fail "
-            "(setaffinity EINVAL, issue #151). Configure passwordless sudo (install.sh "
-            'setup_rt_sudoers + realtime group), or release the shield: sudo $SHIELD off"; '
-            # Non-zero: this is the one branch that is NOT a benign skip, so a
-            # caller gating ACTIVATE on this action must be able to tell it apart
-            # from "no shield, nothing to do" below (issue #344).
-            "  exit 1; "
-            "else "
-            f'  echo "[RT] WARNING: passwordless sudo for $SHIELD is unavailable — {label} shield adopt '
-            'skipped (no active cset shield — CM keeps full affinity)"; '
-            "fi",
+            "(setaffinity EINVAL, issue #151). Run ./install.sh robot --rt and relaunch, "
+            'or release the shield: sudo cpu_shield.sh off"; '
+            "    exit 1; "
+            "  fi; "
+            f'  echo "[RT] WARNING: $1 — {label} shield adopt skipped '
+            '(no active cset shield — CM keeps full affinity)"; '
+            "  exit 0; "
+            "}; "
+            + _resolve_pid_snippet(process_grep)
+            + f'[ -n "$PID" ] || not_joined "{label} was not found"; '
+            '[ -f "$SHIELD" ] || not_joined "cpu_shield.sh was not found at $SHIELD"; '
+            + SELECT_SHIELD_COPY
+            + '[ "$STATE" != stale ] || not_joined "the root-owned cpu_shield.sh is out of date"; '
+            'sudo -n "$SHIELD" adopt "$PID" && exit 0; '
+            'not_joined "cpu_shield.sh adopt failed (see the line above; '
+            'passwordless sudo comes from install.sh setup_rt_sudoers + realtime group)"',
         ],
         output="screen",
         **kwargs,

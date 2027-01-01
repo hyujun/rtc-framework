@@ -547,7 +547,6 @@ else
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  auto_release_cpu_shield
   build_package
 else
   info "Skipping colcon build (--skip-build)"

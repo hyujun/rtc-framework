@@ -28,9 +28,16 @@ makes the order deterministic instead of a race against an async sudo call.
 When the adopt genuinely fails while a shield is active, activating anyway means
 running real-robot motion control on CFS. The chain therefore refuses to emit
 ACTIVATE unless the adopt action exits 0, leaving the controller ``inactive`` and
-the failure on screen. Benign no-ops still exit 0 and still activate: no shield,
-no ``cset``, process already gone, or ``use_cpu_affinity:=false``. Only the
-dangerous case — active shield, adopt failed — holds the lifecycle back.
+the failure on screen. Without a shield the adopt exits 0 and the controller
+activates as before. Only the dangerous case — a shield is up and the controller is
+not in it, for whatever reason — holds the lifecycle back.
+
+What sudo runs
+--------------
+``cpu_shield.sh on`` and ``adopt`` run as root, so they run from the root-owned copy
+that ``install.sh --rt`` makes, and sudoers allows only that file. The unprivileged
+questions (``check``, ``copy-state``) go to this checkout's own script, which knows the
+layout this build expects. See ``pinning.SELECT_SHIELD_COPY``.
 """
 
 from __future__ import annotations
@@ -49,7 +56,11 @@ from launch_ros.event_handlers import OnStateTransition
 from launch_ros.events.lifecycle import ChangeState
 from lifecycle_msgs.msg import Transition
 
-from rtc_tools.launch.pinning import adopt_process_into_shield, cpu_shield_path
+from rtc_tools.launch.pinning import (
+    SELECT_SHIELD_COPY,
+    adopt_process_into_shield,
+    cpu_shield_path,
+)
 from rtc_tools.launch.thread_layout import get_mpc_worker_slots, get_physical_cpu_count
 from rtc_tools.launch.thread_layout_generated import LAYOUT_PROFILES
 
@@ -272,21 +283,17 @@ def enable_cpu_shield(
             "else "
             f'  echo "{log_prefix} CPU shield not active — enabling {mode} mode '
             '(profile: $PROFILE)..."; '
-            # Probe the command we are about to run, not `true` (issue #386 B).
-            # `sudo -l <cmd>` asks "may I run this", it does not run it, so this
-            # costs nothing and widens no permission surface. `sudo -n true` used
-            # to stand in for it and could not pass on a machine configured by
-            # install_rt.sh::setup_rt_sudoers, whose NOPASSWD grants are exactly
-            # the shield (installed + source paths) and `cset shield` — no
-            # /usr/bin/true. The gate therefore failed on precisely the boxes it
-            # was written for, and the shield silently never came up.
-            f'  if sudo -n -l "$SHIELD" on {mode} --profile "$PROFILE" >/dev/null 2>&1; then '
-            f'    sudo "$SHIELD" on {mode} --profile "$PROFILE"; '
-            "  else "
-            f'    echo "{log_prefix} WARNING: passwordless sudo for $SHIELD is unavailable '
-            "— skipping CPU shield. "
-            "Configure passwordless sudo for cpu_shield.sh (install.sh setup_rt_sudoers "
-            f'+ realtime group) or run: sudo $SHIELD on {mode} --profile $PROFILE"; '
+            + SELECT_SHIELD_COPY
+            # A stale copy would shield other cores than this checkout expects.
+            + '  if [ "$STATE" = stale ]; then '
+            f'    echo "{log_prefix} WARNING: the root-owned cpu_shield.sh is out of date — '
+            'skipping CPU shield. Run ./install.sh robot --rt"; '
+            # Exit 0 on failure: whether a missing shield matters is decided by the
+            # adopt step, which sees the shield that is really up.
+            f'  elif ! sudo -n "$SHIELD" on {mode} --profile "$PROFILE"; then '
+            f'    echo "{log_prefix} WARNING: cpu_shield.sh on failed (see the line above) '
+            "— continuing without a new CPU shield. Passwordless sudo comes from "
+            './install.sh robot --rt (setup_rt_sudoers + realtime group)"; '
             "  fi; "
             "fi",
             "rtc_cpu_shield",  # $0 for the script above
@@ -329,8 +336,8 @@ def activate_or_refuse(lifecycle_node, returncode: int, *, label: str, log_prefi
             msg=(
                 f"{log_prefix} ERROR: shield adopt failed (exit {returncode}) — refusing to "
                 f"ACTIVATE {label}. Its RT threads would lose both CPU affinity and "
-                "SCHED_FIFO (setaffinity EINVAL, issue #151). Fix passwordless sudo "
-                "(install.sh setup_rt_sudoers), or release the shield with "
+                "SCHED_FIFO (setaffinity EINVAL, issue #151). Run ./install.sh robot --rt "
+                "if the line above names sudo or cpu_shield.sh, or release the shield with "
                 "'sudo cpu_shield.sh off', then relaunch."
             )
         )

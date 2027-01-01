@@ -81,9 +81,8 @@ test_install_then_state() {
 }
 
 test_sudoers_allow_only_the_copy_with_exact_arguments() {
-  # 옛 경로의 규칙은 여기서 보지 않는다 — 사본의 규칙만 본다.
   local rules
-  rules=$(grep -F "$COPY/cpu_shield.sh" "$SUDOERS" | sed "s|.*cpu_shield.sh ||" | sort)
+  rules=$(grep -v '^#' "$SUDOERS" | sed "s|^%realtime ALL=(root) NOPASSWD: $COPY/cpu_shield.sh ||" | sort)
   expect_eq "every rule" "$(sort <<'EOF'
 on --robot --profile mpc_on
 on --sim --profile mpc_on
