@@ -281,6 +281,8 @@ class SequenceRunner:
         self.token = 0
         self.result = ""  # how the last run ended
         self.aborted = False  # the last run ended on its own, short of its end
+        # That end was the hand not reaching a step in time, by a fresh measurement.
+        self.missed = False
         self._steps: tuple[ResolvedStep, ...] = ()
         self._names: tuple[str, ...] = ()
         self._tolerance_rad = math.radians(DEFAULT_TOLERANCE_DEG)
@@ -321,12 +323,23 @@ class SequenceRunner:
         self._names = tuple(joint_names)
         self._tolerance_rad = math.radians(clamp_tolerance(tolerance_deg))
         self.mode, self.index, self.cycle = mode, 0, 0
-        self.result, self.aborted = "", False
+        self.result, self.aborted, self.missed = "", False, False
         self._stop_at_cycle_end = False
         self._blend = blend
         self.switch_due = self.left_due = None
         self.state = READY
         return ""
+
+    def rewind(self) -> None:
+        """Play on from step 1 in the same run, also after it aborted: ``cycle``
+        and a stop asked for the cycle's end are kept; the pass in progress is
+        given up."""
+        if not self._steps:
+            return
+        self.index = 0
+        self.result, self.aborted, self.missed = "", False, False
+        self.switch_due = self.left_due = None
+        self.state = READY
 
     def stop(self, reason: str = "stopped by the operator") -> None:
         if self.running:
@@ -474,6 +487,7 @@ class SequenceRunner:
             return True
         timeout = TIMEOUT_FACTOR * self._expected_s * stretch + TIMEOUT_MARGIN_S
         if elapsed > timeout:
+            self.missed = fresh and comparable
             self._abort(
                 f"{self._where()} not reached within {timeout:.2f} s: {self._why(age, errors, comparable)}"
             )

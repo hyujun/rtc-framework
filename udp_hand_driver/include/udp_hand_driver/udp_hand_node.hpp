@@ -63,6 +63,11 @@
 // deactivate or a shutdown still switches the servos back on; one cut short by
 // the hand E-Stop does not — the hand stays off until the next reset.
 //
+// Optional service `fault_reset_service` (same type and limits): the hand clears
+// its motor driver errors and homes; answers when it has, its joint states are
+// published again and commands reach it again (hand_fault_reset.hpp). Meanwhile
+// no joint state is published and no command is forwarded.
+//
 // Lifecycle states:
 //   Unconfigured -> on_configure -> Inactive -> on_activate -> Active
 //   Active -> on_deactivate -> Inactive -> on_cleanup -> Unconfigured
@@ -455,6 +460,10 @@ class UdpHandNode : public rclcpp_lifecycle::LifecycleNode {
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr servo_reset_srv;
     std::shared_ptr<rmw_request_id_t> servo_reset_request;
     std::chrono::steady_clock::time_point servo_reset_deadline{};
+    // The same for the fault reset (PollFaultReset()).
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr fault_reset_srv;
+    std::shared_ptr<rmw_request_id_t> fault_reset_request;
+    std::chrono::steady_clock::time_point fault_reset_deadline{};
 
     bool prev_link_ok{true};
 
@@ -502,6 +511,10 @@ class UdpHandNode : public rclcpp_lifecycle::LifecycleNode {
   // publish lane), or when the comm loop stopped under it.
   void PollServoReset(HandUnit& unit);
   void AnswerServoReset(HandUnit& unit, bool success, const std::string& message);
+  // The three of the fault reset.
+  void HandleFaultResetRequest(HandUnit& unit, std::shared_ptr<rmw_request_id_t> request);
+  void PollFaultReset(HandUnit& unit);
+  void AnswerFaultReset(HandUnit& unit, bool success, const std::string& message);
   // Whether the hand E-Stop is latched, counting one that arrived but has not
   // been through the executor yet. Executor thread, or teardown after it.
   [[nodiscard]] bool EstopLatchedNow();
@@ -628,6 +641,7 @@ class UdpHandNode : public rclcpp_lifecycle::LifecycleNode {
   // node needs no self-tick timer or command cache — commands flow through the
   // normal command sub → SendCommandAndRequestStates path.
   bool use_fake_hand_{false};
+  udp_hand_driver::FaultResetConfig fault_reset_cfg_{};
 
   // Periodic stats persistence (crash-safety): without it the stats JSON is
   // written only on graceful teardown and is lost on SIGKILL/crash. Interval

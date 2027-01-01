@@ -1933,7 +1933,7 @@ TEST(HandControllerSharedLoop, SharedReqLoopOfFakeHandsCyclesBoth) {
 // ── Servo reset ─────────────────────────────────────────────────────────────
 
 // Answers every servo command with result 0 in the next cycle.
-class ServoHandComm final : public ScriptedHandComm {
+class ServoHandComm : public ScriptedHandComm {
  public:
   std::atomic<int> off_sends{0};
   std::atomic<int> on_sends{0};
@@ -2065,6 +2065,276 @@ TEST(HandControllerServoReset, PausedResetSendsNothingUntilTheStopPathDecides) {
   EXPECT_EQ(rig.comm->on_sends, 0);
   EXPECT_TRUE(rig.ctrl->RestoreServosAfterLoopJoin([] { return false; }));
   EXPECT_EQ(rig.comm->on_sends, 1);
+  rig.ctrl->Stop();
+}
+
+// ── Fault reset ─────────────────────────────────────────────────────────────
+
+// Homes for as long as `homing` is held: silent, or answering with positions
+// that are not the joint angles. Commands are far from every position it reports
+// unless they are HomePose().
+class FaultHandComm final : public ServoHandComm {
+ public:
+  static constexpr float kHomeBase = 0.5f;
+
+  std::atomic<int> clears{0};
+  std::atomic<bool> silent{true};
+  std::atomic<bool> homing{false};
+  std::atomic<bool> fault_answer{true};  // false: it homes and neither reply arrives
+  std::atomic<int> writes{0};
+  std::atomic<int> far_writes_after_clear{0};
+
+  [[nodiscard]] static HandMotorArray HomePose() {
+    HandMotorArray pose{};
+    for (std::size_t i = 0; i < pose.size(); ++i)
+      pose[i] = kHomeBase + 100.0f + static_cast<float>(i);
+    return pose;
+  }
+
+  [[nodiscard]] bool SupportsFaultReset() const noexcept override { return true; }
+
+  [[nodiscard]] bool SendFaultClear() noexcept override {
+    ++clears;
+    homing = true;
+    accept_ = complete_ = fault_answer;
+    return true;
+  }
+
+  [[nodiscard]] bool TakeFaultReply(FaultReply which, uint8_t& result) noexcept override {
+    result = 0;
+    if (which == FaultReply::kAccept)
+      return std::exchange(accept_, false);
+    return !homing && std::exchange(complete_, false);
+  }
+
+  void ClearFaultReplies() noexcept override { accept_ = complete_ = false; }
+
+  [[nodiscard]] bool WriteCommandWithEcho(const HandMotorArray& pos,
+                                          const HandMotorArray& ff_nm) noexcept override {
+    ++writes;
+    if (clears > 0 && std::abs(pos[0] - HomePose()[0]) > 0.1f)
+      ++far_writes_after_clear;
+    // The echo would make any_recv_ok true; the CAN FD hand has none.
+    (void)ScriptedHandComm::WriteCommandWithEcho(pos, ff_nm);
+    return true;
+  }
+
+  void ReadCycle(const HandReadPlan& plan, HandReadBuffers& bufs,
+                 HandReadOutcome& out) noexcept override {
+    script_motor_ok = script_joint_ok = !(homing && silent);
+    pattern_base = homing ? 40.0f : (clears > 0 ? kHomeBase : 1.0f);
+    ScriptedHandComm::ReadCycle(plan, bufs, out);
+  }
+
+ private:
+  bool accept_{false};
+  bool complete_{false};
+};
+
+struct FaultRig {
+  std::unique_ptr<UdpHandController> ctrl;
+  FaultHandComm* comm{nullptr};
+};
+
+FaultRig MakeFaultRig() {
+  FaultRig rig;
+  rig.ctrl = std::make_unique<UdpHandController>(UdpHandControllerConfig{
+      .target_ip = "127.0.0.1",
+      .target_port = 1,
+      .recv_timeout_ms = 1.0,
+      .sensor_decimation = 1'000'000,
+      .num_fingertips = 0,
+      .communication_mode = HandCommunicationMode::kBulk,
+      .fault_reset = {.complete_timeout_s = 5.0, .command = FaultCommand::kClear},
+  });
+  auto comm = std::make_unique<FaultHandComm>();
+  rig.comm = comm.get();
+  EXPECT_TRUE(rig.ctrl->SetHandComm(std::move(comm)));
+  return rig;
+}
+
+TEST(HandControllerFaultReset, RefusedOffOnTheFakeModelWithoutLinkSupportAndDuringAServoReset) {
+  auto rig = MakeFaultRig();
+  EXPECT_FALSE(rig.ctrl->RequestFaultReset()) << "not running";
+
+  auto fake = MakeFakeHand();
+  ASSERT_TRUE(fake->Start());
+  EXPECT_FALSE(fake->RequestFaultReset());
+  fake->Stop();
+
+  auto plain = MakeTxnRig();
+  ASSERT_TRUE(plain.ctrl->Start());
+  EXPECT_FALSE(plain.ctrl->RequestFaultReset());
+  plain.ctrl->Stop();
+
+  ASSERT_TRUE(rig.ctrl->Start());
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  EXPECT_FALSE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return !rig.ctrl->ServoResetBusy(); }, 3s));
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  EXPECT_FALSE(rig.ctrl->RequestServoReset());
+  EXPECT_FALSE(rig.ctrl->RequestFaultReset()) << "busy";
+  rig.ctrl->Stop();
+}
+
+// The contract of the whole feature: while the hand homes no position is valid
+// and no command goes out, and the first one after it is on the measured pose.
+TEST(HandControllerFaultReset, NeitherPosesNorStaleCommandsPassWhileTheHandHomes) {
+  for (const bool silent : {true, false}) {
+    SCOPED_TRACE(silent ? "silent" : "false positions");
+    auto rig = MakeFaultRig();
+    rig.comm->silent = silent;
+    ASSERT_TRUE(rig.ctrl->Start());
+    ASSERT_TRUE(PollUntil([&] { return rig.ctrl->HasStateBeenRead(); }, 2s));
+    const HandMotorArray stale{};
+    rig.ctrl->SendCommandAndRequestStates(stale);
+    ASSERT_TRUE(PollUntil([&] { return rig.comm->writes.load() > 0; }, 2s));
+
+    ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+    ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() == 1; }, 2s));
+    const auto settle = rig.ctrl->cycle_count() + 2;
+    ASSERT_TRUE(PollUntil([&] { return rig.ctrl->cycle_count() >= settle; }, 2s));
+    const int writes = rig.comm->writes;
+    const auto until = std::chrono::steady_clock::now() + 200ms;
+    while (std::chrono::steady_clock::now() < until) {
+      rig.ctrl->SendCommandAndRequestStates(stale);
+      ASSERT_FALSE(rig.ctrl->GetLatestState().joint_valid);
+      ASSERT_FALSE(rig.ctrl->GetLatestState().motor_valid);
+      ASSERT_TRUE(rig.ctrl->FaultResetHoldsLink());
+      std::this_thread::sleep_for(1ms);
+    }
+    EXPECT_EQ(rig.comm->writes, writes);
+
+    // Homing is over. The commander goes on with the old pose until it sees the
+    // new one, as the controller does.
+    rig.comm->homing = false;
+    ASSERT_TRUE(PollUntil(
+        [&] {
+          rig.ctrl->SendCommandAndRequestStates(stale);
+          return rig.ctrl->GetLatestState().joint_valid;
+        },
+        2s));
+    EXPECT_FLOAT_EQ(rig.ctrl->GetLatestState().joint_positions[0], FaultHandComm::HomePose()[0]);
+    EXPECT_TRUE(rig.ctrl->FaultResetBusy()) << "not done before a command is on the pose";
+    EXPECT_EQ(rig.comm->writes, writes);
+    ASSERT_TRUE(PollUntil(
+        [&] {
+          rig.ctrl->SendCommandAndRequestStates(FaultHandComm::HomePose());
+          return !rig.ctrl->FaultResetBusy();
+        },
+        2s));
+    EXPECT_EQ(rig.ctrl->LastFaultReset().outcome, FaultResetOutcome::kDone);
+    rig.ctrl->SendCommandAndRequestStates(FaultHandComm::HomePose());
+    EXPECT_TRUE(PollUntil([&] { return rig.comm->writes.load() > writes; }, 2s));
+    EXPECT_EQ(rig.comm->far_writes_after_clear, 0);
+    EXPECT_TRUE(PollUntil([&] { return !rig.ctrl->FaultResetHoldsLink(); }, 1s));
+    rig.ctrl->Stop();
+  }
+}
+
+TEST(HandControllerFaultReset, AnUnfinishedResetDoesNotReachTheNextRun) {
+  auto rig = MakeFaultRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() == 1; }, 2s));
+  rig.ctrl->Stop();
+  rig.comm->homing = false;
+  ASSERT_TRUE(rig.ctrl->Start());
+  EXPECT_FALSE(rig.ctrl->FaultResetBusy());
+  EXPECT_FALSE(rig.ctrl->FaultResetHoldsLink());
+  EXPECT_TRUE(PollUntil([&] { return rig.ctrl->GetLatestState().joint_valid; }, 2s));
+  rig.ctrl->Stop();
+  EXPECT_EQ(rig.comm->clears, 1);
+}
+
+// The hand puts its servos on itself: the stop path must not send a servo-on
+// into the homing for an earlier servo reset.
+TEST(HandControllerFaultReset, AnAcceptedOneSettlesTheOwedServoOn) {
+  auto rig = MakeFaultRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  rig.comm->answer = false;
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  ASSERT_TRUE(PollUntil([&] { return !rig.ctrl->ServoResetBusy(); }, 3s));
+  ASSERT_EQ(rig.ctrl->LastServoReset().outcome, ServoResetOutcome::kOnNoReply);
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() == 1; }, 2s));
+  const auto settle = rig.ctrl->cycle_count() + 3;
+  ASSERT_TRUE(PollUntil([&] { return rig.ctrl->cycle_count() >= settle; }, 2s));
+  rig.ctrl->Stop();
+  const int ons = rig.comm->on_sends;
+  EXPECT_FALSE(rig.ctrl->RestoreServosAfterLoopJoin([] { return false; }));
+  EXPECT_EQ(rig.comm->on_sends, ons);
+}
+
+// A driver that heard nothing does not know whether the hand homes: a servo-on
+// from the stop path could go into it.
+TEST(HandControllerFaultReset, AnUnansweredOneHoldsBackTheOwedServoOn) {
+  auto rig = MakeFaultRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  rig.comm->answer = false;
+  ASSERT_TRUE(rig.ctrl->RequestServoReset());
+  ASSERT_TRUE(PollUntil([&] { return !rig.ctrl->ServoResetBusy(); }, 3s));
+  ASSERT_EQ(rig.ctrl->LastServoReset().outcome, ServoResetOutcome::kOnNoReply);
+  rig.comm->fault_answer = false;
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() >= 1; }, 2s));
+  const auto settle = rig.ctrl->cycle_count() + 3;
+  ASSERT_TRUE(PollUntil([&] { return rig.ctrl->cycle_count() >= settle; }, 2s));
+  rig.ctrl->Stop();
+  const int ons = rig.comm->on_sends;
+  EXPECT_FALSE(rig.ctrl->RestoreServosAfterLoopJoin([] { return false; }));
+  EXPECT_EQ(rig.comm->on_sends, ons);
+}
+
+// Servo off and on would go into a hand that may be homing, and report success
+// while the commands stay out.
+TEST(HandControllerFaultReset, AFailedOneRefusesServoResetsUntilAnotherSucceeds) {
+  auto rig = MakeFaultRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  ASSERT_TRUE(PollUntil([&] { return rig.ctrl->HasStateBeenRead(); }, 2s));
+  rig.comm->fault_answer = false;
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return !rig.ctrl->FaultResetBusy(); }, 3s));
+  ASSERT_EQ(rig.ctrl->LastFaultReset().outcome, FaultResetOutcome::kNoReply);
+  EXPECT_TRUE(rig.ctrl->FaultResetWithholdsCommands());
+  EXPECT_FALSE(rig.ctrl->RequestServoReset());
+  EXPECT_EQ(rig.comm->off_sends, 0);
+
+  rig.comm->fault_answer = true;
+  const int clears = rig.comm->clears;
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset()) << "the way out";
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() > clears; }, 2s));
+  rig.comm->homing = false;
+  ASSERT_TRUE(PollUntil(
+      [&] {
+        rig.ctrl->SendCommandAndRequestStates(FaultHandComm::HomePose());
+        return !rig.ctrl->FaultResetBusy();
+      },
+      3s));
+  ASSERT_EQ(rig.ctrl->LastFaultReset().outcome, FaultResetOutcome::kDone);
+  EXPECT_FALSE(rig.ctrl->FaultResetWithholdsCommands());
+  EXPECT_TRUE(rig.ctrl->RequestServoReset());
+  rig.ctrl->Stop();
+}
+
+// Every joint counts: one that is off keeps the whole command out.
+TEST(HandControllerFaultReset, OneJointOffThePoseKeepsTheCommandOut) {
+  auto rig = MakeFaultRig();
+  ASSERT_TRUE(rig.ctrl->Start());
+  ASSERT_TRUE(PollUntil([&] { return rig.ctrl->HasStateBeenRead(); }, 2s));
+  ASSERT_TRUE(rig.ctrl->RequestFaultReset());
+  ASSERT_TRUE(PollUntil([&] { return rig.comm->clears.load() == 1; }, 2s));
+  rig.comm->homing = false;
+  auto command = FaultHandComm::HomePose();
+  command.back() += 0.5f;
+  ASSERT_TRUE(PollUntil(
+      [&] {
+        rig.ctrl->SendCommandAndRequestStates(command);
+        return !rig.ctrl->FaultResetBusy();
+      },
+      3s));
+  EXPECT_EQ(rig.ctrl->LastFaultReset().outcome, FaultResetOutcome::kCommandFar);
+  EXPECT_EQ(rig.comm->writes, 0);
   rig.ctrl->Stop();
 }
 

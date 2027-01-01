@@ -62,7 +62,7 @@ launch 는 노드를 띄운 뒤 **자동으로 configure → activate** 한다. 
 | `target_port` | `55151` | 손 컨트롤러 포트 |
 | `local_ip` / `local_interface` | `""` / `""` | 제어 PC source address (bind) / egress NIC (`SO_BINDTODEVICE`) |
 | `communication_mode` | `bulk` | `bulk` \| `individual` |
-| `recv_timeout_ms` | `0.4` | 수신 타임아웃 [ms] (UDP: ppoll · CAN FD: stage 별 deadline, 체인 최악 2 ×). CAN FD 실기는 `0.9` (H1-F06 실측). `broadcast` 는 쓰지 않는다 |
+| `recv_timeout_ms` | `0.4` | 수신 타임아웃 [ms] (UDP: ppoll · CAN FD: stage 별 deadline, 체인 최악 2 ×). CAN FD 실기는 `0.9`. `broadcast` 는 쓰지 않는다 |
 | `broadcast_tail_guard_ms` | `0.05` | `broadcast` 전용: 수신 창 = 슬롯 − 이 값 [ms]. 꼬리(디코드 · 후처리 · FT 추론)의 자리라 FT 를 켜면 추론 시간만큼 올린다. `0 < 값 < 슬롯` 아니면 거부 |
 | `publish_rate` | `100.0` | `link_status` decimation 기준 [Hz] |
 | `loop_rate_hz` | `500.0` | CommLoop 주기 [Hz]. 두 손은 `400` (`per_hand` 는 `250`) |
@@ -106,6 +106,10 @@ ros2 service call /p2/right/servo_reset std_srvs/srv/Trigger
 - 도중에 노드를 끄면 ON 을 보내고 끝낸다. 도중에 손 E-Stop 이 오면 ON 을 **보내지 않는다** — 노드를 다시 activate 한 뒤 servo reset 을 불러야 손이 켜진다
 - 그동안의 침묵은 link 장애로 세지 않는다. 끝나고도 telemetry 가 없으면 평소처럼 link down 이 된다
 - `loopmodel` 에는 servo 가 없어 서비스를 만들지 않는다
+
+#### fault reset (서비스)
+
+손이 스스로 homing 한다. 설정 · 실행 · 실패 시 안전 조치: [fault reset](docs/fault-reset.md).
 
 #### 센서 캘리브레이션 재트리거
 
@@ -153,7 +157,7 @@ ros2 topic echo /hand/calibration/status
 
 `hand_sides: [right, left]` (`2` 전용) 면 노드 하나가 손마다 컨트롤러 · CAN 소켓 · failure detector 를 두고, `hand_comm` 스레드 하나가 tick 마다 목록 순서로 한 손씩 트랜잭션을 끝낸다. 이 순서가 버스 직렬화라 두 손의 프레임은 겹치지 않는다. 비어 있으면 위의 한 손 경로와 바이트 동일하다.
 
-`req_mode: broadcast` (두 손의 기본) 면 tick 이 손마다 CMD → REQ 하나 (노드 0xFF, 모든 손이 답한다) → 손마다 tick 시작 + (슬롯 − `broadcast_tail_guard_ms`) 까지 수신 (write 여부와 무관, D89) → 손마다 꼬리 순서로 돈다. 순서와 E-Stop 재확인 자리는 `hand_comm_loop.hpp` 헤더.
+`req_mode: broadcast` (두 손의 기본) 면 tick 이 손마다 CMD → REQ 하나 (노드 0xFF, 모든 손이 답한다) → 손마다 tick 시작 + (슬롯 − `broadcast_tail_guard_ms`) 까지 수신 (write 여부와 무관) → 손마다 꼬리 순서로 돈다. 순서와 E-Stop 재확인 자리는 `hand_comm_loop.hpp` 헤더.
 
 - 토픽: 상대 이름에 `<side>/` 가 붙는다 (`/hand/right/joint_states` …). 손이 둘이면 손별 토픽에 절대 이름을 주면 configure 가 거부한다 (두 손이 한 토픽이 된다)
 - E-Stop: `/hand/estop` 하나. latch 는 손마다 cycle 머리에서, loop 가 손 사이에서 다시 본다. 두 손 모두 멈춘 뒤 손 순서대로 zero-write 를 1회씩 보낸다. 최악 지연은 주기 + 수신 창이다
@@ -231,6 +235,8 @@ ros2 topic echo /hand/link_status --once     # 별도 터미널
 | `servo_reset_service` | `""` | [servo reset](#servo-reset-서비스) 서비스 이름. `""` = 없음 |
 | `servo_reset_off_wait_s` / `servo_reset_on_retries` | `0.1` / `2` | OFF 응답 뒤 ON 까지 대기 [s] / ON 응답이 없을 때 재송신 횟수 |
 | `servo_reset_resp_timeout_s` / `servo_reset_resume_timeout_s` | `0.1` / `0.3` | 명령별 응답 대기 / telemetry 복귀 대기 [s]. `resp + off_wait + (retries + 1) × resp + resume > 0.9` 면 configure 거부 |
+| `fault_reset_service` | `""` | [fault reset](#fault-reset-서비스) 서비스 이름. `""` = 없음 |
+| `fault_reset_*` | — | 방식 · 대기: [설정](docs/fault-reset.md#설정) |
 | `enable_timing_log` | `true` | `false` 면 `hand_timing_log.csv` 를 쓰지 않는다 (stats JSON · `link_status` 는 그대로) |
 | `sil_mode` | `"off"` | [SIL 모드](#sil-모드-sil_mode) |
 | `fake_lpf_time_constant_s` · `fake_effort_stiffness` · `fake_effort_damping` | `0.1` · `1.0` · `0.1` | `loopmodel` 전용 |
@@ -259,7 +265,7 @@ udp_hand_driver/
 └── test/
 ```
 
-include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `protocol/` 은 `SensorProtocol` 구현. 컨트롤러는 링크를 `HandComm` (`hand_comm.hpp`) 으로만 보며 기본 구현 `UdpHandComm` 이 UDP 를 감싼다 — 다른 링크 (CAN FD) 는 `SetHandComm()` 으로 주입한다. `hand_comm_loop.hpp` 의 `HandCommLoop` 이 모든 손을 돌리는 comm 스레드다.
+include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `protocol/` 은 `SensorProtocol` 구현. 컨트롤러는 링크를 `HandComm` (`hand_comm.hpp`) 으로만 보며 기본 구현 `UdpHandComm` 이 UDP 를 감싼다.
 
 ## 문제 해결
 
@@ -268,10 +274,11 @@ include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `p
 | `/hand/link_status` 가 `false`, recv timeout | IP · NIC 불일치, 포트 차단 | `target_ip` 확인 (YAML 은 `192.168.0.100`). `hand_stats.json` 의 `recv_timeout` · `recv_error` 확인 |
 | `sil_mode:=firmware` 인데 timeout 만 반복 | YAML 의 `local_interface` 가 실 NIC 에 소켓을 고정 | 노드가 `firmware` 모드에서 binding 을 해제하고 INFO 로 원래 값을 남긴다. 해당 NIC 이 없는 PC 에서는 `Open()` 이 ENODEV 로 실패한다 |
 | failure detector 가 all-zero / duplicate 경고 | commander 없이 단독 실행 (SIL 모터가 0 에 머묾) · 센서 없는 손 | 명령을 보내면 해소된다 |
-| `1b` · `2` 에서 `on_configure` FAILURE | [프로토콜](#센서-프로토콜-버전-protocol_version) 절의 거부 조건, 또는 `servo_reset_*` 값 · 구성 ([servo reset](#servo-reset-서비스)) | ERROR 한 줄이 원인을 적는다. 값을 고쳐 `ros2 param set` 뒤 다시 configure 하면 된다 |
+| `1b` · `2` 에서 `on_configure` FAILURE | [프로토콜](#센서-프로토콜-버전-protocol_version) 절의 거부 조건, 또는 `servo_reset_*` · `fault_reset_*` 값 · 구성 ([servo reset](#servo-reset-서비스) · [fault reset](#fault-reset-서비스)) | ERROR 한 줄이 원인을 적는다. 값을 고쳐 `ros2 param set` 뒤 다시 configure 하면 된다 |
 | `2` 의 write 가 전부 `write_echo.timeout`, 또는 `echo_unexpected` 증가 | `cmd_ack` 가 펌웨어와 불일치 | 노드 WARN 이 맞는 값을 적는다 |
 | `broadcast` 에서 한 손만 세트 timeout | 중재에 진 RESP 를 펌웨어가 버림, 또는 T 가 뒤 손 버스트보다 짧음 | `per_hand` (250 Hz · T 0.9) 로 돌리고 펌웨어 · T 확인 |
 | link 는 정상인데 손에 힘이 없음 | servo reset 이 실패했거나 도중에 E-Stop 이 와 servo 가 꺼진 채 | 원인을 본 뒤 `servo_reset` 을 다시 부른다. 노드 재시작만으로 켜진다고 보지 않는다 |
+| link 는 정상인데 손이 명령을 따르지 않음 | 실패한 fault reset 이 명령을 막고 있음 | 로그와 [안전 조치](docs/fault-reset.md) 를 확인한다 |
 | F/T 가 항상 0, grasp 이 안 잡힘 | `ft_inferencer.enabled=false` 인데 capability=true | [capability lockstep](#onnx-ft-추론) |
 | `recv_error` 가 증가 | 손 쪽 포트 닫힘 (ICMP port-unreachable → `ECONNREFUSED`) | 펌웨어 · 전원 · 케이블 확인. timeout 과 구분되는 결정적 link-down 신호다 |
 
@@ -281,11 +288,9 @@ include 의 각 헤더는 상단 주석에 역할과 동작 계약이 있다. `p
 
 `last_unexpected_cmd` 에 직전 request 의 cmd echo 가 찍히면 timeout 이 아니라 1-cycle stale desync 시그니처다. `timing_stats` 는 성공한 패킷의 latency 만 집계한다. per-tick 타이밍은 `<session>/timing/hand_timing_log.csv`. `2` 에서 `read_all_motor` 는 항상 0, write tick 의 `read_all_joint_motor` 는 echo 끝 (`cmd_ack none`: CMD 송신) → 세트 완료, broadcast tick 의 `read_all_sensor` 는 그 손의 decode 만이고 `total` 은 tick 전체라 두 손이 같다 (profiler 헤더). 로그 `Hand timing` 의 칸은 모두 평균 µs 다.
 
-`protocol_version` · `transport` (`udp` \| `canfd`, 설치된 링크 — `loopmodel` 은 기록하지 않음) · `feedforward_size_mismatch` · `feedforward_nonfinite` 는 모든 프로토콜에 있고, `"2"` 는 `canfd` 블록 (`cmd_ack` · `req_mode` · tx errno · error frame · `echo_payload_mismatch` · `echo_unexpected` · assembler 카운터) 을 더한다. `hand_side` 를 명시하면 두 파일이 `hand_stats_<side>.json` · `hand_timing_log_<side>.csv` 가 된다 (`hand_sides` 는 [두 손](#두-손-hand_sides)). 키 집합은 `test/fixtures/hand_stats_keys*.txt` 가 고정한다.
+`protocol_version` · `transport` (`udp` \| `canfd`, 설치된 링크 — `loopmodel` 은 기록하지 않음) · `feedforward_size_mismatch` · `feedforward_nonfinite` 는 모든 프로토콜에 있고, `"2"` 는 `canfd` 블록 (`cmd_ack` · `req_mode` · tx errno · error frame · `echo_payload_mismatch` · `echo_unexpected` · assembler 카운터) 을 더한다. `hand_side` 를 명시하면 두 파일이 `hand_stats_<side>.json` · `hand_timing_log_<side>.csv` 가 된다 (`hand_sides` 는 [두 손](#두-손-hand_sides)).
 
 ### 로깅 (Logging)
-
-패키지 규칙은 hot path (`RunCommCycle` · `*SharedReq*` · `UdpHandTransport::Send/Recv` · `PreFilter/ApplyFilters` · `FingertipFTInferencer::Infer`, 모두 `loop_rate_hz` 폴링) 에서 정상 경로의 직접 `INFO`/`WARN` 과 `RCLCPP_*_ONCE` 를 금지하고 `*_THROTTLE` 만 쓰는 것이다. THROTTLE 상수는 `udp_hand_logging.hpp` 가 SSoT.
 
 | 서브-로거 | 사용처 |
 |---|---|

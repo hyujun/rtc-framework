@@ -10,11 +10,15 @@
     initial_controller: "hand_joint_controller"
 
     # ── Initialization timeout ────────────────────────────────────────────────
-    init_timeout_sec: 10.0 # s — the hand has no homing; this covers the CAN link coming up
+    init_timeout_sec: 10.0 # s — the hand does not home at bring-up; this covers the CAN link coming up
 
     # ── E-STOP configuration ──────────────────────────────────────────────────
     enable_estop: true
-    device_timeout_values: [1000.0] # ms — tight for the real HW watchdog
+    # ms. Longer than a fault reset keeps the hand silent (udp_hand_node_p2.yaml
+    # fault_reset_complete_timeout_s + 0.5 s), or the recovery ends in an E-STOP.
+    # This is the only automatic E-STOP for a silent hand: it comes this late for a
+    # real loss of the link too.
+    device_timeout_values: [35000.0]
 
     # ── Device backend + wire topics ──────────────────────────────────────────
     # The driver runs under namespace "" with absolute per-hand topics

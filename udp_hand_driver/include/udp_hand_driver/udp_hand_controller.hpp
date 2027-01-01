@@ -48,6 +48,7 @@
 #include "udp_hand_driver/fingertip_ft_inferencer.hpp"
 #include "udp_hand_driver/hand_comm.hpp"
 #include "udp_hand_driver/hand_comm_loop.hpp"
+#include "udp_hand_driver/hand_fault_reset.hpp"
 #include "udp_hand_driver/hand_servo_reset.hpp"
 #include "udp_hand_driver/protocol/sensor_protocol.hpp"
 #include "udp_hand_driver/udp_hand_comm.hpp"
@@ -69,11 +70,14 @@
 #include <bit>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -187,6 +191,9 @@ struct UdpHandControllerConfig {
   /// Timing of RequestServoReset(). The caller validates it
   /// (IsValidServoResetConfig).
   ServoResetConfig servo_reset{};
+  /// Timing of RequestFaultReset(). The caller validates it
+  /// (IsValidFaultResetConfig).
+  FaultResetConfig fault_reset{};
 };
 
 class UdpHandController final : public HandCommLoopMember {
@@ -204,6 +211,7 @@ class UdpHandController final : public HandCommLoopMember {
         fake_effort_stiffness_(cfg.fake_effort_stiffness),
         fake_effort_damping_(cfg.fake_effort_damping),
         servo_reset_cfg_(cfg.servo_reset),
+        fault_reset_cfg_(cfg.fault_reset),
         fingertip_names_(cfg.fingertip_names.empty() ? kDefaultFingertipNames
                                                      : cfg.fingertip_names),
         communication_mode_(cfg.communication_mode),
@@ -415,6 +423,13 @@ class UdpHandController final : public HandCommLoopMember {
     servo_paused_.store(false, std::memory_order_relaxed);
     servo_link_hold_.store(false, std::memory_order_relaxed);
     servo_busy_.store(false, std::memory_order_release);
+    fault_machine_.Configure(fault_reset_cfg_);
+    fault_machine_.Reset();
+    fault_withheld_.store(false, std::memory_order_relaxed);
+    comm_->ClearFaultReplies();
+    fault_request_.store(false, std::memory_order_relaxed);
+    fault_link_hold_.store(false, std::memory_order_relaxed);
+    fault_busy_.store(false, std::memory_order_release);
     return true;
   }
 
@@ -699,14 +714,16 @@ class UdpHandController final : public HandCommLoopMember {
   /// Switch the hand's motor drivers off and on again (hand_servo_reset.hpp).
   /// Returns at once; the comm thread runs it, and ServoResetBusy() turns false
   /// when LastServoReset() holds its report. Position commands keep being
-  /// forwarded meanwhile. False — nothing started — while another reset runs,
-  /// when not running, on the fake model and on a link without servo commands.
-  /// One requesting thread.
+  /// forwarded meanwhile. False — nothing started — while another reset (servo
+  /// or fault) runs, when not running, on the fake model and on a link without servo commands,
+  /// and while a failed fault reset withholds the commands (FaultResetWithholdsCommands()): the
+  /// hand may still be homing. One requesting thread.
   ///
   /// @note A run that ends (E-Stop, Stop()) leaves the reset unfinished: check
   /// IsRunning() while waiting.
   [[nodiscard]] bool RequestServoReset() noexcept {
-    if (!IsRunning() || use_fake_hand_ || !comm_->SupportsServoReset() || ServoResetBusy()) {
+    if (!IsRunning() || use_fake_hand_ || !comm_->SupportsServoReset() || ServoResetBusy() ||
+        FaultResetBusy() || FaultResetWithholdsCommands()) {
       return false;
     }
     servo_busy_.store(true, std::memory_order_relaxed);
@@ -732,22 +749,24 @@ class UdpHandController final : public HandCommLoopMember {
     return servo_link_hold_.load(std::memory_order_relaxed);
   }
 
-  /// Freeze a reset where it is: the comm loop sends no further servo command
-  /// in this run. The owner's stop path calls it before it blocks on anything —
-  /// its thread also delivers the E-Stop, so from then on the loop's view of the
-  /// latch is stale. RestoreServosAfterLoopJoin() then decides about ON.
+  /// Freeze a reset, servo or fault, where it is: the comm loop sends no further
+  /// motor driver command in this run. The owner's stop path calls it before it blocks on anything
+  /// — its thread also delivers the E-Stop, so from then on the loop's view of the latch is stale.
+  /// RestoreServosAfterLoopJoin() then decides about ON.
   void PauseServoReset() noexcept { servo_paused_.store(true, std::memory_order_release); }
 
   /// Stop path, after the comm loop has been joined and before Stop() closes
   /// the link: when a reset left the servos off (OFF sent, no ON confirmed),
   /// send ON — best effort, no reply can be awaited without the loop. Waits out
   /// the rest of the off time, then sends on_retries + 1 times. `estop_latched`
-  /// is asked before every send; once it says true no ON is sent. Blocks up to
+  /// is asked before every send; once it says true no ON is sent. None is sent
+  /// either from a fault reset's first send until the hand is known to be done:
+  /// it may be homing, and switches its servos on itself. Blocks up to
   /// about the off time; non-RT. Returns whether an ON went out.
   ///
   /// @note Stop() alone does not do this: the owner knows the E-Stop state.
   bool RestoreServosAfterLoopJoin(const std::function<bool()>& estop_latched) {
-    if (!servo_machine_.OnOwed()) {
+    if (!servo_machine_.OnOwed() || fault_machine_.DiscardReads()) {
       return false;
     }
     constexpr std::chrono::milliseconds kSendGap{20};
@@ -768,6 +787,55 @@ class UdpHandController final : public HandCommLoopMember {
       servo_machine_.ClearOnOwed();
     }
     return sent;
+  }
+
+  // ── Fault reset (ROS thread -> CommLoop handoff) ───────────────────────
+
+  /// Have the hand clear its motor driver errors and home (hand_fault_reset.hpp;
+  /// several seconds). Returns at once; the comm thread runs it, and
+  /// FaultResetBusy() turns false when LastFaultReset() holds its report. False —
+  /// nothing started — in the cases RequestServoReset() lists. Same requesting
+  /// thread as RequestServoReset().
+  ///
+  /// From the first send on, the states this controller stores have joint_valid
+  /// and motor_valid false and no command reaches the hand, until the reset has
+  /// made sure of both (FaultResetMachine::DiscardReads / WithholdCommands). A
+  /// reset that failed can leave it so: the next one that succeeds, or a new
+  /// Start(), ends it.
+  ///
+  /// @note A run that ends (E-Stop, Stop()) leaves the reset unfinished: check
+  /// IsRunning() while waiting. The hand goes on homing by itself.
+  [[nodiscard]] bool RequestFaultReset() noexcept {
+    if (!IsRunning() || use_fake_hand_ || !comm_->SupportsFaultReset() || ServoResetBusy() ||
+        FaultResetBusy()) {
+      return false;
+    }
+    fault_busy_.store(true, std::memory_order_relaxed);
+    fault_link_hold_.store(true, std::memory_order_relaxed);
+    fault_request_.store(true, std::memory_order_release);
+    return true;
+  }
+
+  [[nodiscard]] bool FaultResetBusy() const noexcept {
+    return fault_busy_.load(std::memory_order_acquire);
+  }
+
+  /// Whether the last fault reset failed in a way that keeps the commands from
+  /// the hand (valid once FaultResetBusy() is false). The next one that succeeds,
+  /// or a new Start(), ends it.
+  [[nodiscard]] bool FaultResetWithholdsCommands() const noexcept {
+    return fault_withheld_.load(std::memory_order_relaxed);
+  }
+
+  /// Report of the last finished reset (valid once FaultResetBusy() is false).
+  [[nodiscard]] FaultResetReport LastFaultReset() const noexcept {
+    return fault_report_seqlock_.Load();
+  }
+
+  /// ServoResetHoldsLink() for a fault reset. What the hand reports meanwhile is
+  /// not to be judged either, so the failure detector skips its sensor check too.
+  [[nodiscard]] bool FaultResetHoldsLink() const noexcept {
+    return fault_link_hold_.load(std::memory_order_relaxed);
   }
 
   // ── State access ───────────────────────────────────────────────────────
@@ -1064,7 +1132,10 @@ class UdpHandController final : public HandCommLoopMember {
     // failed phases are excluded so recv-timeout ticks never inflate the timing
     // distribution. Failure counting itself lives in comm_stats (transport
     // per_kind), so a dropped read is still tallied there.
-    cyc_.write_gate_open = state_read_once_.load(std::memory_order_relaxed) && has_pending_write_;
+    // A fault reset closes it as well: its command is measured against the pose
+    // and dropped at the end of the cycle (StepFaultReset).
+    cyc_.write_gate_open = state_read_once_.load(std::memory_order_relaxed) && has_pending_write_ &&
+                           !fault_machine_.WithholdCommands();
 
     // Sensor decimation
     ++sensor_cycle_counter_;
@@ -1141,7 +1212,7 @@ class UdpHandController final : public HandCommLoopMember {
       CopyTriplet(read_bufs_.motor, state.motor_positions, state.motor_velocities,
                   state.motor_currents);
       state.received_joint_mode = static_cast<uint8_t>(rc.received_motor_mode);
-      state.motor_valid = true;
+      state.motor_valid = !fault_machine_.DiscardReads();
       any_recv_ok = true;
       ok_mask |= RequestKindBit(RequestKind::kMotorRead);
       read_all_motor_ok = true;
@@ -1158,7 +1229,7 @@ class UdpHandController final : public HandCommLoopMember {
     if (rc.joint_ok) {
       CopyTriplet(read_bufs_.joint, state.joint_positions, state.joint_velocities,
                   state.joint_currents);
-      state.joint_valid = true;
+      state.joint_valid = !fault_machine_.DiscardReads();
       any_recv_ok = true;
       ok_mask |= RequestKindBit(RequestKind::kJointRead);
       read_all_joint_motor_ok = true;
@@ -1442,6 +1513,7 @@ class UdpHandController final : public HandCommLoopMember {
     comm_->PublishCommStats();
 
     StepServoReset();
+    StepFaultReset();
   }
 
   // One step of a requested servo reset, after this cycle's reads and streaks
@@ -1473,6 +1545,63 @@ class UdpHandController final : public HandCommLoopMember {
     } else if (reads_good || now >= servo_hold_until_) {
       servo_link_hold_.store(false, std::memory_order_relaxed);
     }
+  }
+
+  // One step of a requested fault reset, as StepServoReset. Outside a reset it
+  // still drops this cycle's command while the last one left them withheld.
+  void StepFaultReset() noexcept {
+    std::optional<float> command_gap;
+    if (fault_machine_.WithholdCommands() && has_pending_write_) {
+      command_gap = PendingCommandGap();
+      has_pending_write_ = false;
+    }
+    if (servo_paused_.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (fault_request_.load(std::memory_order_relaxed) &&
+        fault_request_.exchange(false, std::memory_order_acquire)) {
+      fault_link_hold_.store(true, std::memory_order_relaxed);  // over a release below
+      fault_machine_.Begin(*comm_);
+    }
+    const bool active = fault_machine_.Active();
+    if (!active && !fault_link_hold_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const bool reads_good = !LinkDown(1, 1);
+    if (active) {
+      const bool estop = estop_flag_ != nullptr && estop_flag_->load(std::memory_order_acquire);
+      fault_machine_.Step(now, reads_good, estop, command_gap, *comm_);
+      // Before the release of fault_busy_ below, which a requester reads first.
+      fault_withheld_.store(fault_machine_.WithholdCommands(), std::memory_order_relaxed);
+      if (fault_machine_.report().accepted) {
+        servo_machine_.ClearOnOwed();  // the hand switches its servos on itself
+      }
+      if (!fault_machine_.Active()) {
+        fault_report_seqlock_.Store(fault_machine_.report());
+        fault_hold_until_ = now + kServoLinkHold;
+        fault_busy_.store(false, std::memory_order_release);
+      }
+    } else if (reads_good || now >= fault_hold_until_) {
+      fault_link_hold_.store(false, std::memory_order_relaxed);
+    }
+  }
+
+  // Largest distance [rad] between the latched command and this cycle's
+  // position reads; infinity without a read or for a command that is no number.
+  [[nodiscard]] float PendingCommandGap() const noexcept {
+    if (!read_outcome_.joint_ok) {
+      return std::numeric_limits<float>::infinity();
+    }
+    float gap = 0.0f;
+    for (std::size_t i = 0; i < pending_cmd_.size(); ++i) {
+      const float d = std::abs(pending_cmd_[i] - cyc_.state.joint_positions[i]);
+      if (!std::isfinite(d)) {
+        return std::numeric_limits<float>::infinity();
+      }
+      gap = std::max(gap, d);
+    }
+    return gap;
   }
 
   // Fake-hand comm cycle (CommLoop thread only; use_fake_hand). Replaces the UDP
@@ -1780,6 +1909,7 @@ class UdpHandController final : public HandCommLoopMember {
   double fake_effort_stiffness_;
   double fake_effort_damping_;
   ServoResetConfig servo_reset_cfg_;
+  FaultResetConfig fault_reset_cfg_;
   std::vector<std::string> fingertip_names_;
   HandCommunicationMode communication_mode_;
   bool sensor_init_ok_{false};
@@ -1952,6 +2082,15 @@ class UdpHandController final : public HandCommLoopMember {
   std::atomic<bool> servo_busy_{false};       // requester sets, CommLoop clears
   std::atomic<bool> servo_link_hold_{false};  // read by the failure detector
   rtc::SeqLock<ServoResetReport> servo_report_seqlock_{};
+
+  // Fault reset: same owners and handoff. servo_paused_ freezes it too.
+  FaultResetMachine fault_machine_{};
+  std::chrono::steady_clock::time_point fault_hold_until_{};
+  std::atomic<bool> fault_request_{false};
+  std::atomic<bool> fault_busy_{false};
+  std::atomic<bool> fault_link_hold_{false};
+  std::atomic<bool> fault_withheld_{false};  // WithholdCommands() for the requesting thread
+  rtc::SeqLock<FaultResetReport> fault_report_seqlock_{};
 
   // Pending calibration request (ROS thread -> CommLoop handoff).
   // Written by RequestCalibration() (arbitrary thread), consumed by

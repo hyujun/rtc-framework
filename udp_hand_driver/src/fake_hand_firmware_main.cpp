@@ -73,6 +73,15 @@ udp_hand_driver::FakeHandFirmware::Config LoadConfig(rclcpp::Node& node, std::st
   cfg.servo_on_result = static_cast<uint8_t>(node.declare_parameter<int64_t>("servo_on_result", 0));
   cfg.servo_lost_on_replies =
       static_cast<int>(node.declare_parameter<int64_t>("servo_lost_on_replies", 0));
+  // proto2 fault clear.
+  cfg.fault_homing_reqs =
+      static_cast<int>(node.declare_parameter<int64_t>("fault_homing_reqs", cfg.fault_homing_reqs));
+  cfg.fault_homing_silent = node.declare_parameter<bool>("fault_homing_silent", true);
+  cfg.fault_refusals = static_cast<int>(node.declare_parameter<int64_t>("fault_refusals", 0));
+  cfg.fault_lost_accepts =
+      static_cast<int>(node.declare_parameter<int64_t>("fault_lost_accepts", 0));
+  cfg.fault_result = static_cast<uint8_t>(node.declare_parameter<int64_t>("fault_result", 0));
+  cfg.fault_lost_completion = node.declare_parameter<bool>("fault_lost_completion", false);
   return cfg;
 }
 

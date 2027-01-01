@@ -4,7 +4,9 @@ The hand driver's ``servo_reset`` service switches every servo off and on again.
 The run asks for it at the end of a loop, with the hand resting at the last step,
 and holds step 1 back until ``ServoResetWindow`` says the hand is back: the
 driver reported success, the link is up, and a joint sample newer than that
-answer shows the pose the hand was left in. Anything else ends the run.
+answer shows the pose the hand was left in. Anything else ends the run, or —
+where the hand answered but did not come back (``recoverable``) — is left to the
+fault recovery (``fault_recovery``).
 """
 
 from __future__ import annotations
@@ -26,6 +28,9 @@ MAY_BE_OFF = "the servos may be OFF"
 HOLDING = "holding"
 BACK = "back"
 FAILED = "failed"
+
+# The driver's outcome for a hand that answered servo-on with an error.
+ON_REJECTED = "on_rejected"
 
 
 def message_fields(message: str) -> dict[str, str]:
@@ -73,6 +78,7 @@ class ServoResetWindow:
     message: str = ""
     answered: float | None = None  # when the driver reported success
     failure: str = ""
+    recoverable: bool = False  # of a failure: the hand talks, its motors do not follow
 
     def feed(self, now: float, obs: Observation, result: tuple[bool, str] | None) -> str:
         """HOLDING, BACK or FAILED (``failure`` says why). ``result`` is the
@@ -87,6 +93,7 @@ class ServoResetWindow:
                 )
             success, self.message = result
             if not success:
+                self.recoverable = message_fields(self.message).get("outcome") == ON_REJECTED
                 return self._fail(f"{self.message or 'no reason given'} — {MAY_BE_OFF}")
             self.answered = now
         if not (waiting := self._waiting_for(now, obs)):
@@ -98,11 +105,13 @@ class ServoResetWindow:
     def _waiting_for(self, now: float, obs: Observation) -> str:
         """What still keeps step 1 back ("" = nothing)."""
         assert self.answered is not None
+        self.recoverable = False
         if self.link_required and obs.link is not True:
             return "the hand link is still down"
         if obs.joint_age is None or now - obs.joint_age <= self.answered:
             return "no new hand joint_states"
         error, joint = worst_error(self.target_rad, obs.positions, self.names)
+        self.recoverable = math.isfinite(error) and error > self.tolerance_rad
         if error > self.tolerance_rad:
             return (
                 f"{joint or 'the hand'} is still {math.degrees(error):.1f} deg off the last pose"

@@ -204,6 +204,40 @@ def test_the_servo_reset_is_the_drivers_service_and_its_answer_comes_back(io, ma
     assert calls == [1]
 
 
+def test_the_mode_age_covers_a_change_made_before_the_read(io, make_stack):
+    stack = make_stack()
+    assert _until(io, lambda o: o.mode == "tracking").mode == "tracking"
+    stack.ctrl.set_parameters([Parameter("mode", value="damping")])
+    changed = time.monotonic()
+    obs = _until(io, lambda o: o.mode_age is not None and o.now - o.mode_age > changed)
+    assert obs.now - obs.mode_age > changed and obs.mode == "damping"
+
+
+def test_a_fault_reset_is_asked_for_and_the_mode_is_known_as_soon_as_it_is_set(io, make_stack):
+    stack = make_stack()
+    assert _until(io, lambda o: o.mode == "tracking").mode == "tracking"
+    assert io.start_fault_reset() is None  # no such service yet
+
+    def answer(_request, response):
+        response.success, response.message = True, "outcome=done"
+        return response
+
+    stack.driver.create_service(Trigger, "/p2/right/fault_reset", answer)
+    assert _until(io, lambda o: o.fault_reset_ready).fault_reset_ready
+
+    def wait(result, handle):
+        deadline = time.monotonic() + 5.0
+        while (got := result(handle)) is None and time.monotonic() < deadline:
+            io.spin_some(0.02)
+        return got
+
+    for mode in ("damping", "tracking"):
+        assert wait(io.mode_result, io.set_mode(mode)) is True
+        assert io.observe().mode == mode  # not only at the next poll
+        assert stack.ctrl.get_parameter("mode").value == mode
+    assert wait(io.fault_reset_result, io.start_fault_reset()) == (True, "outcome=done")
+
+
 def test_a_vanished_cm_is_no_longer_evidenced_by_its_latched_sample(io, make_stack):
     stack = make_stack()
     _until(io, lambda o: o.active_pubs == 1 and o.active is not None)

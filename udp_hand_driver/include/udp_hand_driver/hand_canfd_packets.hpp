@@ -18,7 +18,7 @@
 //   bit 13..6   source     (8)  0x00 host · 0x01 right hand · 0x02 left hand
 //   bit  5..0   frame idx  (6)  CMD — the table below (0 position and 2 FF current
 //                               are the two the host sends every
-//                               tick; 11 on a servo reset)
+//                               tick; 11 on a servo or a fault reset)
 //                               RESP 0 · 1 · 2 (the telemetry burst) · 11 (the
 //                               reply to CMD 11)
 //
@@ -70,12 +70,16 @@
 //   is split across F1 (fx fy fz px) and F2 (py temp contact) — ThumbRaw().
 //
 //   CMD Frame 11 (motor driver control, DLC 4): sub_cmd · motor_id · 0 · 0.
-//     sub_cmd 1 all servos on · 2 all servos off (motor_id 0 for both). The
-//     firmware has more sub-commands; they are not named here because nothing
-//     sends them.
-//   RESP Frame 11 (DLC 4): result · sub_cmd echo · motor_id echo · 0, sent once
-//     the motor drivers finished; result 0 ok · 1 unknown sub-command · 2 bad
-//     motor. It leaves the hand only while REQs keep coming.
+//     sub_cmd 1 all servos on · 2 all servos off · 5 fault clear · 7 driver reset (motor_id 0
+//     for all three). The firmware has more sub-commands; they are not named
+//     here because nothing sends them.
+//   RESP Frame 11 (DLC 4): result · sub_cmd echo · motor_id echo · notify.
+//     Sub-commands 1 and 2 answer once (notify 0), when the motor drivers are
+//     done; result 0 ok · 1 unknown sub-command · 2 bad motor. Sub-commands 5 and 7
+//     answers twice: notify 0 at once (result 0 taken · 3 refused, busy) and
+//     notify 1 when the recovery and its homing are over (result 0 ok ·
+//     1 recovery failed · 2 homing failed). A reply leaves the hand only while
+//     REQs keep coming.
 //
 // ── Tactile scaling (Proto §4.3 — the SSoT for the signs; the §4.2 table
 //   omits the flips on fy, fz and py). The wire's contact point is in mm;
@@ -303,7 +307,7 @@ enum class CmdFrame : uint8_t {
   kGainCascadePosition = 8,  ///< cascade position PID gains (unused)
   kGainCascadeSpeed = 9,     ///< cascade speed PID gains (unused)
   kGainSaveFlash = 10,       ///< save the PID gains to flash (unused)
-  kDriverControl = 11,       ///< motor driver control: all servos on / off (DriverSubCmd)
+  kDriverControl = 11,       ///< motor driver control (DriverSubCmd)
 };
 
 /// The two CMD frame indices the host sends, as CmdId / EchoId take them.
@@ -331,10 +335,21 @@ static_assert(RespId(kNodeLeftHand, kDriverControlIdx) == 0x0080008Bu, "servo RE
 enum class DriverSubCmd : uint8_t {
   kAllServosOn = 1,
   kAllServosOff = 2,
+  /// Clear the motor drivers' errors: the hand switches its servos off, clears,
+  /// switches them on and homes by itself. Two replies, see DriverNotify.
+  kFaultClear = 5,
+  /// Reset both motor driver MCUs and perform the same recovery and homing.
+  kDriverReset = 7,
 };
 
 /// `result` of a kDriverControl RESP: done by the motor drivers.
 inline constexpr uint8_t kDriverResultOk = 0;
+
+/// `notify` of a recovery RESP. Servo sub-commands answer once, with 0.
+enum class DriverNotify : uint8_t {
+  kAccept = 0,      ///< at once: the command was taken, or why not
+  kCompletion = 1,  ///< once, when the recovery and its homing are over
+};
 
 /// Frames in one RESP burst (idx 0 .. kNumRespFrames-1).
 inline constexpr std::size_t kNumRespFrames = 3;
@@ -404,7 +419,7 @@ struct RespFrame2 {
 /// CMD Frame 11 (4 B): motor driver control.
 struct CmdDriverControl {
   uint8_t sub_cmd;   ///< DriverSubCmd
-  uint8_t motor_id;  ///< 0 for the all-servo sub-commands
+  uint8_t motor_id;  ///< 0 = every motor
   uint8_t reserved[2];
 };
 
@@ -413,7 +428,7 @@ struct RespDriverControl {
   uint8_t result;  ///< kDriverResultOk, else the firmware's error
   uint8_t sub_cmd;
   uint8_t motor_id;
-  uint8_t reserved;
+  uint8_t notify;  ///< DriverNotify
 };
 
 #pragma pack(pop)

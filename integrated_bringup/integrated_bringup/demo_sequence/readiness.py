@@ -26,6 +26,7 @@ from ..demo_gui.shipped import Calibration, calibration_mismatch
 
 CONTROLLER = "hand_joint_controller"
 TRACKING = "tracking"
+DAMPING = "damping"  # the command follows the measured pose, goals are refused
 
 # A joint_states gap above this ends a run (and restarts the readiness count).
 STALE_S = 1.0
@@ -56,6 +57,7 @@ class Observation:
     goal_pubs: int = 0  # graph publishers of joint_goal, this CLI's included
     goal_matched: int = 0  # subscribers matched to this CLI's publisher
     mode: str | None = None  # controller `mode` as last read
+    mode_age: float | None = None  # since that read was asked for [s]
     cap: float | None = None  # max_traj_velocity [rad/s] as last read
     retarget: bool | None = None  # continuous_retarget as last read (None = not declared)
     other_hand: bool = False  # the other hand's joint_states is on this domain
@@ -65,6 +67,7 @@ class Observation:
     driver_calibration: Calibration | None = None
     driver_problem: str = ""
     servo_reset_ready: bool = False  # the driver's servo_reset service is up
+    fault_reset_ready: bool = False  # the driver's fault_reset service is up
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,12 @@ def _calibration_refusal(obs: Observation, recorded: Calibration | None) -> str:
     return ""
 
 
-def _refusal(obs: Observation, cm_seen: bool, recorded: Calibration | None = None) -> str:
+def _refusal(
+    obs: Observation,
+    cm_seen: bool,
+    recorded: Calibration | None = None,
+    modes: tuple[str, ...] = (TRACKING,),
+) -> str:
     """Why waiting cannot help (empty = it can). The calibration comes last: a
     wrong hand or a second stack on the domain also shows another calibration,
     and its own message says what to fix."""
@@ -128,7 +136,7 @@ def _refusal(obs: Observation, cm_seen: bool, recorded: Calibration | None = Non
         )
     if obs.active_pubs > 0 and obs.active is not None and obs.active != CONTROLLER:
         return f"the active controller is '{obs.active}', not {CONTROLLER} (no switch is made)"
-    if obs.mode is not None and obs.mode != TRACKING:
+    if obs.mode is not None and obs.mode not in modes:
         return f"{CONTROLLER} mode is '{obs.mode}', not {TRACKING} — goals would be refused"
     if obs.goal_pubs > 1:
         return f"another publisher on the hand's joint_goal ({obs.goal_pubs - 1}) — stop it first"
@@ -138,7 +146,10 @@ def _refusal(obs: Observation, cm_seen: bool, recorded: Calibration | None = Non
 
 
 def _missing(
-    obs: Observation, recorded: Calibration | None = None, servo_reset: bool = False
+    obs: Observation,
+    recorded: Calibration | None = None,
+    servo_reset: bool = False,
+    fault_reset: bool = False,
 ) -> tuple[str, ...]:
     out = []
     if obs.cm_nodes == 0:
@@ -176,6 +187,11 @@ def _missing(
             "the hand driver's servo_reset service (--servo-reset-every needs a real hand and "
             "a driver build that has it)"
         )
+    if fault_reset and driver_present(obs) and not obs.fault_reset_ready:
+        out.append(
+            "the hand driver's fault_reset service (a driver build that has it, or "
+            "--fault-recovery 0)"
+        )
     return tuple(out)
 
 
@@ -184,24 +200,32 @@ def assess(
     cm_seen: bool,
     recorded: Calibration | None = None,
     servo_reset: bool = False,
+    fault_reset: bool = False,
 ) -> Verdict:
     """``cm_seen``: a CM node was seen earlier in this wait. ``recorded``: the
     calibration the postures were recorded under (None = none ships: not
     checked); with a hardware driver up, its running calibration must be it.
-    ``servo_reset``: the run resets the servos, so their service must be up."""
+    ``servo_reset``: the run resets the servos, so their service must be up.
+    ``fault_reset``: the run recovers a hand that stops following; that needs the
+    driver's service where there is a driver (a sim has none and no recovery)."""
     if reason := _refusal(obs, cm_seen, recorded):
         return Verdict(REFUSE, reason)
-    if missing := _missing(obs, recorded, servo_reset):
+    if missing := _missing(obs, recorded, servo_reset, fault_reset):
         return Verdict(WAIT, "waiting for: " + ", ".join(missing), missing)
     return Verdict(READY)
 
 
-def runtime_abort(obs: Observation, link_required: bool, link_down_ok: bool = False) -> str:
+def runtime_abort(
+    obs: Observation, link_required: bool, link_down_ok: bool = False, recovering: bool = False
+) -> str:
     """Why the run must stop now ("" = it may go on). Checked every tick.
 
     ``link_down_ok``: during a servo reset the hand is silent and its link reads
-    down; only that value is excused, not a driver that is gone."""
-    if obs.joint_age is None or obs.joint_age > STALE_S:
+    down; only that value is excused, not a driver that is gone.
+    ``recovering``: a fault reset is in progress — that, missing joint_states and
+    the controller's damping mode are its doing."""
+    stale = obs.joint_age is None or obs.joint_age > STALE_S
+    if stale and not recovering:
         age = "never" if obs.joint_age is None else f"{obs.joint_age:.2f} s ago"
         return f"no hand joint_states for over {STALE_S:.1f} s (last {age})"
     if obs.active_pubs == 0:
@@ -210,12 +234,13 @@ def runtime_abort(obs: Observation, link_required: bool, link_down_ok: bool = Fa
         return "the E-STOP status has no publisher any more — no E-STOP evidence"
     if obs.estop_pubs > 0 and obs.estop:
         return "E-STOP latched"
-    link_down = obs.link is not True and not link_down_ok
+    link_down = obs.link is not True and not (link_down_ok or recovering)
     if link_required and (obs.link_pubs == 0 or link_down):
         return "the hand link is down (power cut or CAN) — restart the bring-up after recovery"
     if obs.goal_matched == 0:
         return f"{CONTROLLER} no longer subscribes to joint_goal"
-    reason = _refusal(obs, cm_seen=True)
+    modes = (TRACKING, DAMPING) if recovering else (TRACKING,)
+    reason = _refusal(obs, cm_seen=True, modes=modes)
     if reason:
         return reason
     if obs.cm_nodes == 0:

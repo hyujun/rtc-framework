@@ -55,6 +55,8 @@ ESTOP_TOPIC = "/system/estop_status"
 LINK_TOPICS = {"p2": "/p2/right/link_status", "p2_left": "/p2/left/link_status"}
 # The hand driver's servo_reset_service per profile (same YAML, pinned the same way).
 SERVO_RESET_SERVICES = {"p2": "/p2/right/servo_reset", "p2_left": "/p2/left/servo_reset"}
+# The hand driver's fault_reset_service per profile (same).
+FAULT_RESET_SERVICES = {"p2": "/p2/right/fault_reset", "p2_left": "/p2/left/fault_reset"}
 GRAPH_PERIOD_S = 0.5
 PARAM_PERIOD_S = 1.0
 # Asked on its own: a controller that does not declare it (an older build)
@@ -64,8 +66,8 @@ RETARGET_PARAM = "continuous_retarget"
 RETARGET_PERIOD_S = 10.0
 PARAM_TIMEOUT_S = 1.0
 LOOP_PERIOD_S = 0.02
-# Every subscription is depth 1, so at most one sample per topic plus the four
-# service answers can be waiting: this many non-blocking spins drain them all.
+# Every subscription is depth 1, so at most one sample per topic plus one answer
+# per service client can be waiting: this many non-blocking spins drain them all.
 SPINS_PER_LOOK = 12
 
 
@@ -111,6 +113,7 @@ class SequenceIo(Node):
         self._estop: bool | None = None
         self._link: bool | None = None
         self._mode: str | None = None
+        self._mode_at: float | None = None  # when the read behind it was asked for
         self._cap: float | None = None
         self._retarget: bool | None = None
         self._ask_retarget = False  # the request in flight is RETARGET_PARAM's
@@ -141,6 +144,7 @@ class SequenceIo(Node):
         self._driver_deadline = 0.0
         self._driver_at = -1e9
         self._servo_reset = self.create_client(Trigger, SERVO_RESET_SERVICES[robot])
+        self._fault_reset = self.create_client(Trigger, FAULT_RESET_SERVICES[robot])
 
     # ── Callbacks: stamp on arrival ──────────────────────────────────────────
 
@@ -212,6 +216,7 @@ class SequenceIo(Node):
             goal_pubs=g["goal"],
             goal_matched=self._goal_pub.get_subscription_count(),
             mode=self._mode,
+            mode_age=None if self._mode_at is None else now - self._mode_at,
             cap=self._cap,
             retarget=self._retarget,
             other_hand=g["other"],
@@ -219,6 +224,7 @@ class SequenceIo(Node):
             driver_calibration=self._driver.calibration,
             driver_problem=self._driver.problem,
             servo_reset_ready=self._servo_reset.service_is_ready(),
+            fault_reset_ready=self._fault_reset.service_is_ready(),
         )
 
     def _read_graph(self) -> None:
@@ -239,7 +245,7 @@ class SequenceIo(Node):
     def _poll_params(self, now: float) -> None:
         """``mode`` and the speed cap once a second (a set mode is the
         operator's; the cap is read-only but a restarted stack re-reads it), and
-        ``continuous_retarget`` in their place every RETARGET_PERIOD_S."""
+        ``continuous_retarget`` right before them every RETARGET_PERIOD_S."""
         if self._get_future is not None:
             if self._get_future.done():
                 if self._ask_retarget:
@@ -253,18 +259,20 @@ class SequenceIo(Node):
             return
         if now - self._param_at < PARAM_PERIOD_S or not self._get.service_is_ready():
             return
-        self._param_at = now
         self._ask_retarget = (
             self._mode is not None and now - self._retarget_at >= RETARGET_PERIOD_S
         )
         if self._ask_retarget:
             self._retarget_at = now
+        else:
+            self._param_at = now
         names = [RETARGET_PARAM] if self._ask_retarget else ["mode", "max_traj_velocity"]
         request = GetParameters.Request(names=names)
         self._get_future = self._get.call_async(request)
         self._get_deadline = now + PARAM_TIMEOUT_S
 
     def _take_params(self, response) -> None:
+        self._mode_at = self._param_at
         values = list(getattr(response, "values", []) or [])
         if len(values) != 2:
             # An undeclared name empties the whole answer: the controller is
@@ -304,14 +312,16 @@ class SequenceIo(Node):
         self._driver_future = self._driver_get.call_async(GetParameters.Request(names=names))
         self._driver_deadline = now + PARAM_TIMEOUT_S
 
-    def set_speed(self, speed: float) -> object:
+    def _set_param(self, name: str, value: ParameterValue) -> object | None:
         if not self._set.service_is_ready():
             return None
-        value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=float(speed))
-        request = SetParameters.Request(
-            parameters=[ParameterMsg(name="trajectory_speed", value=value)]
+        return self._set.call_async(
+            SetParameters.Request(parameters=[ParameterMsg(name=name, value=value)])
         )
-        return self._set.call_async(request)
+
+    def set_speed(self, speed: float) -> object | None:
+        value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=float(speed))
+        return self._set_param("trajectory_speed", value)
 
     def speed_result(self, handle: object) -> bool | None:
         if not handle.done():
@@ -324,12 +334,48 @@ class SequenceIo(Node):
         if not handle.done():
             self._set.remove_pending_request(handle)
 
+    def set_mode(self, mode: str) -> object | None:
+        value = ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=mode)
+        future = self._set_param("mode", value)
+        return None if future is None else (future, mode)
+
+    def mode_result(self, handle: object) -> bool | None:
+        future, mode = handle
+        result = self.speed_result(future)
+        if result:
+            # Known now, not at the next poll; an answer still on its way may
+            # have been read before the set.
+            self._mode, self._mode_at = mode, time.monotonic()
+            if self._get_future is not None:
+                self._get.remove_pending_request(self._get_future)
+                self._get_future = None
+        return result
+
+    def drop_mode(self, handle: object) -> None:
+        self.drop_speed(handle[0])
+
     def start_servo_reset(self) -> object | None:
-        if not self._servo_reset.service_is_ready():
-            return None
-        return self._servo_reset.call_async(Trigger.Request())
+        return self._trigger(self._servo_reset)
 
     def servo_reset_result(self, handle: object) -> tuple[bool, str] | None:
+        return self._trigger_result(handle)
+
+    def start_fault_reset(self) -> object | None:
+        return self._trigger(self._fault_reset)
+
+    def fault_reset_result(self, handle: object) -> tuple[bool, str] | None:
+        return self._trigger_result(handle)
+
+    def drop_fault_reset(self, handle: object) -> None:
+        if not handle.done():
+            self._fault_reset.remove_pending_request(handle)
+
+    @staticmethod
+    def _trigger(client) -> object | None:
+        return client.call_async(Trigger.Request()) if client.service_is_ready() else None
+
+    @staticmethod
+    def _trigger_result(handle: object) -> tuple[bool, str] | None:
         if not handle.done():
             return None
         response = handle.result()
@@ -492,6 +538,7 @@ def run(args, profile, inputs, root: str) -> int:
                 hold_abort_after_s=args.hold_abort_after,
                 assume_yes=args.yes,
                 servo_reset_every=args.servo_reset_every,
+                fault_recovery=args.fault_recovery,
             )
             orch = Orchestrator(io, cfg)
             io.say(f"summary: {summary_path}")

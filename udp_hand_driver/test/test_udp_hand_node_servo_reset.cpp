@@ -1,5 +1,6 @@
-// The servo reset service of UdpHandNode, end to end: the node on vcan0 against
-// FakeHandFirmware. The state machine's own branches are test_hand_servo_reset's;
+// The servo and fault reset services of UdpHandNode, end to end: the node on vcan0 against
+// FakeHandFirmware. The state machines' own branches are test_hand_servo_reset's
+// and test_hand_fault_reset's;
 // here it is the service reply, the failure detector during the silence, and who
 // sends servo-on when a reset is cut short.
 
@@ -9,9 +10,11 @@
 #include "udp_hand_driver/hand_canfd_packets.hpp"
 #include "udp_hand_driver/udp_hand_node.hpp"
 #include "warn_capture.hpp"
+#include <rtc_msgs/msg/joint_command.hpp>
 
 #include <lifecycle_msgs/msg/state.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/bool.hpp>
 
 #include <gtest/gtest.h>
@@ -21,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -39,7 +43,10 @@ using udp_hand_driver::FakeHandFirmware;
 namespace canfd = udp_hand_driver::canfd;
 
 constexpr const char* kService = "/servo_test/right/servo_reset";
+constexpr const char* kFaultService = "/servo_test/right/fault_reset";
 constexpr const char* kEstopTopic = "/servo_test/estop";
+constexpr const char* kJointTopic = "/servo_test/right/joint_states";
+constexpr const char* kCommandTopic = "/servo_test/right/joint_command";
 constexpr double kLoopHz = 250.0;  // a slot the peer thread keeps up with
 
 // The right hand behind its own socket on a thread. Counts every motor driver
@@ -65,6 +72,14 @@ class VcanHand {
   [[nodiscard]] int offs() const { return offs_; }
 
   [[nodiscard]] int ons() const { return ons_; }
+
+  [[nodiscard]] int faults() const { return faults_; }
+
+  [[nodiscard]] int fault_command() const { return fault_command_; }
+
+  [[nodiscard]] int positions_after_fault() const { return positions_after_fault_; }
+
+  [[nodiscard]] int far_positions_after_fault() const { return far_positions_after_fault_; }
 
   [[nodiscard]] int misaddressed() const { return misaddressed_; }
 
@@ -94,7 +109,19 @@ class VcanHand {
           canfd::FrameIndexOf(id) == canfd::kDriverControlIdx) {
         if (id != canfd::CmdId(canfd::kNodeRightHand, canfd::kDriverControlIdx))
           ++misaddressed_;
-        ++(rx.data[0] == 1 ? ons_ : offs_);
+        if (rx.data[0] == 5 || rx.data[0] == 7) {
+          fault_command_ = rx.data[0];
+          ++faults_;
+        } else
+          ++(rx.data[0] == 1 ? ons_ : offs_);
+      }
+      if (faults_ > 0 && id == canfd::CmdId(canfd::kNodeRightHand, canfd::kCmdPositionIdx)) {
+        float first = 0.0f;
+        std::memcpy(&first, rx.data, sizeof(first));
+        ++positions_after_fault_;
+        // The model is at 0 after homing.
+        if (std::abs(first) > 0.1f)
+          ++far_positions_after_fault_;
       }
       if (silent_)
         continue;
@@ -122,6 +149,10 @@ class VcanHand {
   std::atomic<bool> silent_{false};
   std::atomic<int> offs_{0};
   std::atomic<int> ons_{0};
+  std::atomic<int> faults_{0};
+  std::atomic<int> fault_command_{0};
+  std::atomic<int> positions_after_fault_{0};
+  std::atomic<int> far_positions_after_fault_{0};
   std::atomic<int> misaddressed_{0};
   std::thread thread_;
 };
@@ -372,6 +403,206 @@ TEST_F(ServoResetNodeTest, EstopStillQueuedAtDeactivateSendsNoOn) {
   EXPECT_EQ(hand_->ons(), 0);
 }
 
+// ── Fault reset ─────────────────────────────────────────────────────────────
+
+class FaultResetNodeTest : public ServoResetNodeTest {
+ protected:
+  void TearDown() override {
+    timer_.reset();
+    command_pub_.reset();
+    joint_sub_.reset();
+    fault_client_.reset();
+    ServoResetNodeTest::TearDown();
+  }
+
+  // The node with a commander on it, which holds `stale` until it sees a joint
+  // state after the fault clear and follows the measured pose from then on
+  // (`follows` false: never).
+  void StartFault(FakeHandFirmware::Config hand, bool follows = true,
+                  const std::string& method = "fault_clear") {
+    ASSERT_NO_FATAL_FAILURE(
+        Start(hand, {
+                        rclcpp::Parameter("fault_reset_service", kFaultService),
+                        rclcpp::Parameter("fault_reset_complete_timeout_s", 2.0),
+                        rclcpp::Parameter("fault_reset_method", method),
+                        rclcpp::Parameter("joint_state_topic", kJointTopic),
+                        rclcpp::Parameter("command_topic", kCommandTopic),
+                    }));
+    fault_client_ = probe_->create_client<Trigger>(kFaultService);
+    joint_sub_ = probe_->create_subscription<sensor_msgs::msg::JointState>(
+        kJointTopic, rclcpp::SensorDataQoS().keep_last(1),
+        [this, follows](const sensor_msgs::msg::JointState& msg) {
+          if (hand_->faults() == 0)
+            return;
+          ++joints_after_fault_;
+          first_joint_ = joints_after_fault_ == 1 ? msg.position[0] : first_joint_;
+          if (follows)
+            command_.assign(msg.position.begin(), msg.position.end());
+        });
+    command_pub_ = probe_->create_publisher<rtc_msgs::msg::JointCommand>(
+        kCommandTopic, rclcpp::QoS(1).best_effort());
+    timer_ = probe_->create_wall_timer(4ms, [this] {
+      rtc_msgs::msg::JointCommand msg;
+      msg.values.assign(command_.begin(), command_.end());
+      command_pub_->publish(msg);
+    });
+    ASSERT_NO_FATAL_FAILURE(Activate());
+    ASSERT_TRUE(SpinUntil([&] { return fault_client_->service_is_ready(); }, 10s));
+  }
+
+  Future CallFault() {
+    return fault_client_->async_send_request(std::make_shared<Trigger::Request>()).future.share();
+  }
+
+  static FakeHandFirmware::Config Homing(double seconds, bool silent = true) {
+    auto cfg = HandConfig();
+    cfg.fault_homing_reqs = static_cast<int>(seconds * kLoopHz);
+    cfg.fault_homing_silent = silent;
+    return cfg;
+  }
+
+  rclcpp::Client<Trigger>::SharedPtr fault_client_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
+  rclcpp::Publisher<rtc_msgs::msg::JointCommand>::SharedPtr command_pub_;
+  rclcpp::TimerBase::SharedPtr timer_;
+  std::vector<double> command_ = std::vector<double>(udp_hand_driver::kNumHandMotors, 0.6);
+  int joints_after_fault_{0};
+  double first_joint_{-1.0};
+};
+
+TEST_F(FaultResetNodeTest, OnlyRealPosesAndCommandsOnThemPassAndTheReplyComesLast) {
+  SKIP_IF_NO_FD_VCAN();
+  for (const bool silent : {true, false}) {
+    SCOPED_TRACE(silent ? "silent" : "false positions");
+    joints_after_fault_ = 0;
+    command_.assign(command_.size(), 0.6);
+    ASSERT_NO_FATAL_FAILURE(StartFault(Homing(0.6, silent)));
+    udp_hand_driver::test_support::WarnCapture capture;
+    const auto f = CallFault();
+    ASSERT_TRUE(SpinUntil([&] { return hand_->faults() == 1; }, 2s));
+    SpinFor(50ms);
+    const int positions = hand_->positions_after_fault();
+    joints_after_fault_ = 0;
+    SpinFor(300ms);
+    EXPECT_EQ(joints_after_fault_, 0);
+    EXPECT_EQ(hand_->positions_after_fault(), positions);
+    const auto r = Wait(f);
+    EXPECT_TRUE(r->success) << r->message;
+    EXPECT_TRUE(Has(r, "outcome=done accepted=yes completed=yes")) << r->message;
+    EXPECT_NEAR(first_joint_, 0.0, 0.01);
+    SpinFor(100ms);
+    EXPECT_GT(hand_->positions_after_fault(), positions);
+    EXPECT_EQ(hand_->far_positions_after_fault(), 0);
+    EXPECT_EQ(hand_->misaddressed(), 0);
+    EXPECT_EQ(capture.Count(kLinkLatched), 0);
+    TearDown();
+  }
+}
+
+TEST_F(FaultResetNodeTest, ACommanderThatKeepsTheOldPoseNeverReachesTheHand) {
+  SKIP_IF_NO_FD_VCAN();
+  ASSERT_NO_FATAL_FAILURE(StartFault(Homing(0.2), /*follows=*/false));
+  const auto r = Wait(CallFault());
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=command_far")) << r->message;
+  SpinFor(200ms);
+  EXPECT_EQ(hand_->far_positions_after_fault(), 0);
+}
+
+TEST_F(FaultResetNodeTest, DriverResetUsesSubcommandSevenAndCompletes) {
+  SKIP_IF_NO_FD_VCAN();
+  ASSERT_NO_FATAL_FAILURE(StartFault(Homing(0.2), true, "driver_reset"));
+  const auto r = Wait(CallFault());
+  EXPECT_TRUE(r->success) << r->message;
+  EXPECT_TRUE(Has(r, "outcome=done accepted=yes completed=yes")) << r->message;
+  EXPECT_EQ(hand_->faults(), 1);
+  EXPECT_EQ(hand_->fault_command(), 7);
+  EXPECT_EQ(hand_->far_positions_after_fault(), 0);
+  EXPECT_EQ(hand_->misaddressed(), 0);
+}
+
+// The accept is lost while the hand homes: one reset, and the completion ends it.
+TEST_F(FaultResetNodeTest, DriverResetWithALostAcceptIsSentOnceAndCompletes) {
+  SKIP_IF_NO_FD_VCAN();
+  auto hand = Homing(0.8);
+  hand.fault_lost_accepts = 1;
+  ASSERT_NO_FATAL_FAILURE(StartFault(hand, true, "driver_reset"));
+  const auto r = Wait(CallFault());
+  EXPECT_TRUE(r->success) << r->message;
+  EXPECT_EQ(hand_->faults(), 1);
+  EXPECT_EQ(hand_->fault_command(), 7);
+  EXPECT_EQ(hand_->far_positions_after_fault(), 0);
+}
+
+// The silence is the reset's own doing until it gives up; a hand still silent
+// then latches the link, and no servo command may go to it.
+TEST_F(FaultResetNodeTest, AHandThatNeverAnswersLatchesTheLinkOnlyAfterTheReset) {
+  SKIP_IF_NO_FD_VCAN();
+  auto hand = Homing(60.0);
+  hand.fault_lost_accepts = 1;
+  ASSERT_NO_FATAL_FAILURE(StartFault(hand, true, "driver_reset"));
+  udp_hand_driver::test_support::WarnCapture capture;
+  const auto f = CallFault();
+  ASSERT_TRUE(SpinUntil([&] { return hand_->faults() == 1; }, 2s));
+  SpinFor(1s);
+  EXPECT_EQ(capture.Count(kLinkLatched), 0);
+  const auto r = Wait(f);
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=no_reply")) << r->message;
+  EXPECT_TRUE(SpinUntil([&] { return capture.Count(kLinkLatched) > 0; }, 3s));
+  EXPECT_TRUE(Has(Wait(Call()), "reason=commands_withheld"));
+  EXPECT_EQ(hand_->faults(), 1);
+  EXPECT_EQ(hand_->offs(), 0);
+}
+
+TEST_F(FaultResetNodeTest, EstopWhileHomingAnswersAndSendsNoDriverCommand) {
+  SKIP_IF_NO_FD_VCAN();
+  ASSERT_NO_FATAL_FAILURE(StartFault(Homing(1.5), true, "driver_reset"));
+  const auto f = CallFault();
+  ASSERT_TRUE(SpinUntil([&] { return hand_->faults() == 1; }, 2s));
+  PublishEstop();
+  const auto r = Wait(f);
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=aborted") || Has(r, "outcome=estop")) << r->message;
+  ASSERT_EQ(node_->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+  SpinFor(50ms);
+  EXPECT_EQ(hand_->faults(), 1);
+  EXPECT_EQ(hand_->offs() + hand_->ons(), 0);
+}
+
+TEST_F(FaultResetNodeTest, FailuresOfTheHandAreNamed) {
+  SKIP_IF_NO_FD_VCAN();
+  auto failed = Homing(0.1);
+  failed.fault_result = 2;
+  ASSERT_NO_FATAL_FAILURE(StartFault(failed));
+  auto r = Wait(CallFault());
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=failed") && Has(r, "result=2")) << r->message;
+  TearDown();
+
+  auto lost = Homing(0.1);
+  lost.fault_lost_completion = true;
+  ASSERT_NO_FATAL_FAILURE(StartFault(lost));
+  r = Wait(CallFault());
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=no_completion")) << r->message;
+}
+
+TEST_F(FaultResetNodeTest, BusyRefusesBothServicesAndDeactivateAnswers) {
+  SKIP_IF_NO_FD_VCAN();
+  ASSERT_NO_FATAL_FAILURE(StartFault(Homing(1.5)));
+  const auto first = CallFault();
+  ASSERT_TRUE(SpinUntil([&] { return hand_->faults() == 1; }, 2s));
+  EXPECT_TRUE(Has(Wait(CallFault()), "reason=busy"));
+  EXPECT_TRUE(Has(Wait(Call()), "reason=busy"));
+  EXPECT_EQ(hand_->offs(), 0);
+  ASSERT_EQ(node_->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+  const auto r = Wait(first);
+  EXPECT_FALSE(r->success);
+  EXPECT_TRUE(Has(r, "outcome=aborted")) << r->message;
+  EXPECT_EQ(hand_->ons(), 0);
+}
+
 // ── Configuration (no bus needed) ───────────────────────────────────────────
 
 std::uint8_t Configure(const std::vector<rclcpp::Parameter>& extra, bool* has_service = nullptr) {
@@ -398,6 +629,25 @@ TEST_F(ServoResetNodeTest, BadConfigurationsAreRefused) {
       {P("servo_reset_resume_timeout_s", nan)},
       {P("protocol_version", "1a")},
       {P("hand_sides", std::vector<std::string>{"right", "left"})},
+  };
+  for (std::size_t i = 0; i < bad.size(); ++i)
+    EXPECT_EQ(Configure(bad[i]), State::PRIMARY_STATE_UNCONFIGURED) << "case " << i;
+}
+
+TEST_F(ServoResetNodeTest, BadFaultResetConfigurationsAreRefused) {
+  using P = rclcpp::Parameter;
+  const P service("fault_reset_service", kFaultService);
+  const P no_servo("servo_reset_service", "");
+  EXPECT_EQ(Configure({service}), State::PRIMARY_STATE_INACTIVE);
+  EXPECT_EQ(Configure({service, P("fault_reset_method", "driver_reset")}),
+            State::PRIMARY_STATE_INACTIVE);
+  const std::vector<std::vector<P>> bad = {
+      {service, P("fault_reset_method", "unknown")},
+      {service, P("fault_reset_complete_timeout_s", 0.5)},
+      {service, P("fault_reset_complete_timeout_s", 61.0)},
+      {service, P("fault_reset_complete_timeout_s", std::numeric_limits<double>::quiet_NaN())},
+      {service, no_servo, P("protocol_version", "1a")},
+      {service, no_servo, P("hand_sides", std::vector<std::string>{"right", "left"})},
   };
   for (std::size_t i = 0; i < bad.size(); ++i)
     EXPECT_EQ(Configure(bad[i]), State::PRIMARY_STATE_UNCONFIGURED) << "case " << i;

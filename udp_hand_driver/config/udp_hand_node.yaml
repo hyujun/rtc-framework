@@ -232,6 +232,12 @@
     # 시간 · 재시도 키 (servo_reset_*) 와 한계는 README 의 servo reset 절.
     servo_reset_service: ""
 
+    # -- fault reset ("2" · 한 손 전용) --
+    # 모터 드라이버 오류를 지우고 손이 스스로 homing 하게 하는 std_srvs/Trigger 서비스 이름. "" = 만들지 않는다.
+    # 대기 시간 키 (fault_reset_complete_timeout_s) 와 한계는 docs/fault-reset.md.
+    fault_reset_service: ""
+    fault_reset_method: "driver_reset"  # driver_reset (7) 또는 fault_clear (5)
+
     # -- Sensor calibration (trigger + status) --
     # CalibrationCommand 를 publish 하면 udp_hand_driver 가 지정 센서의
     # baseline 재측정을 수행 (현재 barometer 지원).
