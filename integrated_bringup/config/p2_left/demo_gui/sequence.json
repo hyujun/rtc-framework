@@ -1,198 +1,307 @@
 {
   "steps": [
     {
+      "preset": "rest_01",
+      "time_s": 1.0,
+      "dwell_s": 0.0
+    },
+    {
       "preset": "open_02",
       "time_s": 0.7,
       "dwell_s": 0.0
     },
     {
       "preset": "close_index_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
+      "time_s": 0.3,
+      "dwell_s": 0.3
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_middle_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
+      "time_s": 0.3,
+      "dwell_s": 0.3
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_ring_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
+      "time_s": 0.3,
+      "dwell_s": 0.3
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_mid_ring_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
+      "time_s": 0.3,
+      "dwell_s": 0.3
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_indx_mid_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
+      "time_s": 0.3,
+      "dwell_s": 0.3
     },
     {
       "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "tip_index_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
-    },
-    {
-      "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "tip_middle_01",
-      "time_s": 0.7,
-      "dwell_s": 0.0
-    },
-    {
-      "preset": "open_02",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "tip_ring_01",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
-      "preset": "open_02",
-      "time_s": 0.7,
+      "preset": "tip_middle_01",
+      "time_s": 0.2,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "tip_index_01",
+      "time_s": 0.2,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "tip_middle_01",
+      "time_s": 0.2,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "tip_ring_01",
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.4,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_index_01",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_index_02",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_index_03",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_middle_01",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_middle_02",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_middle_03",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_ring_01",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_ring_02",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "kp_ring_03",
-      "time_s": 0.7,
+      "time_s": 0.2,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "close_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
       "dwell_s": 0.0
     },
     {
       "preset": "open_01",
-      "time_s": 0.7,
+      "time_s": 0.3,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "wave_01",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_02",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_03",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_04",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_03",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_02",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "wave_01",
+      "time_s": 0.3,
+      "dwell_s": 0.0,
+      "next_at_pct": 40
+    },
+    {
+      "preset": "open_01",
+      "time_s": 0.3,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "wave_01",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_02",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_03",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_04",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_03",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_02",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "wave_01",
+      "time_s": 0.5,
+      "dwell_s": 0.0,
+      "next_at_pct": 50
+    },
+    {
+      "preset": "open_01",
+      "time_s": 0.3,
+      "dwell_s": 0.0
+    },
+    {
+      "preset": "rest_01",
+      "time_s": 0.3,
       "dwell_s": 0.0
     }
   ],
