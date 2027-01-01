@@ -42,6 +42,9 @@ echo "cset $*" >>"$LOG"
 [[ -n "${CSET_OUT:-}" ]] && echo "$CSET_OUT"
 STUB
 printf '#!/bin/bash\nexit 0\n' >"$BIN/sysctl"
+# 지원 OS (24.04) 가 아닌 호스트의 visudo 는 인자 정규식을 모를 수 있다 (26.04 의 sudo-rs).
+# 진짜 visudo 는 규칙 test 에서 따로 부른다.
+printf '#!/bin/bash\nexit 0\n' >"$BIN/visudo"
 chmod +x "$BIN"/*
 export PATH="$BIN:/usr/sbin:/usr/bin:/bin"
 
@@ -95,8 +98,13 @@ off
 ^adopt [0-9]+$
 EOF
 )" "$rules"
-  if command -v visudo >/dev/null; then
-    expect_eq "visudo accepts the file" 0 "$(rc_of visudo -cf "$SUDOERS")"
+  local real probe="$TMP/probe"
+  real=$(PATH=/usr/sbin:/usr/bin:/sbin command -v visudo) || real=false
+  echo 'root ALL=(root) /bin/true ^a [0-9]+$' >"$probe"
+  if [[ "$(rc_of "$real" -cf "$probe")" == 0 ]]; then
+    expect_eq "visudo accepts the file" 0 "$(rc_of "$real" -cf "$SUDOERS")"
+  else
+    echo "NOTE: no visudo with argument regex here — the sudoers syntax was not checked"
   fi
 }
 

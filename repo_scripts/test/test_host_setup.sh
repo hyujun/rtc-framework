@@ -53,6 +53,9 @@ STUB
 printf '#!/bin/bash\necho "%s"\n' "$KERNEL" >"$BIN/uname"
 printf '#!/bin/bash\n[[ -z "${NVIDIA:-}" ]] || echo "01:00.0 VGA compatible controller: NVIDIA Corporation X"\n' >"$BIN/lspci"
 printf '#!/bin/bash\nexit 1\n' >"$BIN/pgrep"
+# 코어 수는 host_reset 의 8 코어다. lscpu · nproc 은 RTC_SYSFS_ROOT 를 보지 않고 호스트를 답한다.
+printf '#!/bin/bash\nprintf "%%s,0\\n" 0 1 2 3 4 5 6 7\n' >"$BIN/lscpu"
+printf '#!/bin/bash\necho "${NPROC:-8}"\n' >"$BIN/nproc"
 # dkms 는 install 이 성공한 뒤에만 installed 를 답한다.
 stub dkms 'case "$1" in install) touch "$RTC_ETC_ROOT/dkms-done" ;; status) [[ ! -e "$RTC_ETC_ROOT/dkms-done" ]] || echo "nvidia/550.1: installed" ;; esac'
 chmod +x "$BIN"/*
@@ -171,12 +174,10 @@ MASK="$(sed -n 's/^MASK=//p' "$GEN")"
 NCPU="$(sed -n 's/^NCPU=//p' "$GEN")"
 expect_eq "service restarted" 1 "$(logged 'systemctl restart rtc-irq-affinity.service')"
 run_gen() {
-  printf '#!/bin/bash\necho %s\n' "$1" >"$BIN/nproc"; chmod +x "$BIN/nproc"
   set +e
-  PATH="$BIN:$PATH" RTC_PROC_ROOT="$R/proc" bash "$GEN" >/dev/null 2>&1
+  NPROC="$1" PATH="$BIN:$PATH" RTC_PROC_ROOT="$R/proc" bash "$GEN" >/dev/null 2>&1
   RC=$?
   set -e
-  rm "$BIN/nproc"
 }
 run_gen $((NCPU + 1))
 nonzero "boot script on a changed CPU count"
