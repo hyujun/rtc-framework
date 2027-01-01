@@ -102,20 +102,6 @@ def test_shield_probe_tests_currency_not_mere_presence(mode):
     assert f'"$SHIELD" check {mode}' in snippet
 
 
-@pytest.mark.parametrize("mode", ["--robot", "--sim"])
-def test_shield_probe_carries_the_layout_profile(mode):
-    """Both the currency probe and the apply must name the profile (#350).
-
-    They have to agree: a ``check`` that asks about the MPC-on mask while ``on``
-    builds the MPC-off one would reconfigure the shield on every single launch,
-    and the reverse would report a stale wide shield as current.
-    """
-    snippet = _text(cpu_shield.enable_cpu_shield(mode))
-
-    assert f'"$SHIELD" check {mode} --profile "$PROFILE"' in snippet
-    assert f'sudo "$SHIELD" on {mode} --profile "$PROFILE"' in snippet
-
-
 @pytest.mark.parametrize(
     ("enable_mpc", "expected"),
     [
@@ -625,6 +611,20 @@ def test_without_a_shield_a_missed_adopt_only_warns(copy_env, case):
     done, _, _ = copy_env(_adopt(), **case)
     assert done.returncode == 0, done.stdout
     assert "WARNING" in done.stdout
+
+
+@pytest.mark.parametrize("mode", ["--robot", "--sim"])
+def test_shield_probe_carries_the_layout_profile(copy_env, mode):
+    """Both the currency probe and the apply must name the profile (#350).
+
+    They have to agree: a ``check`` that asks about the MPC-on mask while ``on``
+    builds the MPC-off one would reconfigure the shield on every single launch,
+    and the reverse would report a stale wide shield as current.
+    """
+    _, asked, copied = copy_env(cpu_shield.enable_cpu_shield(mode, layout_profile="mpc_off"))
+
+    assert f"check {mode} --profile mpc_off" in asked.splitlines()
+    assert copied == f"on {mode} --profile mpc_off\n"
 
 
 def test_a_failed_shield_is_reported_and_does_not_stop_the_launch(copy_env):
