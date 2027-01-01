@@ -2495,24 +2495,45 @@ test_newest_file_matching_prefers_the_latest_build() {
 # 이 검사가 예전에 틀렸던 이유는 함수가 없어서가 아니라 아무도 안 불러서였고,
 # 그 배선은 소스 grep 으로는 죽었는지 살았는지 구분되지 않는다 (#353 과 같은 축).
 #
-# 판정 두 축(method · 코어 일치)을 모두 스텁으로 가린다. 이 박스는 cset 도 없고
-# /sys/.../isolated 도 비어 있어서, 안 가리면 네 케이스 중 "none" 하나만 관측된다.
+# 판정 세 축(method · profile 의 cpuset · marker)을 모두 스텁으로 가린다. 이 박스는 cset 도
+# 없고 /sys/.../isolated 도 비어 있어서, 안 가리면 네 케이스 중 "none" 하나만 관측된다.
+# cset 의 기대값은 비-OS 코어 전체가 아니라 marker 가 가리키는 profile 의 cpuset 이다.
 _isolation_category() {
-  # $1 = shield_isolation_method 가 낼 문자열, $2 = EXPECTED_ISOLATED
+  # $1 = shield_isolation_method 가 낼 문자열
+  # $2 = 기대 코어: isolcpus 축은 EXPECTED_ISOLATED, cset 축은 mpc_on 의 cpuset
+  # $3 = marker 내용 (기본 "robot mpc_on", "__NONE__" 이면 marker 없음)
+  # $4 = mpc_off 의 cpuset (그 밖의 profile 은 어느 케이스와도 안 맞는 "0")
   # `expected` 가 아닌 이유: 다른 테스트가 같은 이름을 declare -A 로 쓰는데, 함수
   # 스코프를 구분 못 하는 정적 분석이 이 local 을 배열로 오인해 SC2178/SC2128 을 낸다.
-  local method_out="$1" expected_isolated="$2"
+  local method_out="$1" expected_isolated="$2" marker_content="${3:-robot mpc_on}" off_mask="${4:-0}"
   local checker="${SCRIPT_DIR}/../scripts/check_rt_setup.sh"
+  local marker
+  marker=$(mktemp)
+  if [[ "$marker_content" == "__NONE__" ]]; then
+    rm -f "$marker"
+  else
+    printf '%s\n' "$marker_content" >"$marker"
+  fi
   (
     set +eu
     # 인자 없는 source 는 호출자의 위치인자를 물려준다 — 검사기의 CLI 파서가
     # 그걸 unknown option 으로 받아 show_help → exit 0 으로 조용히 죽는다.
     set --
+    RTC_SHIELD_MARKER_FILE="$marker"
     # shellcheck disable=SC1090
     source "$checker" >/dev/null 2>&1
     shield_isolation_method() { echo "$method_out"; }
+    get_cm_shield_cpus() {
+      case "$1" in
+        mpc_on) echo "$expected_isolated" ;;
+        mpc_off) echo "$off_mask" ;;
+        *) echo 0 ;;
+      esac
+    }
     EXPECTED_ISOLATED="$expected_isolated"
+    [[ "$method_out" == cset* ]] && EXPECTED_ISOLATED="1-15"
     OUTPUT_MODE="verbose"
+    SHOW_FIX=1
     # 출력을 $(...) 로 받으면 안 된다 — 명령 치환은 서브셸이라 CATEGORY_* 갱신이
     # 호출자에게 안 돌아오고, 카테고리 단언이 전부 빈 문자열 비교로 공허해진다.
     local tmp
@@ -2523,6 +2544,7 @@ _isolation_category() {
     echo "out=$(tr '\n' ' ' <"$tmp")"
     rm -f "$tmp"
   )
+  rm -f "$marker"
 }
 
 test_check_cpu_isolation_sees_a_live_cset_shield() {
@@ -2569,6 +2591,23 @@ test_check_cpu_isolation_sees_a_live_cset_shield() {
   else
     fail "[isolcheck.mismatch.msg] 코어가 다른데 불일치 보고가 없다: $out"
   fi
+
+  # marker 는 mpc_off 인데 코어는 mpc_on 의 것이다 (MPC 코어를 돌려주지 않은 옛 shield).
+  # 다른 profile 과 맞는다고 통과시키면 안 되고, 처방은 marker 의 profile 을 유지한다.
+  out=$(_isolation_category "cset 1 2 3 7 8 9" "1-3,7-9" "robot mpc_off" "1-2,7-8")
+  expect_eq "isolcheck.other_profile.status" "status=WARN" "$(grep '^status=' <<<"$out")"
+  if grep -q -- '--profile mpc_off' <<<"$out"; then pass; else
+    fail "[isolcheck.other_profile.fix] 처방이 profile 을 잃었다 — 따라 하면 다른 shield 가 선다: $out"
+  fi
+  out=$(_isolation_category "cset 1 2 7 8" "1-3,7-9" "robot mpc_off" "1-2,7-8")
+  expect_eq "isolcheck.marker_profile.status" "status=PASS" "$(grep '^status=' <<<"$out")"
+
+  # marker 가 없으면 어느 profile 인지 모른다 — 선언된 profile 하나와 맞으면 통과,
+  # 아무것과도 안 맞으면 여전히 불일치다.
+  out=$(_isolation_category "cset 1 2 7 8" "1-3,7-9" "__NONE__" "1-2,7-8")
+  expect_eq "isolcheck.nomarker.status" "status=PASS" "$(grep '^status=' <<<"$out")"
+  out=$(_isolation_category "cset 1 2 3" "1-3,7-9" "__NONE__" "1-2,7-8")
+  expect_eq "isolcheck.nomarker.mismatch" "status=WARN" "$(grep '^status=' <<<"$out")"
 }
 
 # ── verify_rt_runtime.sh::check_process_discovery (issue #386 D) ────────────
