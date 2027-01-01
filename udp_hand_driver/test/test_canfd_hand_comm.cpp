@@ -1830,7 +1830,7 @@ TEST_F(CanFdHandCommVcan, Servo_ShortForeignOrUnknownReplyIsNotAReply) {
   cut.len = 2;
   ASSERT_TRUE(injector.SendFrame(cut));
   ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeLeftHand, 0, DriverSubCmd::kAllServosOn)));
-  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd{5})));
+  ASSERT_TRUE(injector.SendFrame(ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd{3})));
   std::this_thread::sleep_for(20ms);
   EXPECT_EQ(comm->DrainStale(), 2);  // the left hand's never passes the filter
   uint8_t result = 0;
