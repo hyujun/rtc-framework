@@ -1838,4 +1838,90 @@ TEST_F(CanFdHandCommVcan, Servo_ShortForeignOrUnknownReplyIsNotAReply) {
   EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOff, result));
 }
 
+TEST_F(CanFdHandCommVcan, Fault_CommandIsUnicastFourBytes) {
+  for (const HandSide side : {HandSide::kRight, HandSide::kLeft}) {
+    auto comm = OpenComm(CommConfig(side));
+    EXPECT_TRUE(comm->SupportsFaultReset());
+    rtc::CanFdTransport sniffer(InjectorConfig());
+    ASSERT_TRUE(sniffer.Open());
+    ASSERT_TRUE(comm->SendFaultClear());
+    canfd_frame rx{};
+    const timespec wait{0, 200'000'000};
+    ASSERT_GT(sniffer.RecvFrameWithTimeout(rx, wait), 0);
+    EXPECT_EQ(rx.can_id & kExtIdMask, side == HandSide::kRight ? 0x400Bu : 0x800Bu);
+    ASSERT_EQ(rx.len, 4u);
+    EXPECT_EQ(rx.data[0], 5u);
+    EXPECT_EQ(rx.data[1], 0u);
+  }
+}
+
+// Accept and completion differ in byte 3 only; one must never pass for the
+// other, nor for a servo reply.
+TEST_F(CanFdHandCommVcan, Fault_AcceptAndCompletionAreKeptApart) {
+  auto comm = OpenComm();
+  rtc::CanFdTransport injector(InjectorConfig());
+  ASSERT_TRUE(injector.Open());
+  uint8_t result = 0xEE;
+  canfd_frame frame = ServoReplyFrame(kNodeRightHand, 0, DriverSubCmd::kFaultClear);
+  ASSERT_TRUE(injector.SendFrame(frame));
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(comm->DrainStale(), 0);
+  EXPECT_FALSE(comm->TakeFaultReply(FaultReply::kCompletion, result));
+  EXPECT_FALSE(comm->TakeServoReply(ServoCommand::kOn, result));
+  ASSERT_TRUE(comm->TakeFaultReply(FaultReply::kAccept, result));
+  EXPECT_EQ(result, 0u);
+
+  frame.data[0] = 2;
+  frame.data[3] = 1;
+  ASSERT_TRUE(injector.SendFrame(frame));
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(comm->DrainStale(), 0);
+  EXPECT_FALSE(comm->TakeFaultReply(FaultReply::kAccept, result));
+  ASSERT_TRUE(comm->TakeFaultReply(FaultReply::kCompletion, result));
+  EXPECT_EQ(result, 2u);
+  EXPECT_FALSE(comm->TakeFaultReply(FaultReply::kCompletion, result)) << "taken once";
+
+  frame.data[3] = 7;  // neither
+  ASSERT_TRUE(injector.SendFrame(frame));
+  frame.data[3] = 1;
+  ASSERT_TRUE(injector.SendFrame(frame));
+  std::this_thread::sleep_for(20ms);
+  EXPECT_EQ(comm->DrainStale(), 1);
+  comm->ClearFaultReplies();
+  EXPECT_FALSE(comm->TakeFaultReply(FaultReply::kCompletion, result));
+}
+
+TEST_F(CanFdHandCommVcan, DriverResetIsUnicastAndRepliesAreSeparatedFromFaultClear) {
+  for (const HandSide side : {HandSide::kRight, HandSide::kLeft}) {
+    auto comm = OpenComm(CommConfig(side));
+    rtc::CanFdTransport peer(InjectorConfig());
+    ASSERT_TRUE(peer.Open());
+    ASSERT_TRUE(comm->SendFaultCommand(FaultCommand::kDriverReset));
+    canfd_frame sent{};
+    const timespec wait{0, 200'000'000};
+    ASSERT_GT(peer.RecvFrameWithTimeout(sent, wait), 0);
+    EXPECT_EQ(sent.can_id & kExtIdMask, side == HandSide::kRight ? 0x400Bu : 0x800Bu);
+    ASSERT_EQ(sent.len, 4u);
+    EXPECT_EQ(sent.data[0], 7u);
+    EXPECT_EQ(sent.data[1], 0u);
+
+    const auto node = side == HandSide::kRight ? kNodeRightHand : kNodeLeftHand;
+    auto frame = ServoReplyFrame(node, 0, DriverSubCmd::kFaultClear);
+    frame.data[3] = 1;
+    ASSERT_TRUE(peer.SendFrame(frame));
+    frame.data[1] = static_cast<uint8_t>(DriverSubCmd::kDriverReset);
+    frame.data[3] = 0;
+    ASSERT_TRUE(peer.SendFrame(frame));
+    std::this_thread::sleep_for(20ms);
+    EXPECT_EQ(comm->DrainStale(), 0);
+    uint8_t result = 0xFF;
+    EXPECT_FALSE(
+        comm->TakeFaultCommandReply(FaultCommand::kDriverReset, FaultReply::kCompletion, result));
+    EXPECT_TRUE(
+        comm->TakeFaultCommandReply(FaultCommand::kDriverReset, FaultReply::kAccept, result));
+    EXPECT_TRUE(comm->TakeFaultReply(FaultReply::kCompletion, result));
+    comm->ClearFaultReplies();
+  }
+}
+
 }  // namespace udp_hand_driver::test

@@ -779,6 +779,54 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
     }
   }
 
+  // ── Fault reset service ──────────────────────────────────────────────
+  // Off unless named. States and limits: hand_fault_reset.hpp.
+  declare_once("fault_reset_service", std::string{},
+               "std_srvs/Trigger service that has the hand clear its motor driver errors and home; "
+               "empty = no service (protocol_version 2, one hand)");
+  declare_once("fault_reset_complete_timeout_s",
+               udp_hand_driver::FaultResetConfig{}.complete_timeout_s,
+               "fault reset: wait for the hand to report that its homing is over [s], 1 to 60; the "
+               "controller manager's device timeout must be more than 0.5 s longer");
+  declare_once("fault_reset_method", std::string{"driver_reset"},
+               "driver_reset (sub-command 7) or fault_clear (sub-command 5)");
+  const std::string fault_reset_service = get_parameter("fault_reset_service").as_string();
+  fault_reset_cfg_ = {};
+  if (!fault_reset_service.empty()) {
+    fault_reset_cfg_.complete_timeout_s =
+        get_parameter("fault_reset_complete_timeout_s").as_double();
+    const std::string fault_reset_method = get_parameter("fault_reset_method").as_string();
+    if (fault_reset_method == "fault_clear")
+      fault_reset_cfg_.command = udp_hand_driver::FaultCommand::kClear;
+    else if (fault_reset_method == "driver_reset")
+      fault_reset_cfg_.command = udp_hand_driver::FaultCommand::kDriverReset;
+    else {
+      RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(),
+                   "fault_reset_method '%s' must be 'fault_clear' or 'driver_reset'",
+                   fault_reset_method.c_str());
+      return CallbackReturn::FAILURE;
+    }
+    if (!is_canfd || sides.size() != 1) {
+      RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(),
+                   "fault_reset_service needs protocol_version \"2\" with one hand (got \"%s\", "
+                   "%zu hand(s))",
+                   protocol_version.c_str(), sides.size());
+      return CallbackReturn::FAILURE;
+    }
+    if (!udp_hand_driver::IsValidFaultResetConfig(fault_reset_cfg_)) {
+      RCLCPP_ERROR(::udp_hand_driver::logging::NodeLogger(),
+                   "fault_reset_complete_timeout_s %.3f must be 1.0 to %.1f s",
+                   fault_reset_cfg_.complete_timeout_s,
+                   udp_hand_driver::kFaultResetMaxCompleteTimeoutS);
+      return CallbackReturn::FAILURE;
+    }
+    if (use_fake_hand_) {
+      RCLCPP_INFO(::udp_hand_driver::logging::NodeLogger(),
+                  "sil_mode=loopmodel has no servos: fault_reset_service '%s' is not created",
+                  fault_reset_service.c_str());
+    }
+  }
+
   // Convert the time-based link-fail budget to a cycle count once here; the three
   // consumers (failure detector CheckLink, publish link_ok, stats JSON link_ok)
   // all read this single member so they cannot drift. loop_rate_hz /
@@ -879,6 +927,7 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
             .fake_effort_stiffness = fake_effort_stiffness,
             .fake_effort_damping = fake_effort_damping,
             .servo_reset = servo_reset_cfg,
+            .fault_reset = fault_reset_cfg_,
         });
     u.controller->SetSensorProtocol(udp_hand_driver::CreateSensorProtocol(protocol_version));
     if (is_canfd) {
@@ -1128,6 +1177,15 @@ UdpHandNode::CallbackReturn UdpHandNode::on_configure(const rclcpp_lifecycle::St
                      const std::shared_ptr<rmw_request_id_t>& request,
                      const std::shared_ptr<std_srvs::srv::Trigger::Request>& /*body*/) {
             HandleServoResetRequest(*up, request);
+          });
+    }
+    if (!fault_reset_service.empty() && !use_fake_hand_) {
+      u.fault_reset_srv = create_service<std_srvs::srv::Trigger>(
+          topic(fault_reset_service),
+          [this, up](const std::shared_ptr<rclcpp::Service<std_srvs::srv::Trigger>>& /*service*/,
+                     const std::shared_ptr<rmw_request_id_t>& request,
+                     const std::shared_ptr<std_srvs::srv::Trigger::Request>& /*body*/) {
+            HandleFaultResetRequest(*up, request);
           });
     }
 
@@ -1587,6 +1645,13 @@ void UdpHandNode::StopRuntime() {
               on_sent ? "outcome=aborted servo_on=sent" : "outcome=aborted servo_on=not_sent");
         } else {
           PollServoReset(*u);  // it ended before the loop did
+        }
+      }
+      if (u->fault_reset_request) {
+        if (u->controller->FaultResetBusy()) {
+          AnswerFaultReset(*u, false, "outcome=aborted");  // the hand goes on by itself
+        } else {
+          PollFaultReset(*u);
         }
       }
       u->controller->Stop();

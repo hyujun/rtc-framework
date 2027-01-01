@@ -366,6 +366,18 @@ enum class ServoCommand : uint8_t { kOn = 0, kOff = 1 };
 
 inline constexpr std::size_t kNumServoCommands = 2;
 
+/// Recovery command: clear the motor errors or reset both driver MCUs.
+enum class FaultCommand : uint8_t { kClear = 5, kDriverReset = 7 };
+
+/// The two replies to one recovery command.
+enum class FaultReply : uint8_t { kAccept = 0, kCompletion = 1 };
+
+inline constexpr std::size_t kNumFaultReplies = 2;
+
+/// `result` of a FaultReply::kAccept: the hand is initializing or already
+/// recovering. 0 = accepted; any other value = the command is not known.
+inline constexpr uint8_t kFaultRefused = 3;
+
 // ── Interface ────────────────────────────────────────────────────────────────
 
 class HandComm {
@@ -423,6 +435,10 @@ class HandComm {
   /// Whether the servo commands (SendServoCommand and the replies) exist on
   /// this link. UdpHandController::RequestServoReset() refuses on false.
   [[nodiscard]] virtual bool SupportsServoReset() const noexcept { return false; }
+
+  /// Whether the fault clear (SendFaultClear and its replies) exists on this
+  /// link. UdpHandController::RequestFaultReset() refuses on false.
+  [[nodiscard]] virtual bool SupportsFaultReset() const noexcept { return false; }
 
   // ── RT (CommLoop thread, every tick) — noexcept, allocation-free ─────────
 
@@ -532,6 +548,35 @@ class HandComm {
 
   /// Forget every reply not taken yet.
   virtual void ClearServoReplies() noexcept {}
+
+  // ── Fault clear — gated by SupportsFaultReset() ─────────────────────────
+
+  /// Have this hand clear its motor driver errors and home. Send only: both
+  /// replies are picked up by the receives of the following cycles, which must
+  /// keep requesting telemetry. False when the send failed. Default:
+  /// unsupported, nothing sent.
+  [[nodiscard]] virtual bool SendFaultClear() noexcept { return false; }
+
+  /// Send the selected recovery command. Unsupported commands are not sent.
+  [[nodiscard]] virtual bool SendFaultCommand(FaultCommand command) noexcept {
+    return command == FaultCommand::kClear && SendFaultClear();
+  }
+
+  /// Take the latest `which` reply, if one arrived since the last take or
+  /// clear: true with the hand's `result` (0 = accepted / recovered). Default:
+  /// none.
+  [[nodiscard]] virtual bool TakeFaultReply(FaultReply /*which*/, uint8_t& /*result*/) noexcept {
+    return false;
+  }
+
+  /// Take a reply only for the selected recovery command.
+  [[nodiscard]] virtual bool TakeFaultCommandReply(FaultCommand command, FaultReply which,
+                                                   uint8_t& result) noexcept {
+    return command == FaultCommand::kClear && TakeFaultReply(which, result);
+  }
+
+  /// Forget every fault reply not taken yet.
+  virtual void ClearFaultReplies() noexcept {}
 
   /// Mutable working copy for the CommLoop's own per-cycle writes (total_cycles
   /// stamp). CommLoop thread only — published via PublishCommStats().

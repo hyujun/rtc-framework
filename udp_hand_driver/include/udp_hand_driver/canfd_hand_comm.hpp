@@ -30,10 +30,10 @@
 //                             (tick start + set window, D89) → kJointRead
 //   WriteCommandFireAndForget E-Stop: FF (Frame 2) zeros, then position (Frame 0) zeros (D26),
 //                             nothing awaited — not a window
-//   SendServoCommand          one unicast motor driver control frame (CMD idx
-//                             11), nothing awaited; its RESP idx 11 is kept by
+//   SendServoCommand ·        one unicast motor driver control frame (CMD idx
+//   SendFaultClear            11), nothing awaited; its RESP idx 11 is kept by
 //                             whichever receive sees it (window or drain) for
-//                             TakeServoReply
+//                             TakeServoReply / TakeFaultReply
 //   DrainStale                non-blocking drain of the queue (≤ kMaxDrainPerCall)
 //                             + assembler reset
 //
@@ -67,7 +67,7 @@
 //   ① an error message frame (CAN_ERR_FLAG, subscribed through error_mask) →
 //      CanFdCommStats::error_frames / bus_off only;
 //      — and this node's servo reply (RESP idx 11 with a sub-command the host
-//      sends) → kept for TakeServoReply, no counter: it belongs to no stage;
+//      sends) → kept for its Take…Reply, no counter: it belongs to no stage;
 //   ② this node's echo of the position (idx 0) or feedforward (idx 2) frame,
 //      not yet seen, while the echo stage is
 //      open (never in `cmd_ack` none) → accepted in any order; a payload that differs from what was
@@ -353,29 +353,50 @@ class CanFdHandComm final : public HandComm {
 
   [[nodiscard]] bool SupportsServoReset() const noexcept override { return true; }
 
+  [[nodiscard]] bool SupportsFaultReset() const noexcept override { return true; }
+
   // ── RT ────────────────────────────────────────────────────────────────────
 
   [[nodiscard]] bool SendServoCommand(ServoCommand cmd) noexcept override {
-    if (!transport_.is_open())
-      return false;
-    canfd::CmdDriverControl payload{};
-    payload.sub_cmd =
-        static_cast<uint8_t>(cmd == ServoCommand::kOn ? canfd::DriverSubCmd::kAllServosOn
+    return SendDriverControl(cmd == ServoCommand::kOn ? canfd::DriverSubCmd::kAllServosOn
                                                       : canfd::DriverSubCmd::kAllServosOff);
-    std::memcpy(tx_servo_.data, &payload, sizeof(payload));
-    return SendCounted(tx_servo_);
   }
 
   [[nodiscard]] bool TakeServoReply(ServoCommand cmd, uint8_t& result) noexcept override {
-    ServoReply& reply = servo_replies_[static_cast<std::size_t>(cmd)];
-    if (!reply.pending)
-      return false;
-    reply.pending = false;
-    result = reply.result;
-    return true;
+    return Take(servo_replies_[static_cast<std::size_t>(cmd)], result);
   }
 
   void ClearServoReplies() noexcept override { servo_replies_ = {}; }
+
+  [[nodiscard]] bool SendFaultClear() noexcept override {
+    return SendDriverControl(canfd::DriverSubCmd::kFaultClear);
+  }
+
+  [[nodiscard]] bool SendFaultCommand(FaultCommand command) noexcept override {
+    if (command == FaultCommand::kClear)
+      return SendFaultClear();
+    if (command == FaultCommand::kDriverReset)
+      return SendDriverControl(canfd::DriverSubCmd::kDriverReset);
+    return false;
+  }
+
+  [[nodiscard]] bool TakeFaultReply(FaultReply which, uint8_t& result) noexcept override {
+    return Take(fault_replies_[static_cast<std::size_t>(which)], result);
+  }
+
+  [[nodiscard]] bool TakeFaultCommandReply(FaultCommand command, FaultReply which,
+                                           uint8_t& result) noexcept override {
+    if (command == FaultCommand::kClear)
+      return TakeFaultReply(which, result);
+    if (command == FaultCommand::kDriverReset)
+      return Take(driver_reset_replies_[static_cast<std::size_t>(which)], result);
+    return false;
+  }
+
+  void ClearFaultReplies() noexcept override {
+    fault_replies_ = {};
+    driver_reset_replies_ = {};
+  }
 
   int DrainStale() noexcept override {
     if (!transport_.is_open())
@@ -640,23 +661,52 @@ class CanFdHandComm final : public HandComm {
     return true;
   }
 
-  /// Keeps the hand's reply to a servo command. False for any other frame,
-  /// a short one or one naming a sub-command the host does not send included.
-  [[nodiscard]] bool ConsumeServoReply(const canfd_frame& frame) noexcept {
+  /// The motor driver control frame, to this hand only.
+  [[nodiscard]] bool SendDriverControl(canfd::DriverSubCmd sub_cmd) noexcept {
+    if (!transport_.is_open())
+      return false;
+    canfd::CmdDriverControl payload{};
+    payload.sub_cmd = static_cast<uint8_t>(sub_cmd);
+    std::memcpy(tx_servo_.data, &payload, sizeof(payload));
+    return SendCounted(tx_servo_);
+  }
+
+  /// Keeps the hand's reply to a motor driver control command. False for any
+  /// other frame, a short one or one naming a sub-command the host does not
+  /// send included.
+  [[nodiscard]] bool ConsumeDriverReply(const canfd_frame& frame) noexcept {
     if ((frame.can_id & canfd::kExtIdMask) != (resp_base_ | canfd::kDriverControlIdx))
       return false;
     canfd::RespDriverControl reply{};
     if (frame.len < sizeof(reply))
       return false;
     std::memcpy(&reply, frame.data, sizeof(reply));
-    ServoCommand cmd{};
-    if (reply.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOn))
-      cmd = ServoCommand::kOn;
-    else if (reply.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOff))
-      cmd = ServoCommand::kOff;
-    else
+    DriverReply* slot = nullptr;
+    switch (reply.sub_cmd) {
+      case static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOn):
+        slot = &servo_replies_[static_cast<std::size_t>(ServoCommand::kOn)];
+        break;
+      case static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOff):
+        slot = &servo_replies_[static_cast<std::size_t>(ServoCommand::kOff)];
+        break;
+      case static_cast<uint8_t>(canfd::DriverSubCmd::kFaultClear):
+        if (reply.notify == static_cast<uint8_t>(canfd::DriverNotify::kAccept))
+          slot = &fault_replies_[static_cast<std::size_t>(FaultReply::kAccept)];
+        else if (reply.notify == static_cast<uint8_t>(canfd::DriverNotify::kCompletion))
+          slot = &fault_replies_[static_cast<std::size_t>(FaultReply::kCompletion)];
+        break;
+      case static_cast<uint8_t>(canfd::DriverSubCmd::kDriverReset):
+        if (reply.notify == static_cast<uint8_t>(canfd::DriverNotify::kAccept))
+          slot = &driver_reset_replies_[static_cast<std::size_t>(FaultReply::kAccept)];
+        else if (reply.notify == static_cast<uint8_t>(canfd::DriverNotify::kCompletion))
+          slot = &driver_reset_replies_[static_cast<std::size_t>(FaultReply::kCompletion)];
+        break;
+      default:
+        break;
+    }
+    if (slot == nullptr)
       return false;
-    servo_replies_[static_cast<std::size_t>(cmd)] = {.pending = true, .result = reply.result};
+    *slot = {.pending = true, .result = reply.result};
     return true;
   }
 
@@ -799,7 +849,7 @@ class CanFdHandComm final : public HandComm {
   void HandleFrame(Window& w) noexcept {
     if (ConsumeErrorFrame(rx_))
       return;  // ①
-    if (ConsumeServoReply(rx_))
+    if (ConsumeDriverReply(rx_))
       return;
     const uint32_t id = rx_.can_id & canfd::kExtIdMask;
     const uint8_t idx = canfd::FrameIndexOf(id);
@@ -905,7 +955,7 @@ class CanFdHandComm final : public HandComm {
     for (int i = 0; i < kMaxDrainPerCall; ++i) {
       if (transport_.RecvFrameNonBlocking(rx_) <= 0)
         break;
-      if (!ConsumeErrorFrame(rx_) && !ConsumeServoReply(rx_))
+      if (!ConsumeErrorFrame(rx_) && !ConsumeDriverReply(rx_))
         ++drained;
     }
     return drained;
@@ -940,13 +990,23 @@ class CanFdHandComm final : public HandComm {
   canfd_frame tx_servo_{};   ///< CMD motor driver control (CmdFrame::kDriverControl)
   canfd_frame rx_{};
 
-  /// The latest untaken reply per ServoCommand.
-  struct ServoReply {
+  /// The latest untaken reply of one kind.
+  struct DriverReply {
     bool pending{false};
     uint8_t result{0};
   };
 
-  std::array<ServoReply, kNumServoCommands> servo_replies_{};
+  [[nodiscard]] static bool Take(DriverReply& reply, uint8_t& result) noexcept {
+    if (!reply.pending)
+      return false;
+    reply.pending = false;
+    result = reply.result;
+    return true;
+  }
+
+  std::array<DriverReply, kNumServoCommands> servo_replies_{};  ///< per ServoCommand
+  std::array<DriverReply, kNumFaultReplies> fault_replies_{};   ///< per FaultReply
+  std::array<DriverReply, kNumFaultReplies> driver_reset_replies_{};
 
   HandCommStatsPair stats_;
   static_assert(std::is_trivially_copyable_v<CanFdCommStats>,

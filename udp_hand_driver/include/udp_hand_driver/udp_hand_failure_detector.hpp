@@ -290,6 +290,11 @@ class UdpHandFailureDetector {
       return;
     }
     prev_sensor_seq_ = state.sensor_seq;
+    // A homing hand may answer with frozen or empty data.
+    if (controller_.FaultResetHoldsLink()) {
+      sensor_zero_count_ = sensor_dup_count_ = 0;
+      return;
+    }
 
     bool all_zero = false;
     bool duplicate = false;
@@ -409,9 +414,9 @@ class UdpHandFailureDetector {
   }
 
   void CheckLink() {
-    // A servo reset silences the hand on purpose. The failure streaks keep
-    // counting, so a hand that stays silent latches once the hold ends.
-    if (controller_.ServoResetHoldsLink()) {
+    // A servo or fault reset silences the hand on purpose. The failure streaks
+    // keep counting, so a hand that stays silent latches once the hold ends.
+    if (controller_.ServoResetHoldsLink() || controller_.FaultResetHoldsLink()) {
       return;
     }
     const auto comm_thr = static_cast<uint32_t>(std::max(0, cfg_.link_fail_threshold));

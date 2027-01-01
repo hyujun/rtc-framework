@@ -46,6 +46,7 @@
 
 #include "udp_hand_driver/fake_hand_lpf.hpp"
 #include "udp_hand_driver/hand_canfd_packets.hpp"
+#include "udp_hand_driver/hand_comm.hpp"  // kFaultRefused
 #include "udp_hand_driver/udp_hand_constants.hpp"
 #include "udp_hand_driver/udp_hand_packets.hpp"
 
@@ -83,6 +84,13 @@ class FakeHandFirmware {
     int servo_silence_reqs = 0;     ///< REQs left unanswered after a servo-off
     uint8_t servo_on_result = 0;    ///< `result` of a servo-on RESP (0 = done)
     int servo_lost_on_replies = 0;  ///< first servo-on frames applied but not answered
+    // proto2 fault clear (CMD idx 11 sub-command 5):
+    int fault_homing_reqs = 1500;        ///< REQs the recovery and homing last
+    bool fault_homing_silent = true;     ///< no RESP while homing; false: false positions
+    int fault_refusals = 0;              ///< first fault clears refused (initializing)
+    int fault_lost_accepts = 0;          ///< first accepts applied but not answered
+    uint8_t fault_result = 0;            ///< `result` of the completion RESP (0 = recovered)
+    bool fault_lost_completion = false;  ///< homing ends without its completion RESP
   };
 
   /// One frame as the proto2 mirror emits it: the bare 29-bit identifier (the
@@ -102,9 +110,10 @@ class FakeHandFirmware {
     uint64_t error_frames{0};      ///< CAN_ERR_FLAG set — rejected before the id is read
     uint64_t other_target{0};      ///< target another hand (neither this node, host nor broadcast)
     uint64_t unknown_type{0};      ///< msg type other than CMD / REQ (RESP, or an undefined value)
-    uint64_t bad_length{0};  ///< CMD position / feedforward frame whose payload is not 64 bytes
-    uint64_t servo_off{0};   ///< servo-off commands applied
-    uint64_t servo_on{0};    ///< servo-on commands applied (result 0)
+    uint64_t bad_length{0};   ///< CMD position / feedforward frame whose payload is not 64 bytes
+    uint64_t servo_off{0};    ///< servo-off commands applied
+    uint64_t servo_on{0};     ///< servo-on commands applied (result 0)
+    uint64_t fault_clear{0};  ///< fault clears accepted
     uint64_t cmd_ignored{0};  ///< any other CMD idx — velocity, target current, mode, … (D27 · D45)
   };
 
@@ -178,6 +187,10 @@ class FakeHandFirmware {
   //   CMD idx 2 feedforward (64 B) → kept as last_feedforward(), 64 B echoed (D50)
   //   CMD idx 11 servo on / off    → servos switched (off: the model stands still,
   //                                  its target kept), 4 B RESP idx 11
+  //   CMD idx 11 fault clear       → 4 B accept RESP, then fault_homing_reqs REQs of
+  //                                  homing; the last one is answered with the
+  //                                  completion RESP. The model is then at 0 with
+  //                                  its target there, whatever was commanded
   //   CMD any other idx            → counted, nothing else (D45)
   //   REQ (DLC 0, D47)    → RESP burst idx 0, 1, 2 — all three or none (D43);
   //                         a REQ with data is answered too, and counted
@@ -206,6 +219,12 @@ class FakeHandFirmware {
       case static_cast<uint8_t>(canfd::MsgType::kReq):
         if (len != 0)
           ++canfd_counters_.req_with_payload;
+        if (homing_reqs_left_ > 0) {
+          if (--homing_reqs_left_ == 0)
+            return EndHoming(out, cap);
+          if (cfg_.fault_homing_silent)
+            return 0;
+        }
         if (silent_reqs_left_ > 0) {
           --silent_reqs_left_;
           return 0;
@@ -256,6 +275,12 @@ class FakeHandFirmware {
 
   /// CMD feedforward frames applied so far.
   [[nodiscard]] uint64_t feedforward_count() const noexcept { return feedforward_count_; }
+
+  /// Position every motor reports while it homes with fault_homing_silent off.
+  static constexpr float kHomingPosition = 2.5f;
+
+  /// Whether a fault clear is still homing.
+  [[nodiscard]] bool homing() const noexcept { return homing_reqs_left_ > 0; }
 
   /// Whether the motor drivers are on (proto2 servo command).
   [[nodiscard]] bool servos_on() const noexcept { return servos_on_; }
@@ -470,7 +495,7 @@ class FakeHandFirmware {
     if (is_position) {
       for (std::size_t i = 0; i < kNumHandMotors; ++i)
         target_[i] = in.values[i];
-      if (servos_on_)
+      if (servos_on_ && !homing())
         StepModel();
     } else {
       for (std::size_t i = 0; i < kNumHandMotors; ++i)
@@ -485,7 +510,7 @@ class FakeHandFirmware {
     return 1;
   }
 
-  // CMD idx 11. Only the two sub-commands the host sends are modelled; the rest
+  // CMD idx 11. Only the sub-commands the host sends are modelled; the rest
   // count as ignored, like the CMD indices the mirror does not know.
   std::size_t HandleServoCommand(const uint8_t* data, std::size_t len, CanFdFrame* out,
                                  std::size_t cap) {
@@ -495,6 +520,9 @@ class FakeHandFirmware {
       return 0;
     }
     std::memcpy(&in, data, sizeof(in));
+    if (in.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kFaultClear) ||
+        in.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kDriverReset))
+      return HandleFaultClear(in, out, cap);
     const bool on = in.sub_cmd == static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOn);
     if (!on && in.sub_cmd != static_cast<uint8_t>(canfd::DriverSubCmd::kAllServosOff)) {
       ++canfd_counters_.cmd_ignored;
@@ -518,6 +546,48 @@ class FakeHandFirmware {
         return 0;
       }
     }
+    return EmitDriverReply(reply, out, cap);
+  }
+
+  std::size_t HandleFaultClear(const canfd::CmdDriverControl& in, CanFdFrame* out,
+                               std::size_t cap) {
+    canfd::RespDriverControl reply{};
+    reply.sub_cmd = in.sub_cmd;
+    reply.motor_id = in.motor_id;
+    if (homing() || fault_refusals_ < cfg_.fault_refusals) {
+      if (!homing())
+        ++fault_refusals_;
+      reply.result = kFaultRefused;
+      return EmitDriverReply(reply, out, cap);
+    }
+    ++canfd_counters_.fault_clear;
+    homing_sub_cmd_ = in.sub_cmd;
+    homing_reqs_left_ = std::max(1, cfg_.fault_homing_reqs);
+    pos_.fill(kHomingPosition);
+    vel_.fill(0.0f);
+    if (lost_accepts_ < cfg_.fault_lost_accepts) {
+      ++lost_accepts_;
+      return 0;
+    }
+    return EmitDriverReply(reply, out, cap);
+  }
+
+  std::size_t EndHoming(CanFdFrame* out, std::size_t cap) {
+    pos_.fill(0.0f);
+    target_ = pos_;
+    effort_.fill(0.0f);
+    servos_on_ = true;
+    if (cfg_.fault_lost_completion)
+      return 0;
+    canfd::RespDriverControl reply{};
+    reply.result = cfg_.fault_result;
+    reply.sub_cmd = homing_sub_cmd_;
+    reply.notify = static_cast<uint8_t>(canfd::DriverNotify::kCompletion);
+    return EmitDriverReply(reply, out, cap);
+  }
+
+  std::size_t EmitDriverReply(const canfd::RespDriverControl& reply, CanFdFrame* out,
+                              std::size_t cap) const {
     if (cap < 1)
       return 0;
     out[0].can_id = canfd::RespId(node_, canfd::kDriverControlIdx);
@@ -584,6 +654,10 @@ class FakeHandFirmware {
   bool servos_on_{true};
   int silent_reqs_left_{0};
   int lost_on_replies_{0};
+  int homing_reqs_left_{0};
+  uint8_t homing_sub_cmd_{static_cast<uint8_t>(canfd::DriverSubCmd::kFaultClear)};
+  int fault_refusals_{0};
+  int lost_accepts_{0};
   CanFdCounters canfd_counters_{};
 
   static constexpr std::size_t kBase1aSize =

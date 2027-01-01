@@ -152,6 +152,11 @@ if(BUILD_TESTING)
   target_include_directories(test_hand_servo_reset PRIVATE include)
   ament_target_dependencies(test_hand_servo_reset rtc_base)
 
+  # Fault reset state machine — same.
+  ament_add_gtest(test_hand_fault_reset test/test_hand_fault_reset.cpp)
+  target_include_directories(test_hand_fault_reset PRIVATE include)
+  ament_target_dependencies(test_hand_fault_reset rtc_base)
+
   ament_add_gtest(test_udp_hand_codec test/test_udp_hand_codec.cpp)
   target_include_directories(test_udp_hand_codec PRIVATE include)
   ament_target_dependencies(test_udp_hand_codec rtc_base)
@@ -261,7 +266,7 @@ if(BUILD_TESTING)
     rtc_base rtc_communication rtc_inference rtc_msgs rclcpp rclcpp_lifecycle lifecycle_msgs
     sensor_msgs std_msgs std_srvs ament_index_cpp)
 
-  # The servo_reset service end to end against FakeHandFirmware on vcan0.
+  # The servo_reset and fault_reset services end to end against FakeHandFirmware on vcan0.
   ament_add_gtest(test_udp_hand_node_servo_reset
     test/test_udp_hand_node_servo_reset.cpp
     src/udp_hand_node_lifecycle.cpp

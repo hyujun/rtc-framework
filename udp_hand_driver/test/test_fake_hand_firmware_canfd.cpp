@@ -533,4 +533,80 @@ TEST(FakeHandFirmwareCanFd, ServoFaultsOfTheConfig) {
   EXPECT_EQ(SendServo(fw, 1, out), 1u);
 }
 
+TEST(FakeHandFirmwareCanFd, FaultClearHomesSilentlyAndOverwritesTheTarget) {
+  auto cfg = DefaultConfig();
+  cfg.fault_homing_reqs = 3;
+  FakeHandFirmware fw(cfg);
+  Frames out{};
+  (void)SendServo(fw, 2, out);
+  ASSERT_EQ(SendServo(fw, 5, out), 1u);
+  EXPECT_EQ(out[0].can_id, 0x0080004Bu);
+  EXPECT_EQ(out[0].data[0], 0u);
+  EXPECT_EQ(out[0].data[1], 5u);
+  EXPECT_EQ(out[0].data[3], 0u) << "accept";
+  ASSERT_EQ(SendServo(fw, 5, out), 1u);
+  EXPECT_EQ(out[0].data[0], kFaultRefused) << "busy";
+
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), 0u);
+  (void)SendCmd(fw, kNodeRightHand, 0, CmdBytes(Ramp(0.7f, 0.0f)), out);
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), 0u);
+  ASSERT_EQ(SendReq(fw, kNodeRightHand, out), 1u);
+  EXPECT_EQ(out[0].can_id, 0x0080004Bu);
+  EXPECT_EQ(out[0].data[0], 0u);
+  EXPECT_EQ(out[0].data[1], 5u);
+  EXPECT_EQ(out[0].data[3], 1u) << "completion";
+  EXPECT_FLOAT_EQ(fw.target()[0], 0.0f) << "the target sent while homing is gone";
+  EXPECT_FLOAT_EQ(fw.pos()[0], 0.0f);
+  EXPECT_TRUE(fw.servos_on());
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), kNumRespFrames);
+  EXPECT_EQ(fw.canfd_counters().fault_clear, 1u);
+}
+
+TEST(FakeHandFirmwareCanFd, FaultClearFaultsOfTheConfig) {
+  auto cfg = DefaultConfig();
+  cfg.fault_homing_reqs = 2;
+  cfg.fault_homing_silent = false;
+  cfg.fault_refusals = 1;
+  cfg.fault_lost_accepts = 1;
+  cfg.fault_result = 2;
+  FakeHandFirmware fw(cfg);
+  Frames out{};
+  ASSERT_EQ(SendServo(fw, 5, out), 1u);
+  EXPECT_EQ(out[0].data[0], kFaultRefused);
+  EXPECT_FALSE(fw.homing());
+  EXPECT_EQ(SendServo(fw, 5, out), 0u);
+  EXPECT_TRUE(fw.homing());
+  ASSERT_EQ(SendReq(fw, kNodeRightHand, out), kNumRespFrames);
+  float pos = 0.0f;
+  std::memcpy(&pos, out[0].data.data(), sizeof(pos));
+  EXPECT_FLOAT_EQ(pos, FakeHandFirmware::kHomingPosition);
+  ASSERT_EQ(SendReq(fw, kNodeRightHand, out), 1u);
+  EXPECT_EQ(out[0].data[0], 2u);
+  EXPECT_EQ(out[0].data[3], 1u);
+
+  cfg = DefaultConfig();
+  cfg.fault_homing_reqs = 1;
+  cfg.fault_lost_completion = true;
+  FakeHandFirmware mute(cfg);
+  EXPECT_EQ(SendServo(mute, 5, out), 1u);
+  EXPECT_EQ(SendReq(mute, kNodeRightHand, out), 0u);
+  EXPECT_EQ(SendReq(mute, kNodeRightHand, out), kNumRespFrames);
+}
+
+TEST(FakeHandFirmwareCanFd, DriverResetEchoesItsSubcommandOnAcceptAndCompletion) {
+  auto cfg = DefaultConfig();
+  cfg.fault_homing_reqs = 2;
+  FakeHandFirmware fw(cfg);
+  Frames out{};
+  ASSERT_EQ(SendServo(fw, 7, out), 1u);
+  EXPECT_EQ(out[0].data[0], 0u);
+  EXPECT_EQ(out[0].data[1], 7u);
+  EXPECT_EQ(out[0].data[3], 0u);
+  EXPECT_EQ(SendReq(fw, kNodeRightHand, out), 0u);
+  ASSERT_EQ(SendReq(fw, kNodeRightHand, out), 1u);
+  EXPECT_EQ(out[0].data[0], 0u);
+  EXPECT_EQ(out[0].data[1], 7u);
+  EXPECT_EQ(out[0].data[3], 1u);
+}
+
 }  // namespace udp_hand_driver::test

@@ -58,3 +58,11 @@
     servo_silence_reqs: 0             # [회] OFF 뒤 답하지 않을 REQ 수
     servo_on_result: 0                # [0-255] ON 응답의 result (0 = 성공)
     servo_lost_on_replies: 0          # [회] 버릴 ON 응답 수
+
+    # -- fault reset ("2" 전용): homing 과 장애 재현 --
+    fault_homing_reqs: 1500           # [회] homing 이 끝날 때까지의 REQ 수 (500 Hz 에서 3 s)
+    fault_homing_silent: true         # false = homing 중 실제와 다른 관절 값을 답한다
+    fault_refusals: 0                 # [회] 처음 몇 번을 거부할지 (초기화 중인 손)
+    fault_lost_accepts: 0             # [회] 버릴 접수 응답 수
+    fault_result: 0                   # [0-255] 완료 응답의 result (0 = 성공)
+    fault_lost_completion: false      # true = 완료 응답을 보내지 않는다
