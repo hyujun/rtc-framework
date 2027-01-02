@@ -1542,7 +1542,10 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "dcm_dx,dcm_dy,dcm_dx_free,dcm_dy_free,dcm_schedule_id,"
       "dcm_shift,dcm_awaiting,dcm_revision,"
       "dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,dcm_reach_y,"
-      "fb_cap_scale,fb_cap_block";
+      "fb_cap_scale,fb_cap_block,"
+      "fb_base_vx,fb_base_vy,fb_base_vz,fb_base_wx,fb_base_wy,fb_base_wz,"
+      "fb_wrench_a_fx,fb_wrench_a_fy,fb_wrench_a_fz,fb_wrench_a_tx,fb_wrench_a_ty,fb_wrench_a_tz,"
+      "fb_wrench_b_fx,fb_wrench_b_fy,fb_wrench_b_fz,fb_wrench_b_tx,fb_wrench_b_ty,fb_wrench_b_tz";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1560,7 +1563,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",-1,-1,-1,-1,nan,nan,nan,nan,nan,nan,nan,0"  // the step planner: off
       ",0,0,0"                                      // no touch-down moved
       ",-1,-1,-1,-1,-1"                             // no candidate judged
-      ",nan,-1";                                    // no feedback computed
+      ",nan,-1"                                     // no feedback computed
+      ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0";       // an empty pod's
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 

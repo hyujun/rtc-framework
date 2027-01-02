@@ -1048,7 +1048,8 @@ class FloatingRiccatiTest : public ::testing::Test {
                 ref.u_fb_acc[static_cast<std::size_t>(layout_.n_base_v + i)], what);
     }
     for (int i = 0; i < layout_.n_base_v; ++i) {
-      EXPECT_EQ(ref.u_fb_acc[static_cast<std::size_t>(i)], 0.0) << what << " base row " << i;
+      ExpectRow(K_base_[static_cast<std::size_t>(g)], i, dx, scale,
+                ref.u_fb_acc[static_cast<std::size_t>(i)], what);
     }
   }
 
