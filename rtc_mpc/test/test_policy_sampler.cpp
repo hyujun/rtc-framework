@@ -18,7 +18,9 @@
 ///   an independently built log map, the gain of the sampled interval and its
 ///   clamp, gain · feedforward · mask switching on one tick, the
 ///   per-block caps one block at a time, the fade before a rotation error of
-///   π, the accel-row product against the full one; config refusals.
+///   π, the accel-row product against the full one; the wrench part of the
+///   feedback, the plans that get none of it and the base's share of a
+///   joint; config refusals.
 /// - A non-finite sample or state short-circuits; the two public paths share
 ///   one plan; 1000 ticks (installs included) allocate nothing.
 
@@ -959,6 +961,12 @@ class FloatingRiccatiTest : public ::testing::Test {
           K_[static_cast<std::size_t>(g)](i, j) = u(rng);
         }
       }
+      K_base_[static_cast<std::size_t>(g)] = Eigen::MatrixXd(layout_.n_base_v, layout_.ndx);
+      for (int i = 0; i < layout_.n_base_v; ++i) {
+        for (int j = 0; j < layout_.ndx; ++j) {
+          K_base_[static_cast<std::size_t>(g)](i, j) = u(rng);
+        }
+      }
     }
   }
 
@@ -985,7 +993,11 @@ class FloatingRiccatiTest : public ::testing::Test {
       EXPECT_TRUE(PackRiccatiGainRowMajor(K_[static_cast<std::size_t>(g)],
                                           s.K_riccati[static_cast<std::size_t>(g)].data(),
                                           s.K_riccati[static_cast<std::size_t>(g)].size()));
+      EXPECT_TRUE(PackRiccatiGainRowMajor(K_base_[static_cast<std::size_t>(g)],
+                                          s.K_base[static_cast<std::size_t>(g)].data(),
+                                          s.K_base[static_cast<std::size_t>(g)].size()));
     }
+    s.base_gain = true;
     return s;
   }
 
@@ -1014,25 +1026,43 @@ class FloatingRiccatiTest : public ::testing::Test {
     return dx;
   }
 
-  /// The accel rows of K_g · Δx · scale, and the bound on its rounding.
+  /// @p got against K.row(row) · Δx · scale, within its rounding.
+  void ExpectRow(const Eigen::MatrixXd& K, int row, const Eigen::VectorXd& dx, double scale,
+                 double got, const char* what) const {
+    double want = 0.0;
+    double mag = 0.0;
+    for (int j = 0; j < layout_.ndx; ++j) {
+      want += K(row, j) * dx[j];
+      mag += std::abs(K(row, j) * dx[j]);
+    }
+    want *= scale;
+    EXPECT_LE(std::abs(got - want), 1e-12 * std::max(1.0, mag) + 4.0 * layout_.ndx * kEps * mag)
+        << what << " row " << row;
+  }
+
+  /// The acceleration feedback: the base rows are K_base_g · Δx · scale, the
+  /// joint rows the accel rows of K_g · Δx · scale.
   void Expect(int g, const Eigen::VectorXd& dx, double scale, const WbcReference& ref,
               const char* what) const {
-    const Eigen::MatrixXd& K = K_[static_cast<std::size_t>(g)];
     for (int i = 0; i < layout_.n_acc; ++i) {
-      double want = 0.0;
-      double mag = 0.0;
-      for (int j = 0; j < layout_.ndx; ++j) {
-        want += K(layout_.acc_u_offset + i, j) * dx[j];
-        mag += std::abs(K(layout_.acc_u_offset + i, j) * dx[j]);
-      }
-      want *= scale;
-      const double got = ref.u_fb_acc[static_cast<std::size_t>(layout_.n_base_v + i)];
-      EXPECT_LE(std::abs(got - want), 1e-12 * std::max(1.0, mag) + 4.0 * layout_.ndx * kEps * mag)
-          << what << " row " << i;
+      ExpectRow(K_[static_cast<std::size_t>(g)], layout_.acc_u_offset + i, dx, scale,
+                ref.u_fb_acc[static_cast<std::size_t>(layout_.n_base_v + i)], what);
     }
     for (int i = 0; i < layout_.n_base_v; ++i) {
-      EXPECT_EQ(ref.u_fb_acc[static_cast<std::size_t>(i)], 0.0) << what << " base row " << i;
+      ExpectRow(K_base_[static_cast<std::size_t>(g)], i, dx, scale,
+                ref.u_fb_acc[static_cast<std::size_t>(i)], what);
     }
+  }
+
+  /// No part of the feedback, and @p skips samples counted without one.
+  void ExpectNoFeedback(const WbcReference& ref, std::uint64_t skips, const char* what) const {
+    for (const double x : ref.u_fb_acc) {
+      EXPECT_EQ(x, 0.0) << what;
+    }
+    for (const double x : ref.wrench_fb) {
+      EXPECT_EQ(x, 0.0) << what;
+    }
+    EXPECT_EQ(mgr_.FeedbackSkips(), skips) << what;
   }
 
   pinocchio::Model model_;
@@ -1040,6 +1070,7 @@ class FloatingRiccatiTest : public ::testing::Test {
   WbLayout layout_;
   Eigen::VectorXd q_ref_, v_ref_;
   std::array<Eigen::MatrixXd, kMaxGainNodes> K_;
+  std::array<Eigen::MatrixXd, kMaxGainNodes> K_base_;
   MPCSolutionManager mgr_;
   WbcReference ref_{};
 };
@@ -1249,6 +1280,126 @@ TEST_F(FloatingRiccatiTest, ComputeReferencePutsTheJointFeedbackOnTheJointRows) 
   }
 }
 
+// The wrench part of the feedback: the gain's wrench rows, scaled like the
+// acceleration rows, of the contacts the interval holds — K_base leaves the
+// others out of the momentum balance, so a force on one of them would break it
+// — next to the unchanged feedforward; ComputeReference's lambda_ref is their
+// sum.
+TEST_F(FloatingRiccatiTest, TheWrenchFeedbackIsTheGainsOnTheHeldContactsOnly) {
+  Init("{max_delta_x_norm: 1.0e6, gain_scale: 0.5}");
+  MPCSolution plan = Plan();
+  plan.node_mode.fill(0b10U);
+  for (int i = 0; i < layout_.n_contact_vars; ++i) {
+    plan.lambda_traj[0][static_cast<std::size_t>(i)] = 100.0 + i;
+  }
+  mgr_.PublishSolution(plan);
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, At(kObs), ref_));
+  const Eigen::VectorXd dx = OracleDx(q, v);
+  for (int i = 0; i < 6; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    EXPECT_EQ(ref_.wrench_fb[ii], 0.0) << "the open contact, row " << i;
+    EXPECT_EQ(ref_.wrench_ref[6 + ii], 106.0 + i) << "without the feedback";
+    ExpectRow(K_[0], 6 + i, dx, 0.5, ref_.wrench_fb[6 + ii], "the held contact");
+  }
+
+  Eigen::VectorXd q_ref(model_.nq), v_ref(model_.nv), a(model_.nv), lambda(12), u_fb(model_.nv);
+  InterpMeta meta{};
+  ASSERT_TRUE(mgr_.ComputeReference(q, v, At(kObs), q_ref, v_ref, a, lambda, u_fb, meta));
+  for (int i = 0; i < 12; ++i) {
+    const auto ii = static_cast<std::size_t>(i);
+    EXPECT_EQ(lambda[i], ref_.wrench_ref[ii] + ref_.wrench_fb[ii]) << "row " << i;
+  }
+}
+
+// A plan whose base rows could not be computed gets no feedback at all, not
+// the joint rows alone: those ask for a contact force of the wrong sign.
+TEST_F(FloatingRiccatiTest, APlanWithoutItsBaseRowsGetsNoFeedbackCounted) {
+  Init();
+  MPCSolution plan = Plan();
+  plan.base_gain = false;
+  mgr_.PublishSolution(plan);
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, At(kObs), ref_));
+  ExpectNoFeedback(ref_, 1, "no base rows");
+}
+
+// Past the last gain node the last one is used — unless the contacts changed
+// since: its base rows balance the forces of other contacts than the ones held.
+TEST_F(FloatingRiccatiTest, AClampOntoAnotherContactModeGetsNoFeedbackCounted) {
+  Init();
+  MPCSolution plan = Plan();
+  plan.node_mode.fill(0b11U);
+  for (std::size_t k = kMaxGainNodes + 1; k < plan.node_mode.size(); ++k) {
+    plan.node_mode[k] = 0b01U;
+  }
+  mgr_.PublishSolution(plan);
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  ASSERT_TRUE(
+      mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + kMaxGainNodes * kDtNs), ref_));
+  Expect(kMaxGainNodes - 1, OracleDx(q, v), 1.0, ref_, "clamped, the same contacts");
+  EXPECT_EQ(mgr_.FeedbackSkips(), 0u);
+  ASSERT_TRUE(mgr_.SampleReference(
+      q, v, At(static_cast<int64_t>(kObs) + (kMaxGainNodes + 1) * kDtNs), ref_));
+  ExpectNoFeedback(ref_, 1, "clamped, other contacts");
+}
+
+// Past the horizon the sample holds the last interval's wrench and contacts
+// (node H has neither): those are the contacts the clamped gain has to fit.
+TEST_F(FloatingRiccatiTest, PastTheHorizonTheClampIsJudgedByTheHeldContacts) {
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  const uint64_t past = At(static_cast<int64_t>(kObs) + kH * kDtNs);
+  Init();
+  MPCSolution plan = Plan();
+  plan.node_mode.fill(0b11U);
+  plan.node_mode[static_cast<std::size_t>(kH)] = 0b01U;
+  mgr_.PublishSolution(plan);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, past, ref_));
+  ASSERT_TRUE(ref_.beyond_horizon);
+  Expect(kMaxGainNodes - 1, OracleDx(q, v), 1.0, ref_, "the held contacts are the gain's");
+  EXPECT_EQ(mgr_.FeedbackSkips(), 0u);
+
+  Init();
+  plan.node_mode[static_cast<std::size_t>(kH)] = 0b11U;
+  plan.node_mode[static_cast<std::size_t>(kH) - 1] = 0b01U;
+  mgr_.PublishSolution(plan);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, past, ref_));
+  ASSERT_TRUE(ref_.beyond_horizon);
+  ExpectNoFeedback(ref_, 1, "only node H has the gain's contacts");
+}
+
+// base_of_joint_acc is the sampled interval's (clamped like the gain), with the
+// feedback off as well; a plan without base rows gives zeros.
+TEST_F(FloatingRiccatiTest, TheBaseShareOfAJointIsTheSampledIntervals) {
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  MPCSolution plan = Plan();
+  for (int g = 0; g < kMaxGainNodes; ++g) {
+    for (std::size_t j = 0; j < plan.base_of_joint_acc[0].size(); ++j) {
+      plan.base_of_joint_acc[static_cast<std::size_t>(g)][j].fill(100.0 * (g + 1) +
+                                                                  static_cast<double>(j));
+    }
+  }
+  for (const char* riccati : {"{}", "{enabled: false}"}) {
+    Init(riccati);
+    plan.base_gain = true;
+    mgr_.PublishSolution(plan);
+    for (const int node : {0, 2, kMaxGainNodes + 1}) {
+      ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + node * kDtNs), ref_));
+      const auto g = static_cast<std::size_t>(std::min(node, kMaxGainNodes - 1));
+      EXPECT_EQ(ref_.base_of_joint_acc, plan.base_of_joint_acc[g]) << riccati << " node " << node;
+    }
+    plan.base_gain = false;
+    mgr_.PublishSolution(plan);
+    ASSERT_TRUE(mgr_.SampleReference(q, v, At(kObs), ref_));
+    EXPECT_EQ(ref_.base_of_joint_acc, BaseOfJointAcc{}) << riccati << " no base rows";
+  }
+}
+
 // A node quaternion off unit length (beyond the layout's tolerance): the
 // reference samples, the feedback is skipped and counted.
 TEST_F(FloatingRiccatiTest, ANonUnitNodeQuaternionSkipsTheFeedbackCounted) {
@@ -1347,7 +1498,7 @@ INSTANTIATE_TEST_SUITE_P(
                       "{riccati: {max_delta_blocks: {joint_position: -1.0}}}",
                       "{riccati: {max_delta_blocks: {joint_position: .nan}}}",
                       "{riccati: {max_delta_blocks: {elbow: 1.0}}}",
-                      "{riccati: {max_delta_blocks: [1.0]}}",
+                      "{riccati: {max_delta_blocks: [1.0]}}", "{riccati: {accel_only: true}}",
                       "{fixed: true, riccati: {max_delta_blocks: {base_position: 1.0}}}"));
 
 TEST(SamplerConfig, AValidConfigIsTaken) {

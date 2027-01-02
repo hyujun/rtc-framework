@@ -252,12 +252,14 @@
 // measured value (see sanity.joint_gap below). Nothing else of the plan is
 // judged — not its base pose, height or speed, its contact forces or its
 // accelerations: the QP bounds what the robot is asked to do. A normal force
-// the plan has pulling is followed as zero. The logged check numbers 4, 6, 7,
-// 8, 9, 10 and 11 are retired (Plausible).
+// the plan has pulling is followed as zero; the Riccati feedback is scaled
+// down, all of it, so that it makes none pull. The logged check numbers 4, 6,
+// 7, 8, 9, 10 and 11 are retired (Plausible).
 // sanity.joint_gap: what a joint farther than joint_delta_rad from its measured
 // value does. refuse: the plan is refused. saturate: the plan is followed, that
 // joint's reference pulled to joint_delta_rad from the measured angle with no
-// velocity and no acceleration (the Riccati feedback's included) — before the
+// velocity and no acceleration (the Riccati feedback's included), the base's
+// acceleration less the share that went with it — before the
 // QP's foot, torso and CoM references are computed from it. The range and
 // every other check refuse as under refuse.
 // The MPC thread runs on the `mpc` layout role: activation is refused under a
@@ -856,6 +858,9 @@ class LocomotionController final : public rtc::RTControllerInterface {
   /// Idle follows nothing: no plan to go back to.
   void ForgetFollowedPlans() noexcept;
   void CopyPlan() noexcept;
+  /// The largest factor ≤ 1 on the sample's Riccati feedback that leaves every
+  /// contact the plan has pushing with a normal force ≥ 0.
+  [[nodiscard]] double PushingFeedbackScale() const noexcept;
   /// `sanity.joint_gap: saturate` (header): bound the copied plan's joints about the measured ones.
   void SaturateJointGap() noexcept;
   /// Hold exactly `mask`, with every contact's gate state and anchor gain

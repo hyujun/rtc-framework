@@ -243,7 +243,9 @@ TEST_F(MpcSolutionManagerTest, FloatingLayoutIsSampled) {
   floating.n_wrench_u = kNc;
   floating.acc_u_offset = kNc;
   floating.nu = kNc + kNv;
-  mgr_.Init(MakeConfig(true), floating);
+  YAML::Node cfg = MakeConfig(true);
+  cfg["riccati"]["accel_only"] = false;  // the only mode of a floating base
+  mgr_.Init(cfg, floating);
   EXPECT_TRUE(mgr_.Layout().floating_base());
 
   MPCSolution sol = MakeSolution();

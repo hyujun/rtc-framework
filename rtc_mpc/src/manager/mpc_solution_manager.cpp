@@ -22,6 +22,21 @@ bool GainsFinite(const MPCSolution& s) noexcept {
              .allFinite()) {
       return false;
     }
+    if (s.base_gain &&
+        !Eigen::Map<const Eigen::VectorXd>(s.K_base[static_cast<std::size_t>(g)].data(),
+                                           Eigen::Index{kFreeFlyerNv} * s.ndx)
+             .allFinite()) {
+      return false;
+    }
+    if (s.base_gain) {
+      for (const auto& joint : s.base_of_joint_acc[static_cast<std::size_t>(g)]) {
+        for (const double a : joint) {
+          if (!std::isfinite(a)) {
+            return false;
+          }
+        }
+      }
+    }
   }
   return true;
 }
@@ -95,7 +110,12 @@ void MPCSolutionManager::Init(const YAML::Node& cfg, const WbLayout& layout,
   if (r && r["gain_scale"]) {
     riccati_.SetGainScale(r["gain_scale"].as<double>());
   }
-  const bool accel_only = !r || !r["accel_only"] || r["accel_only"].as<bool>();
+  // The joint rows alone contradict a floating-base plan (BaseFeedbackGain).
+  const bool accel_only =
+      (r && r["accel_only"]) ? r["accel_only"].as<bool>() : !layout.floating_base();
+  if (accel_only && layout.floating_base()) {
+    config_valid_ = false;
+  }
   riccati_.SetAccelOnly(accel_only);
 
   if (r && r["max_delta_x_norm"]) {
@@ -147,6 +167,7 @@ void MPCSolutionManager::Init(const YAML::Node& cfg, const WbLayout& layout,
 
   dx_.setZero(std::max(layout.ndx, 1));
   u_fb_.setZero(std::max({layout.nu, nv, 1}));
+  fb_base_.setZero();
   sample_ = WbcReference{};
   stale_count_ = 0;
   has_ever_received_solution_ = false;
@@ -327,7 +348,9 @@ bool MPCSolutionManager::Tick(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
     h.receive_stamp_ns = now_ns;
     // The gains are read in place from the held copy; checked once here.
     const MPCSolution& held = *h.plan.Solution();
-    h.gain_installed = riccati_enabled_ && held.gain_nodes > 0 && GainsFinite(held);
+    const bool finite = held.gain_nodes > 0 && GainsFinite(held);
+    h.base_rows = finite && held.base_gain && layout_.floating_base();
+    h.gain_installed = riccati_enabled_ && finite && (h.base_rows || !layout_.floating_base());
     NodeResidualSummary(held, h.prim_inf_head, h.prim_inf_node);
     stale_count_ = 0;
     has_ever_received_solution_ = true;
@@ -417,8 +440,14 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
 
   // Riccati feedback: the gain of the interval the sample reads (K_k maps
   // the node-k state error to the input u_k held over [t_k, t_{k+1}), the
-  // interval the feedforward, wrench and mask come from), read in place.
+  // interval the feedforward, wrench and mask come from), read in place. On a
+  // floating base all of it or none (WbcReference::wrench_fb).
   u_fb_.setZero();
+  fb_base_.setZero();
+  if (h.base_rows) {  // with the feedback off too: the plan's own joint rows have a share
+    out.base_of_joint_acc =
+        s.base_of_joint_acc[static_cast<std::size_t>(std::min(spot.node, s.gain_nodes - 1))];
+  }
   if (h.gain_installed) {
     // gain_nodes ≤ kMaxGainNodes was checked at acceptance.
     const int last = s.gain_nodes - 1;
@@ -433,9 +462,16 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
     if (!layout_.floating_base()) {
       fed_back = q_curr.allFinite() && v_curr.allFinite();
       riccati_.Compute(q_curr, v_curr, q_ref, v_ref, u_fb_);
-    } else if (model_ != nullptr &&
+    } else if (model_ != nullptr && s.node_mode[static_cast<std::size_t>(g)] == out.contact_mask &&
                layout_.StateDifference(*model_, q_ref, v_ref, q_curr, v_curr, dx_)) {
       fed_back = riccati_.ComputeFromDelta(dx_, u_fb_);
+      if (fed_back) {
+        using BaseGainMap =
+            Eigen::Map<const Eigen::Matrix<double, kFreeFlyerNv, Eigen::Dynamic, Eigen::RowMajor>>;
+        const BaseGainMap K_b(s.K_base[static_cast<std::size_t>(g)].data(), kFreeFlyerNv, s.ndx);
+        fb_base_.noalias() = K_b * dx_;
+        fb_base_ *= riccati_.LastScale();
+      }
     }
     if (!fed_back) {
       Bump(feedback_skips_);
@@ -443,6 +479,8 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
       fb_cap_scale_ = riccati_.LastCapScale();
       fb_cap_block_ = riccati_.LastCapBlock();
     }
+  } else if (riccati_enabled_ && layout_.floating_base() && s.gain_nodes > 0 && !s.base_gain) {
+    Bump(feedback_skips_);
   }
   out.valid = true;
   return true;
@@ -459,11 +497,32 @@ bool MPCSolutionManager::SampleReference(const Eigen::Ref<const Eigen::VectorXd>
 }
 
 void MPCSolutionManager::FillFeedbackRows(WbcReference& out) const noexcept {
-  // The joint-acceleration rows of the feedback, at their tangent entries.
+  // The acceleration rows of the feedback, at their tangent entries.
   const int row0 = riccati_.AccelOnly() ? 0 : layout_.acc_u_offset;
   const int n = std::min(layout_.n_acc, layout_.nv - layout_.n_base_v);
   for (int i = 0; i < n; ++i) {
     out.u_fb_acc[static_cast<std::size_t>(layout_.n_base_v + i)] = u_fb_[row0 + i];
+  }
+  if (!layout_.floating_base()) {
+    return;
+  }
+  for (int i = 0; i < kFreeFlyerNv; ++i) {
+    out.u_fb_acc[static_cast<std::size_t>(i)] = fb_base_[i];
+  }
+  // The wrench rows of the contacts the plan holds: K_base left the others out.
+  const int nw = std::min(layout_.n_wrench_u, kMaxContactVars);
+  for (int i = 0; i < nw; ++i) {
+    out.wrench_fb[static_cast<std::size_t>(i)] = u_fb_[i];
+  }
+  for (int c = 0; c < layout_.n_contacts; ++c) {
+    if (((out.contact_mask >> c) & 1U) != 0U) {
+      continue;
+    }
+    const auto cc = static_cast<std::size_t>(c);
+    const int first = layout_.contact_u_offset[cc];
+    for (int i = first; i < std::min(nw, first + layout_.contact_dim[cc]); ++i) {
+      out.wrench_fb[static_cast<std::size_t>(i)] = 0.0;
+    }
   }
 }
 
@@ -514,12 +573,15 @@ bool MPCSolutionManager::ComputeReference(const Eigen::Ref<const Eigen::VectorXd
   copy(sample_.v_ref.data(), v_ref, sample_.nv);
   copy(sample_.a_ref.data(), a_ff, sample_.nv);
   copy(sample_.wrench_ref.data(), lambda_ref, sample_.n_contact_vars);
-  // Accel-only feedback goes to the joints' tangent entries (the front on a
-  // fixed base); the full input-sized feedback to the front.
-  const int at = riccati_.AccelOnly() ? layout_.n_base_v : 0;
-  const int n_fb =
-      std::max(0, std::min(static_cast<int>(u_fb.size()) - at, static_cast<int>(u_fb_.size())));
-  u_fb.segment(at, n_fb) = u_fb_.head(n_fb);
+  if (layout_.floating_base()) {
+    FillFeedbackRows(sample_);
+    copy(sample_.u_fb_acc.data(), u_fb, sample_.nv);
+    const int nl = std::min(sample_.n_contact_vars, static_cast<int>(lambda_ref.size()));
+    lambda_ref.head(nl) += Eigen::Map<const Eigen::VectorXd>(sample_.wrench_fb.data(), nl);
+  } else {
+    const int n_fb = std::min(static_cast<int>(u_fb.size()), static_cast<int>(u_fb_.size()));
+    u_fb.head(n_fb) = u_fb_.head(n_fb);
+  }
   meta_out.valid = true;
   meta_out.beyond_horizon = sample_.beyond_horizon;
   meta_out.progress = sample_.progress;

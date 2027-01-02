@@ -6,7 +6,9 @@
 #define INTEGRATED_BRINGUP_TEST_LOCOMOTION_MPC_STUB_HPP_
 
 #include "locomotion_controller_rig.hpp"
+#include "rtc_mpc/feedback/base_feedback_gain.hpp"
 #include "rtc_mpc/handler/mpc_handler_base.hpp"
+#include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/reference/stage_reference.hpp"
 #include "rtc_mpc/types/mpc_solution_types.hpp"
 
@@ -38,6 +40,11 @@ namespace integrated_bringup {
 struct LocomotionControllerTestAccess {
   static bool Spawn(LocomotionController& c, std::unique_ptr<rtc::mpc::MPCHandlerBase> h) {
     return c.SpawnMpcThread(std::move(h));
+  }
+
+  /// The model the MPC's handlers are built on (MPC enabled).
+  static const rtc::mpc::RobotModelHandler& MpcModel(const LocomotionController& c) {
+    return *c.mpc_model_;
   }
 
   static std::uint32_t StateEpoch(const LocomotionController& c) { return c.mpc_state_epoch_; }
@@ -189,7 +196,9 @@ constexpr int kContactVars = 12;
 // over the two soles) whose flags and faults the test sets.
 class StandingStub final : public rtc::mpc::MPCHandlerBase {
  public:
-  explicit StandingStub(double weight) : weight_(weight) {
+  /// @p model must outlive the stub.
+  StandingStub(double weight, const rtc::mpc::RobotModelHandler& model) : weight_(weight) {
+    static_cast<void>(base_gain_.Init(model));
     cfg_.publish_deadline_ms = 0.0;
     cfg_.publish_prim_tol = 0.05;
   }
@@ -252,6 +261,9 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       for (int row = kContactVars; row < kNu; ++row) {
         out.K_riccati[0][static_cast<std::size_t>(row * out.ndx + 6)] = gain;
       }
+      // … and the first contact's f_y and f_z, by wrench_gain and normal_gain.
+      out.K_riccati[0][static_cast<std::size_t>(out.ndx + 6)] = wrench_gain.load();
+      out.K_riccati[0][static_cast<std::size_t>(2 * out.ndx + 6)] = normal_gain.load();
     }
     const std::uint32_t m = mask.load();
     const int touch_down = touch_down_node.load();
@@ -295,6 +307,10 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       l[2] -= pull.load();  // moved from the first contact to the second
       l[8] += pull.load();
     }
+    out.base_gain = out.gain_nodes > 0 &&
+                    base_gain_.Compute(Eigen::Map<const Eigen::VectorXd>(out.q_traj[0].data(), kNq),
+                                       out.node_mode[0], out.K_riccati[0].data(),
+                                       out.K_base[0].data(), out.base_of_joint_acc[0]);
     return rtc::mpc::MPCSolveError::kNoError;
   }
 
@@ -334,6 +350,9 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> pull{0.0};        ///< [N] normal force moved between the soles
   std::atomic<double> joint_rate{0.0};  ///< the first joint's rate, flipping sign each node [rad/s]
   std::atomic<double> joint_gain{0.0};  ///< the first joint's Riccati gain on every joint [1/s²]
+  /// The first joint's gain on the first contact's f_y [N/rad], with a joint_gain.
+  std::atomic<double> wrench_gain{0.0};
+  std::atomic<double> normal_gain{0.0};  ///< the same on its f_z [N/rad]
   /// −1: solve freely; n ≥ 0: n more solves, then each waits (3 s at most)
   /// until the test allows another — one plan at a time, at a known tick.
   /// The MPC thread is its only decrementer; a waiting solve counts as a
@@ -350,6 +369,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
 
  private:
   double weight_;
+  rtc::mpc::BaseFeedbackGain base_gain_;
   rtc::mpc::MPCSolverConfig cfg_{};
 };
 
@@ -357,7 +377,8 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
 inline StandingStub* SpawnStandingStub(LocomotionController& ctrl) {
   const double weight =
       pinocchio::computeTotalMass(ctrl.FullModel()) * ctrl.FullModel().gravity.linear().norm();
-  auto stub = std::make_unique<StandingStub>(weight);
+  auto stub = std::make_unique<StandingStub>(
+      weight, integrated_bringup::LocomotionControllerTestAccess::MpcModel(ctrl));
   StandingStub* const raw = stub.get();
   return integrated_bringup::LocomotionControllerTestAccess::Spawn(ctrl, std::move(stub)) ? raw
                                                                                           : nullptr;

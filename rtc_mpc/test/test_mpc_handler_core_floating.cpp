@@ -280,6 +280,58 @@ TEST_F(MPCHandlerCoreFloatingTest, TheKinodynamicAccelerationIsTheIntervalMean) 
   EXPECT_TRUE(moved) << "a trajectory at rest would not tell the rows apart";
 }
 
+// The shipped base rows are the base acceleration the gain's input feedback
+// causes in the dynamics the solver integrated: ∂a_b/∂u of its own ODE at the
+// node, times K. The modes differ over the gain nodes, so an open contact's
+// force rows must be left out as the ODE leaves them out.
+TEST_F(MPCHandlerCoreFloatingTest, TheBaseGainIsTheSolversOwnBaseAccelerationOfTheGain) {
+  ASSERT_EQ(core_.Init(solver_cfg_, handler_, limits_, ctx_, ocp_), MPCInitError::kNoError);
+  rtc::mpc::HorizonReference horizon{};
+  horizon.n_stages = kHorizon + 1;
+  constexpr std::array<std::uint32_t, 3> kModes = {0b11U, 0b01U, 0b10U};
+  for (int k = 0; k <= kHorizon; ++k) {
+    const auto ks = static_cast<std::size_t>(k);
+    horizon.stages[ks].mode = kModes[ks % kModes.size()];
+  }
+  rtc::mpc::PhaseContext ctx = ctx_;
+  ctx.horizon = &horizon;
+  MPCSolution out{};
+  ASSERT_EQ(core_.Solve(ctx, state_, ocp_, out), MPCSolveError::kNoError);
+  ASSERT_GT(out.gain_nodes, 2);
+  ASSERT_TRUE(out.base_gain);
+
+  rtc::mpc::KinodynamicDynamics dyn;
+  ASSERT_EQ(dyn.Init(handler_), rtc::mpc::KinodynamicError::kNoError);
+  using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+  for (int k = 0; k < out.gain_nodes; ++k) {
+    const auto ks = static_cast<std::size_t>(k);
+    auto ode = dyn.MakeOde(out.node_mode[ks]);
+    ASSERT_TRUE(ode.has_value());
+    auto data = ode->createData();
+    Eigen::VectorXd x(out.nq + out.nv);
+    x << Eigen::Map<const Eigen::VectorXd>(out.q_traj[ks].data(), out.nq),
+        Eigen::Map<const Eigen::VectorXd>(out.v_traj[ks].data(), out.nv);
+    const Eigen::Map<const Eigen::VectorXd> u(out.u_traj[ks].data(), out.nu);
+    ode->forward(x, u, *data);
+    ode->dForward(x, u, *data);
+    const Eigen::Map<const RowMajor> gain(out.K_riccati[ks].data(), out.nu, out.ndx);
+    const Eigen::Map<const RowMajor> got(out.K_base[ks].data(), 6, out.ndx);
+    const Eigen::MatrixXd want = data->Ju_.middleRows(out.nv, 6) * gain;
+    ASSERT_GT(want.norm(), 1e-3) << "a zero gain would compare nothing, node " << k;
+    EXPECT_LE((got - want).norm(), 1e-9 * want.norm()) << "node " << k;
+    // Its part per joint: the same derivative's joint-acceleration columns.
+    const int n_acc = out.nv - 6;
+    const Eigen::MatrixXd of_joint = data->Ju_.block(out.nv, out.nu - n_acc, 6, n_acc);
+    ASSERT_GT(of_joint.norm(), 1e-3);
+    for (int j = 0; j < n_acc; ++j) {
+      const Eigen::Map<const Eigen::VectorXd> got_j(
+          out.base_of_joint_acc[ks][static_cast<std::size_t>(j)].data(), 6);
+      EXPECT_LE((got_j - of_joint.col(j)).norm(), 1e-9 * of_joint.norm())
+          << "node " << k << " joint " << j;
+    }
+  }
+}
+
 // Each node's free-flyer quaternion is put on the hemisphere of the node
 // before it — the same rotation as the solver's iterate, its sign the only
 // change — and nothing else in the state is touched. The warm start is

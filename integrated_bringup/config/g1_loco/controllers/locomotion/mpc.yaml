@@ -19,8 +19,9 @@
 #                     after a contact switch were withheld two to four periods
 #                     in a row (their first nodes over publish_prim_tol, which
 #                     this profile has since turned off — below).
-#   riccati.enabled   the plan's feedback gain added to the acceleration
-#                     reference — on (the manager reads an absent key as on),
+#   riccati.enabled   the plan's feedback gain added to the acceleration and
+#                     contact-force references — on (the manager reads an
+#                     absent key as on),
 #                     scaled by gain_scale 0.5 (#1367, paired sim walks
 #                     against 0.25, lock-step, estimator input, rules registered
 #                     before the runs): on the flat cells 0.5 kept the walk within
@@ -30,8 +31,12 @@
 #                     0.25). 0.25 shipped before it: in the W8-F05 campaign
 #                     (#1155, truth input) it tracked and survived the walk
 #                     better than 1.0. The walk and push figures elsewhere in
-#                     this header and in command.yaml were measured at 0.25;
-#                     the other riccati keys are the manager's (rtc_mpc
+#                     this header and in command.yaml were measured at 0.25,
+#                     and every one of them with the joint rows of the
+#                     feedback alone (before #1347). accel_only is false: the
+#                     base acceleration and the contact forces that go with
+#                     those rows are fed back too, as one; true is refused.
+#                     The other riccati keys are the manager's (rtc_mpc
 #                     manager/mpc_solution_manager.hpp).
 #   sync              optional. Either mode: the RT tick writes the MPC state
 #                     every period_nodes · dt (at least one tick), on the first
@@ -309,7 +314,7 @@ locomotion_controller:
     riccati:
       enabled: true
       gain_scale: 0.5                 # #1367, see the header
-      accel_only: true
+      accel_only: false               # the whole feedback (#1347), see the header
       max_delta_blocks:               # the Δx cap per state block
         base_position: 0.05           # [m]
         base_orientation: 0.1         # [rad]

@@ -54,6 +54,11 @@ inline constexpr int kMaxNu = kMaxNv - kFreeFlyerNv + kMaxContactVars;
 /// period delivered one period late; a longer hold clamps to the last.
 inline constexpr int kMaxGainNodes = 4;
 
+/// For each actuated joint, the base acceleration (base LOCAL tangent) that one
+/// unit of its acceleration brings at unchanged contact wrenches.
+using BaseOfJointAcc = std::array<std::array<double, static_cast<std::size_t>(kFreeFlyerNv)>,
+                                  static_cast<std::size_t>(kMaxNv - kFreeFlyerNv)>;
+
 static_assert(kMaxNu >= kMaxNv, "fixed-base torque input (nu == nv) must fit");
 static_assert(kMaxNv > kFreeFlyerNv, "a floating base needs at least one actuated joint");
 static_assert(kMaxGainNodes >= 1 && kMaxGainNodes <= kMaxHorizon,
@@ -191,6 +196,20 @@ struct MPCSolution {
   static constexpr std::size_t kRiccatiGainFlatSize =
       static_cast<std::size_t>(kMaxNu) * static_cast<std::size_t>(kMaxNdx);
   std::array<std::array<double, kRiccatiGainFlatSize>, kMaxGainNodes> K_riccati{};
+
+  /// The base-acceleration rows that go with each `K_riccati[k]` of a
+  /// kinodynamic plan (6 × ndx, row-major, stride = actual ndx; base LOCAL
+  /// tangent): the base acceleration the gain's wrench and joint rows imply
+  /// through the momentum equation at node k (`BaseFeedbackGain`). Set for the
+  /// first `gain_nodes` nodes when `base_gain`; a floating-base consumer uses
+  /// no feedback of a plan without it.
+  static constexpr std::size_t kBaseGainFlatSize =
+      static_cast<std::size_t>(kFreeFlyerNv) * static_cast<std::size_t>(kMaxNdx);
+  std::array<std::array<double, kBaseGainFlatSize>, kMaxGainNodes> K_base{};
+  /// The same equation's `−A_b⁻¹ A_j` at node k, one entry per actuated joint;
+  /// set with `K_base`.
+  std::array<BaseOfJointAcc, kMaxGainNodes> base_of_joint_acc{};
+  bool base_gain{false};
 
   /// @return true if this solution is safe to consume.
   /// Does not check `converged`: a `kMaxIters` solution is still better than
