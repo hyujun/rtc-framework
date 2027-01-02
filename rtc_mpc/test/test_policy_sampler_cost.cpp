@@ -110,7 +110,11 @@ std::unique_ptr<MPCSolution> RandomPlan(const WbLayout& l, const Eigen::VectorXd
     for (std::size_t i = 0; i < static_cast<std::size_t>(l.nu * l.ndx); ++i) {
       s->K_riccati[static_cast<std::size_t>(g)][i] = u(rng);
     }
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kFreeFlyerNv * l.ndx); ++i) {
+      s->K_base[static_cast<std::size_t>(g)][i] = u(rng);
+    }
   }
+  s->base_gain = l.floating_base();
   return s;
 }
 

@@ -877,6 +877,9 @@ void LocomotionController::CopyPlan() noexcept {
   ref_.lambda_des.setZero();
   const Eigen::Index nl = std::min<Eigen::Index>(ref_.lambda_des.size(), r.n_contact_vars);
   ref_.lambda_des.head(nl) = ConstMap(r.wrench_ref.data(), nl);
+  if (cfg_.mpc.riccati_enabled) {  // the same feedback's other half (wbc_reference.hpp)
+    ref_.lambda_des.head(nl) += ConstMap(r.wrench_fb.data(), nl);
+  }
   // A contact pushes: a normal force the plan has pulling is followed as none.
   Eigen::Index offset = 0;
   for (const auto& c : cfg_.model.contacts) {

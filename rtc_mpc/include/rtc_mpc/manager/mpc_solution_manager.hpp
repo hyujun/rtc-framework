@@ -24,7 +24,11 @@
 /// plan. `Δx` is
 /// `WbLayout::StateDifference` on a floating base (needs the model given to
 /// @ref Init — without one the feedback is 0), the Euclidean difference on a
-/// fixed one.
+/// fixed one. On a floating base the feedback is the whole input's — contact
+/// wrenches, joint accelerations and the base acceleration they imply
+/// (`MPCSolution::K_base`) — or none: a plan that ships no base rows, and a
+/// clamp onto a node of another contact mode, give no feedback (counted,
+/// @ref FeedbackSkips).
 ///
 /// Staleness policy: every sample increments `stale_count_` if no new
 /// solution has arrived since the previous one. Once it reaches
@@ -110,6 +114,9 @@ class MPCSolutionManager {
   ///                `joint_velocity`) to its own cap; a floating base caps
   ///                every block (default `max_delta_x_norm` each), a fixed
   ///                base only when the map is given (joint blocks only).
+  ///                `accel_only` (joint rows only) is the default of a fixed
+  ///                base; on a floating base the default is false and true is
+  ///                refused — the joint rows alone contradict the plan.
   ///                A plan whose `gain_nodes`, `nu` or `ndx` exceed the
   ///                capacities is refused as a dimension mismatch.
   /// @param layout  state / input layout of the model the consumer runs
@@ -121,7 +128,8 @@ class MPCSolutionManager {
   ///                where it is and unchanged until the next Init; optional.
   /// @note A value out of range — a negative or non-finite age, a cap that
   ///       is not positive and finite, an unknown block name, a base block
-  ///       on a fixed base — leaves the manager disabled (@ref ConfigValid).
+  ///       on a fixed base, `riccati.accel_only: true` on a floating one —
+  ///       leaves the manager disabled (@ref ConfigValid).
   void Init(const YAML::Node& cfg, const WbLayout& layout, const pinocchio::Model* model = nullptr);
 
   /// @return false when the last @ref Init refused its YAML.
@@ -324,9 +332,10 @@ class MPCSolutionManager {
   /// true. On fallback (MPC disabled, no solution yet, the plan evicted —
   /// see the file comment — or too many stale cycles) returns false and sets
   /// @p meta_out.valid = false. The same sample as @ref SampleReference;
-  /// in accel-only mode `u_fb` gets the joint-acceleration rows at their
-  /// tangent entries (the front on a fixed base), otherwise the input-sized
-  /// feedback at its front.
+  /// on a fixed base `u_fb` gets the joint-acceleration rows in accel-only
+  /// mode, otherwise the input-sized feedback. On a floating base it gets the
+  /// acceleration feedback of every tangent row, and `lambda_ref` includes the
+  /// wrench feedback that goes with it (`WbcReference::wrench_fb`).
   ///
   /// @param q_curr     current position (size nq)
   /// @param v_curr     current velocity (size nv)
@@ -335,7 +344,8 @@ class MPCSolutionManager {
   /// @param v_ref      out: velocity reference (size nv)
   /// @param a_ff       out: feedforward acceleration (size nv)
   /// @param lambda_ref out: contact-force reference (size n_contact_vars)
-  /// @param u_fb       out: Riccati feedback (size nv in accel_only mode)
+  /// @param u_fb       out: Riccati feedback (size nv; the input's nu on a
+  ///                   fixed base without accel_only)
   /// @param meta_out   out: interpolation status
   [[nodiscard]] bool ComputeReference(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
                                       const Eigen::Ref<const Eigen::VectorXd>& v_curr,
@@ -398,8 +408,10 @@ class MPCSolutionManager {
 
   /// @return samples with a gain but no feedback: a floating base without
   ///         the model given to @ref Init, a state `WbLayout::StateDifference`
-  ///         refused (a non-unit quaternion on either side), or a non-finite
-  ///         state. The reference is still valid. Any thread.
+  ///         refused (a non-unit quaternion on either side), a non-finite
+  ///         state, or, on a floating base, a plan without its base rows or a
+  ///         clamp onto a node of another contact mode. The reference is still
+  ///         valid. Any thread.
   [[nodiscard]] uint64_t FeedbackSkips() const noexcept {
     return feedback_skips_.load(std::memory_order_relaxed);
   }
@@ -577,6 +589,8 @@ class MPCSolutionManager {
   }  // the last Tick took a plan not refused since
 
   RiccatiFeedback riccati_;
+  Eigen::Matrix<double, kFreeFlyerNv, 1> fb_base_{
+      Eigen::Matrix<double, kFreeFlyerNv, 1>::Zero()};  // the base rows that go with u_fb_
   rtc::SeqLock<MPCStateSnapshot> state_lock_;
 
   // Solve-timing probe state. `PublishSolution` (single producer, MPC

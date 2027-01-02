@@ -192,6 +192,17 @@ struct MPCSolution {
       static_cast<std::size_t>(kMaxNu) * static_cast<std::size_t>(kMaxNdx);
   std::array<std::array<double, kRiccatiGainFlatSize>, kMaxGainNodes> K_riccati{};
 
+  /// The base-acceleration rows that go with each `K_riccati[k]` of a
+  /// kinodynamic plan (6 × ndx, row-major, stride = actual ndx; base LOCAL
+  /// tangent): the base acceleration the gain's wrench and joint rows imply
+  /// through the momentum equation at node k (`BaseFeedbackGain`). Set for the
+  /// first `gain_nodes` nodes when `base_gain`; a floating-base consumer uses
+  /// no feedback of a plan without it.
+  static constexpr std::size_t kBaseGainFlatSize =
+      static_cast<std::size_t>(kFreeFlyerNv) * static_cast<std::size_t>(kMaxNdx);
+  std::array<std::array<double, kBaseGainFlatSize>, kMaxGainNodes> K_base{};
+  bool base_gain{false};
+
   /// @return true if this solution is safe to consume.
   /// Does not check `converged`: a `kMaxIters` solution is still better than
   /// a stale one. Every other non-`kOk` status is a failed or absent solve.

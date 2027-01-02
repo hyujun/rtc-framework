@@ -122,6 +122,11 @@ LocomotionMpcConfig ParseMpc(const YAML::Node& n, const std::string& where) {
   CheckKeys(r, ric, {"enabled", "gain_scale", "accel_only", "max_delta_x_norm", "max_delta_blocks"},
             {"enabled"});
   out.riccati_enabled = ReadBool(r, "enabled", ric);
+  if (r["accel_only"] && ReadBool(r, "accel_only", ric)) {
+    Refuse(ric + ".accel_only",
+           "must be false (or absent): the joint rows of the feedback alone contradict the plan's "
+           "momentum equation on a floating base");
+  }
   const std::string san = where + ".sanity";
   CheckKeys(n["sanity"], san, {"joint_delta_rad", "joint_gap"});
   out.sanity_joint_delta_rad = ReadPositive(n["sanity"], "joint_delta_rad", san, false);

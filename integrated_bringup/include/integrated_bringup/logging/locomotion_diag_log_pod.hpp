@@ -184,8 +184,8 @@ struct LocomotionDiagLogPod {
   std::uint64_t schedule_epoch{0};  ///< its gait commit count
   std::uint32_t contact_mask{0};    ///< the contacts the QP held in support this tick
   std::uint64_t plausibility_rejects{0};  ///< plans refused by the plausibility check, total
-  double u_fb_norm{0.0};                  ///< ‖the Riccati feedback added to a_des‖
-  std::uint32_t mpc_state_epoch{0};       ///< the state stream's epoch
+  double u_fb_norm{0.0};  ///< ‖the Riccati feedback added to a_des‖, base rows included
+  std::uint32_t mpc_state_epoch{0};               ///< the state stream's epoch
   std::array<double, kMaxContacts * 3> foot_p{};  ///< contact frames, full-model FK, world [m]
   std::array<double, 6> a_opt_base{};             ///< the QP's base acceleration [m/s², rad/s²]
 
@@ -230,8 +230,8 @@ struct LocomotionDiagLogPod {
   /// Where measured_ came from: 0 the truth lane copied, 1 an estimate.
   std::uint8_t state_source{0};
   /// The contact wrench target the whole-body QP was handed this tick
-  /// (ref_.lambda_des: the plan's MPC wrench under stand / walk, the lever-rule
-  /// static share when idle), per contact [f; τ] — world axes, about the contact
+  /// (ref_.lambda_des: the plan's MPC wrench plus fb_wrench under stand / walk, the
+  /// lever-rule static share when idle), per contact [f; τ] — world axes, about the contact
   /// frame origin, floor-on-foot. NaN on a tick the QP did not run (waiting,
   /// E-STOP, a latched fault, a degraded hold — not a tick whose solve ran and
   /// failed, which logs the target it had); τ NaN for a point (dim 3) contact.
@@ -313,6 +313,12 @@ struct LocomotionDiagLogPod {
   /// `support_hold`: how much longer the MPC makes the support for the waits it
   /// is told, before it rounds up to its nodes [ticks]; −1 = off.
   std::int32_t support_extend_ticks{-1};
+  /// The Riccati feedback's base and contact parts (rtc_mpc wbc_reference.hpp:
+  /// u_fb_acc's base rows, LOCAL [m/s², rad/s²], added to a_des; wrench_fb per contact
+  /// [N, N·m], world axes, added to lambda_des before its normal force is kept
+  /// pushing). NaN where fb_cap_scale is, and for a point contact's moment.
+  std::array<double, 6> fb_base{};
+  std::array<double, kMaxContacts * 6> fb_wrench{};
 };
 
 static_assert(locomotion::kMaxEstimatorSlots == LocomotionDiagLogPod::kMaxContacts,
@@ -436,6 +442,14 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
         "dcm_revision,dcm_refused_time,dcm_refused_swing,dcm_refused_speed,dcm_reach_x,"
         "dcm_reach_y";
   os << ",fb_cap_scale,fb_cap_block";
+  for (const char* axis : {"vx", "vy", "vz", "wx", "wy", "wz"}) {
+    os << ",fb_base_" << axis;
+  }
+  for (std::size_t c = 0; c < cols.contacts; ++c) {
+    for (const char* axis : {"fx", "fy", "fz", "tx", "ty", "tz"}) {
+      os << ",fb_wrench_" << contact_names[c] << '_' << axis;
+    }
+  }
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -590,6 +604,12 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
      << sd.refused_time << ',' << sd.refused_swing << ',' << sd.refused_speed << ',' << sd.reach_x
      << ',' << sd.reach_y;
   os << ',' << s.fb_cap_scale << ',' << s.fb_cap_block;
+  for (const double a : p.fb_base) {
+    os << ',' << a;
+  }
+  for (std::size_t i = 0; i < nc * 6; ++i) {
+    os << ',' << p.fb_wrench[i];
+  }
 }
 
 }  // namespace integrated_bringup

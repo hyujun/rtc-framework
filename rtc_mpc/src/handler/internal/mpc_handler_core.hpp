@@ -12,6 +12,7 @@
 /// concrete handler subclasses delegate their virtual methods into
 /// this core so mode-specific code stays minimal.
 
+#include "rtc_mpc/feedback/base_feedback_gain.hpp"
 #include "rtc_mpc/handler/mpc_handler_base.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/ocp_handler_base.hpp"
@@ -161,6 +162,11 @@ class MPCHandlerCore {
   ///        cannot be packed is zeroed, never left stale.
   void PackRiccatiGain(std::size_t k, MPCSolution& out) const noexcept;
 
+  /// @brief Write `out.K_base` and `out.base_gain` from the packed
+  ///        configurations, node modes and gains (kinodynamic only; otherwise
+  ///        `base_gain` is false). Non-allocating.
+  void PackBaseGain(MPCSolution& out) noexcept;
+
   /// @brief Pack xs/us/lams/K_riccati + metadata (status, residuals, the
   ///        provenance of @p state, the node modes and schedule ids of
   ///        @p ctx's horizon) into @p out after a successful solve. Every
@@ -170,7 +176,7 @@ class MPCHandlerCore {
   ///        Non-allocating.
   void PackSolution(const OCPHandlerBase& ocp, const PhaseContext& ctx,
                     const MPCStateSnapshot& state, MPCSolution& out, bool converged,
-                    std::uint64_t solve_duration_ns) const noexcept;
+                    std::uint64_t solve_duration_ns) noexcept;
 
   // ── State ────────────────────────────────────────────────────────────
   bool initialised_{false};
@@ -213,6 +219,7 @@ class MPCHandlerCore {
 
   // Pinocchio data reused across ticks to keep RNEA alloc-free.
   std::unique_ptr<pinocchio::Data> pdata_{};
+  BaseFeedbackGain base_gain_{};  // ready on a kinodynamic (floating) model
 };
 
 }  // namespace rtc::mpc::internal

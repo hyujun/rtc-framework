@@ -220,6 +220,10 @@ MPCInitError MPCHandlerCore::Init(const MPCSolverConfig& solver_cfg, const Robot
   q_current_ = Eigen::VectorXd::Zero(nq_);
   tau_g_ = Eigen::VectorXd::Zero(nv_);
   pdata_ = std::make_unique<pinocchio::Data>(model.model());
+  base_gain_ = BaseFeedbackGain{};
+  if (control_model_ == ControlModel::kKinodynamicWrench) {
+    (void)base_gain_.Init(model);
+  }
 
   // Cache dt from the first cost_config so MPCSolution carries a valid
   // spacing; UpdateReferences / Build on later ticks may update it.
@@ -731,7 +735,7 @@ void MPCHandlerCore::PackRiccatiGain(std::size_t k, MPCSolution& out) const noex
 
 void MPCHandlerCore::PackSolution(const OCPHandlerBase& ocp, const PhaseContext& ctx,
                                   const MPCStateSnapshot& state, MPCSolution& out, bool converged,
-                                  std::uint64_t solve_duration_ns) const noexcept {
+                                  std::uint64_t solve_duration_ns) noexcept {
   const auto& results = solver_->results_;
   const auto& xs = results.xs;
   const auto& us = results.us;
@@ -849,6 +853,16 @@ void MPCHandlerCore::PackSolution(const OCPHandlerBase& ocp, const PhaseContext&
   out.gain_nodes = std::min(horizon_length_, kMaxGainNodes);
   for (std::size_t k = 0; k < static_cast<std::size_t>(out.gain_nodes); ++k) {
     PackRiccatiGain(k, out);
+  }
+  PackBaseGain(out);
+}
+
+void MPCHandlerCore::PackBaseGain(MPCSolution& out) noexcept {
+  out.base_gain = base_gain_.Ready() && out.gain_nodes > 0;
+  for (std::size_t k = 0; out.base_gain && k < static_cast<std::size_t>(out.gain_nodes); ++k) {
+    const Eigen::Map<const Eigen::VectorXd> q(out.q_traj[k].data(), nq_);
+    out.base_gain =
+        base_gain_.Compute(q, out.node_mode[k], out.K_riccati[k].data(), out.K_base[k].data());
   }
 }
 

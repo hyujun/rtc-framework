@@ -20,7 +20,13 @@
 ///   base **LOCAL** frame (linear, then angular), then the joints.
 /// - `a_ref` is the feedforward acceleration **without** Riccati feedback;
 ///   `u_fb_acc` is the Riccati acceleration feedback (gain scale applied) so
-///   the consumer can fade or clamp it independently.
+///   the consumer can fade or clamp it independently of the plan.
+/// - `wrench_fb` is the same feedback's contact-wrench part, laid out like
+///   `wrench_ref` (which is without it); 0 on a fixed base. **On a floating
+///   base `u_fb_acc` (base and joint rows) and `wrench_fb` are one feedback**:
+///   together they keep the plan's centroidal momentum equation
+///   (`BaseFeedbackGain`), and any part alone breaks it — a consumer applies,
+///   scales or drops all of it. Either all of it is set or all of it is 0.
 /// - `wrench_ref`: one block per contact frame, in the model handler's
 ///   contact-frame order, each of that frame's dimension (force, then torque
 ///   for a six-dimensional contact). Expressed on **world axes**, acting at
@@ -71,6 +77,7 @@ struct WbcReference {
   std::array<double, kMaxNv> a_ref{};
   std::array<double, kMaxNv> u_fb_acc{};
   std::array<double, kMaxContactVars> wrench_ref{};
+  std::array<double, kMaxContactVars> wrench_fb{};
   uint32_t contact_mask{0};
   std::array<double, kMaxContacts> touch_down_in_s{};  ///< [s] 0 = none (above)
 

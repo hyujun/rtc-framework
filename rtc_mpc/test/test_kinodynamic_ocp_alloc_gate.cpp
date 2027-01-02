@@ -20,6 +20,7 @@
 
 #include "ocp/internal/structured_quadratic_costs.hpp"
 #include "rtc_base/testing/malloc_gate.hpp"
+#include "rtc_mpc/feedback/base_feedback_gain.hpp"
 #include "rtc_mpc/handler/kinodynamic_mpc.hpp"
 #include "rtc_mpc/model/robot_model_handler.hpp"
 #include "rtc_mpc/ocp/capsule_barrier_cost.hpp"
@@ -118,6 +119,26 @@ TEST_F(KinodynamicOCPAllocGate, PositiveControlsAreCounted) {
   });
   EXPECT_GE(news, 1);
   EXPECT_GE(mallocs, 1U);
+}
+
+// The base rows of a gain are computed on the MPC thread for every shipped
+// gain node: a product Eigen blocks (this size) or a dense solve would take
+// heap there.
+TEST_F(KinodynamicOCPAllocGate, TheBaseFeedbackGainAllocatesNothing) {
+  rtc::mpc::BaseFeedbackGain base;
+  ASSERT_TRUE(base.Init(handler_));
+  const rtc::mpc::WbLayout& l = handler_.layout();
+  const std::vector<double> gain(static_cast<std::size_t>(l.nu * l.ndx), 0.5);
+  std::vector<double> out(static_cast<std::size_t>(rtc::mpc::kFreeFlyerNv * l.ndx));
+  bool ok = true;
+  const auto [news, mallocs] = Count([&] {
+    for (const std::uint32_t mode : {0b11U, 0b01U, 0b00U}) {
+      ok = base.Compute(stand_.head(l.nq), mode, gain.data(), out.data()) && ok;
+    }
+  });
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(news, 0);
+  EXPECT_EQ(mallocs, 0U);
 }
 
 // Stance → one foot swinging → the other swinging → stance: every mode change

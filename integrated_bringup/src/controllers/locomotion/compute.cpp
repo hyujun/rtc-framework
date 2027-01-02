@@ -740,6 +740,12 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
   }
   d.num_contacts = static_cast<std::uint8_t>(contact_frames_full_.size());
   d.wrench_des.fill(kNaN);  // a contact slot past the model's stays NaN
+  // wbc_ref_ is the followed plan's sample exactly when it was fed back.
+  const bool fed_back = std::isfinite(sample_diag_.fb_cap_scale);
+  for (std::size_t i = 0; i < d.fb_base.size(); ++i) {
+    d.fb_base[i] = fed_back ? wbc_ref_.u_fb_acc[i] : kNaN;
+  }
+  d.fb_wrench.fill(kNaN);
   Eigen::Index offset = 0;
   for (std::size_t c = 0; c < contact_frames_full_.size(); ++c) {
     const auto& p = full_data_->oMf[contact_frames_full_[c]].translation();
@@ -755,6 +761,10 @@ void LocomotionController::FillLogs(const ControllerState& state, const Controll
           (s != nullptr && k < dim && offset + k < ref_.lambda_des.size())
               ? ref_.lambda_des(offset + k)
               : kNaN;
+      if (fed_back && k < dim) {
+        d.fb_wrench[c * 6 + static_cast<std::size_t>(k)] =
+            wbc_ref_.wrench_fb[static_cast<std::size_t>(offset + k)];
+      }
     }
     offset += dim;
   }

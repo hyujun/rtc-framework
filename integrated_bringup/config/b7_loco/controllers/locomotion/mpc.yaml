@@ -47,7 +47,7 @@ locomotion_controller:
     riccati:
       enabled: true
       gain_scale: 0.5                 # the g1_loco value
-      accel_only: true
+      accel_only: false               # the g1_loco value
       max_delta_blocks:               # the Δx cap per state block
         base_position: 0.05           # [m]
         base_orientation: 0.1         # [rad]

@@ -42,6 +42,7 @@ find_package(aligator REQUIRED)
 # ── Library target (STATIC) ──────────────────────────────────────────────────
 add_library(rtc_mpc STATIC
   src/interpolation/trajectory_interpolator.cpp
+  src/feedback/base_feedback_gain.cpp
   src/feedback/riccati_feedback.cpp
   src/manager/mpc_solution_manager.cpp
   src/thread/mpc_thread.cpp

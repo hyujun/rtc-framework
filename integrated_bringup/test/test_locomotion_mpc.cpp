@@ -10,6 +10,16 @@
 #include "rtc_controllers/testing/bit_compare.hpp"
 
 #include <geometry_msgs/msg/twist.hpp>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#include <pinocchio/algorithm/center-of-mass.hpp>
+#include <pinocchio/algorithm/centroidal-derivatives.hpp>
+#include <pinocchio/algorithm/centroidal.hpp>
+#include <pinocchio/algorithm/frames.hpp>
+#pragma GCC diagnostic pop
 #include <rclcpp/executors/single_threaded_executor.hpp>
 #include <sensor_msgs/msg/joy.hpp>
 
@@ -502,6 +512,76 @@ TEST_F(LocomotionMpcSaturateTest, AFarJointIsPulledToTheBoundAndTheRestIsThePlan
   last_out_ = Tick();
   EXPECT_EQ(ctrl_->LastDiag().sample.sat_joints, 1);
   EXPECT_EQ(ctrl_->Reference().q_des(7), ctrl_->LastPlanSample().q_ref[7]);
+}
+
+// ── The Riccati feedback in the reference ────────────────────────────────────
+
+class LocomotionFeedbackTest : public LocomotionMpcSaturateTest {
+ protected:
+  /// The rate of the centroidal momentum at the reference, for the acceleration @p a.
+  Eigen::Matrix<double, 6, 1> MomentumRate(const Eigen::VectorXd& a) const {
+    const pinocchio::Model& model = ctrl_->ReducedModel();
+    pinocchio::Data data(model);
+    const auto& ref = ctrl_->Reference();
+    return pinocchio::computeCentroidalMomentumTimeVariation(model, data, ref.q_des, ref.v_des, a)
+        .toVector();
+  }
+
+  /// The contact wrenches @p w about the centre of mass at the reference.
+  Eigen::Matrix<double, 6, 1> AboutCom(const Eigen::VectorXd& w) const {
+    const pinocchio::Model& model = ctrl_->ReducedModel();
+    pinocchio::Data data(model);
+    const auto& ref = ctrl_->Reference();
+    const Eigen::Vector3d com = pinocchio::centerOfMass(model, data, ref.q_des);
+    pinocchio::framesForwardKinematics(model, data, ref.q_des);
+    Eigen::Matrix<double, 6, 1> h = Eigen::Matrix<double, 6, 1>::Zero();
+    const auto& frames = LocomotionControllerTestAccess::MpcModel(*ctrl_).contact_frames();
+    for (std::size_t c = 0; c < 2; ++c) {
+      const auto at = static_cast<Eigen::Index>(6 * c);
+      const auto id = static_cast<pinocchio::FrameIndex>(frames[c].frame_id);
+      const Eigen::Vector3d f = w.segment<3>(at);
+      h.head<3>() += f;
+      h.tail<3>() += (data.oMf[id].translation() - com).cross(f) + w.segment<3>(at + 3);
+    }
+    return h;
+  }
+};
+
+// What the feedback adds to the whole-body QP's acceleration target and what
+// it adds to its contact-force target are the two sides of one momentum
+// equation: dropping or rescaling either half shows here. The plan is at rest,
+// so its sample is at the node's configuration, where the equation is exact.
+TEST_F(LocomotionFeedbackTest, TheFeedbackInTheReferenceKeepsTheMomentumEquation) {
+  StandSaturating();
+  stub_->joint_offset = 0.1;
+  stub_->joint_gain = 5.0;
+  stub_->wrench_gain = 40.0;
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  ASSERT_GT(ctrl_->LastDiag().plan_id, held_) << SourceName();
+  ASSERT_EQ(LastMode(), Mode::kNominal);
+
+  const auto& plan = ctrl_->LastPlanSample();
+  const auto& ref = ctrl_->Reference();
+  const Eigen::VectorXd a_plan = Eigen::Map<const Eigen::VectorXd>(plan.a_ref.data(), kNv);
+  const Eigen::VectorXd w_plan =
+      Eigen::Map<const Eigen::VectorXd>(plan.wrench_ref.data(), kContactVars);
+  const Eigen::VectorXd w_fb = ref.lambda_des - w_plan;
+  ASSERT_GT(std::abs(w_fb(1)), 0.5) << "the gain's force row";
+  ASSERT_GT((ref.a_des - a_plan).tail(kNv - 6).norm(), 0.1) << "the gain's joint rows";
+  const Eigen::Matrix<double, 6, 1> dh = MomentumRate(ref.a_des) - MomentumRate(a_plan);
+  const Eigen::Matrix<double, 6, 1> want = AboutCom(w_fb);
+  for (Eigen::Index i = 0; i < 6; ++i) {
+    EXPECT_NEAR(dh(i), want(i), 1e-7) << i;
+  }
+  // The log's halves are what was added (wrench_des − fb_wrench is the plan's).
+  const auto& d = ctrl_->LastDiag();
+  for (Eigen::Index i = 0; i < 6; ++i) {
+    EXPECT_NEAR(d.fb_base[static_cast<std::size_t>(i)], ref.a_des(i) - a_plan(i), 1e-9) << i;
+  }
+  for (Eigen::Index i = 0; i < kContactVars; ++i) {
+    EXPECT_NEAR(d.fb_wrench[static_cast<std::size_t>(i)], w_fb(i), 1e-9) << i;
+  }
 }
 
 // What saturation does not cover is refused as before: a joint past its widened
