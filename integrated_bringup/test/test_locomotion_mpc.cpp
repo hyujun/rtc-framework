@@ -499,7 +499,15 @@ TEST_F(LocomotionMpcSaturateTest, AFarJointIsPulledToTheBoundAndTheRestIsThePlan
     if (i != 6 && i != 6 + last) {
       const auto k = static_cast<std::size_t>(i);
       EXPECT_EQ(ref.v_des(i), plan.v_ref[k]) << i;
-      EXPECT_EQ(ref.a_des(i), plan.a_ref[k] + plan.u_fb_acc[k]) << i;
+      double want = plan.a_ref[k] + plan.u_fb_acc[k];
+      if (i < 6) {  // less the base's share of the two joints'
+        for (const Eigen::Index j : {Eigen::Index{0}, last}) {
+          const auto jj = static_cast<std::size_t>(j);
+          ASSERT_NE(plan.base_of_joint_acc[jj][k], 0.0);
+          want -= (plan.a_ref[6 + jj] + plan.u_fb_acc[6 + jj]) * plan.base_of_joint_acc[jj][k];
+        }
+      }
+      EXPECT_NEAR(ref.a_des(i), want, i < 6 ? 1e-9 : 0.0) << i;
     }
   }
   ASSERT_NE(ref.a_des(7), 0.0) << "the feedback stays on a joint within the bound";
@@ -1609,7 +1617,8 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       "fb_cap_scale,fb_cap_block,"
       "fb_base_vx,fb_base_vy,fb_base_vz,fb_base_wx,fb_base_wy,fb_base_wz,"
       "fb_wrench_a_fx,fb_wrench_a_fy,fb_wrench_a_fz,fb_wrench_a_tx,fb_wrench_a_ty,fb_wrench_a_tz,"
-      "fb_wrench_b_fx,fb_wrench_b_fy,fb_wrench_b_fz,fb_wrench_b_tx,fb_wrench_b_ty,fb_wrench_b_tz";
+      "fb_wrench_b_fx,fb_wrench_b_fy,fb_wrench_b_fz,fb_wrench_b_tx,fb_wrench_b_ty,fb_wrench_b_tz,"
+      "fb_push_scale";
   ASSERT_GE(header.str().size(), tail.size());
   EXPECT_EQ(header.str().substr(header.str().size() - tail.size()), tail);
   const std::string row_tail =
@@ -1628,7 +1637,7 @@ TEST(LocomotionDiagLog, TheHeaderAndARowHaveTheSameColumns) {
       ",0,0,0"                                      // no touch-down moved
       ",-1,-1,-1,-1,-1"                             // no candidate judged
       ",nan,-1"                                     // no feedback computed
-      ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0";       // an empty pod's
+      ",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,nan";   // an empty pod's
   EXPECT_EQ(row.str().substr(row.str().size() - row_tail.size()), row_tail);
 }
 
