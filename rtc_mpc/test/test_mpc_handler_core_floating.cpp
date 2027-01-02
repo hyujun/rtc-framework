@@ -319,6 +319,16 @@ TEST_F(MPCHandlerCoreFloatingTest, TheBaseGainIsTheSolversOwnBaseAccelerationOfT
     const Eigen::MatrixXd want = data->Ju_.middleRows(out.nv, 6) * gain;
     ASSERT_GT(want.norm(), 1e-3) << "a zero gain would compare nothing, node " << k;
     EXPECT_LE((got - want).norm(), 1e-9 * want.norm()) << "node " << k;
+    // Its part per joint: the same derivative's joint-acceleration columns.
+    const int n_acc = out.nv - 6;
+    const Eigen::MatrixXd of_joint = data->Ju_.block(out.nv, out.nu - n_acc, 6, n_acc);
+    ASSERT_GT(of_joint.norm(), 1e-3);
+    for (int j = 0; j < n_acc; ++j) {
+      const Eigen::Map<const Eigen::VectorXd> got_j(
+          out.base_of_joint_acc[ks][static_cast<std::size_t>(j)].data(), 6);
+      EXPECT_LE((got_j - of_joint.col(j)).norm(), 1e-9 * of_joint.norm())
+          << "node " << k << " joint " << j;
+    }
   }
 }
 

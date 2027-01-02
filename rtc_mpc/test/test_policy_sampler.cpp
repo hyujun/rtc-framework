@@ -19,7 +19,8 @@
 ///   clamp, gain · feedforward · mask switching on one tick, the
 ///   per-block caps one block at a time, the fade before a rotation error of
 ///   π, the accel-row product against the full one; the wrench part of the
-///   feedback and the plans that get none of it; config refusals.
+///   feedback, the plans that get none of it and the base's share of a
+///   joint; config refusals.
 /// - A non-finite sample or state short-circuits; the two public paths share
 ///   one plan; 1000 ticks (installs included) allocate nothing.
 
@@ -1344,6 +1345,59 @@ TEST_F(FloatingRiccatiTest, AClampOntoAnotherContactModeGetsNoFeedbackCounted) {
   ASSERT_TRUE(mgr_.SampleReference(
       q, v, At(static_cast<int64_t>(kObs) + (kMaxGainNodes + 1) * kDtNs), ref_));
   ExpectNoFeedback(ref_, 1, "clamped, other contacts");
+}
+
+// Past the horizon the sample holds the last interval's wrench and contacts
+// (node H has neither): those are the contacts the clamped gain has to fit.
+TEST_F(FloatingRiccatiTest, PastTheHorizonTheClampIsJudgedByTheHeldContacts) {
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  const uint64_t past = At(static_cast<int64_t>(kObs) + kH * kDtNs);
+  Init();
+  MPCSolution plan = Plan();
+  plan.node_mode.fill(0b11U);
+  plan.node_mode[static_cast<std::size_t>(kH)] = 0b01U;
+  mgr_.PublishSolution(plan);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, past, ref_));
+  ASSERT_TRUE(ref_.beyond_horizon);
+  Expect(kMaxGainNodes - 1, OracleDx(q, v), 1.0, ref_, "the held contacts are the gain's");
+  EXPECT_EQ(mgr_.FeedbackSkips(), 0u);
+
+  Init();
+  plan.node_mode[static_cast<std::size_t>(kH)] = 0b11U;
+  plan.node_mode[static_cast<std::size_t>(kH) - 1] = 0b01U;
+  mgr_.PublishSolution(plan);
+  ASSERT_TRUE(mgr_.SampleReference(q, v, past, ref_));
+  ASSERT_TRUE(ref_.beyond_horizon);
+  ExpectNoFeedback(ref_, 1, "only node H has the gain's contacts");
+}
+
+// base_of_joint_acc is the sampled interval's (clamped like the gain), with the
+// feedback off as well; a plan without base rows gives zeros.
+TEST_F(FloatingRiccatiTest, TheBaseShareOfAJointIsTheSampledIntervals) {
+  const Eigen::VectorXd q = Perturbed(q_ref_, model_);
+  const Eigen::VectorXd v = Eigen::VectorXd::Zero(model_.nv);
+  MPCSolution plan = Plan();
+  for (int g = 0; g < kMaxGainNodes; ++g) {
+    for (std::size_t j = 0; j < plan.base_of_joint_acc[0].size(); ++j) {
+      plan.base_of_joint_acc[static_cast<std::size_t>(g)][j].fill(100.0 * (g + 1) +
+                                                                  static_cast<double>(j));
+    }
+  }
+  for (const char* riccati : {"{}", "{enabled: false}"}) {
+    Init(riccati);
+    plan.base_gain = true;
+    mgr_.PublishSolution(plan);
+    for (const int node : {0, 2, kMaxGainNodes + 1}) {
+      ASSERT_TRUE(mgr_.SampleReference(q, v, At(static_cast<int64_t>(kObs) + node * kDtNs), ref_));
+      const auto g = static_cast<std::size_t>(std::min(node, kMaxGainNodes - 1));
+      EXPECT_EQ(ref_.base_of_joint_acc, plan.base_of_joint_acc[g]) << riccati << " node " << node;
+    }
+    plan.base_gain = false;
+    mgr_.PublishSolution(plan);
+    ASSERT_TRUE(mgr_.SampleReference(q, v, At(kObs), ref_));
+    EXPECT_EQ(ref_.base_of_joint_acc, BaseOfJointAcc{}) << riccati << " no base rows";
+  }
 }
 
 // A node quaternion off unit length (beyond the layout's tolerance): the

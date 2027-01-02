@@ -98,6 +98,9 @@ struct LocomotionPlanSampleDiag {
   /// orientation, 2 joint position, 3 base linear velocity, 4 base angular velocity,
   /// 5 joint velocity); −1 = none.
   std::int32_t fb_cap_block{-1};
+  /// The further factor on the whole feedback that keeps every contact's normal force
+  /// from pulling: 1 = none needed; NaN where fb_cap_scale is.
+  double fb_push_scale{std::numeric_limits<double>::quiet_NaN()};
 };
 
 struct LocomotionDiagLogPod {
@@ -315,8 +318,8 @@ struct LocomotionDiagLogPod {
   std::int32_t support_extend_ticks{-1};
   /// The Riccati feedback's base and contact parts (rtc_mpc wbc_reference.hpp:
   /// u_fb_acc's base rows, LOCAL [m/s², rad/s²], added to a_des; wrench_fb per contact
-  /// [N, N·m], world axes, added to lambda_des before its normal force is kept
-  /// pushing). NaN where fb_cap_scale is, and for a point contact's moment.
+  /// [N, N·m], world axes, added to lambda_des), fb_push_scale applied. NaN where fb_cap_scale is,
+  /// and for a point contact's moment.
   std::array<double, 6> fb_base{};
   std::array<double, kMaxContacts * 6> fb_wrench{};
 };
@@ -450,6 +453,7 @@ inline void WriteLocomotionDiagLogHeader(std::ostream& os,
       os << ",fb_wrench_" << contact_names[c] << '_' << axis;
     }
   }
+  os << ",fb_push_scale";
 }
 
 inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogPod& p,
@@ -610,6 +614,7 @@ inline void WriteLocomotionDiagLogRow(std::ostream& os, const LocomotionDiagLogP
   for (std::size_t i = 0; i < nc * 6; ++i) {
     os << ',' << p.fb_wrench[i];
   }
+  os << ',' << s.fb_push_scale;
 }
 
 }  // namespace integrated_bringup

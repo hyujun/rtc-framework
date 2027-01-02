@@ -162,7 +162,7 @@ class MPCHandlerCore {
   ///        cannot be packed is zeroed, never left stale.
   void PackRiccatiGain(std::size_t k, MPCSolution& out) const noexcept;
 
-  /// @brief Write `out.K_base` and `out.base_gain` from the packed
+  /// @brief Write `out.K_base`, `out.base_of_joint_acc` and `out.base_gain` from the packed
   ///        configurations, node modes and gains (kinodynamic only; otherwise
   ///        `base_gain` is false). Non-allocating.
   void PackBaseGain(MPCSolution& out) noexcept;

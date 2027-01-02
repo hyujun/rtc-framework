@@ -861,8 +861,8 @@ void MPCHandlerCore::PackBaseGain(MPCSolution& out) noexcept {
   out.base_gain = base_gain_.Ready() && out.gain_nodes > 0;
   for (std::size_t k = 0; out.base_gain && k < static_cast<std::size_t>(out.gain_nodes); ++k) {
     const Eigen::Map<const Eigen::VectorXd> q(out.q_traj[k].data(), nq_);
-    out.base_gain =
-        base_gain_.Compute(q, out.node_mode[k], out.K_riccati[k].data(), out.K_base[k].data());
+    out.base_gain = base_gain_.Compute(q, out.node_mode[k], out.K_riccati[k].data(),
+                                       out.K_base[k].data(), out.base_of_joint_acc[k]);
   }
 }
 

@@ -130,10 +130,11 @@ TEST_F(KinodynamicOCPAllocGate, TheBaseFeedbackGainAllocatesNothing) {
   const rtc::mpc::WbLayout& l = handler_.layout();
   const std::vector<double> gain(static_cast<std::size_t>(l.nu * l.ndx), 0.5);
   std::vector<double> out(static_cast<std::size_t>(rtc::mpc::kFreeFlyerNv * l.ndx));
+  rtc::mpc::BaseOfJointAcc of_joint{};
   bool ok = true;
   const auto [news, mallocs] = Count([&] {
     for (const std::uint32_t mode : {0b11U, 0b01U, 0b00U}) {
-      ok = base.Compute(stand_.head(l.nq), mode, gain.data(), out.data()) && ok;
+      ok = base.Compute(stand_.head(l.nq), mode, gain.data(), out.data(), of_joint) && ok;
     }
   });
   EXPECT_TRUE(ok);

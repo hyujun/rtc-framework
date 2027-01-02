@@ -572,6 +572,7 @@ class MPCSolutionManager {
     TrajectoryInterpolator plan;
     uint64_t receive_stamp_ns{0};
     bool gain_installed{false};  // its gain is finite and riccati is on
+    bool base_rows{false};       // it ships finite base rows (floating base)
     // The solve's provenance (WbcReference), read once at acceptance.
     double prim_inf_head{0.0};
     int prim_inf_node{-1};

@@ -47,7 +47,9 @@ bool BaseFeedbackGain::Init(const RobotModelHandler& handler) {
 }
 
 bool BaseFeedbackGain::Compute(const Eigen::Ref<const Eigen::VectorXd>& q, std::uint32_t mode,
-                               const double* K, double* K_base) noexcept {
+                               const double* K, double* K_base,
+                               BaseOfJointAcc& base_of_joint_acc) noexcept {
+  base_of_joint_acc = BaseOfJointAcc{};
   if (K_base == nullptr) {
     return false;
   }
@@ -95,11 +97,18 @@ bool BaseFeedbackGain::Compute(const Eigen::Ref<const Eigen::VectorXd>& q, std::
     const Vec6 x = lu.solve(b);
     out.col(j) = x;
   }
-  if (!out.allFinite()) {
-    out.setZero();
-    return false;
+  bool finite = out.allFinite();
+  for (int j = 0; j < layout_.n_acc; ++j) {
+    const Vec6 b = -data_->Ag.col(kFreeFlyerNv + j);
+    const Vec6 x = lu.solve(b);
+    Eigen::Map<Vec6>(base_of_joint_acc[static_cast<std::size_t>(j)].data()) = x;
+    finite = finite && x.allFinite();
   }
-  return true;
+  if (!finite) {
+    out.setZero();
+    base_of_joint_acc = BaseOfJointAcc{};
+  }
+  return finite;
 }
 
 }  // namespace rtc::mpc

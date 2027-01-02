@@ -261,8 +261,9 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       for (int row = kContactVars; row < kNu; ++row) {
         out.K_riccati[0][static_cast<std::size_t>(row * out.ndx + 6)] = gain;
       }
-      // … and the first contact's f_y, by wrench_gain.
+      // … and the first contact's f_y and f_z, by wrench_gain and normal_gain.
       out.K_riccati[0][static_cast<std::size_t>(out.ndx + 6)] = wrench_gain.load();
+      out.K_riccati[0][static_cast<std::size_t>(2 * out.ndx + 6)] = normal_gain.load();
     }
     const std::uint32_t m = mask.load();
     const int touch_down = touch_down_node.load();
@@ -306,10 +307,10 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
       l[2] -= pull.load();  // moved from the first contact to the second
       l[8] += pull.load();
     }
-    out.base_gain =
-        out.gain_nodes > 0 &&
-        base_gain_.Compute(Eigen::Map<const Eigen::VectorXd>(out.q_traj[0].data(), kNq),
-                           out.node_mode[0], out.K_riccati[0].data(), out.K_base[0].data());
+    out.base_gain = out.gain_nodes > 0 &&
+                    base_gain_.Compute(Eigen::Map<const Eigen::VectorXd>(out.q_traj[0].data(), kNq),
+                                       out.node_mode[0], out.K_riccati[0].data(),
+                                       out.K_base[0].data(), out.base_of_joint_acc[0]);
     return rtc::mpc::MPCSolveError::kNoError;
   }
 
@@ -351,6 +352,7 @@ class StandingStub final : public rtc::mpc::MPCHandlerBase {
   std::atomic<double> joint_gain{0.0};  ///< the first joint's Riccati gain on every joint [1/s²]
   /// The first joint's gain on the first contact's f_y [N/rad], with a joint_gain.
   std::atomic<double> wrench_gain{0.0};
+  std::atomic<double> normal_gain{0.0};  ///< the same on its f_z [N/rad]
   /// −1: solve freely; n ≥ 0: n more solves, then each waits (3 s at most)
   /// until the test allows another — one plan at a time, at a known tick.
   /// The MPC thread is its only decrementer; a waiting solve counts as a

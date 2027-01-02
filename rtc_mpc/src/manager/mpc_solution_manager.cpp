@@ -28,6 +28,15 @@ bool GainsFinite(const MPCSolution& s) noexcept {
              .allFinite()) {
       return false;
     }
+    if (s.base_gain) {
+      for (const auto& joint : s.base_of_joint_acc[static_cast<std::size_t>(g)]) {
+        for (const double a : joint) {
+          if (!std::isfinite(a)) {
+            return false;
+          }
+        }
+      }
+    }
   }
   return true;
 }
@@ -339,8 +348,9 @@ bool MPCSolutionManager::Tick(const Eigen::Ref<const Eigen::VectorXd>& q_curr,
     h.receive_stamp_ns = now_ns;
     // The gains are read in place from the held copy; checked once here.
     const MPCSolution& held = *h.plan.Solution();
-    h.gain_installed = riccati_enabled_ && held.gain_nodes > 0 && GainsFinite(held) &&
-                       (held.base_gain || !layout_.floating_base());
+    const bool finite = held.gain_nodes > 0 && GainsFinite(held);
+    h.base_rows = finite && held.base_gain && layout_.floating_base();
+    h.gain_installed = riccati_enabled_ && finite && (h.base_rows || !layout_.floating_base());
     NodeResidualSummary(held, h.prim_inf_head, h.prim_inf_node);
     stale_count_ = 0;
     has_ever_received_solution_ = true;
@@ -434,6 +444,10 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
   // floating base all of it or none (WbcReference::wrench_fb).
   u_fb_.setZero();
   fb_base_.setZero();
+  if (h.base_rows) {  // with the feedback off too: the plan's own joint rows have a share
+    out.base_of_joint_acc =
+        s.base_of_joint_acc[static_cast<std::size_t>(std::min(spot.node, s.gain_nodes - 1))];
+  }
   if (h.gain_installed) {
     // gain_nodes ≤ kMaxGainNodes was checked at acceptance.
     const int last = s.gain_nodes - 1;
@@ -448,9 +462,7 @@ bool MPCSolutionManager::SampleActive(const Eigen::Ref<const Eigen::VectorXd>& q
     if (!layout_.floating_base()) {
       fed_back = q_curr.allFinite() && v_curr.allFinite();
       riccati_.Compute(q_curr, v_curr, q_ref, v_ref, u_fb_);
-    } else if (model_ != nullptr &&
-               s.node_mode[static_cast<std::size_t>(g)] ==
-                   s.node_mode[static_cast<std::size_t>(spot.node)] &&
+    } else if (model_ != nullptr && s.node_mode[static_cast<std::size_t>(g)] == out.contact_mask &&
                layout_.StateDifference(*model_, q_ref, v_ref, q_curr, v_curr, dx_)) {
       fed_back = riccati_.ComputeFromDelta(dx_, u_fb_);
       if (fed_back) {

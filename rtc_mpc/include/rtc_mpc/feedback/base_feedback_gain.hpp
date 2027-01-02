@@ -16,7 +16,9 @@
 /// gain computed here,
 /// @f[ K_b = A_b^{-1}\,(S\,K_\lambda - A_j\,K_a), @f]
 /// `K_λ` / `K_a` the wrench / joint-acceleration rows of `K` and `S` the sum
-/// above as a matrix.
+/// above as a matrix. The same equation at unchanged wrenches gives the base
+/// acceleration of a joint's own, `δa_b = −A_b⁻¹ A_j δa_j`: what a consumer that
+/// drops one joint's acceleration has to take off the base.
 ///
 /// Why it is needed: a whole-body controller that is given the joint rows
 /// alone reads them as "the joints accelerate under a base that does not",
@@ -60,10 +62,13 @@ class BaseFeedbackGain {
   /// @param K       the node's gain, row-major `nu × ndx` with stride `ndx`
   ///                (@ref PackRiccatiGainRowMajor)
   /// @param K_base  out: row-major `6 × ndx`, stride `ndx`
-  /// @return false with @p K_base zeroed when not @ref Ready, @p q has the
-  ///         wrong size, or the result is not finite. Allocation-free.
+  /// @param base_of_joint_acc  out: `−A_b⁻¹ A_j`, one entry per actuated joint
+  ///                (the entries past the model's are 0)
+  /// @return false with both outputs zeroed when not @ref Ready, @p q has the
+  ///         wrong size, or a result is not finite. Allocation-free.
   [[nodiscard]] bool Compute(const Eigen::Ref<const Eigen::VectorXd>& q, std::uint32_t mode,
-                             const double* K, double* K_base) noexcept;
+                             const double* K, double* K_base,
+                             BaseOfJointAcc& base_of_joint_acc) noexcept;
 
  private:
   const pinocchio::Model* model_{nullptr};

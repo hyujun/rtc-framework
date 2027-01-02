@@ -518,22 +518,41 @@ TEST_F(LocomotionMpcSaturateTest, AFarJointIsPulledToTheBoundAndTheRestIsThePlan
 
 class LocomotionFeedbackTest : public LocomotionMpcSaturateTest {
  protected:
-  /// The rate of the centroidal momentum at the reference, for the acceleration @p a.
+  /// The plan's configuration this tick, before any joint of it is saturated.
+  Eigen::VectorXd PlanQ() const {
+    return Eigen::Map<const Eigen::VectorXd>(ctrl_->LastPlanSample().q_ref.data(), kNq);
+  }
+
+  /// The rate of the centroidal momentum at the plan's pose, at rest, for the acceleration @p a.
   Eigen::Matrix<double, 6, 1> MomentumRate(const Eigen::VectorXd& a) const {
     const pinocchio::Model& model = ctrl_->ReducedModel();
     pinocchio::Data data(model);
-    const auto& ref = ctrl_->Reference();
-    return pinocchio::computeCentroidalMomentumTimeVariation(model, data, ref.q_des, ref.v_des, a)
+    return pinocchio::computeCentroidalMomentumTimeVariation(model, data, PlanQ(),
+                                                             Eigen::VectorXd::Zero(kNv), a)
         .toVector();
   }
 
-  /// The contact wrenches @p w about the centre of mass at the reference.
+  /// The feedback of this tick's reference keeps the momentum equation: what it
+  /// adds to the acceleration target against what it adds to the force target.
+  void ExpectTheFeedbackBalances() const {
+    const auto& plan = ctrl_->LastPlanSample();
+    const auto& ref = ctrl_->Reference();
+    const Eigen::VectorXd a_plan = Eigen::Map<const Eigen::VectorXd>(plan.a_ref.data(), kNv);
+    const Eigen::VectorXd w_plan =
+        Eigen::Map<const Eigen::VectorXd>(plan.wrench_ref.data(), kContactVars);
+    const Eigen::Matrix<double, 6, 1> dh = MomentumRate(ref.a_des) - MomentumRate(a_plan);
+    const Eigen::Matrix<double, 6, 1> want = AboutCom(ref.lambda_des - w_plan);
+    for (Eigen::Index i = 0; i < 6; ++i) {
+      EXPECT_NEAR(dh(i), want(i), 1e-7) << i;
+    }
+  }
+
+  /// The contact wrenches @p w about the centre of mass at the plan's pose.
   Eigen::Matrix<double, 6, 1> AboutCom(const Eigen::VectorXd& w) const {
     const pinocchio::Model& model = ctrl_->ReducedModel();
     pinocchio::Data data(model);
-    const auto& ref = ctrl_->Reference();
-    const Eigen::Vector3d com = pinocchio::centerOfMass(model, data, ref.q_des);
-    pinocchio::framesForwardKinematics(model, data, ref.q_des);
+    const Eigen::Vector3d com = pinocchio::centerOfMass(model, data, PlanQ());
+    pinocchio::framesForwardKinematics(model, data, PlanQ());
     Eigen::Matrix<double, 6, 1> h = Eigen::Matrix<double, 6, 1>::Zero();
     const auto& frames = LocomotionControllerTestAccess::MpcModel(*ctrl_).contact_frames();
     for (std::size_t c = 0; c < 2; ++c) {
@@ -569,11 +588,8 @@ TEST_F(LocomotionFeedbackTest, TheFeedbackInTheReferenceKeepsTheMomentumEquation
   const Eigen::VectorXd w_fb = ref.lambda_des - w_plan;
   ASSERT_GT(std::abs(w_fb(1)), 0.5) << "the gain's force row";
   ASSERT_GT((ref.a_des - a_plan).tail(kNv - 6).norm(), 0.1) << "the gain's joint rows";
-  const Eigen::Matrix<double, 6, 1> dh = MomentumRate(ref.a_des) - MomentumRate(a_plan);
-  const Eigen::Matrix<double, 6, 1> want = AboutCom(w_fb);
-  for (Eigen::Index i = 0; i < 6; ++i) {
-    EXPECT_NEAR(dh(i), want(i), 1e-7) << i;
-  }
+  ExpectTheFeedbackBalances();
+  EXPECT_EQ(ctrl_->LastDiag().sample.fb_push_scale, 1.0);
   // The log's halves are what was added (wrench_des − fb_wrench is the plan's).
   const auto& d = ctrl_->LastDiag();
   for (Eigen::Index i = 0; i < 6; ++i) {
@@ -582,6 +598,54 @@ TEST_F(LocomotionFeedbackTest, TheFeedbackInTheReferenceKeepsTheMomentumEquation
   for (Eigen::Index i = 0; i < kContactVars; ++i) {
     EXPECT_NEAR(d.fb_wrench[static_cast<std::size_t>(i)], w_fb(i), 1e-9) << i;
   }
+}
+
+// A saturated joint loses its acceleration, and the base the share that went
+// with it: the rest still balances the unchanged contact forces.
+TEST_F(LocomotionFeedbackTest, ASaturatedJointLeavesTheMomentumEquation) {
+  StandSaturating();
+  stub_->joint_offset = 0.6;
+  stub_->joint_gain = 5.0;
+  stub_->wrench_gain = 40.0;
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  ASSERT_GT(ctrl_->LastDiag().plan_id, held_) << SourceName();
+  ASSERT_EQ(ctrl_->LastDiag().sample.sat_joints, 1);
+  const auto& plan = ctrl_->LastPlanSample();
+  ASSERT_GT(std::abs(plan.u_fb_acc[6]), 0.1) << "the joint had a share to lose";
+  ASSERT_EQ(ctrl_->Reference().a_des(6), 0.0);
+  ExpectTheFeedbackBalances();
+}
+
+// A feedback that would make a sole pull is scaled down as a whole, to where
+// that sole carries nothing: its other rows shrink with the normal force.
+TEST_F(LocomotionFeedbackTest, AFeedbackThatWouldPullIsScaledDownWhole) {
+  StandSaturating();
+  stub_->joint_offset = 0.1;
+  stub_->joint_gain = 5.0;
+  stub_->wrench_gain = 40.0;
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  ASSERT_EQ(ctrl_->LastDiag().sample.fb_push_scale, 1.0) << SourceName();
+  const double joint = ctrl_->LastPlanSample().u_fb_acc[6];
+  const double lateral = ctrl_->LastPlanSample().wrench_fb[1];
+  ASSERT_GT(std::abs(joint), 0.1);
+
+  held_ = ctrl_->LastDiag().plan_id;
+  stub_->normal_gain = 1e5;  // times the joint's error: far more than the sole carries
+  ReleaseOnePlan();
+  last_out_ = Tick();
+  const auto& d = ctrl_->LastDiag();
+  const auto& plan = ctrl_->LastPlanSample();
+  ASSERT_GT(d.plan_id, held_) << SourceName();
+  const double scale = d.sample.fb_push_scale;
+  ASSERT_GT(scale, 0.0);
+  ASSERT_LT(scale, 0.9);
+  EXPECT_NEAR(plan.u_fb_acc[6], scale * joint, 1e-9);
+  EXPECT_NEAR(plan.wrench_fb[1], scale * lateral, 1e-9);
+  ASSERT_GT(plan.wrench_ref[2], 1.0) << "the plan has the sole carrying";
+  EXPECT_NEAR(ctrl_->Reference().lambda_des(2), 0.0, 1e-9);
+  ExpectTheFeedbackBalances();
 }
 
 // What saturation does not cover is refused as before: a joint past its widened

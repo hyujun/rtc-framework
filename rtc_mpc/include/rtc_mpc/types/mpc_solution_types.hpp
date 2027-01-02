@@ -54,6 +54,11 @@ inline constexpr int kMaxNu = kMaxNv - kFreeFlyerNv + kMaxContactVars;
 /// period delivered one period late; a longer hold clamps to the last.
 inline constexpr int kMaxGainNodes = 4;
 
+/// For each actuated joint, the base acceleration (base LOCAL tangent) that one
+/// unit of its acceleration brings at unchanged contact wrenches.
+using BaseOfJointAcc = std::array<std::array<double, static_cast<std::size_t>(kFreeFlyerNv)>,
+                                  static_cast<std::size_t>(kMaxNv - kFreeFlyerNv)>;
+
 static_assert(kMaxNu >= kMaxNv, "fixed-base torque input (nu == nv) must fit");
 static_assert(kMaxNv > kFreeFlyerNv, "a floating base needs at least one actuated joint");
 static_assert(kMaxGainNodes >= 1 && kMaxGainNodes <= kMaxHorizon,
@@ -201,6 +206,9 @@ struct MPCSolution {
   static constexpr std::size_t kBaseGainFlatSize =
       static_cast<std::size_t>(kFreeFlyerNv) * static_cast<std::size_t>(kMaxNdx);
   std::array<std::array<double, kBaseGainFlatSize>, kMaxGainNodes> K_base{};
+  /// The same equation's `−A_b⁻¹ A_j` at node k, one entry per actuated joint;
+  /// set with `K_base`.
+  std::array<BaseOfJointAcc, kMaxGainNodes> base_of_joint_acc{};
   bool base_gain{false};
 
   /// @return true if this solution is safe to consume.

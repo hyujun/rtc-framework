@@ -857,13 +857,42 @@ std::uint8_t LocomotionController::Plausible(const mpc::WbcReference& r,
   return 0;
 }
 
+double LocomotionController::PushingFeedbackScale() const noexcept {
+  const auto& r = wbc_ref_;
+  double scale = 1.0;
+  std::size_t iz = 2;
+  for (const auto& c : cfg_.model.contacts) {
+    if (iz < static_cast<std::size_t>(std::max(r.n_contact_vars, 0))) {
+      const double plan = std::max(r.wrench_ref[iz], 0.0);
+      const double fb = r.wrench_fb[iz];
+      if (plan + fb < 0.0) {
+        scale = std::min(scale, plan / -fb);
+      }
+    }
+    iz += static_cast<std::size_t>(c.dim);
+  }
+  return scale;
+}
+
 void LocomotionController::CopyPlan() noexcept {
   using ConstMap = Eigen::Map<const Eigen::VectorXd>;
-  const auto& r = wbc_ref_;
+  auto& r = wbc_ref_;
   ref_.q_des = ConstMap(r.q_ref.data(), ref_.q_des.size());
   ref_.v_des = ConstMap(r.v_ref.data(), ref_.v_des.size());
   ref_.a_des = ConstMap(r.a_ref.data(), ref_.a_des.size());
   if (cfg_.mpc.riccati_enabled) {
+    // One feedback, so one factor for all of it (wbc_reference.hpp).
+    if (const double scale = PushingFeedbackScale(); scale < 1.0) {
+      for (double& a : r.u_fb_acc) {
+        a *= scale;
+      }
+      for (double& w : r.wrench_fb) {
+        w *= scale;
+      }
+      sample_diag_.fb_push_scale = scale;
+    } else if (std::isfinite(mpc_manager_.FeedbackCapScale())) {
+      sample_diag_.fb_push_scale = 1.0;
+    }
     const ConstMap u_fb(r.u_fb_acc.data(), ref_.a_des.size());
     ref_.a_des += u_fb;
     u_fb_norm_ = u_fb.norm();
@@ -880,7 +909,8 @@ void LocomotionController::CopyPlan() noexcept {
   if (cfg_.mpc.riccati_enabled) {  // the same feedback's other half (wbc_reference.hpp)
     ref_.lambda_des.head(nl) += ConstMap(r.wrench_fb.data(), nl);
   }
-  // A contact pushes: a normal force the plan has pulling is followed as none.
+  // A contact pushes: a normal force the plan has pulling is followed as none
+  // (the feedback alone never gets one here but by rounding).
   Eigen::Index offset = 0;
   for (const auto& c : cfg_.model.contacts) {
     const Eigen::Index iz = offset + 2;
@@ -904,8 +934,12 @@ void LocomotionController::SaturateJointGap() noexcept {
       continue;
     }
     ref_.q_des(iq) = q_now + std::copysign(delta, gap);
-    // The plan's rates belong to the pose it is not given.
+    // The plan's rates belong to the pose it is not given. The base loses the
+    // acceleration that went with the joint's, or the two would ask for
+    // contact forces the plan does not have (wbc_reference.hpp).
     ref_.v_des(iv) = 0.0;
+    ref_.a_des.head<6>() -= ref_.a_des(iv) * Eigen::Map<const Eigen::Matrix<double, 6, 1>>(
+                                                 wbc_ref_.base_of_joint_acc[j].data());
     ref_.a_des(iv) = 0.0;
     if (s.sat_joints == 0 || std::abs(gap) > s.sat_dq_max) {
       s.sat_dq_max = std::abs(gap);

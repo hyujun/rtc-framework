@@ -27,6 +27,11 @@
 ///   together they keep the plan's centroidal momentum equation
 ///   (`BaseFeedbackGain`), and any part alone breaks it — a consumer applies,
 ///   scales or drops all of it. Either all of it is set or all of it is 0.
+/// - `base_of_joint_acc[j]`: the base acceleration that goes with one unit of
+///   joint j's acceleration in that equation, at unchanged contact wrenches.
+///   A consumer that changes joint j's acceleration target by `δ` keeps the
+///   equation by adding `base_of_joint_acc[j] · δ` to the base's. All 0 on a
+///   fixed base and for a plan that ships no base rows.
 /// - `wrench_ref`: one block per contact frame, in the model handler's
 ///   contact-frame order, each of that frame's dimension (force, then torque
 ///   for a six-dimensional contact). Expressed on **world axes**, acting at
@@ -78,6 +83,7 @@ struct WbcReference {
   std::array<double, kMaxNv> u_fb_acc{};
   std::array<double, kMaxContactVars> wrench_ref{};
   std::array<double, kMaxContactVars> wrench_fb{};
+  BaseOfJointAcc base_of_joint_acc{};
   uint32_t contact_mask{0};
   std::array<double, kMaxContacts> touch_down_in_s{};  ///< [s] 0 = none (above)
 
